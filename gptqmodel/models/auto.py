@@ -413,7 +413,7 @@ from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
-from .definitions.mobilevit import MobileViTQModel  # noqa: E402
+from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
 from .definitions.levit import LevitQModel  # noqa: E402
 from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
@@ -1275,6 +1275,9 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+
+    if model_type == "mobilevit":
+        return mobilevit_definition(getattr(config, "architectures", None))
 
     if model_type == "mbart":
         return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)

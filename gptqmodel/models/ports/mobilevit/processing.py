@@ -3,6 +3,7 @@
 
 from ..dinov2.processing import Dinov2ImageProcessor, Dinov2Processor
 from ..runtime.image_utils import PILImageResampling
+from ..segformer.processing import SegformerImageProcessor
 
 
 class MobileViTImageProcessor(Dinov2ImageProcessor):
@@ -12,6 +13,7 @@ class MobileViTImageProcessor(Dinov2ImageProcessor):
     crop_size = {"height": 256, "width": 256}
     do_normalize = False
     do_flip_channels = True
+    post_process_semantic_segmentation = staticmethod(SegformerImageProcessor.post_process_semantic_segmentation)
 
     def _preprocess(self, images, **kwargs):
         if self.do_flip_channels:
@@ -23,3 +25,6 @@ class MobileViTProcessor(Dinov2Processor):
     @classmethod
     def load(cls, src, config=None, tokenizer=None, **kwargs):
         return cls(MobileViTImageProcessor.load(src, **kwargs))
+
+    def post_process_semantic_segmentation(self, outputs, target_sizes=None):
+        return self.image_processor.post_process_semantic_segmentation(outputs, target_sizes)

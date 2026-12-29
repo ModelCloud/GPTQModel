@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.mobilevit.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -20,3 +23,20 @@ class MobileViTQModel(ViTQModel):
         "stages.4.downsampling_layer", "stages.4.conv_kxk", "stages.4.conv_1x1",
     )
     module_tree = ["stages", "4", *ViTQModel.module_tree[1:]]
+
+
+class MobileViTSegmentationQModel(MobileViTQModel):
+    loader = replace(
+        MobileViTQModel.loader,
+        model_class="gptqmodel.models.ports.mobilevit.modeling.MobileViTForSemanticSegmentation",
+    )
+    modality = [MODALITY.SEMANTIC_SEGMENTATION]
+    lm_head = "segmentation_head"
+
+
+def mobilevit_definition(architectures):
+    if architectures and list(architectures) == ["MobileViTForSemanticSegmentation"]:
+        return MobileViTSegmentationQModel
+    if architectures and list(architectures) != ["MobileViTForImageClassification"]:
+        raise ValueError("Unsupported MobileViT architecture")
+    return MobileViTQModel

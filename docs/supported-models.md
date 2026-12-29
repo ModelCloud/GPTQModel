@@ -222,7 +222,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
-| [MobileViT XX-Small](#mobilevit-xx-small) | `mobilevit` |
+| [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
@@ -1182,6 +1182,22 @@ Pass processor outputs containing `pixel_values` as calibration rows.
 GPTQ and plain AWQ pack the 60 linear attention and MLP projections across
 the final ten blocks. The first two stages, depthwise convolutions, normalization
 layers and classifier stay dense. CPU validation used 4 bits and group size 64.
+
+### DeepLabV3 MobileViT Small
+
+[Apple DeepLabV3 MobileViT Small](https://huggingface.co/apple/deeplabv3-mobilevit-small/tree/1f330734924c70a8db845ae2e5be805c10041fd4)
+predicts 21 semantic classes. Load with
+`model = GPTQModel.load("apple/deeplabv3-mobilevit-small", convert_bin=True)`.
+DataShoal converts and caches the released PyTorch ZIP weights. The processor
+resizes the shorter edge to 544 and extracts a 512 × 512 BGR center crop.
+Run `output = model(**model.processor(image))` and use
+`mask, = model.processor.post_process_semantic_segmentation(output, [(512, 512)])`
+to obtain class IDs aligned to the crop.
+
+The checkpoint architecture selects the stride-16 backbone and DeepLabV3
+segmentation head. For GPTQ and plain AWQ use single-image processor outputs
+as calibration rows and group size 16. Only the 18 projections of the last
+transformer stage are packed. The atrous pyramid and pixel classifier stay dense.
 
 ### MobileViT XX-Small
 

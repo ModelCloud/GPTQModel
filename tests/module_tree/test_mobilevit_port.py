@@ -7,11 +7,11 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.mobilevit import MobileViTQModel
+from gptqmodel.models.definitions.mobilevit import MobileViTQModel, MobileViTSegmentationQModel, mobilevit_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mobilevit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.mobilevit.configuration import MobileViTConfig
-from gptqmodel.models.ports.mobilevit.modeling import MobileViTForImageClassification
+from gptqmodel.models.ports.mobilevit.modeling import MobileViTForImageClassification, MobileViTForSemanticSegmentation
 from gptqmodel.models.ports.mobilevit.processing import MobileViTImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -39,6 +39,25 @@ def test_mobilevit_released_layout_and_plan():
         MobileViTConfig(output_stride=16)
 
 
+def test_mobilevit_segmentation_released_layout_and_plan():
+    config = MobileViTConfig.load(_RELEASE / "segmentation")
+    assert mobilevit_definition(config.architectures) is MobileViTSegmentationQModel
+    with torch.device("meta"):
+        model = MobileViTForSemanticSegmentation(config)
+    assert len(model.state_dict()) == 377
+    assert model.segmentation_head.classifier[0].weight.shape == (21, 256, 1, 1)
+    assert model.stages[-1].downsampling_layer.conv_3x3[0].stride == (1, 1)
+    assert [op[0].dilation for op in model.segmentation_head.aspp.convs[1:4]] == [(6, 6), (12, 12), (18, 18)]
+    plan = ModulePlan.from_tree(MobileViTSegmentationQModel.module_tree)
+    for layer in model.stages[4].encoder.layers:
+        owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _TARGETS
+    with pytest.raises(ValueError, match="stride 16"):
+        MobileViTConfig(architectures=["MobileViTForSemanticSegmentation"], output_stride=32)
+    with pytest.raises(ValueError, match="architecture"):
+        mobilevit_definition(["MobileViTForSemanticSegmentation", "MobileViTForImageClassification"])
+
+
 def test_mobilevit_channel_order_and_scale():
     red = torch.zeros(3, 288, 300, dtype=torch.uint8)
     red[0] = 255
@@ -49,11 +68,17 @@ def test_mobilevit_channel_order_and_scale():
 
 
 @torch.inference_mode()
-def test_mobilevit_reference_including_partial_patches():
+@pytest.mark.parametrize("segmentation", [False, True])
+def test_mobilevit_reference_including_partial_patches(segmentation):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    reference = oracle.MobileViTForImageClassification(oracle.MobileViTConfig(**opts)).eval()
-    native = MobileViTForImageClassification(MobileViTConfig(**opts)).eval()
+    if segmentation:
+        opts.update(architectures=["MobileViTForSemanticSegmentation"], output_stride=16, aspp_out_channels=16)
+        reference = oracle.MobileViTForSemanticSegmentation(oracle.MobileViTConfig(**opts)).eval()
+        native = MobileViTForSemanticSegmentation(MobileViTConfig(**opts)).eval()
+    else:
+        reference = oracle.MobileViTForImageClassification(oracle.MobileViTConfig(**opts)).eval()
+        native = MobileViTForImageClassification(MobileViTConfig(**opts)).eval()
     native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
     for width in (64, 81):
         pixels = torch.linspace(0, 1, 3 * 64 * width).reshape(1, 3, 64, width)
@@ -64,11 +89,18 @@ def test_mobilevit_reference_including_partial_patches():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_mobilevit_packed_reload(tmp_path, method):
+@pytest.mark.parametrize("segmentation", [False, True])
+def test_mobilevit_packed_reload(tmp_path, method, segmentation):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = MobileViTForImageClassification(MobileViTConfig(**_TINY)).eval()
+        if segmentation:
+            config = MobileViTConfig(
+                **_TINY, architectures=["MobileViTForSemanticSegmentation"], output_stride=16, aspp_out_channels=16
+            )
+            model = MobileViTForSemanticSegmentation(config).eval()
+        else:
+            model = MobileViTForImageClassification(MobileViTConfig(**_TINY)).eval()
     model.save(src)
     MobileViTImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
@@ -93,3 +125,9 @@ def test_mobilevit_packed_reload(tmp_path, method):
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
         torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+        if segmentation:
+            assert isinstance(loaded.model, MobileViTForSemanticSegmentation)
+            output = loaded(**pixels)
+            assert output.logits.shape == (1, 5, 4, 4)
+            mask, = loaded.processor.post_process_semantic_segmentation(output, [(56, 70)])
+            assert mask.shape == (56, 70)
