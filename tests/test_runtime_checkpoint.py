@@ -1840,10 +1840,11 @@ def test_checkpoint_fan_in_copies_converter_once_per_destination(monkeypatch, mo
     original = engine.deepcopy
     converter = module.WeightConverter(["left", "right"], "first", operations=[module.Concatenate(dim=0)])
 
-    def track(obj):
+    def track(obj, *args, **kwargs):
+        result = original(obj, *args, **kwargs)
         if obj is converter:
-            copies.append(obj)
-        return original(obj)
+            copies.append(result)
+        return result
 
     monkeypatch.setattr(engine, "deepcopy", track)
     model = _engine_model()
@@ -1853,3 +1854,10 @@ def test_checkpoint_fan_in_copies_converter_once_per_destination(monkeypatch, mo
         torch.testing.assert_close(model.first, torch.cat([state["left"], state["right"]]))
         assert not converter.collected_tensors
     assert len(copies) == 2
+    first, second = copies
+    assert first is not second
+    assert first.operations[0] is not second.operations[0]
+    assert first.collected_tensors is not second.collected_tensors
+    assert first.layer_targets is not second.layer_targets
+    if module is checkpoint:
+        assert first.compiled_sources is second.compiled_sources is converter.compiled_sources

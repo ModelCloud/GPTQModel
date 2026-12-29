@@ -525,6 +525,15 @@ class WeightConverter(WeightTransform):
         return collected_tensors
 
 
+def _copy_converter_for_load(converter):
+    if type(converter) is WeightConverter:
+        # Matching has finished for this destination. Only the compiled pattern
+        # is shared, so operations and collection state stay local to the copy.
+        pattern = converter.compiled_sources
+        return deepcopy(converter, {id(pattern): pattern})
+    return deepcopy(converter)
+
+
 def _materialize_copy(tensor: torch.Tensor, device=None, dtype=None) -> torch.Tensor:
     tensor = tensor[...]
     if type(tensor) is torch.Tensor and device == "cpu" and tensor.is_cpu and tensor.dtype is dtype:
@@ -926,7 +935,7 @@ def convert_and_load_state_dict_in_model(
                 mapping = param_name_to_load.get(renamed_key)
                 if mapping is None:
                     mapping = (
-                        deepcopy(pattern_to_converter[source_pattern])
+                        _copy_converter_for_load(pattern_to_converter[source_pattern])
                         if source_pattern is not None
                         else WeightRenaming(original_key, renamed_key, _resolved=True)
                     )

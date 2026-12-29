@@ -380,17 +380,18 @@ flowchart LR
 
 #### Combining checkpoint tensors
 
-When several source tensors form one destination, the first input creates
-a converter for that destination. Subsequent inputs reuse it in order.
-Each load starts with fresh converters.
+The first input for each destination creates a converter copy. Subsequent
+inputs reuse it in order. Native copies share the compiled source pattern
+because matching happens on the original rule. Each copy owns its operations,
+collected tensors and layer targets. Custom and framework converters retain
+their existing copy behavior.
 
 ```mermaid
 flowchart LR
-    A[Source input] -->|Before| B[Copy converter for every input]
-    A -->|Now| C{Destination already seen?}
-    C -->|No| D[Create destination mapping]
-    C -->|Yes| E[Append to existing mapping]
-    D --> E
+    A[New destination] -->|Before| B[Copy converter and compiled pattern]
+    A -->|Now| C[Reuse native compiled pattern]
+    C --> D[Copy operations and collection state]
+    D --> E[Collect inputs in order]
 ```
 
 #### Converter output names
