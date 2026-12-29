@@ -1176,3 +1176,22 @@ def test_full_cache_classifies_text_component_once():
     assert cache[name] == (1, "expert", 42)
     assert name.checks == 1
     assert name not in cache
+
+
+def test_checkpoint_device_paths_are_literal_and_component_bounded():
+    from gptqmodel_torch.runtime.checkpoint_engine import _expand_device_map, _get_device
+
+    devices = {"": "cpu", "layers.1": "disk", "layers.1.q": 0, "layers.1.q.bias": 1, "a+b": 2}
+    expected = {
+        "layers.10.weight": "cpu",
+        "layers.1.q_proj.weight": "disk",
+        "layers.1.q.weight": 0,
+        "layers.1.q.bias": 1,
+        "layersX1.weight": "cpu",
+        "a+b.weight": 2,
+    }
+    assert _expand_device_map(devices, list(expected)) == expected
+    for name, device in expected.items():
+        assert _get_device(devices, name) == device
+    assert _get_device(devices, "layers.1.weight", valid_torch_device=True) == "cpu"
+    assert _get_device(None, "weight") == _get_device({}, "weight") == "cpu"
