@@ -435,12 +435,16 @@ def recast_token_loss(
     target: torch.Tensor,
     keep_mask: Optional[torch.Tensor] = None,
     token_floor: float = 1e-8,
+    *,
+    keep_accumulation_dtype: bool = False,
 ) -> torch.Tensor:
     """Return the squared, token-balanced reconstruction loss (Eq. 4).
 
     ``produced`` and ``target`` have shape ``[..., hidden]``.  ``keep_mask``
     optionally selects valid tokens over the leading dimensions.  Invalid
-    tokens contribute no loss and receive zero gradient.
+    tokens contribute no loss and receive zero gradient. Set
+    ``keep_accumulation_dtype`` when combining batches whose individual
+    losses may exceed the working dtype before averaging.
     """
 
     produced = _require_tensor(produced, "produced")
@@ -508,7 +512,8 @@ def recast_token_loss(
     numerator = diff.square().sum(dim=-1)
     denominator = normalized_target.square().sum(dim=-1)
     normalized_floor = (floor_root / scale[:, 0]).square()
-    return (numerator / torch.maximum(denominator, normalized_floor)).mean().to(dtype=work)
+    loss = (numerator / torch.maximum(denominator, normalized_floor)).mean()
+    return loss if keep_accumulation_dtype else loss.to(dtype=work)
 
 
 def _encode_fixed_grid(

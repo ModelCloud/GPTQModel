@@ -718,6 +718,7 @@ class ReCastProcessor(GPTQProcessor):
                     target,
                     keep_mask=keep_mask,
                     token_floor=token_floor,
+                    keep_accumulation_dtype=True,
                 ).to(dtype=loss_sum.dtype) * float(batch_tokens)
                 token_total += batch_tokens
             if token_total <= 0:

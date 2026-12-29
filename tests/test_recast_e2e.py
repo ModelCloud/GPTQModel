@@ -278,16 +278,19 @@ def test_recast_block_shaping_uses_prefix_and_config_clips(tmp_path, monkeypatch
     )
 
 
-def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("predictions,expected", [((1e19, 1e19), 1e38), ((2e19, 0.0), 2e38)])
+def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypatch, predictions, expected):
     from gptqmodel.looper import recast_processor
 
     token_loss = recast_processor.recast_token_loss
     optimizer_step = recast_processor.ReCastBlockOptimizer.step
     shaped_losses = []
 
+    batches = iter(predictions)
+
     def large_token_loss(produced, target, **kwargs):
-        # A finite batch loss near 1e38 overflows when multiplied by eight tokens in FP32.
-        return token_loss(produced * 0 + 1e19, torch.ones_like(target), **kwargs)
+        # Either the weighted sum or an individual batch can exceed FP32 before averaging.
+        return token_loss(produced.float() * 0 + next(batches), torch.ones_like(target), **kwargs)
 
     def record_step(self, *args, **kwargs):
         loss = optimizer_step(self, *args, **kwargs)
@@ -312,7 +315,7 @@ def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypat
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.RECAST_TORCH,
     )
-    assert shaped_losses == pytest.approx([1e38], rel=1e-6)
+    assert shaped_losses == pytest.approx([expected], rel=1e-6)
     assert any(isinstance(module, ReCastLinear) for module in model.model.modules())
 
 
