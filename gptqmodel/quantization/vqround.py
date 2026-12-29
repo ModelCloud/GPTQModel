@@ -41,6 +41,10 @@ log = setup_logger()
 #: chunk fixed makes chunk accumulation deterministic and bounds device memory.
 _KMEANS_CHUNK_ELEMENTS = 16 * 1024 * 1024
 
+#: Float elements per elementwise work chunk (4 MiB in FP32). Keeping the
+#: budget fixed bounds transient scratch while preserving per-element math.
+_WORK_CHUNK_ELEMENTS = 1024 * 1024
+
 
 @dataclass(frozen=True)
 class VQRoundGrid:
@@ -76,37 +80,62 @@ def _validate_sigmoid_bounds(gamma: float, zeta: float) -> None:
     if not (math.isfinite(gamma) and math.isfinite(zeta)):
         raise ValueError("VQRound: rounding sigmoid bounds must be finite.")
     if not (gamma < 0.0 and zeta > 1.0 and gamma < zeta):
-        raise ValueError(
-            "VQRound: rounding sigmoid bounds require gamma < 0 and zeta > 1."
-        )
+        raise ValueError("VQRound: rounding sigmoid bounds require gamma < 0 and zeta > 1.")
 
 
-def rectified_sigmoid(
-    value: torch.Tensor, *, gamma: float = -0.1, zeta: float = 1.1
-) -> torch.Tensor:
+def rectified_sigmoid(value: torch.Tensor, *, gamma: float = -0.1, zeta: float = 1.1) -> torch.Tensor:
     """Map latent rounding values through the clipped rectified sigmoid."""
 
     _validate_sigmoid_bounds(gamma, zeta)
     return torch.clamp(gamma + (zeta - gamma) * torch.sigmoid(value), 0.0, 1.0)
 
 
-def inverse_rectified_sigmoid(
-    value: torch.Tensor, *, gamma: float = -0.1, zeta: float = 1.1
-) -> torch.Tensor:
+def inverse_rectified_sigmoid(value: torch.Tensor, *, gamma: float = -0.1, zeta: float = 1.1) -> torch.Tensor:
     """Invert the rectified sigmoid for residuals in ``[0, 1]``."""
 
     _validate_sigmoid_bounds(gamma, zeta)
+    dtype = _work_dtype(value)
+    out = torch.empty(value.shape, dtype=dtype, device=value.device)
+    _inverse_rectified_sigmoid_into(value, out.view(-1), gamma=gamma, zeta=zeta)
+    return out
+
+
+def _inverse_rectified_sigmoid_into(
+    value: torch.Tensor,
+    out_flat: torch.Tensor,
+    *,
+    gamma: float,
+    zeta: float,
+    clamp: bool = False,
+) -> None:
+    """Fill a flat output with inverse rectified sigmoid values in chunks.
+
+    Each element performs the same operations and dtype casts as the
+    unchunked formula while bounding transient scratch.
+    """
+
     # Form each logarithmic sum without narrowing the bounds before the
     # subtraction at the endpoints or overflowing the ratio between them.
-    value = value.to(dtype=_work_dtype(value))
-    lower = value.new_tensor(math.log(-gamma))
-    upper = value.new_tensor(math.log(zeta - 1.0))
-    alpha = torch.logaddexp(value.log(), lower) - torch.logaddexp(torch.log1p(-value), upper)
-    # With symmetric bounds, zeta - 1 can differ from -gamma by an ulp.
-    # Keep the exact half tie at zero without snapping adjacent residuals.
-    if zeta == 1.0 - gamma:
-        alpha.masked_fill_(value == 0.5, 0.0)
-    return alpha
+    lower = out_flat.new_tensor(math.log(-gamma))
+    upper = out_flat.new_tensor(math.log(zeta - 1.0))
+    offset = 0
+    for chunk in _iter_flat_chunks(value):
+        work = chunk.to(dtype=out_flat.dtype, device=out_flat.device).clone()
+        if clamp:
+            work.clamp_(0.0, 1.0)
+        # With symmetric bounds, zeta - 1 can differ from -gamma by an ulp.
+        # Keep the exact half tie at zero without snapping adjacent residuals.
+        tie_mask = work == 0.5 if zeta == 1.0 - gamma else None
+        negated = work.neg()
+        negated.log1p_()
+        work.log_()
+        alpha = torch.logaddexp(work, lower)
+        alpha.sub_(torch.logaddexp(negated, upper))
+        if tie_mask is not None:
+            alpha.masked_fill_(tie_mask, 0.0)
+        end = offset + alpha.numel()
+        out_flat[offset:end] = alpha
+        offset = end
 
 
 def _row_tensor(
@@ -123,9 +152,7 @@ def _row_tensor(
     if tensor.numel() == 1:
         return tensor.reshape(1).expand(rows)
     if tensor.numel() != rows:
-        raise ValueError(
-            f"VQRound: `{name}` has {tensor.numel()} entries, expected {rows}."
-        )
+        raise ValueError(f"VQRound: `{name}` has {tensor.numel()} entries, expected {rows}.")
     return tensor.reshape(rows)
 
 
@@ -133,6 +160,53 @@ def _work_dtype(*tensors: torch.Tensor) -> torch.dtype:
     if any(tensor.dtype is torch.float64 for tensor in tensors):
         return torch.float64
     return torch.float32
+
+
+def _iter_flat_chunks(tensor: torch.Tensor):
+    """Yield contiguous 1-D chunks of ``tensor`` bounded by the work budget."""
+
+    def walk(value: torch.Tensor):
+        if value.numel() == 0:
+            return
+        if value.is_contiguous():
+            flat = value.view(-1)
+            for start in range(0, flat.numel(), _WORK_CHUNK_ELEMENTS):
+                yield flat[start : start + _WORK_CHUNK_ELEMENTS]
+            return
+        if value.dim() == 0:
+            yield value.reshape(1)
+            return
+        if value.dim() == 1:
+            for start in range(0, value.numel(), _WORK_CHUNK_ELEMENTS):
+                yield value[start : start + _WORK_CHUNK_ELEMENTS].contiguous()
+            return
+        for index in range(value.shape[0]):
+            yield from walk(value[index])
+
+    yield from walk(tensor)
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness in bounded chunks without a full-size mask."""
+
+    for chunk in _iter_flat_chunks(tensor):
+        if not bool(torch.isfinite(chunk).all()):
+            return False
+    return True
+
+
+def _rect_chunks(rows: int, start: int, end: int):
+    """Yield bounded ``(row0, row1, col0, col1)`` tiles for a grid column span."""
+
+    if rows <= 0 or end <= start:
+        return
+    width = end - start
+    col_step = min(width, _WORK_CHUNK_ELEMENTS)
+    row_step = max(1, min(rows, _WORK_CHUNK_ELEMENTS // col_step))
+    for col0 in range(start, end, col_step):
+        col1 = min(col0 + col_step, end)
+        for row0 in range(0, rows, row_step):
+            yield row0, min(row0 + row_step, rows), col0, col1
 
 
 def _validate_grids(
@@ -147,26 +221,18 @@ def _validate_grids(
     cursor = 0
     for grid in ordered:
         if grid.start != cursor or grid.end <= grid.start or grid.end > columns:
-            raise ValueError(
-                "VQRound grids must cover every input column exactly once in order."
-            )
+            raise ValueError("VQRound grids must cover every input column exactly once in order.")
         if not isinstance(grid.maxq, int) or isinstance(grid.maxq, bool) or grid.maxq < 0:
             raise ValueError(f"VQRound: invalid maxq {grid.maxq!r}.")
         for name, value in (("scale", grid.scale), ("zero", grid.zero)):
             if value.numel() not in (1, rows):
-                raise ValueError(
-                    f"VQRound: grid `{name}` has {value.numel()} entries, expected {rows}."
-                )
+                raise ValueError(f"VQRound: grid `{name}` has {value.numel()} entries, expected {rows}.")
         for name, value in (("code_lo", grid.code_lo), ("code_hi", grid.code_hi)):
             if value is not None and value.numel() not in (1, rows):
-                raise ValueError(
-                    f"VQRound: grid `{name}` has {value.numel()} entries, expected {rows}."
-                )
+                raise ValueError(f"VQRound: grid `{name}` has {value.numel()} entries, expected {rows}.")
         cursor = grid.end
     if cursor != columns:
-        raise ValueError(
-            f"VQRound grids cover {cursor} columns, expected {columns}."
-        )
+        raise ValueError(f"VQRound grids cover {cursor} columns, expected {columns}.")
     return ordered
 
 
@@ -179,12 +245,8 @@ def _grid_bounds(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     zeros = torch.zeros(rows, dtype=dtype, device=device)
     maxq = torch.full((rows,), float(grid.maxq), dtype=dtype, device=device)
-    low = _row_tensor(
-        grid.code_lo, rows=rows, device=device, dtype=dtype, name="code_lo"
-    )
-    high = _row_tensor(
-        grid.code_hi, rows=rows, device=device, dtype=dtype, name="code_hi"
-    )
+    low = _row_tensor(grid.code_lo, rows=rows, device=device, dtype=dtype, name="code_lo")
+    high = _row_tensor(grid.code_hi, rows=rows, device=device, dtype=dtype, name="code_hi")
     return (zeros if low is None else low), (maxq if high is None else high)
 
 
@@ -198,38 +260,24 @@ def _chunk_size(length: int, width: int, chunk_elements: int) -> int:
     return max(1, min(length, budget // max(1, width)))
 
 
-def _validate_kmeans_inputs(
-    vectors: torch.Tensor, *, codebook_size: int, iters: int
-) -> Tuple[int, int]:
+def _validate_kmeans_inputs(vectors: torch.Tensor, *, codebook_size: int, iters: int) -> Tuple[int, int]:
     if not torch.is_tensor(vectors):
         raise TypeError("VQRound: vectors must be a tensor.")
     if vectors.dim() != 2:
-        raise ValueError(
-            f"VQRound: vectors must be 2-D, got shape {tuple(vectors.shape)}."
-        )
+        raise ValueError(f"VQRound: vectors must be 2-D, got shape {tuple(vectors.shape)}.")
     length, dim = vectors.shape
     if length <= 0 or dim <= 0:
-        raise ValueError(
-            f"VQRound: vectors must be nonempty, got shape {tuple(vectors.shape)}."
-        )
-    if (
-        isinstance(codebook_size, bool)
-        or not isinstance(codebook_size, int)
-        or codebook_size < 1
-    ):
-        raise ValueError(
-            f"VQRound: codebook_size must be a positive integer, got {codebook_size!r}."
-        )
+        raise ValueError(f"VQRound: vectors must be nonempty, got shape {tuple(vectors.shape)}.")
+    if isinstance(codebook_size, bool) or not isinstance(codebook_size, int) or codebook_size < 1:
+        raise ValueError(f"VQRound: codebook_size must be a positive integer, got {codebook_size!r}.")
     if isinstance(iters, bool) or not isinstance(iters, int) or iters < 1:
-        raise ValueError(
-            f"VQRound: kmeans iterations must be a positive integer, got {iters!r}."
-        )
+        raise ValueError(f"VQRound: kmeans iterations must be a positive integer, got {iters!r}.")
     if codebook_size > length:
         raise ValueError(
             f"VQRound: codebook_size ({codebook_size}) exceeds the number of "
             f"vectors ({length}); reduce `codebook_size` or decrease `vector_dim`."
         )
-    if not bool(torch.isfinite(vectors).all()):
+    if not _all_finite(vectors):
         raise ValueError("VQRound: vectors must contain only finite values.")
     return length, dim
 
@@ -253,10 +301,7 @@ def nearest_centroid_labels(
     length, dim = vectors.shape
     count, center_dim = centers.shape
     if dim != center_dim:
-        raise ValueError(
-            "VQRound: vectors width "
-            f"{dim} does not match centers width {center_dim}."
-        )
+        raise ValueError(f"VQRound: vectors width {dim} does not match centers width {center_dim}.")
     if count <= 0 or length <= 0 or dim <= 0:
         raise ValueError("VQRound: vectors and centers must be nonempty.")
     dtype = _work_dtype(vectors, centers)
@@ -354,9 +399,7 @@ def kmeans_centroids(
     assignment resolve to the lowest index.
     """
 
-    length, _dim = _validate_kmeans_inputs(
-        vectors, codebook_size=codebook_size, iters=iters
-    )
+    length, _dim = _validate_kmeans_inputs(vectors, codebook_size=codebook_size, iters=iters)
     dtype = _work_dtype(vectors)
     device = vectors.device
     work = vectors.to(dtype=dtype, device=device)
@@ -401,34 +444,76 @@ def vector_quantize_rounding(
     clustered, and restored to the input shape. Padding zeros are dropped.
     """
 
+    return _vector_quantize_rounding(
+        residual,
+        vector_dim=vector_dim,
+        codebook_size=codebook_size,
+        kmeans_iters=kmeans_iters,
+        gamma=gamma,
+        zeta=zeta,
+        chunk_elements=chunk_elements,
+        reuse_input=False,
+    )
+
+
+def _vector_quantize_rounding(
+    residual: torch.Tensor,
+    *,
+    vector_dim: int,
+    codebook_size: int,
+    kmeans_iters: int,
+    gamma: float,
+    zeta: float,
+    chunk_elements: Optional[int],
+    reuse_input: bool,
+) -> VQCodebookResult:
     if not torch.is_tensor(residual):
         raise TypeError("VQRound: residual must be a tensor.")
     if residual.numel() == 0:
         raise ValueError("VQRound: residual must be nonempty.")
-    if not bool(torch.isfinite(residual).all()):
+    if not _all_finite(residual):
         raise FloatingPointError("VQRound: residual must contain only finite values.")
     if isinstance(vector_dim, bool) or not isinstance(vector_dim, int) or vector_dim < 1:
-        raise ValueError(
-            f"VQRound: vector_dim must be a positive integer, got {vector_dim!r}."
-        )
+        raise ValueError(f"VQRound: vector_dim must be a positive integer, got {vector_dim!r}.")
     _validate_sigmoid_bounds(gamma, zeta)
-    clipped = residual.clamp(0.0, 1.0)
-    alpha = inverse_rectified_sigmoid(clipped, gamma=gamma, zeta=zeta)
-    flat = alpha.reshape(-1)
-    pad = (-flat.numel()) % vector_dim
-    if pad:
-        flat = torch.cat((flat, flat.new_zeros(pad)), dim=0)
-    vectors = flat.reshape(-1, vector_dim)
+    numel = residual.numel()
+    dtype = _work_dtype(residual)
+    pad = (-numel) % vector_dim
+    padded = numel + pad
+    if reuse_input and pad == 0 and residual.is_contiguous() and residual.dtype is dtype:
+        # The solver owns ``residual`` and no longer reads it after this call,
+        # so the rounding plane can replace it in place.
+        alpha_flat = residual.view(-1)
+    else:
+        alpha_flat = torch.empty(padded, dtype=dtype, device=residual.device)
+        if pad:
+            alpha_flat[numel:].zero_()
+    _inverse_rectified_sigmoid_into(
+        residual,
+        alpha_flat[:numel],
+        gamma=gamma,
+        zeta=zeta,
+        clamp=True,
+    )
+    vectors = alpha_flat.view(-1, vector_dim)
     centers, labels = kmeans_centroids(
         vectors,
         codebook_size=codebook_size,
         iters=kmeans_iters,
         chunk_elements=chunk_elements,
     )
-    rebuilt = centers.index_select(0, labels).reshape(-1)[: alpha.numel()]
-    return VQCodebookResult(
-        alpha=rebuilt.reshape(alpha.shape), centers=centers, labels=labels
-    )
+    # Reconstruct in bounded label chunks directly into the output plane.
+    vector_chunk = max(1, _WORK_CHUNK_ELEMENTS // vector_dim)
+    for start in range(0, labels.numel(), vector_chunk):
+        end = min(start + vector_chunk, labels.numel())
+        element_start = start * vector_dim
+        if element_start >= numel:
+            break
+        element_end = min(end * vector_dim, numel)
+        gathered = centers.index_select(0, labels[start:end]).reshape(-1)
+        alpha_flat[element_start:element_end] = gathered[: element_end - element_start]
+    alpha = alpha_flat[:numel].reshape(residual.shape)
+    return VQCodebookResult(alpha=alpha, centers=centers, labels=labels)
 
 
 def harden_rounding(alpha: torch.Tensor) -> torch.Tensor:
@@ -442,9 +527,7 @@ def harden_rounding(alpha: torch.Tensor) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 
 
-def rtn_residual_init(
-    weight: torch.Tensor, grids: Sequence[VQRoundGrid]
-) -> Tuple[torch.Tensor, torch.Tensor]:
+def rtn_residual_init(weight: torch.Tensor, grids: Sequence[VQRoundGrid]) -> Tuple[torch.Tensor, torch.Tensor]:
     """Plain floor/fraction residual initialization on the fitted grids."""
 
     if weight.dim() != 2:
@@ -453,17 +536,15 @@ def rtn_residual_init(
     ordered = _validate_grids(grids, rows=rows, columns=columns)
     dtype = _work_dtype(weight)
     device = weight.device
-    work = weight.to(dtype=dtype, device=device)
-    base = torch.empty_like(work)
-    residual = torch.empty_like(work)
+    base = torch.empty(weight.shape, dtype=dtype, device=device)
+    residual = torch.empty(weight.shape, dtype=dtype, device=device)
     for grid in ordered:
-        scale = _row_tensor(
-            grid.scale, rows=rows, device=device, dtype=dtype, name="scale"
-        )
-        block = work[:, grid.start : grid.end] / scale.unsqueeze(1)
-        floored = torch.floor(block)
-        base[:, grid.start : grid.end] = floored
-        residual[:, grid.start : grid.end] = (block - floored).clamp(0.0, 1.0)
+        scale = _row_tensor(grid.scale, rows=rows, device=device, dtype=dtype, name="scale")
+        for row0, row1, col0, col1 in _rect_chunks(rows, grid.start, grid.end):
+            block = weight[row0:row1, col0:col1].to(dtype=dtype, device=device) / scale[row0:row1].unsqueeze(1)
+            floored = torch.floor(block)
+            base[row0:row1, col0:col1] = floored
+            residual[row0:row1, col0:col1] = (block - floored).clamp(0.0, 1.0)
     return base, residual
 
 
@@ -475,16 +556,10 @@ def _column_grid_tensors(
     device: torch.device,
     dtype: torch.dtype,
 ) -> List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]:
-    by_column: List[
-        Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]
-    ] = [None] * columns
+    by_column: List[Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]] = [None] * columns
     for grid in grids:
-        scale = _row_tensor(
-            grid.scale, rows=rows, device=device, dtype=dtype, name="scale"
-        )
-        zero = _row_tensor(
-            grid.zero, rows=rows, device=device, dtype=dtype, name="zero"
-        )
+        scale = _row_tensor(grid.scale, rows=rows, device=device, dtype=dtype, name="scale")
+        zero = _row_tensor(grid.zero, rows=rows, device=device, dtype=dtype, name="zero")
         low, high = _grid_bounds(grid, rows=rows, device=device, dtype=dtype)
         entry = (scale, zero, low, high)
         for column in range(grid.start, grid.end):
@@ -513,18 +588,14 @@ def hessian_residual_init(
         raise ValueError(f"VQRound: weight must be 2-D, got shape {tuple(weight.shape)}.")
     rows, columns = weight.shape
     if factor.dim() != 2 or factor.shape != (columns, columns):
-        raise ValueError(
-            "VQRound: factor shape "
-            f"{tuple(factor.shape)} does not match {columns} input columns."
-        )
+        raise ValueError(f"VQRound: factor shape {tuple(factor.shape)} does not match {columns} input columns.")
     if isinstance(blocksize, bool) or not isinstance(blocksize, int) or blocksize < 1:
-        raise ValueError(
-           f"VQRound: blocksize must be a positive integer, got {blocksize!r}."
-        )
+        raise ValueError(f"VQRound: blocksize must be a positive integer, got {blocksize!r}.")
     ordered = _validate_grids(grids, rows=rows, columns=columns)
     dtype = _work_dtype(weight, factor)
     device = weight.device
-    work = weight.to(dtype=dtype, device=device).clone()
+    work = torch.empty(weight.shape, dtype=dtype, device=device)
+    work.copy_(weight)
     upper = factor.to(dtype=dtype, device=device)
     base = torch.empty_like(work)
     residual = torch.empty_like(work)
@@ -545,24 +616,19 @@ def hessian_residual_init(
             current = block[:, offset]
             quotient = current / scale
             floored = torch.floor(quotient)
-            code = torch.clamp(
-                torch.round(quotient) + zero, min=low, max=high
-            )
+            code = torch.clamp(torch.round(quotient) + zero, min=low, max=high)
             quantized = scale * (code - zero)
             diagonal = upper[column, column]
             error = (current - quantized) / diagonal
             residual_error = error / scale
             base[:, column] = floored
-            residual[:, column] = torch.clamp(
-                quotient - floored - residual_error, 0.0, 1.0
-            )
-            block[:, offset:] = (
-                block[:, offset:]
-                - error.unsqueeze(1) * upper[column, column:end].unsqueeze(0)
-            )
+            residual[:, column] = torch.clamp(quotient - floored - residual_error, 0.0, 1.0)
+            block[:, offset:] = block[:, offset:] - error.unsqueeze(1) * upper[column, column:end].unsqueeze(0)
             errors[:, offset] = error
         if end < columns:
-            work[:, end:] = work[:, end:] - errors @ upper[start:end, end:]
+            product = errors @ upper[start:end, end:]
+            work[:, end:].sub_(product)
+            del product
     return base, residual
 
 
@@ -579,27 +645,37 @@ def assemble_codes(
     """Assemble integer codes from base integers, rounding mask and zero points."""
 
     if base_int.dim() != 2 or rounding.shape != base_int.shape:
-        raise ValueError(
-           "VQRound: base integers and rounding must share one 2-D shape."
-        )
+        raise ValueError("VQRound: base integers and rounding must share one 2-D shape.")
     rows, columns = base_int.shape
     ordered = _validate_grids(grids, rows=rows, columns=columns)
     dtype = _work_dtype(base_int, rounding)
-    device = base_int.device
-    work_base = base_int.to(dtype=dtype, device=base_int.device)
-    work_rounding = rounding.to(dtype=dtype, device=base_int.device)
-    codes = torch.empty_like(work_base)
-    for grid in ordered:
-        zero = _row_tensor(
-            grid.zero, rows=rows, device=device, dtype=dtype, name="zero"
-        )
-        low, high = _grid_bounds(grid, rows=rows, device=device, dtype=dtype)
-        block = work_base[:, grid.start : grid.end] + work_rounding[:, grid.start : grid.end]
-        block = block + zero.unsqueeze(1)
-        codes[:, grid.start : grid.end] = torch.clamp(
-            block, min=low.unsqueeze(1), max=high.unsqueeze(1)
-        )
+    codes = torch.empty(base_int.shape, dtype=dtype, device=base_int.device)
+    _assemble_codes_into(base_int, rounding, ordered, codes)
     return codes
+
+
+def _assemble_codes_into(
+    base_int: torch.Tensor,
+    rounding: torch.Tensor,
+    ordered: Sequence[VQRoundGrid],
+    out: torch.Tensor,
+) -> None:
+    rows, _columns = base_int.shape
+    dtype = _work_dtype(base_int, rounding)
+    device = base_int.device
+    for grid in ordered:
+        zero = _row_tensor(grid.zero, rows=rows, device=device, dtype=dtype, name="zero")
+        low, high = _grid_bounds(grid, rows=rows, device=device, dtype=dtype)
+        for row0, row1, col0, col1 in _rect_chunks(rows, grid.start, grid.end):
+            block = base_int[row0:row1, col0:col1].to(dtype=dtype, device=device)
+            block = block + rounding[row0:row1, col0:col1].to(dtype=dtype, device=device)
+            block = block + zero[row0:row1].unsqueeze(1)
+            block = torch.clamp(
+                block,
+                min=low[row0:row1].unsqueeze(1),
+                max=high[row0:row1].unsqueeze(1),
+            )
+            out[row0:row1, col0:col1] = block
 
 
 def decode_codes(codes: torch.Tensor, grids: Sequence[VQRoundGrid]) -> torch.Tensor:
@@ -611,17 +687,15 @@ def decode_codes(codes: torch.Tensor, grids: Sequence[VQRoundGrid]) -> torch.Ten
     ordered = _validate_grids(grids, rows=rows, columns=columns)
     dtype = _work_dtype(codes)
     device = codes.device
-    work = codes.to(dtype=dtype, device=codes.device)
-    decoded = torch.empty_like(work)
+    decoded = torch.empty(codes.shape, dtype=dtype, device=device)
     for grid in ordered:
-        scale = _row_tensor(
-            grid.scale, rows=rows, device=device, dtype=dtype, name="scale"
-        )
-        zero = _row_tensor(
-            grid.zero, rows=rows, device=device, dtype=dtype, name="zero"
-        )
-        block = work[:, grid.start : grid.end] - zero.unsqueeze(1)
-        decoded[:, grid.start : grid.end] = scale.unsqueeze(1) * block
+        scale = _row_tensor(grid.scale, rows=rows, device=device, dtype=dtype, name="scale")
+        zero = _row_tensor(grid.zero, rows=rows, device=device, dtype=dtype, name="zero")
+        for row0, row1, col0, col1 in _rect_chunks(rows, grid.start, grid.end):
+            block = codes[row0:row1, col0:col1].to(dtype=dtype, device=device)
+            block = block - zero[row0:row1].unsqueeze(1)
+            block = scale[row0:row1].unsqueeze(1) * block
+            decoded[row0:row1, col0:col1] = block
     return decoded
 
 
@@ -643,26 +717,32 @@ def vqround_solve(
     if weight.dim() != 2:
         raise ValueError(f"VQRound: weight must be 2-D, got shape {tuple(weight.shape)}.")
     if initialization not in ("gptq", "rtn"):
-        raise ValueError(
-            "VQRound: `initialization` must be 'gptq' or 'rtn', "
-            f"got {initialization!r}."
-        )
+        raise ValueError(f"VQRound: `initialization` must be 'gptq' or 'rtn', got {initialization!r}.")
     if initialization == "gptq" and factor is not None:
-        base, residual = hessian_residual_init(
-            weight, factor, grids, blocksize=block_size
-        )
+        base, residual = hessian_residual_init(weight, factor, grids, blocksize=block_size)
     else:
         base, residual = rtn_residual_init(weight, grids)
-    encoded = vector_quantize_rounding(
+    encoded = _vector_quantize_rounding(
         residual,
         vector_dim=vector_dim,
         codebook_size=codebook_size,
         kmeans_iters=kmeans_iters,
         gamma=gamma,
         zeta=zeta,
+        chunk_elements=None,
+        reuse_input=True,
     )
-    rounding = harden_rounding(encoded.alpha)
-    codes = assemble_codes(base, rounding, grids)
+    del residual
+    rounding = encoded.alpha
+    # ``encoded.alpha`` is owned by this solve, so hardening and code assembly
+    # overwrite it and the base plane in place instead of allocating copies.
+    rounding.ge_(0)
+    del encoded
+    rows, columns = base.shape
+    ordered = _validate_grids(grids, rows=rows, columns=columns)
+    _assemble_codes_into(base, rounding, ordered, base)
+    del rounding
+    codes = base
     quantized = decode_codes(codes, grids)
     return VQRoundSolution(quantized=quantized, codes=codes)
 
@@ -670,9 +750,7 @@ def vqround_solve(
 class VQRound(GPTQ):
     """GPTQ-family layer solver using vector-quantized adaptive rounding."""
 
-    def __init__(
-        self, module: nn.Module, qcfg: Optional[VQRoundConfig] = None, region_timer=None
-    ):
+    def __init__(self, module: nn.Module, qcfg: Optional[VQRoundConfig] = None, region_timer=None):
         if qcfg is None:
             qcfg = VQRoundConfig()
         if not isinstance(qcfg, VQRoundConfig):
@@ -686,10 +764,7 @@ class VQRound(GPTQ):
         group_size = self.qcfg.group_size
         if group_size is None or int(group_size) <= 0:
             return [(0, columns)]
-        return [
-            (start, min(start + int(group_size), columns))
-            for start in range(0, columns, int(group_size))
-        ]
+        return [(start, min(start + int(group_size), columns)) for start in range(0, columns, int(group_size))]
 
     def _fit_grids(self, weight: torch.Tensor) -> List[VQRoundGrid]:
         columns = weight.shape[1]
@@ -707,16 +782,8 @@ class VQRound(GPTQ):
                     scale=probe.scale.detach().reshape(-1).clone(),
                     zero=probe.zero.detach().reshape(-1).clone(),
                     maxq=int(probe._maxq_value),
-                    code_lo=(
-                        None
-                        if probe.code_lo is None
-                        else probe.code_lo.detach().reshape(-1).clone()
-                    ),
-                    code_hi=(
-                        None
-                        if probe.code_hi is None
-                        else probe.code_hi.detach().reshape(-1).clone()
-                    ),
+                    code_lo=(None if probe.code_lo is None else probe.code_lo.detach().reshape(-1).clone()),
+                    code_hi=(None if probe.code_hi is None else probe.code_hi.detach().reshape(-1).clone()),
                 )
             )
         return grids
@@ -726,9 +793,7 @@ class VQRound(GPTQ):
         if isinstance(self.module, nn.Embedding):
             return super()._quantize_impl(blocksize=blocksize)
 
-        if self.nsamples == 0 or should_use_fallback(
-            self.fallback, float(self.nsamples), self.expected_nsamples
-        ):
+        if self.nsamples == 0 or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
             return super()._quantize_impl(blocksize=blocksize)
 
         start_time = time.time()
@@ -737,9 +802,7 @@ class VQRound(GPTQ):
         self.finalize_hessian(target_device=target_device)
         self._release_deferred_hessian_sources()
         if self.H is None:
-            raise RuntimeError(
-                f"VQRound: module `{self.name}` has no captured Hessian."
-            )
+            raise RuntimeError(f"VQRound: module `{self.name}` has no captured Hessian.")
 
         module_copy = self.module_copy
         self.module_copy = None
@@ -748,11 +811,7 @@ class VQRound(GPTQ):
         dead_columns = original_diagonal == 0
 
         def solve():
-            hessian = (
-                self.H
-                if valid_columns == self.columns
-                else self.H[:valid_columns, :valid_columns]
-            )
+            hessian = self.H if valid_columns == self.columns else self.H[:valid_columns, :valid_columns]
             weight = (
                 self.clone_module(device=hessian.device)
                 if module_copy is None
@@ -770,9 +829,7 @@ class VQRound(GPTQ):
                 # Deterministic ordering contract: activation ordering is a
                 # permutation decision, so equal diagonal entries keep their
                 # original column order on every device.
-                permutation = torch.argsort(
-                    diagonal, descending=True, stable=True
-                )
+                permutation = torch.argsort(diagonal, descending=True, stable=True)
                 weight = weight[:, permutation]
                 hessian = hessian[permutation[:, None], permutation]
                 diagonal = diagonal[permutation]
@@ -800,8 +857,7 @@ class VQRound(GPTQ):
                         damping = used_damping
                     else:
                         log.warn(
-                            "VQRound: module `%s` Hessian factorization failed; "
-                            "using plain residual initialization.",
+                            "VQRound: module `%s` Hessian factorization failed; using plain residual initialization.",
                             self.name,
                         )
                 quantized = vqround_solve(
@@ -818,9 +874,14 @@ class VQRound(GPTQ):
                 ).quantized
                 del factor
                 delta = weight - quantized
-                loss = 0.5 * (delta * (delta @ hessian)).sum()
+                del weight
+                product = delta @ hessian
+                delta.mul_(product)
+                del product
+                loss = 0.5 * delta.sum()
+                del delta
             avg_loss = float(loss.item())
-            if not math.isfinite(avg_loss) or not bool(torch.isfinite(quantized).all()):
+            if not math.isfinite(avg_loss) or not _all_finite(quantized):
                 return None
             return quantized, grids, permutation, damping, avg_loss
 
@@ -839,17 +900,14 @@ class VQRound(GPTQ):
                 result = None
             if result is None:
                 log.warn(
-                    "VQRound: module `%s` -> non-finite reconstruction; "
-                    "using GPTQ RTN fallback.",
+                    "VQRound: module `%s` -> non-finite reconstruction; using GPTQ RTN fallback.",
                     self.name,
                 )
                 self.H = None
                 result = self._fallback_quantize(FallbackStrategy.RTN, blocksize)
-                if not bool(torch.isfinite(result[0]).all()):
+                if not _all_finite(result[0]):
                     self.release_replay_pack()
-                    raise ValueError(
-                        f"VQRound: module `{self.name}` produced non-finite RTN weights."
-                    )
+                    raise ValueError(f"VQRound: module `{self.name}` produced non-finite RTN weights.")
                 return result
 
             quantized, grids, permutation, damping, avg_loss = result
@@ -858,18 +916,13 @@ class VQRound(GPTQ):
                 inverse = torch.argsort(permutation, stable=True)
                 quantized = quantized[:, inverse]
 
-            valid_columns = (
-                self._original_columns if self._tp_pad_cols else self.columns
-            )
+            valid_columns = self._original_columns if self._tp_pad_cols else self.columns
             group_size = (
                 valid_columns
                 if self.qcfg.group_size is None or int(self.qcfg.group_size) <= 0
                 else int(self.qcfg.group_size)
             )
-            g_idx = (
-                torch.arange(valid_columns, dtype=torch.int32, device=quantized.device)
-                // group_size
-            )
+            g_idx = torch.arange(valid_columns, dtype=torch.int32, device=quantized.device) // group_size
             if permutation is not None:
                 g_idx = g_idx[inverse]
 

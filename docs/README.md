@@ -265,6 +265,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
+- [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [ROCm default process environment](rocm-default-environment.md)
 - [ROCm JIT toolkit path resolution](rocm-jit-toolkit-paths.md)
 - [AMD RDNA4 (gfx1200 / gfx1201 / gfx1250) support](rocm-rdna4.md)
