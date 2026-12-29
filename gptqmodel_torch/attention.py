@@ -191,13 +191,18 @@ def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep
 def eager_gqa(
     query, key, value, attention_mask, scaling, groups, dropout, training, *,
     sinks=None, causal=False, normalize_sink_weights=False, score_dtype=None,
-    sink_lse_in_input_dtype=False,
+    sink_lse_in_input_dtype=False, weight_dtype=None,
 ):
     """Return sequence-major context and the post-dropout attention weights."""
     scoring_query = query if score_dtype is None else query.to(score_dtype)
     scoring_key = key if score_dtype is None else key.to(score_dtype)
     keys = repeat_kv(scoring_key, groups)
-    scores = (scoring_query @ keys.transpose(-1, -2)) * scaling
+    if score_dtype is None:
+        scores = (scoring_query @ keys.transpose(-1, -2)) * scaling
+    else:
+        # An explicit score dtype must not be overridden by active autocast.
+        with torch.autocast(device_type=query.device.type, enabled=False):
+            scores = (scoring_query @ keys.transpose(-1, -2)) * scaling
     queries, columns = scores.shape[-2:]
     if causal and attention_mask is None and queries > 1:
         attention_mask = torch.ones(queries, columns, dtype=torch.bool, device=query.device).tril_(columns - queries)
@@ -210,7 +215,9 @@ def eager_gqa(
         sink_scores = sinks.view(1, -1, 1, 1).expand(*scores.shape[:-1], 1)
         scores = torch.cat((scores, sink_scores), dim=-1)
     softmax_dtype = torch.float64 if scores.dtype == torch.float64 else torch.float32
-    weights = F.softmax(scores, dim=-1, dtype=softmax_dtype).to(query.dtype)
+    weights = F.softmax(scores, dim=-1, dtype=softmax_dtype).to(
+        query.dtype if weight_dtype is None else weight_dtype
+    )
     if normalize_sink_weights:
         weights = weights[..., :-1]
     weights = F.dropout(weights, p=dropout, training=training)

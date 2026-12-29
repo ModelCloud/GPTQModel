@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.attention import eager_gqa
+from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
@@ -26,7 +27,7 @@ from .configuration_flint import FlintConfig
 load_balancing_loss_func = mixtral.load_balancing_loss_func
 
 
-class FlintRMSNorm(expert.Qwen3MoeRMSNorm):
+class FlintRMSNorm(Float32GainRMSNorm):
     pass
 
 
@@ -36,7 +37,11 @@ class FlintMLP(expert.Qwen3MoeMLP):
 
 class FlintTopKRouter(expert.Qwen3MoeTopKRouter):
     def forward(self, hidden_states):
-        logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim).float(), self.weight.float())
+        device_type = hidden_states.device.type if isinstance(hidden_states.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            logits = nn.functional.linear(
+                hidden_states.reshape(-1, self.hidden_dim).float(), self.weight.float()
+            )
         weights, indices = select_expert_scores(logits.sigmoid(), None, self.top_k, normalize=self.norm_topk_prob)
         return logits, weights, indices
 
@@ -69,6 +74,7 @@ def _eager_flint_attention(module, query, key, value, attention_mask, scaling, d
     return eager_gqa(
         query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
         sinks=module.sinks, causal=True, normalize_sink_weights=True, score_dtype=torch.float32,
+        weight_dtype=value.dtype,
     )
 
 
