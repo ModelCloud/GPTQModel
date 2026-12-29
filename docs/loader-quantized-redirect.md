@@ -180,6 +180,24 @@ flowchart TD
     G --> H
 ```
 
+#### Direct tensor assignment
+
+With no key transforms, base prefix, quantizer or disk offload, each ordinary
+checkpoint key maps to a unique parameter or buffer. The loader queues its copy
+job directly and releases the queue reference when consuming it. Sharded entries
+still use the conversion path. Both paths use the same dtype selection and
+parameter assignment checks.
+
+```mermaid
+flowchart LR
+    A[Direct input] -->|Before| B[Allocate rename and collection tables]
+    B --> C[Collect and convert]
+    A -->|Now| D[Queue copy job]
+    D --> E[Resolve job]
+    C --> F[Assign weight]
+    E --> F
+```
+
 #### Scheduling tensor reads
 
 The loader passes the copy or shard operation and its arguments directly to the

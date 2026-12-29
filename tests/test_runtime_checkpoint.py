@@ -487,6 +487,23 @@ def test_materialization_schedules_operation_directly_and_lazily(sharded):
     assert submitted == [shard if sharded else engine._materialize_copy]
 
 
+@pytest.mark.parametrize("synchronous", [False, True])
+def test_direct_weights_skip_rename_allocation(monkeypatch, synchronous):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A direct assignment needs no rename mapping")
+
+    monkeypatch.setattr(engine, "WeightRenaming", unexpected)
+    monkeypatch.setenv("HF_DEACTIVATE_ASYNC_LOAD", "1" if synchronous else "0")
+    model = _engine_model()
+    state = {"first": torch.ones(2, 2, dtype=torch.float64), "extra": torch.zeros(1)}
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([]))
+    torch.testing.assert_close(model.first, state["first"].float())
+    assert info.missing_keys == {"second"}
+    assert info.unexpected_keys == {"extra"}
+
+
 def test_single_device_load_resolves_root_once(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 

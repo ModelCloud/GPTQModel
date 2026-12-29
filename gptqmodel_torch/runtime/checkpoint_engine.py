@@ -882,19 +882,24 @@ def convert_and_load_state_dict_in_model(
             del entries
         else:
             storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
+    # Without key transforms, each checkpoint key owns a unique destination.
+    direct = not (weight_mapping or base_model_prefix or has_disk) and hf_quantizer is None
     missing = object()
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         empty_param = meta_model_state_dict.get(renamed_key, missing)
         if empty_param is not missing:
-            # Each destination collects all of its inputs in one load-local mapping.
-            mapping = param_name_to_load.get(renamed_key)
-            if mapping is None:
-                mapping = (
-                    deepcopy(pattern_to_converter[source_pattern])
-                    if source_pattern is not None
-                    else WeightRenaming(original_key, renamed_key, _resolved=True)
-                )
-                param_name_to_load[renamed_key] = mapping
+            sharded = _is_dtensor(empty_param)
+            mapping = None
+            if not direct or sharded:
+                # Each destination collects all of its inputs in one load-local mapping.
+                mapping = param_name_to_load.get(renamed_key)
+                if mapping is None:
+                    mapping = (
+                        deepcopy(pattern_to_converter[source_pattern])
+                        if source_pattern is not None
+                        else WeightRenaming(original_key, renamed_key, _resolved=True)
+                    )
+                    param_name_to_load[renamed_key] = mapping
             if source_pattern is None:
                 source_pattern = original_key
 
@@ -924,7 +929,7 @@ def convert_and_load_state_dict_in_model(
 
             tensor_idx = None
             sharding_op = None
-            if _is_dtensor(empty_param):
+            if sharded:
                 sharding_op = DtensorShardOperation(empty_param)
                 if is_weight_converter(mapping):
                     tensor_idx = len(mapping.collected_tensors.get(source_pattern, ()))
@@ -945,7 +950,10 @@ def convert_and_load_state_dict_in_model(
                 tensor_idx=tensor_idx,
             )
 
-            mapping.add_tensor(renamed_key, original_key, source_pattern, future_or_tensor)
+            if mapping is None:
+                param_name_to_load[renamed_key] = future_or_tensor
+            else:
+                mapping.add_tensor(renamed_key, original_key, source_pattern, future_or_tensor)
         elif source_pattern is not None:
             mapping = pattern_to_converter[source_pattern]
             for k in mapping.target_patterns:
@@ -960,6 +968,11 @@ def convert_and_load_state_dict_in_model(
     try:
         for first_param_name, mapping in param_name_to_load.items():
             try:
+                if direct and isinstance(mapping, (Future, partial)):
+                    param_name_to_load[first_param_name] = None
+                    param = mapping.result() if isinstance(mapping, Future) else mapping()
+                    set_param_for_module(model, first_param_name, param, loading_info, hf_quantizer)
+                    continue
                 realized_value = mapping.convert(
                     first_param_name,
                     model=model,
