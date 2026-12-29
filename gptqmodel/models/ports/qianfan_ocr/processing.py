@@ -13,7 +13,7 @@ class QianfanOCRProcessor(ProcessorMixin):
         image_placeholder_token="<image>", start_image_token="<img>", end_image_token="</img>",
         context_image_token="<IMG_CONTEXT>",
     ):
-        super().__init__(image_processor, tokenizer, chat_template=chat_template)
+        super().__init__(image_processor=image_processor, tokenizer=tokenizer, chat_template=chat_template)
         self.image_seq_length = image_seq_length
         self.image_placeholder_token = image_placeholder_token
         self.start_image_token = start_image_token
