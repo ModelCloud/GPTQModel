@@ -69,6 +69,7 @@ class _Glm5KPool(nn.Module):
         self.width = config["index_head_dim"]
         self.top_groups = config["index_topk"] // self.group
         self.include_tail = config["index_kpool_always_select_tail"]
+        self.softmax_scale = self.width**-0.5
         hidden = config["hidden_size"]
         self.index_kpool_compress_ape = nn.Parameter(torch.zeros(self.group, self.width))
         self.index_kpool_compress_gate = nn.Parameter(torch.empty(self.width, hidden))
@@ -92,7 +93,8 @@ class _Glm5KPool(nn.Module):
         live_batch, live_token = torch.where(local.diff(dim=1) > 0)
         slots.flatten(1, 2)[live_batch, token_offsets[live_batch, live_token]] = raw[live_batch, live_token]
         block_keys, block_gates = slots[:, :capacity].chunk(2, dim=-1)
-        pooled = ((block_gates + self.index_kpool_compress_ape).softmax(-2) * block_keys).sum(-2)
+        weights = (block_gates.float() + self.index_kpool_compress_ape.float()).softmax(-2)
+        pooled = (weights.to(block_keys.dtype) * block_keys).sum(-2)
         if cache is None:
             return pooled
         completed = local[:, -1] // group - local[:, 0] // group
@@ -104,9 +106,11 @@ class _Glm5KPool(nn.Module):
         group, length = self.group, hidden.size(1)
         keys = self.pool(hidden, counts, cache)
         query = self.wq_b(latent).unflatten(-1, (self.heads, self.width))
-        weights = self.weights_proj(hidden)
-        dots = torch.einsum("bqhd,bkd->bqhk", query.float(), keys.float()).relu()
-        scores = (dots * weights.unsqueeze(-1)).sum(-2)
+        scores = torch.matmul(query.float(), keys.float().transpose(-1, -2).unsqueeze(1))
+        scores = F.relu(scores * self.softmax_scale)
+        weights = self.weights_proj(hidden.to(self.weights_proj.weight.dtype)).float()
+        weights = weights * self.heads**-0.5
+        scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)
         end = counts[:, -length:].unsqueeze(-1)
         live = (counts[:, -length - 1:].diff(dim=1) > 0).unsqueeze(-1)
         available = torch.arange(keys.size(1), device=hidden.device) < end // group
