@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Lara Mini with Gated DeltaNet, local RoPE, and global NoPE."""
 
+import torch
 from torch import nn
 from torch.nn import functional as F
 
@@ -11,7 +12,28 @@ from .hybrid_decoder import HybridDecoder
 from .llama import _MLP, _Attention
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .olmo2 import _Olmo2Norm
+from .qwen_delta import GatedDeltaNet
 from .qwen_hybrid import packed_gated_delta
+
+
+class _LaraGatedNorm(nn.Module):
+    def __init__(self, hidden_size, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(hidden_size))
+        self.variance_epsilon = eps
+
+    def forward(self, hidden_states, gate):
+        input_dtype = hidden_states.dtype
+        x = hidden_states.float()
+        variance = x.pow(2).mean(-1, keepdim=True)
+        x = x * torch.rsqrt(variance + self.variance_epsilon)
+        x = self.weight.float() * x
+        x = x * F.silu(gate.float())
+        return x.to(input_dtype)
+
+
+class _LaraDeltaNet(GatedDeltaNet):
+    gated_norm_class = _LaraGatedNorm
 
 
 class _LaraAttention(_Attention):
@@ -40,7 +62,7 @@ class _LaraLayer(nn.Module):
         super().__init__()
         self.kind = config["layer_types"][index]
         if self.kind == "linear_attention":
-            self.linear_attn = packed_gated_delta(config, index, group)
+            self.linear_attn = packed_gated_delta(config, index, group, delta=_LaraDeltaNet)
         else:
             self.self_attn = _LaraAttention(config, index, heads, kv_heads, head_dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
