@@ -484,6 +484,7 @@ from .quantization import (
     DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,
+    FeedConfig,
     FITQConfig,
     FOEMConfig,
     FP8Config,

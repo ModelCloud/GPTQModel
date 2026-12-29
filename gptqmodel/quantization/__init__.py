@@ -35,6 +35,7 @@ from .config import (
                      EBSSConfig,
                      DRQConfig,
                      EXL3Config,
+                     FeedConfig,
                      Fallback,
                      FallbackStrategy,
                      FOEMConfig,

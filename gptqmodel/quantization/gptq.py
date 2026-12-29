@@ -1450,6 +1450,12 @@ class GPTQ:
 
         self.fallback = self.qcfg.fallback
         self.expected_nsamples: Optional[float] = None
+        # FEED marks an augmented task so the synthetic rows satisfy the
+        # calibration-coverage gate; the original threshold fallback would
+        # otherwise discard them and send starved experts back to RTN.
+        self.feed_augmented = False
+        self.feed_real_nsamples = 0
+        self.feed_synthetic_nsamples = 0
 
         self.H: Optional[torch.Tensor] = None
         self._H_diag: Optional[torch.Tensor] = None
@@ -4168,10 +4174,13 @@ class GPTQ:
             # RTN is the only data-independent grid, so use it even when the
             # threshold fallback is disabled rather than ship an all-zero module.
             resolved_strategy = FallbackStrategy.RTN
-        fallback_requested = zero_samples or should_use_fallback(
-            self.fallback,
-            float(self.nsamples),
-            self.expected_nsamples,
+        fallback_requested = zero_samples or (
+            not self.feed_augmented
+            and should_use_fallback(
+                self.fallback,
+                float(self.nsamples),
+                self.expected_nsamples,
+            )
         )
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)
         fallback_configured = threshold_raw is not None
