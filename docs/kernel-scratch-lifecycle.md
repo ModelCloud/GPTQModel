@@ -3437,6 +3437,101 @@ Contracts:
 - Empty relaxation geometry still returns to the eager path, and an empty
   document list has zero staged batches.
 
+## Torch INT8 activation and bias scratch
+
+`TorchInt8Linear` / `Int8PackedModule` runs one
+`aten::_weight_int8pack_mm` per nonempty group on CPU.  The forward used to
+materialize the whole FP32 activation plane, stack padded group copies, keep
+the last group product alive, and allocate a second full FP32 plane for the
+bias epilogue.  On a large prefill batch those planes add up to several times
+the visible output.  The streaming path now fills one reusable
+`[rows, group_width]` FP32 group scratch, releases each group product before
+the next group, accumulates asymmetric groups directly into the single FP32
+output, and adds the bias in place.
+
+Small batches whose full FP32 activation is at most
+`_INT8_FULL_ACTIVATION_BYTES` (256 KiB) keep the single-cast path so decode
+latency is unchanged and the old activation strides remain bitwise identical.
+Larger batches stream one group at a time.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-width activation and output copies"]
+        X0["x: rows x K"] --> P0["index_select full input_perm"]
+        P0 --> C0["ordered.float(): rows x K fp32"]
+        C0 --> S0["stack padded groups: rows x G x W fp32"]
+        S0 --> K0["_weight_int8pack_mm per group"]
+        K0 --> O0["output fp32: rows x N"]
+        O0 --> B0["output + bias.float(): new rows x N fp32"]
+        B0 --> T0["to input dtype"]
+    end
+```
+
+```mermaid
+flowchart TD
+    A["Int8PackedModule.forward"] --> Q{"rows * K * 4 <= 256 KiB?"}
+    Q -- yes --> F["one FP32 activation plane, slice per group"]
+    Q -- no --> G["reused rows x group_width FP32 scratch"]
+    F --> K["per-group _weight_int8pack_mm or asymmetric tile accumulate"]
+    G --> K
+    K --> O["single FP32 output accumulator; release group product"]
+    O --> E["add bias in place when present"]
+    E --> R["one cast to the input dtype"]
+```
+
+The asymmetric decoder still bounds its weight scratch at
+`_INT8_ASYMMETRIC_DECODE_TILE` output channels, but now writes each tile into
+the shared FP32 accumulator instead of allocating a second full `[rows, N]`
+group output, and scales the decoded tile in place instead of keeping two
+tile-sized temporaries.
+
+Measured with `torch.profiler(profile_memory=True)` peak live CPU tensor
+bytes during one forward (`self_cpu_memory_usage` timeline), `M=2048`,
+`K=4096`, `N=2048`, FP16 input and bias, group size 128, on the same CPU host:
+
+| Layout / groups | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| Dense, symmetric | 80.01 MiB | 33.00 MiB | 58.8% |
+| Dense, asymmetric | 82.12 MiB | 25.00 MiB | 69.6% |
+| Ragged dense, symmetric | 100.00 MiB | 33.06 MiB | 66.9% |
+| Ragged dense, asymmetric | 100.00 MiB | 25.06 MiB | 74.9% |
+| Flat per-group widths, symmetric | 80.01 MiB | 33.06 MiB | 58.7% |
+| Flat per-group widths, asymmetric | 82.12 MiB | 25.06 MiB | 69.5% |
+
+The remaining symmetric peak is the FP32 output plus one FP32 group product;
+the remaining asymmetric peak is the FP32 output plus the FP16 result cast.
+Both are the minimum required to preserve the exact per-group reduction and
+one output rounding.
+
+Wall-clock latency on the same host with 4 CPU threads, alternating baseline
+and candidate order in one process, `K=4096`, `N=1024`, FP16 input and bias,
+group size 128:
+
+| Layout / regime | M | Symmetric before | Symmetric after | Asymmetric before | Asymmetric after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dense decode | 1 | 0.921 ms | 0.920 ms | 2.164 ms | 2.066 ms |
+| Dense decode | 16 | 13.068 ms | 13.070 ms | 4.771 ms | 4.676 ms |
+| Dense prefill | 512 | 406.88 ms | 403.03 ms | 34.95 ms | 31.46 ms |
+| Flat decode | 1 | 0.966 ms | 0.966 ms | 2.239 ms | 2.129 ms |
+| Flat decode | 16 | 14.841 ms | 14.521 ms | 4.053 ms | 3.846 ms |
+| Flat prefill | 512 | 460.14 ms | 456.62 ms | 26.04 ms | 23.88 ms |
+
+The shared host was under concurrent load; the symmetric cells stay within
+2.2% and the asymmetric cells are 2-10% faster because the second FP32 output
+plane and bias copy are gone.  Process CPU time for the `M=1` symmetric
+decode cell was 4.038 ms before and 4.008 ms after for FP16 (4.018 / 4.003 ms
+for FP32), confirming the small-batch path does not regress decode.
+
+The regression tests live in
+[tests/kernels/test_torch_int8_activation_scratch.py](../tests/kernels/test_torch_int8_activation_scratch.py).
+On unmodified base `9af52cb0e` the six large-batch peak tests fail (for example
+`flat asym=True` peaks at 30.54 MB against a 16.78 MB budget); the other 57
+oracle, edge and autocast cases pass.  After the change all 63 cases pass.
+The streaming FP32 asymmetric path can differ from the old strided matmul by
+at most 1.5e-5 (two output ulps) because the shared scratch is contiguous;
+all symmetric and FP16/BF16 cases are bitwise equal, and every case meets the
+independent FP64 oracle bound.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
