@@ -990,9 +990,43 @@ def test_ordered_converter_sorts_different_prefixes(remove):
 
 
 def test_common_prefix_replacement_rejects_changed_expert_rows():
-    from gptqmodel_torch.runtime.checkpoint_engine import _changes_common_prefix
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
 
-    assert not _changes_common_prefix({
-        "model.expert.2.weight": "decoder.expert.2.weight",
-        "model.expert.10.weight": "decoder.expert.1.weight",
-    })
+    class Rename:
+        def rename_source_key(self, key):
+            return key.replace("model.", "decoder.").replace(".10.", ".1."), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {f"model.expert.{i}.weight": i for i in (2, 3, 10)}
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [10, 2, 3]
+
+
+def test_uniform_prefix_releases_renamed_keys_before_collection_ends():
+    import weakref
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Name(str):
+        pass
+
+    class Rename:
+        def rename_source_key(self, key):
+            name = Name("decoder." + key)
+            refs.append(weakref.ref(name))
+            return name, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return ("packed", "expert") if "expert" in key else (key, None)
+
+    refs = []
+    state = {f"expert.{i}": i for i in range(20)}
+    state["other"] = 20
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert next(entries)[-1] == 20
+    assert all(ref() is None for ref in refs[:-1])
+    assert [row[-1] for row in entries] == list(range(20))
