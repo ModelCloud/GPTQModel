@@ -257,6 +257,29 @@ flowchart LR
     style F fill:#fee2e2,stroke:#dc2626
 ```
 
+## Bounded distillation scratch
+
+The teacher target and the per-token KL loss both scale with
+`tokens * vocabulary`. `_log_softmax_fp32` and `_TokenKLDivergence` process
+token rows in chunks whose two FP32 planes stay within a 16 MiB budget
+(`_NORM_SCRATCH_BYTES`); contiguous inputs use zero-copy views and strided
+inputs gather bounded rows. The KL forward saves the original student logits
+and teacher target instead of derived full planes, and backward recomputes the
+probability difference per chunk into the single required gradient plane.
+
+| Surface | Previous flow | Current flow |
+| --- | --- | --- |
+| Teacher target | Full `float()` plane beside the full `log_softmax` output | Required FP32 target plus bounded cast/log-softmax chunks |
+| KL forward | Full student log-probs, teacher probs and subtraction temporary | Two bounded FP32 chunk planes |
+| KL saved state | Full FP32 student log-probs and teacher probs | Original logits and retained target |
+| KL backward | Full FP32 gradient before the dtype cast | Chunk recomputation written into one cast plane |
+| Numerics | Full-plane reference | Bitwise identical on CPU and CUDA, contiguous and strided |
+
+The teacher-target cache and its 16 MiB bound are unchanged, and no scratch
+survives the tuning call. See
+[norm-tuning distillation scratch](kernel-scratch-lifecycle.md#norm-tuning-distillation-scratch)
+for the before/after flowcharts, measurements and regression evidence.
+
 ## Gradient validation during norm tuning
 
 The optimizer proceeds only when every selected parameter has a gradient and
