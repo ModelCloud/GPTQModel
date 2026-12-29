@@ -1172,6 +1172,33 @@ def test_dense_rename_replay_groups_only_colliding_targets(monkeypatch, collisio
     torch.testing.assert_close(model.second, state["old.second"])
 
 
+def test_converter_only_dtype_plan_precedes_lazy_reads():
+    reads = []
+
+    class Lazy(dict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    packed = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    state = Lazy(packed=packed)
+    model = _engine_model()
+    converter = checkpoint.WeightConverter("packed", ["first", "second"], operations=[checkpoint.Chunk(dim=0)])
+    config = _engine_load_config([converter])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert tensors is state
+        assert not reads
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert reads == ["packed"]
+    torch.testing.assert_close(model.first, packed[:2])
+    torch.testing.assert_close(model.second, packed[2:])
+
+
 def test_dense_planning_reuses_canonical_checkpoint_mapping():
     model = _engine_model()
     state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
