@@ -108,8 +108,10 @@ that limit.
 
 On CPU, CUDA and ROCm, assignment widens centers and one vector block at a
 time before subtraction. FP32 squares could overflow to infinity or underflow
-to zero, creating false ties. FP64 tiles use half as many rows for the same
-FP32 distance buffer budget, with a minimum of one row.
+to zero, creating false ties. When assignment widens FP32 to FP64, it charges
+two FP32 elements per FP64 element. The row budget accounts for one distance
+tile and any vector block cast, with a minimum of one row. The codebook and
+the per-component difference tile are separate allocations.
 
 ```mermaid
 flowchart LR

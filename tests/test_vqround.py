@@ -409,7 +409,7 @@ def test_nearest_centroid_labels_breaks_ties_by_lowest_index(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-@pytest.mark.parametrize("scale", [1e20, 1e-30])
+@pytest.mark.parametrize("scale", [1e20, 1e-30, torch.finfo(torch.float32).max / 2, 2.0**-149])
 def test_nearest_centroid_labels_extreme_fp32_distances(device, scale):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -420,6 +420,21 @@ def test_nearest_centroid_labels_extreme_fp32_distances(device, scale):
     assert expected.tolist() == [1, 2]
     labels = nearest_centroid_labels(vectors.to(device), centers.to(device), chunk_elements=3)
     assert torch.equal(labels.cpu(), expected)
+
+
+def test_nearest_centroid_labels_bounds_widened_vector_tiles():
+    vectors = torch.arange(15, dtype=torch.float32).unsqueeze(1).expand(-1, 9)
+    centers = vectors[[0, -1]]
+    chunk_elements = 48
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        labels = nearest_centroid_labels(vectors, centers, chunk_elements=chunk_elements)
+
+    assert torch.equal(labels, _ref_kmeans_step(vectors, centers))
+    budget_bytes = chunk_elements * vectors.element_size()
+    assert max(event.cpu_memory_usage for event in profile.events() if event.name == "aten::_to_copy") <= budget_bytes
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

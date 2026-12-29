@@ -265,8 +265,12 @@ def nearest_centroid_labels(
     # smallest FP32 differences have representable squared distances.
     distance_dtype = torch.float64 if device.type in {"cpu", "cuda"} else dtype
     work_centers = centers.to(dtype=distance_dtype, device=device)
-    # Keep the same distance tile byte budget when widening FP32.
-    tile_width = count * (2 if distance_dtype != dtype else 1)
+    # A cast allocates a vector block in addition to the distance tile.
+    tile_width = count
+    if vectors.dtype != distance_dtype:
+        tile_width += dim
+    if distance_dtype != dtype:
+        tile_width *= 2
     chunk = _chunk_size(
         length,
         tile_width,
