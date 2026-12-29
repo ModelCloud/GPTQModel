@@ -3,14 +3,18 @@
 [Documentation index](README.md) · [Project overview](../README.md)
 
 FEED ("No Expert Left Behind: Calibrating MoE Quantization from the Router
-Itself", arXiv:2612.29854v1) augments a sparse MoE calibration set with
-synthetic tokens constructed from the router's own weight differences. It is a
-calibration option for GPTQ, not a new quantization format or inference kernel:
-the packed weights, checkpoint layout, `quant_method`, and inference kernels are
-unchanged, and `meta.feed` records the calibration policy.
+Itself", Houji Wen, Jiangyong Yu, Yuan Cheng, Zukang Xu, Zhixuan Chen, Xing Hu,
+Jian Yang, Jun Li, and Dawei Yang,
+[arXiv:2612.29854v1](https://arxiv.org/abs/2612.29854)) augments a sparse MoE
+calibration set with synthetic tokens constructed from the router's own weight
+differences. It is a calibration option for GPTQ, not a new quantization format
+or inference kernel: the packed weights, checkpoint layout, `quant_method`, and
+inference kernels are unchanged, and `meta.feed` records the calibration policy.
 
 This implementation is a clean-room realization of the paper's Eqs. 5-16 and
-Algorithm 1.
+Algorithm 1; no official code was available and no code was copied. See
+[Attributions and citations](citations.md) for the BibTeX entry and
+[CREDITS](../CREDITS.md) for the project credits.
 
 ## Configuration
 
