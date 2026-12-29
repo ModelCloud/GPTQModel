@@ -26,7 +26,13 @@ import pcre
 import torch
 
 from .conversion_ops import ConversionOps
-from .conversion_utils import apply_converters, apply_renamings, build_glob_alternation, dot_natural_key
+from .conversion_utils import (
+    _ComponentCache,
+    apply_converters,
+    apply_renamings,
+    build_glob_alternation,
+    dot_natural_key,
+)
 from .logging import get_logger
 from .sharding import DtensorShardOperation, _dtensor_from_local_like
 
@@ -675,7 +681,7 @@ def _source_prefixes(original, renamed):
 
 def _direct_checkpoint_keys(state_dict):
     """Avoid retaining all natural keys when the mapping is already ordered."""
-    cache = {}
+    cache = _ComponentCache()
     previous = []
     for index, name in enumerate(state_dict):
         current = dot_natural_key(name, cache=cache)
@@ -716,7 +722,7 @@ def _checkpoint_load_entries(
             yield key, key, None, state_dict[key]
         return
 
-    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
+    keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
     ordered_entries = []
     before = after = ""
     exceptions = {}
@@ -748,7 +754,7 @@ def _checkpoint_load_entries(
     del keys
     # The collection order determines both the stacked row and its shard.
     if exceptions:
-        cache = {}
+        cache = _ComponentCache()
 
         def sort_key(entry):
             original = entry[0]
