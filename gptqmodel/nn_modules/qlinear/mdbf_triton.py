@@ -21,7 +21,7 @@ from ...quantization.mdbf_triton_kernel import (
     TRITON_AVAILABLE,
     mdbf_triton_decode,
     mdbf_triton_decode_pair,
-    mdbf_triton_split_fp16,
+    mdbf_triton_split_or_accumulate,
 )
 from ...utils.backend import BACKEND
 from . import empty_linear_output
@@ -124,7 +124,6 @@ class MDBFTritonLinear(MDBFLinear):
                 device=x.device,
             )
             if x.dtype == torch.float16 and self._fp16_factors_safe():
-                path_scale = None
                 for path in range(self._recipe.paths):
                     right = mdbf_triton_decode_pair(
                         self.mdbf_v_signs[path],
@@ -143,19 +142,17 @@ class MDBFTritonLinear(MDBFLinear):
                     )
                     del right
 
-                    projected_hi, projected_lo, scale = mdbf_triton_split_fp16(
-                        projected, limit=32768.0
-                    )
-                    del projected
-
-                    left = mdbf_triton_decode_pair(
+                    left_args = (
                         self.mdbf_u_signs[path],
                         self.mdbf_u_row[path],
                         self.mdbf_u_rank[path],
                     )
-                    if path_scale is not None:
-                        output.mul_(scale / path_scale)
-                    path_scale = scale
+                    projected_hi, projected_lo = mdbf_triton_split_or_accumulate(
+                        projected, output, *left_args
+                    ).unbind(0)
+                    del projected
+
+                    left = mdbf_triton_decode_pair(*left_args)
                     torch.addmm(
                         output,
                         projected_hi,
@@ -186,8 +183,6 @@ class MDBFTritonLinear(MDBFLinear):
                         out_dtype=torch.float32,
                     )
                     del left, projected_hi, projected_lo
-                if path_scale is not None:
-                    output.div_(path_scale)
             else:
                 rows = rows.float()
                 for path in range(self._recipe.paths):

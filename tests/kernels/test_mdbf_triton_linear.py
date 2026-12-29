@@ -22,7 +22,7 @@ from gptqmodel.quantization.mdbf_triton_kernel import (
 from gptqmodel.utils import mdbf_native
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import normalize_backend, select_quant_linear
-from tests.kernels._mdbf_accuracy import assert_mdbf_close
+from tests.kernels._mdbf_accuracy import assert_mdbf_close, mixed_range_projection
 
 
 requires_gpu = pytest.mark.skipif(
@@ -248,7 +248,17 @@ def test_projected_activation_overflow_stays_finite(tokens):
 
 
 @requires_gpu
-def test_multi_path_projection_overflow_rescales_previous_paths():
+@pytest.mark.parametrize("paths", [1, 2])
+def test_projection_overflow_preserves_small_components(paths):
+    module, inputs, expected = mixed_range_projection(MDBFTritonLinear, 64, paths)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(inputs), expected, rtol=0, atol=0)
+        # Exercise the ordinary FP16 split again with the same loaded weights.
+        torch.testing.assert_close(module(inputs[1:]), expected[1:], rtol=0, atol=0)
+
+
+@requires_gpu
+def test_multi_path_projection_overflow_preserves_path_sum():
     reference = MDBFLinear(
         1, 64, 64, bias=False, target_bits=2.5, envelope_rank=1,
         paths=2, admm_steps=0, register_buffers=True,

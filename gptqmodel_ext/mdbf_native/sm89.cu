@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "wide_product.h"
+
 namespace {
 
 constexpr int kDecodeBlock = 256;
@@ -299,29 +301,6 @@ __global__ void cutlass_absmax_kernel(
   }
 }
 
-__global__ void cutlass_split_pair_scaled_kernel(
-    const float* __restrict__ src,
-    const float* __restrict__ max_abs,
-    __half* __restrict__ out_hi,
-    __half* __restrict__ out_lo,
-    float* __restrict__ scale_out,
-    int64_t total,
-    float limit) {
-  const float maximum = max_abs[0];
-  const float scale = maximum > limit ? limit / maximum : 1.0f;
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    scale_out[0] = scale;
-    scale_out[1] = 1.0f / scale;
-  }
-  const int64_t idx =
-      static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (idx >= total) return;
-  const float value = src[idx] * scale;
-  const __half high = __float2half_rn(value);
-  out_hi[idx] = high;
-  out_lo[idx] = __float2half_rn(value - __half2float(high));
-}
-
 // ---------------------------------------------------------------------------
 // Small-M fused decode + GEMV kernels
 // ---------------------------------------------------------------------------
@@ -507,7 +486,6 @@ template <typename T>
 __global__ void cutlass_epilogue_kernel(
     const float* __restrict__ acc,
     const float* __restrict__ bias,
-    const float* __restrict__ inv_scale,
     T* __restrict__ out,
     int64_t m,
     int64_t n) {
@@ -515,7 +493,6 @@ __global__ void cutlass_epilogue_kernel(
   const int64_t col = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (row >= m || col >= n) return;
   float value = acc[row * n + col];
-  if (inv_scale != nullptr) value *= inv_scale[0];
   if (bias != nullptr) value += bias[col];
   out[row * n + col] = from_float<T>(value);
 }
@@ -780,12 +757,11 @@ cudaError_t launch_epilogue_typed(
     void* out,
     int64_t m,
     int64_t n,
-    const float* inv_scale,
     cudaStream_t stream) {
   if (m <= 0 || n <= 0) return cudaSuccess;
   const dim3 grid = decode_grid(m, n);
   cutlass_epilogue_kernel<T><<<grid, kDecodeBlock, 0, stream>>>(
-      acc, bias, inv_scale, reinterpret_cast<T*>(out), m, n);
+      acc, bias, reinterpret_cast<T*>(out), m, n);
   return cudaGetLastError();
 }
 
@@ -882,19 +858,21 @@ cudaError_t mdbf_sm89_absmax(
   return cudaGetLastError();
 }
 
-cudaError_t mdbf_sm89_split_pair_scaled(
-    const float* src,
-    const float* max_abs,
-    __half* out_hi,
-    __half* out_lo,
-    float* scale_out,
-    int64_t total,
-    cudaStream_t stream) {
-  if (total <= 0) return cudaSuccess;
-  const unsigned blocks =
-      static_cast<unsigned>((total + kDecodeBlock - 1) / kDecodeBlock);
-  cutlass_split_pair_scaled_kernel<<<blocks, kDecodeBlock, 0, stream>>>(
-      src, max_abs, out_hi, out_lo, scale_out, total, 32768.0f);
+cudaError_t mdbf_sm89_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const __half* row_env, const __half* rank_env, float* output,
+    __half* high, __half* low, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, cudaStream_t stream) {
+  if (rows <= 0 || columns <= 0 || rank <= 0) return cudaSuccess;
+  const int64_t total = rows * columns;
+  const int64_t projection_size = rows * rank;
+  const int64_t work = first ? std::max(total, projection_size) : projection_size;
+  const unsigned blocks = static_cast<unsigned>(
+      std::min<int64_t>((work + kWideThreads - 1) / kWideThreads, 1024));
+  cutlass_mdbf_split_or_accumulate_kernel<<<blocks, kWideThreads, 0, stream>>>(
+      projection, max_abs, signs, static_cast<const __half*>(row_env),
+      static_cast<const __half*>(rank_env), output, high, low,
+      projection_size, total, columns, rank, envelopes, first);
   return cudaGetLastError();
 }
 
@@ -976,19 +954,16 @@ cudaError_t mdbf_sm89_epilogue(
     int dtype,
     int64_t m,
     int64_t n,
-    const float* inv_scale,
     cudaStream_t stream) {
   if (m <= 0 || n <= 0) return cudaSuccess;
   switch (dtype) {
     case MDBF_SM89_DTYPE_F32:
-      return launch_epilogue_typed<float>(
-          acc, bias, out, m, n, inv_scale, stream);
+      return launch_epilogue_typed<float>(acc, bias, out, m, n, stream);
     case MDBF_SM89_DTYPE_F16:
-      return launch_epilogue_typed<__half>(
-          acc, bias, out, m, n, inv_scale, stream);
+      return launch_epilogue_typed<__half>(acc, bias, out, m, n, stream);
     case MDBF_SM89_DTYPE_BF16:
       return launch_epilogue_typed<__nv_bfloat16>(
-          acc, bias, out, m, n, inv_scale, stream);
+          acc, bias, out, m, n, stream);
     default:
       return cudaErrorInvalidValue;
   }

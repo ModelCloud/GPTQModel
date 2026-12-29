@@ -169,7 +169,6 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
   // reads and writes each element in the same thread, so in-place is safe.
   torch::Tensor acc =
       out.scalar_type() == at::kFloat ? out : torch::empty({m, n}, f32_opts);
-  torch::Tensor last_scale;
 
   if (k > 0 && rank > 0) {
     if (path == 1) {
@@ -212,18 +211,21 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
         at::addmm_out(p32, p32, xc, v_pair[1], at::kFloat, 1, 1);
         v_pair.reset();
 
-        auto scale = torch::empty({2}, f32_opts);
         auto p_pair = torch::empty({2, m, rank}, f16_opts);
         check_ok(
             mdbf_native_absmax(p32.data_ptr<float>(),
                                max_abs.data_ptr<float>(), m * rank, stream),
             "mdbf_native_absmax");
         check_ok(
-            mdbf_native_split_pair_scaled(
+            mdbf_native_split_or_accumulate(
                 p32.data_ptr<float>(), max_abs.data_ptr<float>(),
-                reinterpret_cast<__half*>(p_pair.data_ptr()),
-                scale.data_ptr<float>(), m * rank, stream),
-            "mdbf_native_split_pair_scaled");
+                sign_base(u_signs, p, u_signs.size(1)),
+                env_base(u_row, p, n, envelopes),
+                env_base(u_rank, p, rank, envelopes),
+                acc.data_ptr<float>(), reinterpret_cast<__half*>(p_pair.data_ptr()),
+                m, n, rank, envelopes, first, stream),
+            "mdbf_native_split_or_accumulate");
+        first = false;
         p32.reset();
 
         auto u_pair = torch::empty({2, n, rank}, f16_opts);
@@ -235,16 +237,9 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
                 reinterpret_cast<__half*>(u_pair.data_ptr()), n, rank,
                 envelopes, stream),
             "mdbf_native_decode_pair(u)");
-        if (first) {
-          at::mm_out(acc, p_pair[0], u_pair[0].t(), at::kFloat);
-          first = false;
-        } else {
-          acc.mul_(scale[0] / last_scale[0]);
-          at::addmm_out(acc, acc, p_pair[0], u_pair[0].t(), at::kFloat, 1, 1);
-        }
+        at::addmm_out(acc, acc, p_pair[0], u_pair[0].t(), at::kFloat, 1, 1);
         at::addmm_out(acc, acc, p_pair[1], u_pair[0].t(), at::kFloat, 1, 1);
         at::addmm_out(acc, acc, p_pair[0], u_pair[1].t(), at::kFloat, 1, 1);
-        last_scale = scale;
         p_pair.reset();
         u_pair.reset();
       }
@@ -291,10 +286,8 @@ int64_t mdbf_linear_out(torch::Tensor x, torch::Tensor u_signs_in,
 
   const float* bias_ptr =
       bias_f32.has_value() ? bias_f32->data_ptr<float>() : nullptr;
-  const float* inv_scale =
-      path == 2 ? last_scale.data_ptr<float>() + 1 : nullptr;
   check_ok(mdbf_epilogue(acc.data_ptr<float>(), bias_ptr, out.data_ptr(), m, n,
-                         out_dtype, inv_scale, stream),
+                         out_dtype, stream),
            "mdbf_epilogue");
   return path;
 }

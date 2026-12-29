@@ -144,7 +144,6 @@ torch::Tensor linear_dispatch(
 
     const bool fp16_path = use_fp16 && x.scalar_type() == at::kHalf;
     torch::Tensor out_f32;
-    torch::Tensor last_scale;
 
     if (fp16_path) {
         auto max_abs = torch::empty({1}, float_options);
@@ -161,21 +160,26 @@ torch::Tensor linear_dispatch(
                 "mdbf_hip_decode_f16_pair(v)");
 
             auto z = at::mm(xc, v_hi, at::kFloat);
-            z.add_(at::mm(xc, v_lo, at::kFloat));
+            at::addmm_out(z, z, xc, v_lo, at::kFloat, 1.0, 1.0);
+            v_hi.reset();
+            v_lo.reset();
             auto z_hi = torch::empty({m, rank}, half_options);
             auto z_lo = torch::empty({m, rank}, half_options);
-            auto scale = torch::empty({2}, float_options);
             check_hip(
                 mdbf_hip_absmax(
                     z.data_ptr<float>(), max_abs.data_ptr<float>(),
                     m * rank, stream),
                 "mdbf_hip_absmax");
+            const bool first = !out_f32.defined();
+            if (first) out_f32 = torch::empty({m, n}, float_options);
             check_hip(
-                mdbf_hip_split_f32_to_f16_scaled(
+                mdbf_hip_split_or_accumulate(
                     z.data_ptr<float>(), max_abs.data_ptr<float>(),
-                    m * rank, z_hi.data_ptr(), z_lo.data_ptr(),
-                    scale.data_ptr<float>(), stream),
-                "mdbf_hip_split_f32_to_f16_scaled");
+                    u_sign_ptr + p * u_sign_bytes,
+                    u_row_ptr + p * u_row_stride, u_rank_ptr + p * u_rank_stride,
+                    out_f32.data_ptr<float>(), z_hi.data_ptr(), z_lo.data_ptr(),
+                    m, n, rank, envelopes, first, stream),
+                "mdbf_hip_split_or_accumulate");
             z.reset();
 
             auto u_hi = torch::empty({n, rank}, half_options);
@@ -189,16 +193,9 @@ torch::Tensor linear_dispatch(
                     u_hi.data_ptr(), u_lo.data_ptr(), stream),
                 "mdbf_hip_decode_f16_pair(u)");
 
-            if (!out_f32.defined()) {
-                out_f32 = at::mm(z_hi, u_hi.t(), at::kFloat);
-            } else {
-                out_f32.mul_(scale[0] / last_scale[0]);
-                at::addmm_out(
-                    out_f32, out_f32, z_hi, u_hi.t(), at::kFloat, 1.0, 1.0);
-            }
+            at::addmm_out(out_f32, out_f32, z_hi, u_hi.t(), at::kFloat, 1.0, 1.0);
             at::addmm_out(out_f32, out_f32, z_lo, u_hi.t(), at::kFloat, 1.0, 1.0);
             at::addmm_out(out_f32, out_f32, z_hi, u_lo.t(), at::kFloat, 1.0, 1.0);
-            last_scale = scale;
         }
     } else {
         auto x_f32 = x.scalar_type() == at::kFloat ? xc : xc.to(at::kFloat);
@@ -234,7 +231,6 @@ torch::Tensor linear_dispatch(
             m, n,
             dtype_code(x.scalar_type()),
             out.data_ptr(),
-            fp16_path ? last_scale.data_ptr<float>() + 1 : nullptr,
             stream),
         "mdbf_hip_epilogue");
     return out;

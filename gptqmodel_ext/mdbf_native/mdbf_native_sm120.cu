@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <limits>
 
+#include "wide_product.h"
+
 namespace {
 
 constexpr int kThreads = 256;
@@ -208,28 +210,6 @@ __global__ void cutlass_absmax_kernel(
   }
 }
 
-__global__ void cutlass_split_pair_scaled_kernel(
-    const float* __restrict__ in,
-    const float* __restrict__ max_abs,
-    __half* __restrict__ out,
-    float* __restrict__ scale_out,
-    int64_t total,
-    float limit) {
-  const float maximum = max_abs[0];
-  const float scale = maximum > limit ? limit / maximum : 1.0f;
-  if (blockIdx.x == 0 && threadIdx.x == 0) {
-    scale_out[0] = scale;
-    scale_out[1] = 1.0f / scale;
-  }
-  const int64_t idx =
-      static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (idx >= total) return;
-  const float value = in[idx] * scale;
-  const __half high = __float2half_rn(value);
-  out[idx] = high;
-  out[total + idx] = __float2half_rn(value - __half2float(high));
-}
-
 // Fused path stage 1: p[m, j] = sum_k x[m, k] * V[k, j].
 // Eight adjacent columns share one sign byte. Each block handles a tile of
 // eight columns and 32 K lanes, which keeps sign reads coalesced and avoids
@@ -403,15 +383,12 @@ __device__ __forceinline__ __nv_bfloat16 cast_output<__nv_bfloat16>(float value)
 template <typename T>
 __global__ void cutlass_epilogue_kernel(const float* __restrict__ acc,
                                 const float* __restrict__ bias,
-                                const float* __restrict__ inv_scale,
                                 T* __restrict__ out, int64_t m, int64_t n) {
   const int64_t col = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (col >= n) return;
   const float b = bias != nullptr ? bias[col] : 0.0f;
   for (int64_t row = blockIdx.y; row < m; row += gridDim.y) {
-    float value = acc[row * n + col];
-    if (inv_scale != nullptr) value *= inv_scale[0];
-    out[row * n + col] = cast_output<T>(value + b);
+    out[row * n + col] = cast_output<T>(acc[row * n + col] + b);
   }
 }
 
@@ -599,16 +576,21 @@ cudaError_t mdbf_native_absmax(const float* in, float* out, int64_t total,
   return cudaGetLastError();
 }
 
-cudaError_t mdbf_native_split_pair_scaled(
-    const float* in, const float* max_abs, __half* out, float* scale_out,
-    int64_t total, cudaStream_t stream) {
-  if (total <= 0) return cudaSuccess;
-  const int64_t blocks = (total + kThreads - 1) / kThreads;
-  if (blocks > std::numeric_limits<unsigned>::max()) {
-    return cudaErrorInvalidValue;
-  }
-  cutlass_split_pair_scaled_kernel<<<(unsigned)blocks, kThreads, 0, stream>>>(
-      in, max_abs, out, scale_out, total, 32768.0f);
+cudaError_t mdbf_native_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const __half* row_env, const __half* rank_env, float* output,
+    __half* pair, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, cudaStream_t stream) {
+  if (rows <= 0 || columns <= 0 || rank <= 0) return cudaSuccess;
+  const int64_t total = rows * columns;
+  const int64_t projection_size = rows * rank;
+  const int64_t work = first ? std::max(total, projection_size) : projection_size;
+  const unsigned blocks = static_cast<unsigned>(
+      std::min<int64_t>((work + kWideThreads - 1) / kWideThreads, 1024));
+  cutlass_mdbf_split_or_accumulate_kernel<<<blocks, kWideThreads, 0, stream>>>(
+      projection, max_abs, signs, static_cast<const __half*>(row_env),
+      static_cast<const __half*>(rank_env), output, pair, pair + projection_size,
+      projection_size, total, columns, rank, envelopes, first);
   return cudaGetLastError();
 }
 
@@ -649,7 +631,6 @@ cudaError_t mdbf_native_fill_zero(float* ptr, int64_t total,
 
 cudaError_t mdbf_epilogue(const float* acc, const float* bias, void* out,
                           int64_t m, int64_t n, int out_dtype,
-                          const float* inv_scale,
                           cudaStream_t stream) {
   if (m <= 0 || n <= 0) return cudaSuccess;
   if (out_dtype < MDBF_NATIVE_F16 || out_dtype > MDBF_NATIVE_F32) {
@@ -660,15 +641,15 @@ cudaError_t mdbf_epilogue(const float* acc, const float* bias, void* out,
   switch (out_dtype) {
     case MDBF_NATIVE_F16:
       cutlass_epilogue_kernel<__half><<<grid, kThreads, 0, stream>>>(
-          acc, bias, inv_scale, reinterpret_cast<__half*>(out), m, n);
+          acc, bias, reinterpret_cast<__half*>(out), m, n);
       break;
     case MDBF_NATIVE_BF16:
       cutlass_epilogue_kernel<__nv_bfloat16><<<grid, kThreads, 0, stream>>>(
-          acc, bias, inv_scale, reinterpret_cast<__nv_bfloat16*>(out), m, n);
+          acc, bias, reinterpret_cast<__nv_bfloat16*>(out), m, n);
       break;
     default:
       cutlass_epilogue_kernel<float><<<grid, kThreads, 0, stream>>>(
-          acc, bias, inv_scale, reinterpret_cast<float*>(out), m, n);
+          acc, bias, reinterpret_cast<float*>(out), m, n);
       break;
   }
   return cudaGetLastError();
