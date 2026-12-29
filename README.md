@@ -57,7 +57,7 @@
   | Video features | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification), [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) |
   | Image classification | [LeViT-128S](docs/supported-models.md#levit-128s), [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [Hiera Tiny](docs/supported-models.md#hiera-tiny), [ConvNeXt V2 Tiny](docs/supported-models.md#convnext-v2-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [FocalNet Tiny](docs/supported-models.md#focalnet-tiny), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
-  | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
+  | Semantic segmentation | [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny), [SegFormer B0](docs/supported-models.md#segformer-b0) |
   | Human pose estimation | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple) |
   | Image matting | [ViTMatte Small](docs/supported-models.md#vitmatte-small) |
   | Keypoint matching | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint), [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) |
@@ -657,6 +657,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
 | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint) | `lightglue` |
+| [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny) | `maskformer` |
 | [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](docs/supported-models.md#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple) | `vitpose` |

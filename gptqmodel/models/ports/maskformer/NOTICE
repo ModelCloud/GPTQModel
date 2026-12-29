@@ -1,0 +1,5 @@
+GPT-QModel independently implements MaskFormer inference.
+Behavior references
+- Cheng et al., Per-Pixel Classification is Not All You Need for Semantic Segmentation, https://arxiv.org/abs/2107.06278
+- https://huggingface.co/facebook/maskformer-swin-tiny-ade/tree/ea43bbf72d30ee4278deb93bc3d8bd2856c4c6ec
+- Transformers 5.26 MaskFormerImageProcessor and MaskFormerForInstanceSegmentation outputs

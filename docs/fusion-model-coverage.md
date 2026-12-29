@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **472 registered model types**: **75 qualified** and **397 not
+accounts for all **473 registered model types**: **75 qualified** and **398 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -394,6 +394,7 @@ layout alone does not authorize it.
 | `mamba2` | `Mamba2QModel` | Definition does not opt this model type into projection fusion. |
 | `marian` | `MarianQModel` | Marian standalone and translation decoders retain split attention projections. |
 | `marin` | `Qwen3QModel` | Raw marin metadata is unqualified; supported Marin-32B releases serialize native qwen3 and use its existing fusion contract. |
+| `maskformer` | `MaskFormerQModel` | MaskFormer patch attention has no qualified fusion profile. |
 | `mbart` | `MBartQModel` | mBART standalone and translation decoders retain split attention projections. |
 | `megatron-bert` | `MegatronBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `mellum` | `MellumQModel` | Definition does not opt this model type into projection fusion. |

@@ -800,6 +800,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": ["mobilevit"],
     "gptqmodel.models.ports.levit.configuration.LevitConfig": ["levit"],
     "gptqmodel.models.ports.cvt.configuration.CvtConfig": ["cvt"],
+    "gptqmodel.models.ports.maskformer.configuration.MaskFormerConfig": ["maskformer"],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
     "gptqmodel.models.ports.beit.configuration.BeitConfig": ["beit"],
     "gptqmodel.models.ports.data2vec_vision.configuration.Data2VecVisionConfig": ["data2vec-vision"],
