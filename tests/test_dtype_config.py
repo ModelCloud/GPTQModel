@@ -257,3 +257,36 @@ def test_dtype_install_preserves_shared_module_and_hooks(kind):
     handle.remove()
     torch.testing.assert_close(model.second(x), expected)
     assert calls == [layer]
+
+
+def test_dynamic_rule_can_select_shared_layer_by_second_name():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Module()
+    model.first = model.second = torch.nn.Linear(4, 4)
+    config = DtypeConfig(dynamic={"second": torch.float16})
+    plan = DtypePlan.resolve(model, config, torch.float32)
+    for slot in ("weight", "bias"):
+        assert plan.for_tensor(f"first.{slot}") == plan.for_tensor(f"second.{slot}") == torch.float16
+    conflict = DtypeConfig(dynamic={"first": torch.float32, "second": torch.float16})
+    with pytest.raises(ValueError, match="shared"):
+        DtypePlan.resolve(model, conflict, torch.float32)
+    model.half()
+    plan.install(model)
+    assert not model.first._forward_hooks
+    assert model.second(torch.randn(2, 4)).dtype == torch.float32
+
+
+def test_shared_layer_infers_checkpoint_from_either_name():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Module()
+    model.first = model.second = torch.nn.Linear(4, 4)
+    state = {"second.weight": model.second.weight.half(), "first.bias": model.first.bias.bfloat16()}
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    for name in ("first", "second"):
+        assert plan.for_module(name) == torch.float16
+        assert plan.for_tensor(f"{name}.bias") == torch.bfloat16
+    state["first.weight"] = model.first.weight
+    with pytest.raises(ValueError, match="shared"):
+        DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)

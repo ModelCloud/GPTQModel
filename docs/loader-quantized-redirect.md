@@ -232,6 +232,18 @@ flowchart LR
     A -->|Now| C[Adapt the original layer for all references]
 ```
 
+A dynamic rule can select a shared layer through any registered path. The
+first matching rule wins per path. If two paths request different dtypes
+for the same layer, loading fails. Without a conversion request, the loader
+can infer weight and bias storage from different paths.
+
+```mermaid
+flowchart LR
+    A[Rule for a second path] -->|Before| B[Unmatched rule]
+    A -->|Now| C[Resolve all paths for the shared layer]
+    C --> D[Adapt once]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
