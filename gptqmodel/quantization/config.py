@@ -10104,6 +10104,8 @@ class GPTQConfig(PreProcessorConfig):
                 f"GPTQConfig: `rescomp` is only supported for method `gptq`; "
                 f"method `{self.method.value}` cannot use it."
             )
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `rescomp` is incompatible with mock quantization.")
         if self.gptaq is not None or self.foem is not None:
             raise ValueError(
                 "GPTQConfig: `rescomp` cannot be combined with `gptaq` or `foem`."

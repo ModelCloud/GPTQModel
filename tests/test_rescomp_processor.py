@@ -146,6 +146,29 @@ def test_dynamic_magr_conflicts_with_run_level_rescomp():
         clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
 
 
+def test_dynamic_rescomp_conflicts_with_run_level_mock_quantization():
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        mock_quantization=True,
+        dynamic={r".*\.q$": {"rescomp": {"alpha": 1.0, "beta": 1.0}}},
+    )
+    with pytest.raises(ValueError, match="mock"):
+        clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
+
+
+def test_dynamic_rescomp_disabled_with_run_level_mock_quantization():
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        mock_quantization=True,
+        dynamic={r".*\.q$": {"rescomp": False}},
+    )
+    clone = clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
+    assert clone.rescomp is None
+    assert clone.mock_quantization is True
+
+
 @pytest.mark.parametrize(
     "rescomp,expected_count",
     [

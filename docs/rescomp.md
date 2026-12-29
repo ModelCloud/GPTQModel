@@ -97,7 +97,7 @@ chosen codes for the existing GPTQ inference kernels.
   cannot pair native inputs; they fall back to plain GPTQ for that module.
 - ResComp requires native activation capture and cannot be combined with
   `gptaq`, `foem`, `qep`, `lpcd`, `g2ptq`, `jointq`, `moequant`, GSQ, ADMM-Q,
-  QQQ, TWLA, or OSTQuant.
+  QQQ, TWLA, OSTQuant, or `mock_quantization`.
 - Checkpoint resume (`checkpoint=`) requires the correction to be disabled.
 - The authors' `org`/`allw` cross-block variants are approximations of the
   exact per-column update and are not implemented; this implementation uses
