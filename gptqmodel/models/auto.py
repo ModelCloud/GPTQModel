@@ -339,6 +339,7 @@ from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
+from .definitions.vibevoice_asr import VibeVoiceAsrQModel  # noqa: E402
 from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
@@ -917,6 +918,7 @@ MODEL_MAP = {
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
     "voxtral": VoxtralGPTQ,
+    "vibevoice_asr": VibeVoiceAsrQModel,
     "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }

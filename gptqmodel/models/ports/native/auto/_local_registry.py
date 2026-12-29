@@ -160,6 +160,7 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "vibevoice_asr": "vibevoice_asr.configuration.VibeVoiceAsrConfig",
     "voxtral_realtime": "voxtral_realtime.configuration.VoxtralRealtimeConfig",
     "voxtral_realtime_encoder": "voxtral_realtime.configuration.VoxtralRealtimeEncoderConfig",
     "voxtral_realtime_text": "voxtral_realtime.configuration.VoxtralRealtimeTextConfig",
@@ -420,6 +421,7 @@ SPEECH_SEQ2SEQ = _entries({
     "kyutai_speech_to_text": "kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
+    "vibevoice_asr": "vibevoice_asr.modeling.VibeVoiceAsrForConditionalGeneration",
     "voxtral_realtime": "voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",
     "fun_asr_nano": "fun_asr_nano.modeling.FunAsrNanoForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
@@ -463,6 +465,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
+    "vibevoice_asr": "vibevoice_asr.processing.VibeVoiceAsrProcessor",
     "voxtral_realtime": "voxtral_realtime.processing.VoxtralRealtimeProcessor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
@@ -542,6 +545,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",
     "pp_ocrv6_small_rec", "pp_ocrv6_tiny_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
+    "vibevoice_asr",
     "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({

@@ -101,6 +101,7 @@ _STEP5_VL_OVERRIDES = {
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "fsmt": {"default": _released("fsmt/config.json")},
     "switch_transformers": {"default": _released("switch_transformers/config.json")},
+    "vibevoice_asr": {"default": _released("vibevoice_asr/config.json")},
     "granite4_vision": {"default": _released("granite4_vision/config.json")},
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
     "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
