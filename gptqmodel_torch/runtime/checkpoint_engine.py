@@ -499,11 +499,15 @@ class WeightConverter(WeightTransform):
         if "*." in layer_name:
             full_name = layer_name.replace("*.", "0.")
 
-        try:
-            prefix, _, suffix = next(full_name.partition(k) for k in collected_tensors.keys() if k in full_name)
-            collected_tensors = {prefix + k + suffix: v for k, v in collected_tensors.items()}
-        except StopIteration:
-            pass
+        # The first matching output determines the scope for all siblings.
+        for key in collected_tensors:
+            if key and key == full_name:
+                collected_tensors = dict(collected_tensors)
+                break
+            if key in full_name:
+                prefix, _, suffix = full_name.partition(key)
+                collected_tensors = {prefix + k + suffix: v for k, v in collected_tensors.items()}
+                break
 
         if hf_quantizer is not None and self.quantization_operation is not None:
             with log_conversion_errors(

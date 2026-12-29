@@ -302,6 +302,26 @@ def test_owned_weight_renaming_and_prefix_change_match_framework():
         )
 
 
+def test_converter_exact_target_skips_partition_and_isolates_output():
+    class ExactName(str):
+        def partition(self, sep):
+            pytest.fail("An exact target has no prefix or suffix to extract")
+
+    outputs = {"first": torch.ones(1), "second": torch.zeros(1)}
+    op = SimpleNamespace(convert=lambda *args, **kwargs: outputs)
+    converter = checkpoint.WeightConverter("packed", list(outputs), operations=[op])
+    result = converter.convert(ExactName("first"))
+    assert list(result) == list(outputs)
+    assert result.pop("first") is outputs["first"]
+
+
+def test_converter_preserves_first_partial_match_before_exact_target():
+    outputs = {"proj": torch.ones(1), "block.proj": torch.zeros(1)}
+    op = SimpleNamespace(convert=lambda *args, **kwargs: outputs)
+    converter = checkpoint.WeightConverter("packed", list(outputs), operations=[op])
+    assert list(converter.convert("block.proj")) == ["block.proj", "block.block.proj"]
+
+
 def test_owned_weight_converter_matches_framework():
     tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
     for op_cls, framework_op_cls in (
