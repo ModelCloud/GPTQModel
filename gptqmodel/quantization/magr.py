@@ -28,7 +28,10 @@ from ..utils.p2p import safe_move_to
 _AUTO_ALPHA_PER_CHANNEL = 1e-3
 _AUTO_ALPHA_PER_GROUP = 1e-4
 # Limit the input backing the sort and projection temporaries per call.
-_PROX_BATCH_BYTES = 512 * 1024
+_PROX_BATCH_BYTES = 8 * 1024 * 1024
+# Bound each work plane and finiteness mask per call.
+_WORK_CHUNK_BYTES = 8 * 1024 * 1024
+_FINITE_CHECK_BYTES = 4 * 1024 * 1024
 
 
 def resolve_magr_alpha(alpha: Optional[float], group_size: int, columns: int) -> float:
@@ -57,7 +60,10 @@ def _validate_group_size(group_size: int, columns: int) -> int:
 
 
 def prox_l_infinity(
-    values: torch.Tensor, radius: float, *, batched_groups: bool = False,
+    values: torch.Tensor,
+    radius: float,
+    *,
+    batched_groups: bool = False,
 ) -> torch.Tensor:
     """Proximal operator of ``radius * ||.||_inf`` along the last dimension.
 
@@ -111,26 +117,64 @@ def prox_l_infinity(
     return values.clamp(min=-theta, max=theta)
 
 
+def _work_chunk_rows(columns: int, dtype: torch.dtype) -> int:
+    """Maximum output rows whose work plane fits ``_WORK_CHUNK_BYTES``."""
+
+    row_bytes = max(1, columns * torch.empty(0, dtype=dtype).element_size())
+    return max(1, _WORK_CHUNK_BYTES // row_bytes)
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness without allocating a full-size boolean plane."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim != 2:
+        return bool(torch.isfinite(tensor).all())
+    rows, columns = tensor.shape
+    step = max(1, _FINITE_CHECK_BYTES // max(1, columns))
+    for start in range(0, rows, step):
+        if not bool(torch.isfinite(tensor[start : start + step]).all()):
+            return False
+    return True
+
+
 def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -> None:
     """Replace every contiguous input group with its proximal point."""
 
     columns = values.shape[-1]
+    rows = values.shape[0] if values.ndim > 1 else 1
     width = columns if group_size <= 0 else min(int(group_size), columns)
+    element_size = values.element_size()
     if width >= columns:
-        values.copy_(prox_l_infinity(values, radius))
+        step = max(1, _PROX_BATCH_BYTES // max(1, columns * element_size))
+        for start in range(0, rows, step):
+            block = values[start : start + step]
+            block.copy_(prox_l_infinity(block, radius))
         return
 
     # Split only the last axis so even strided blocks alias the original storage.
     groups, tail = divmod(columns, width)
-    full = values[..., :groups * width].unflatten(-1, (groups, width)).movedim(-2, 0)
-    # A single column group across all rows is the minimum unit of work.
+    full = values[..., : groups * width].unflatten(-1, (groups, width)).movedim(-2, 0)
     group_bytes = full.nbytes // groups
-    batch_size = max(1, _PROX_BATCH_BYTES // max(1, group_bytes))
-    for block in full.split(batch_size, dim=0):
-        block.copy_(prox_l_infinity(block, radius, batched_groups=True))
+    if group_bytes > _PROX_BATCH_BYTES:
+        # A single group can exceed the budget when the group is wide or the
+        # output chunk is tall. Keep each projection's temporaries bounded.
+        row_step = max(1, _PROX_BATCH_BYTES // max(1, width * element_size))
+        for group in range(groups):
+            for start in range(0, rows, row_step):
+                block = full[group : group + 1, start : start + row_step]
+                block.copy_(prox_l_infinity(block, radius, batched_groups=True))
+    else:
+        batch_size = max(1, _PROX_BATCH_BYTES // max(1, group_bytes))
+        for block in full.split(batch_size, dim=0):
+            block.copy_(prox_l_infinity(block, radius, batched_groups=True))
     if tail:
-        block = values[..., -tail:]
-        block.copy_(prox_l_infinity(block, radius))
+        tail_values = values[..., -tail:]
+        step = max(1, _PROX_BATCH_BYTES // max(1, tail * element_size))
+        for start in range(0, rows, step):
+            block = tail_values[start : start + step]
+            block.copy_(prox_l_infinity(block, radius))
 
 
 @torch.no_grad()
@@ -173,10 +217,7 @@ def magr_preprocess(
         raise ValueError("MagR: `hessian` must be a 2-D tensor.")
     _, columns = weight.shape
     if hessian.shape != (columns, columns):
-        raise ValueError(
-            f"MagR: `hessian` shape {tuple(hessian.shape)} does not match "
-            f"weight columns {columns}."
-        )
+        raise ValueError(f"MagR: `hessian` shape {tuple(hessian.shape)} does not match weight columns {columns}.")
     if work_dtype not in (torch.float32, torch.float64):
         raise ValueError("MagR: `work_dtype` must be float32 or float64.")
     alpha = float(alpha)
@@ -193,19 +234,28 @@ def magr_preprocess(
         raise ValueError("MagR: `iterations` must be non-negative.")
     width = _validate_group_size(group_size, columns)
 
-    if not bool(torch.isfinite(weight).all()):
+    if not _all_finite(weight):
         raise ValueError("MagR received non-finite weight values.")
-    if not bool(torch.isfinite(hessian).all()):
+    if not _all_finite(hessian):
         raise ValueError("MagR received non-finite Hessian values.")
 
     if iterations == 0 or alpha == 0.0 or weight.numel() == 0:
         return weight.detach().clone()
 
     compute_device = hessian.device if device is None or device == "auto" else device
-    w0 = safe_move_to(weight, compute_device, dtype=work_dtype)
     h = safe_move_to(hessian, compute_device, dtype=work_dtype)
-    if not bool(torch.isfinite(w0).all()) or not bool(torch.isfinite(h).all()):
+    if h is not hessian and not _all_finite(h):
         raise ValueError("MagR received non-finite values after dtype conversion.")
+
+    rows, _ = weight.shape
+    chunk_rows = _work_chunk_rows(columns, work_dtype)
+    work_element = torch.empty(0, dtype=work_dtype).element_size()
+    if weight.element_size() > work_element:
+        # Narrowing casts can overflow to non-finite before the solver runs.
+        for start in range(0, rows, chunk_rows):
+            chunk = safe_move_to(weight[start : start + chunk_rows], compute_device, dtype=work_dtype)
+            if not _all_finite(chunk):
+                raise ValueError("MagR received non-finite values after dtype conversion.")
 
     eigenvalues = torch_linalg_eigvalsh(h)
     lambda_max = eigenvalues[-1]
@@ -216,25 +266,31 @@ def magr_preprocess(
             # A zero Hessian carries no calibration signal: skip preprocessing
             # and preserve the source weight.
             return weight.detach().clone()
-        raise ValueError(
-            "MagR requires a positive largest Hessian eigenvalue; got "
-            f"{float(lambda_max)!r}."
-        )
+        raise ValueError(f"MagR requires a positive largest Hessian eigenvalue; got {float(lambda_max)!r}.")
     # Normalize before multiplication and subtract the weights before the
     # GEMM. This evaluates the gradient in the paper's order without large
     # intermediate products or loss of the small residual to cancellation.
     radius = (alpha / hessian_scale) / float(lambda_max)
     h = h / lambda_max if h is hessian else h.div_(lambda_max)
-    u = w0.clone()
-    delta = torch.empty_like(w0)
-    for _ in range(iterations):
-        torch.sub(u, w0, out=delta)
-        # In-place addmm keeps the configured precision under autocast.
-        u.addmm_(delta, h, alpha=-1.0)
-        _apply_grouped_prox_(u, width, radius)
 
-    del delta, h, w0
-    result = safe_move_to(u, weight.device, dtype=weight.dtype)
-    if not bool(torch.isfinite(result).all()):
-        raise ValueError("MagR produced non-finite weights after preprocessing.")
+    result = torch.empty_like(weight)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        w0 = safe_move_to(weight[start:stop], compute_device, dtype=work_dtype)
+        u = w0.clone()
+        delta = torch.empty_like(w0)
+        for _ in range(iterations):
+            torch.sub(u, w0, out=delta)
+            # In-place addmm keeps the configured precision under autocast.
+            u.addmm_(delta, h, alpha=-1.0)
+            _apply_grouped_prox_(u, width, radius)
+        del delta, w0
+
+        out = safe_move_to(u, weight.device, dtype=weight.dtype)
+        if not _all_finite(out):
+            raise ValueError("MagR produced non-finite weights after preprocessing.")
+        result[start:stop].copy_(out)
+        del out, u
+
+    del h
     return result

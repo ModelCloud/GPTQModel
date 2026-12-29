@@ -131,6 +131,33 @@ without inverting the Hessian; it rejects `desc_act=True`,
 `act_group_aware=True` and `static_groups=True` because those orderings belong
 to the GPTQ sweep.
 
+## Memory and scratch
+
+`magr_preprocess` solves output rows independently: the Hessian product and
+the group `l-infinity` projection never mix rows. The solver therefore walks
+output rows in chunks whose work planes (`w0`, `u`, `delta`) are each bounded
+by 8 MiB, fills one preallocated source-dtype result tensor chunk by chunk,
+scans finiteness with 4 MiB boolean tiles, and keeps every
+`prox_l_infinity` block at or below 8 MiB of input. The full normalized
+Hessian and the `eigvalsh` workspace remain full-size because every row's
+`addmm` and the eigenvalue solve consume them; for large Hessians that
+workspace is the memory floor.
+
+Chunking preserves the per-row arithmetic, group order and
+`stable=True` sort. CPU results are bitwise identical to the unchunked path;
+CUDA results match within floating-point GEMM tile rounding and satisfy the
+FP64 oracle at `1e-5` (FP32 work) and `1e-10` (FP64 work). No persistent state
+or config field is added.
+
+Measured on an idle RTX 4090 (GPU 3) with torch 2.15.0+cu132: a 11008x4096
+FP16 layer with 4096x4096 Hessian, 5 iterations and group size 128 drops from
+601.8 MiB to 322.1 MiB peak scratch (the 322.1 MiB floor is the `eigvalsh`
+workspace) at 0.1262 s to 0.1381 s median latency; the per-channel variant drops
+from 1268.3 MiB to 322.1 MiB and runs 0.1350 s to 0.1270 s. On CPU, 4096x4096
+FP16 with group size 128 drops from 261.9 MiB to 131.8 MiB peak RSS. Full
+measurements, flowcharts and the scratch contract are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#magr-solver-scratch).
+
 ## Serialization and compatibility
 
 MagR serializes to `meta.magr` in `config.json`, reloads through both config
@@ -153,4 +180,5 @@ Source map:
 - `gptqmodel/quantization/quantizer.py` is not modified; downstream code
   selection stays with the existing `Quantizer`.
 - Tests: `tests/test_magr.py`, `tests/test_magr_gpu.py`,
-  `tests/qcfg/test_magr_config.py` and `tests/test_magr_e2e.py`.
+  `tests/qcfg/test_magr_config.py`, `tests/test_magr_e2e.py` and
+  `tests/test_magr_memory.py`.

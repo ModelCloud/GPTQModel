@@ -7517,6 +7517,123 @@ bitwise across natural, `desc_act` and `act_group_aware` runs (including
 | Runtime contract | Quantization-only; no graph capture, compile, training or environment switch; in-place ownership check falls back to a copy when the caller retains a reference |
 | Selectability | n/a: no backend, config or environment switch added; existing `backend=` and config APIs unchanged |
 
+## MagR solver scratch
+
+MagR (`gptqmodel/quantization/magr.py`) solves each output row independently:
+the Hessian term `(U - W0) @ H` is a per-row matrix product and every group
+`l-infinity` projection operates within one row, so row chunks never interact.
+The previous solver still materialized three full `[rows, columns]` work planes
+(`w0`, `u`, `delta`) beside the returned copy, validated finiteness with
+full-size boolean masks, and, for per-channel grouping, ran
+`prox_l_infinity` over the entire weight, whose sort and scan temporaries also
+scaled with the whole matrix. The solver now processes output rows in bounded
+chunks, fills one preallocated source-dtype result tensor chunk by chunk, and
+bounds every proximal block and finiteness scan.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["magr_preprocess"] --> B["safe_move_to weight<br/>full work plane"]
+    B --> C["safe_move_to Hessian<br/>full Hessian plane"]
+    C --> D["torch.isfinite full boolean masks"]
+    D --> E["eigvalsh and lambda_max"]
+    E --> F["w0, u, delta<br/>three full work planes live"]
+    F --> G["per iteration: sub, addmm, prox"]
+    G --> H["prox_l_infinity on whole rows<br/>full-size sort and scan scratch"]
+    H --> I["safe_move_to u<br/>full result copy and finite mask"]
+    I --> J["return result"]
+    D -. "non-finite" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+```mermaid
+flowchart TD
+    A["magr_preprocess"] --> B["finiteness tiles<br/>at most 4 MiB boolean mask"]
+    B --> C["safe_move_to Hessian and eigvalsh"]
+    C --> D{"zero Hessian?"}
+    D -- Yes --> R["return source weight clone"]
+    D -- No --> E["allocate source-dtype result"]
+    E --> F["row chunk with work plane<br/>at most 8 MiB"]
+    F --> G["w0, u, delta for one chunk"]
+    G --> H["iteration loop: sub, addmm, prox"]
+    H --> I["prox block at most 8 MiB input"]
+    I --> K["cast chunk, check finite<br/>copy into result rows"]
+    K --> J{"more row chunks?"}
+    J -- Yes --> F
+    J -- No --> L["return result"]
+    B -. "non-finite" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+The Hessian normalization copy (`h / lambda_max`) and the `eigvalsh` solver
+workspace remain full-size: every row's `addmm` consumes the normalized
+Hessian, and the normalization must happen before the product to keep the
+paper's rounding order. The chunked weight path therefore removes the three
+full weight-sized planes, the full result-copy overlap, the full boolean masks
+and the full-size projection scratch, while the Hessian-sized storage remains
+the floor when it is larger.
+
+### Measurement and contract
+
+Peak is additional memory above the caller's weight and Hessian: CUDA uses
+`torch.cuda.max_memory_allocated()` after a one-iteration warmup; CPU uses
+sampled `VmRSS` (0.2 ms sampler) after a one-iteration warmup, max over three
+repeats. Latency is the median of four to eight interleaved A/B rounds in one
+process. CUDA runs use GPU 3 (`CUDA_VISIBLE_DEVICES=3`), an idle NVIDIA GeForce
+RTX 4090 (49140 MiB, driver 615.71.10, 4 MiB used before and after). CPU runs
+use four Torch threads on the shared host (AMD Eng Sample 100-000001458-01,
+640 logical CPUs, 754 GiB RAM, load average 84 at measurement time). Python
+3.14.4, torch 2.15.0+cu132, Triton 3.9.0.
+
+| Case | Device | Peak before | Peak after | Median latency before | Median latency after |
+| --- | --- | --- | --- | --- | --- |
+| 11008x4096 FP16, group 128, 5 iters | CUDA | 601.8 MiB | 322.1 MiB | 0.1262 s | 0.1381 s |
+| 11008x4096 FP16, per-channel, 5 iters | CUDA | 1268.3 MiB | 322.1 MiB | 0.1350 s | 0.1270 s |
+| 16384x1024 FP16, group 128, 5 iters | CUDA | 228.4 MiB | 92.4 MiB | 0.0208 s | 0.0217 s |
+| 2048x2048 FP16, per-channel, 3 iters | CPU | 135.9 MiB | 71.9 MiB | 0.7066 s | 0.7167 s |
+| 4096x4096 FP16, group 128, 1 iter | CPU | 261.9 MiB | 131.8 MiB | 1.6715 s | 1.6378 s |
+| 16384x1024 FP16, group 128, 2 iters | CPU | 235.9 MiB | 67.8 MiB | 0.9637 s | 0.8915 s |
+
+The CUDA `11008x4096` floor of 322.1 MiB is the `eigvalsh` workspace for the
+4096x4096 Hessian, not weight scratch; the base peak adds three full 172 MiB
+FP32 weight planes for group 128 and adds the full-size projection scratch for
+per-channel. Chunked and unchunked results agree bitwise on CPU for every tested
+shape. On CUDA they agree bitwise for many shapes; where cuBLAS picks a
+different GEMM tile for the smaller row count the maximum observed absolute
+drift was 1.6e-5 on a 16384x512 FP16 case (a couple of FP16 ULPs at small
+magnitudes) and 1.0e-6 on FP32 work. The FP64 oracle tests pass with
+`atol=rtol=1e-5` (FP32 work) and `1e-10` (FP64 work).
+
+The regression lives in [tests/test_magr_memory.py](../tests/test_magr_memory.py).
+On the unmodified base commit `aa40e0be3`, its three peak-bound cases fail:
+CPU profiler largest allocation 64.0 MiB > 40 MiB, CPU RSS peak 251,128 KiB
+(245.2 MiB) > 150 MiB, and CUDA peak 228.4 MiB > 150 MiB; the seven parity,
+strided-weight and non-finite guard cases pass on both trees. After the change
+all ten cases pass.
+
+Scratch contract:
+
+- Solver work planes (`w0`, `u`, `delta`) exist for one output-row chunk at a
+  time, with each work plane bounded by 8 MiB (`_WORK_CHUNK_BYTES`); the chunk
+  is released before the next one is allocated.
+- Finiteness validation of the source weight, source Hessian, converted chunk
+  and result chunk uses boolean tiles of at most 4 MiB; no full-size boolean
+  plane is allocated.
+- Every `prox_l_infinity` call receives at most 8 MiB of input across the
+  grouped, per-channel and tail paths, so sort, margin and gather temporaries
+  stay bounded independently of the layer size.
+- The returned tensor is preallocated once in the caller's dtype and device;
+  each row chunk is cast, validated and copied into it before the next chunk,
+  so no full work plane and full result copy overlap.
+- Per-row arithmetic and group order are unchanged. Deterministic
+  `stable=True` sorting in `prox_l_infinity`, zero-Hessian fallback, early
+  returns and all error messages are preserved.
+- The full normalized Hessian and `eigvalsh` workspace remain live; they are
+  required by every row's `addmm` and by the eigenvalue solve, respectively.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
