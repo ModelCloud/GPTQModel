@@ -625,6 +625,132 @@ after.  The CUDA QQQ extension itself was unavailable in the validation
 container (`CUDA_HOME` unset), so the native `QQQLinear` kernel path was
 exercised only through mocked `qqq_gemm` dispatch.
 
+## QQQ activation quantization scratch
+
+`qqq_activation_quantize` widens the activation to FP32 before taking each
+row's scale.  It used to allocate that FP32 plane for the whole activation and
+then hold two full-size FP32 intermediates while dividing, rounding and
+clamping.  A 4096 x 4096 BF16 prefill therefore held 192 MiB of scratch on both
+CPU and the non-contiguous CUDA fallback.
+
+The deployed grid is row-local.  Activations whose FP32 plane would exceed
+4,194,304 elements (16 MiB) are now processed in row chunks of that size: each
+chunk is widened into a fresh FP32 buffer, normalized in place, and copied into
+the preallocated INT8 output; the chunk is released before the next one.
+Smaller activations keep the direct expression so their allocation profile and
+latency are unchanged.  The threshold is independent of the caller's dtype or
+device, and the output codes and scales are bitwise equal to the full-plane
+formula.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-plane FP32 intermediates"]
+        A["activation x"] --> B["wide = x.float()<br/>full FP32 plane"]
+        B --> C["wide.abs() + amax<br/>full FP32 temporary"]
+        C --> D["divide, round, clamp<br/>full FP32 temporary"]
+        D --> E["cast to INT8 codes"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: row-chunked FP32 scratch"]
+        F["activation x"] --> G["slice next row chunk"]
+        G --> H["chunk.to(float32, copy=True)"]
+        H --> I["per-row amax and scale"]
+        I --> J["div_, round_, clamp_ in place"]
+        J --> K["copy codes and scale into outputs"]
+        K --> L{"more rows?"}
+        L -- Yes --> G
+        L -- No --> M["return INT8 codes and FP32 scales"]
+    end
+```
+
+Measured with `scripts/bench_qqq_activation_scratch.py` on an RTX 4090 (SM89,
+torch 2.15.0+cu132) and the host CPU (AMD sample, 640 logical CPUs).  CUDA
+peaks are `torch.cuda.max_memory_allocated` deltas around one helper call;
+CPU peaks are `TorchDispatchMode` live-storage maxima.  Latency is the median
+of 20 calls after warmup.
+
+| Device | Shape (rows x width) | Dtype | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 0.774 | 0.378 |
+| CUDA | 8192 x 4096 | BF16 | 384.03 | 64.04 | 319.99 | 1.688 | 0.735 |
+| CPU | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 55.641 | 14.339 |
+
+The module-level non-contiguous prefill path (`QQQTorchLinear`, 8192 x 4096
+BF16, `out_features=128`) likewise dropped from 384.03 MiB to 96.04 MiB peak
+delta and from 1.875 ms to 1.313 ms median in the same environment; the extra
+32 MiB is the preallocated INT8 activation operand consumed by the fused GEMM.
+At 4096 rows the same layer dropped from 224.02 MiB to 80.02 MiB and from
+0.900 ms to 0.675 ms.
+The small 512 x 4096 BF16 fallback (`out_features=14336`) stays at 32.00 MiB
+and 0.858 ms versus 32.00 MiB and 0.871 ms before.  The helper was also faster
+at every measured size (for example 14.339 ms vs 55.641 ms on CPU).
+`tests/test_qqq_activation_scratch.py` pins the bounded CPU and CUDA peaks,
+bitwise equality with the full-plane formula, non-mutation of a FP32 input and
+empty-row/zero-width handling.
+
+## QQQ Torch fallback weight plane
+
+`QQQTorchLinear._int8_weight_for_forward` builds the transient INT8 weight plane
+for the CPU integer fallback (the packed AVX512 kernel and the fused GPU GEMM
+do not use it).  The grouped path used to unpack the full checkpoint word
+matrix into UINT8 codes, widen all of it to FP32, scale, round and clamp it,
+and then cast the whole plane to INT8 while the FP32 plane was still live.
+That held six bytes per weight at once: a 4096 x 4096 layer peaked at 96.5 MiB
+of transient scratch.
+
+The weight plane is now filled in contiguous input-row chunks of up to
+2,097,152 output elements (8 MiB in FP32).  Each chunk unpacks, scales, rounds
+and casts one bounded slice into the preallocated INT8 plane; the next chunk
+reuses that scratch.  Small layers (under four chunks, 8,388,608 weights) keep
+the single-pass path so their allocation profile and latency are unchanged.
+The per-channel path shares the same chunking for large layers, and every
+slice produces the same bits as the full-plane formula.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-weight intermediates"]
+        A["packed checkpoint words"] --> B["_unpack_uint4<br/>full UINT8 code plane"]
+        B --> C["codes.float()<br/>full FP32 plane"]
+        C --> D["subtract 8, scale, round, clamp"]
+        D --> E["cast to INT8 while FP32 stays live"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: row-chunked INT8 plane"]
+        F["packed checkpoint words"] --> G["allocate INT8 output plane"]
+        G --> H["slice next input-row chunk"]
+        H --> I["_unpack_uint4 on the slice"]
+        I --> J["scale, round, clamp, cast INT8"]
+        J --> K["copy slice into the output plane"]
+        K --> L{"more rows?"}
+        L -- Yes --> H
+        L -- No --> M["one INT8 plane reaches _int8_matmul"]
+    end
+```
+
+Measured with `scripts/bench_qqq_weight_scratch.py --in-features 4096
+--out-features 4096 --rows 4 --threads 8` on the host CPU with the packed
+AVX512 kernel disabled; peak is `TorchDispatchMode` live-storage maximum and
+latency is the median of seven calls.
+
+| Mode | Group | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | ---: | ---: | ----: | ---: |
+| weight only | 128 | 96.51 | 28.51 | 68.00 | 29.849 | 12.136 |
+| weight only | per-channel | 32.01 | 20.01 | 12.00 | 14.787 | 14.801 |
+| fallback forward | 128 | 96.52 | 28.52 | 68.00 | 28.822 | 14.757 |
+| fallback forward | per-channel | 32.02 | 20.02 | 12.00 | 21.973 | 13.722 |
+
+The 4096 x 4096 grouped fallback forward therefore uses 70% less transient
+memory and runs about twice as fast; the per-channel path is unchanged at
+small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.py`
+pins the chunked/full-plane bitwise equality, the small-layer single pass, the
+bounded grouped peak and the absence of a retained expanded plane.
+
 ## EXL3 quantization stream and tile scratch
 
 EXL3 quantizes each projection as a serial chain of small tile launches, and it
