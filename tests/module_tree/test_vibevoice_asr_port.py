@@ -126,7 +126,7 @@ def nested_checkpoint(tmp_path):
     path.mkdir(parents=True)
     with torch.random.fork_rng():
         torch.manual_seed(27)
-        model = VibeVoiceAsrForConditionalGeneration(VibeVoiceAsrConfig(**tiny_fields())).eval()
+        model = VibeVoiceAsrForConditionalGeneration(VibeVoiceAsrConfig(**tiny_fields())).to(torch.bfloat16).eval()
     weights = model.state_dict()
     for native, released in {
         "model.language_model.layers.0.self_attn.q.weight": "language_model.model.layers.0.self_attn.q_proj.weight",
@@ -198,7 +198,7 @@ def test_public_processor_cache_and_structured_decode(nested_checkpoint, monkeyp
 def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path, method):
     root, folder = nested_checkpoint
     options = {
-        "dtypes": DtypeConfig(compute=torch.bfloat16, weights=torch.bfloat16),
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
         "attn": EagerAttn(), "backend": BACKEND.TORCH,
     }
     quant = method(
