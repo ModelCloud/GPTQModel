@@ -32,7 +32,7 @@ def _relative(table, n):
     return table[axis[:, None] - axis + n - 1]
 
 
-class SpatialAttention(nn.Module):
+class SpatialAttn(nn.Module):
     def __init__(self, d, heads, side):
         super().__init__()
         self.heads = heads
@@ -82,7 +82,7 @@ class MatteLayer(nn.Module):
         super().__init__()
         self.window = spec["window_size"] if index in spec["window_block_indices"] else 0
         self.input_layernorm = nn.LayerNorm(d, eps=1e-6)
-        self.self_attn = SpatialAttention(d, spec["num_attention_heads"], self.window or spec["image_size"] // 16)
+        self.self_attn = SpatialAttn(d, spec["num_attention_heads"], self.window or spec["image_size"] // 16)
         self.post_attn_layernorm = nn.LayerNorm(d, eps=1e-6)
         self.mlp = nn.Module()
         self.mlp.up = nn.Linear(d, 4 * d)
