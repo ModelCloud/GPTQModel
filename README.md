@@ -253,6 +253,8 @@ RCO reconstruction scoring accumulates FP64 error and reference energies in boun
 
 QuantEase row-chunks its coordinate sweep and objective, reusing the output plane as the working weight and reordering owned columns in place; see [QuantEase solver and objective scratch](docs/kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
 
+OmniQuant tiles fake-quant working planes into 4M-element row tiles with checkpointed backward recomputation and reuses cloned block and LET-fold storage; see [OmniQuant block-training scratch](docs/kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch).
+
 Qronos validates its inputs in bounded tiles and reuses output-sized buffers for the first-column tail products, keeping results bitwise identical while removing full weight clones, Hessian casts, lower-triangle copies and boolean masks; see [Qronos first-column scratch](docs/kernel-scratch-lifecycle.md#qronos-first-column-scratch) and [Qronos memory and scratch](docs/qronos.md#memory-and-scratch).
 
 OWQ unpacks packed codes in bounded int32 group chunks, reconstructs and decodes rows in bounded tiles, and tiles quantization grid fits, permutation gathers and final weight reconstruction; see [OWQ codec, forward and quantization scratch](docs/kernel-scratch-lifecycle.md#owq-codec-forward-and-quantization-scratch).

@@ -1,0 +1,599 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""OmniQuant bounded-scratch, copy-reuse and numerical parity regressions."""
+
+from __future__ import annotations
+
+import gc
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn as nn
+
+import gptqmodel.quantization.omniquant as omniquant
+from gptqmodel.quantization.omniquant import (
+    OmniQuantBlockTrainer,
+    _clone_block,
+    fake_quant_weight,
+    fold_let_scales,
+    fold_linear_parameters,
+)
+from gptqmodel.quantization.quantizer import finite_grid_steps
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MIB = 1024 * 1024
+_MIN_SCALE = 1e-5
+_MAX_SCALE = 1e4
+
+
+def _run_peak_script(script: str) -> int:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=240,
+    )
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    return int(lines[-1])
+
+
+def _full_plane_reference(
+    weight,
+    *,
+    bits,
+    group_size,
+    low_factor,
+    up_factor,
+    learn,
+    replay_dtype,
+):
+    """Independent full-plane formulation of the OmniQuant affine grid."""
+
+    work_dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
+    work = weight.to(dtype=work_dtype)
+    out_features, in_features = work.shape
+    beta = low_factor.to(device=work.device, dtype=work_dtype)
+    gamma = up_factor.to(device=work.device, dtype=work_dtype)
+    if group_size == -1 or group_size >= in_features:
+        raw_min = work.amin(dim=1, keepdim=True)
+        raw_max = work.amax(dim=1, keepdim=True)
+    else:
+        full = in_features // group_size
+        remainder = in_features % group_size
+        mins = []
+        maxs = []
+        if full:
+            chunk = work[:, : full * group_size].reshape(out_features, full, group_size)
+            mins.append(chunk.amin(dim=2))
+            maxs.append(chunk.amax(dim=2))
+        if remainder:
+            tail = work[:, full * group_size :]
+            mins.append(tail.amin(dim=1, keepdim=True))
+            maxs.append(tail.amax(dim=1, keepdim=True))
+        raw_min = torch.cat(mins, dim=1)
+        raw_max = torch.cat(maxs, dim=1)
+    low = torch.minimum(beta * raw_min, torch.zeros_like(raw_min))
+    high = torch.maximum(gamma * raw_max, torch.zeros_like(raw_max))
+    maxq = float((1 << bits) - 1)
+    scale = torch.clamp((high - low) / maxq, min=_MIN_SCALE, max=_MAX_SCALE)
+    zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
+    zero = torch.clamp(zero, min=0.0, max=maxq)
+    group_index = (
+        torch.zeros(in_features, dtype=torch.long, device=work.device)
+        if group_size == -1 or group_size >= in_features
+        else torch.arange(in_features, dtype=torch.long, device=work.device) // group_size
+    )
+    scale_col = scale.index_select(1, group_index)
+    zero_col = zero.index_select(1, group_index)
+    scaled = work / scale_col
+    rounded = torch.round(scaled)
+    if learn:
+        rounded = scaled + (rounded - scaled).detach()
+    if replay_dtype == torch.float16:
+        with torch.no_grad():
+            stored_scale = scale.to(torch.float16).to(scale.dtype)
+            limit = finite_grid_steps(
+                torch.maximum(scale, stored_scale),
+                torch.finfo(torch.float16).max,
+            )
+            limit = limit.index_select(1, group_index)
+        rounded = torch.clamp(rounded, min=-limit, max=limit)
+    codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
+    quantized = scale_col * (codes - zero_col)
+    return quantized, scale, zero, beta, gamma
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("learn", [False, True])
+@pytest.mark.parametrize("replay_dtype", [None, torch.float16])
+def test_tiled_fake_quant_matches_full_plane_reference(monkeypatch, device, dtype, learn, replay_dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(19)
+    out_features, in_features, group_size = 11, 17, 4
+    groups = (in_features + group_size - 1) // group_size
+    weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
+    weight[0] = weight[0].abs() + 0.1
+    weight[1] = -(weight[1].abs() + 0.1)
+    low = torch.rand(out_features, groups, dtype=dtype, device=device)
+    up = torch.rand(out_features, groups, dtype=dtype, device=device)
+    reference = _full_plane_reference(
+        weight,
+        bits=4,
+        group_size=group_size,
+        low_factor=low,
+        up_factor=up,
+        learn=learn,
+        replay_dtype=replay_dtype,
+    )
+
+    monkeypatch.setattr(omniquant, "_FAKE_QUANT_TILE_ELEMENTS", 20, raising=False)
+    actual = fake_quant_weight(
+        weight,
+        bits=4,
+        group_size=group_size,
+        low_factor=low,
+        up_factor=up,
+        learn=learn,
+        replay_dtype=replay_dtype,
+    )
+    assert torch.equal(actual.quantized, reference[0])
+    assert torch.equal(actual.scales, reference[1])
+    assert torch.equal(actual.zeros, reference[2])
+    assert torch.equal(actual.low_factor, reference[3])
+    assert torch.equal(actual.up_factor, reference[4])
+    # 17 columns at 20 elements per tile force a one-row tile boundary.
+    assert out_features > max(1, 20 // in_features)
+
+
+def test_tiled_fake_quant_gradients_match_full_plane_reference(monkeypatch):
+    torch.manual_seed(23)
+    out_features, in_features, group_size = 11, 17, 4
+    groups = (in_features + group_size - 1) // group_size
+    for device in ("cpu", "cuda"):
+        if device == "cuda" and not torch.cuda.is_available():
+            continue
+        for dtype in (torch.float32, torch.float64):
+            weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
+            low = torch.rand(out_features, groups, dtype=dtype, device=device)
+            up = torch.rand(out_features, groups, dtype=dtype, device=device)
+            grads = [
+                torch.randn(out_features, in_features, dtype=dtype, device=device),
+                torch.randn(out_features, groups, dtype=dtype, device=device),
+                torch.randn(out_features, groups, dtype=dtype, device=device),
+            ]
+            w_ref = weight.detach().clone().requires_grad_(True)
+            lo_ref = low.detach().clone().requires_grad_(True)
+            up_ref = up.detach().clone().requires_grad_(True)
+            ref = _full_plane_reference(
+                w_ref,
+                bits=4,
+                group_size=group_size,
+                low_factor=lo_ref,
+                up_factor=up_ref,
+                learn=True,
+                replay_dtype=torch.float16,
+            )
+            ref_loss = (ref[0] * grads[0]).sum() + (ref[1] * grads[1]).sum() + (ref[2] * grads[2]).sum()
+            ref_loss.backward()
+            expected = [w_ref.grad.clone(), lo_ref.grad.clone(), up_ref.grad.clone()]
+
+            monkeypatch.setattr(omniquant, "_FAKE_QUANT_TILE_ELEMENTS", 20, raising=False)
+            w = weight.detach().clone().requires_grad_(True)
+            lo = low.detach().clone().requires_grad_(True)
+            up_grad = up.detach().clone().requires_grad_(True)
+            actual = fake_quant_weight(
+                w,
+                bits=4,
+                group_size=group_size,
+                low_factor=lo,
+                up_factor=up_grad,
+                learn=True,
+                replay_dtype=torch.float16,
+            )
+            loss = (
+                (actual.quantized * grads[0]).sum()
+                + (actual.scales * grads[1]).sum()
+                + (actual.zeros * grads[2]).sum()
+            )
+            loss.backward()
+            tolerance = 0.0 if dtype == torch.float32 else 1e-12
+            for left, right in zip((w.grad, lo.grad, up_grad.grad), expected):
+                if tolerance == 0.0:
+                    assert torch.equal(left, right)
+                else:
+                    torch.testing.assert_close(left, right, rtol=0, atol=tolerance)
+
+
+class _ToyBlock(nn.Module):
+    def __init__(self, hidden=8, mlp=12, kv_heads=2, heads=2):
+        super().__init__()
+        self.input_layernorm = nn.LayerNorm(hidden)
+        self.self_attn = nn.Module()
+        self.self_attn.q = nn.Linear(hidden, heads * 4, bias=True)
+        self.self_attn.k = nn.Linear(hidden, kv_heads * 4, bias=True)
+        self.self_attn.v = nn.Linear(hidden, kv_heads * 4, bias=True)
+        self.self_attn.out = nn.Linear(kv_heads * 4, hidden, bias=False)
+        self.post_attn_layernorm = nn.LayerNorm(hidden)
+        self.mlp = nn.Module()
+        self.mlp.gate = nn.Linear(hidden, mlp, bias=False)
+        self.mlp.up = nn.Linear(hidden, mlp, bias=False)
+        self.mlp.down = nn.Linear(mlp, hidden, bias=False)
+
+    def forward(self, x):
+        normed = self.input_layernorm(x)
+        value = self.self_attn.v(normed)
+        hidden = x + self.self_attn.out(value)
+        normed2 = self.post_attn_layernorm(hidden)
+        gate = self.mlp.gate(normed2)
+        up = self.mlp.up(normed2)
+        return hidden + self.mlp.down(torch.nn.functional.silu(gate) * up)
+
+
+def test_trainer_chunking_preserves_trained_parameters(monkeypatch):
+    torch.manual_seed(5)
+    block = _ToyBlock()
+    targets = {
+        path: {"bits": 4, "group_size": 8}
+        for path in (
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
+        )
+    }
+    norm_groups = {
+        "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
+        "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+    }
+    activation_peaks = {
+        "self_attn.q": torch.ones(8),
+        "mlp.up": torch.ones(8),
+        "self_attn.out": torch.ones(8),
+    }
+    weight_peaks = {path: block.get_submodule(path).weight.abs().amax(dim=0) for path in activation_peaks}
+    inputs = [[torch.randn(1, 3, 8)], [torch.randn(1, 3, 8)]]
+    outputs = [[block(item[0])] for item in inputs]
+
+    def run(tile_elements):
+        monkeypatch.setattr(omniquant, "_FAKE_QUANT_TILE_ELEMENTS", tile_elements, raising=False)
+        trainer = OmniQuantBlockTrainer(
+            block,
+            targets=targets,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            lwc=True,
+            let=True,
+            alpha=0.5,
+            group_size=8,
+            activation_peaks=activation_peaks,
+            weight_peaks=weight_peaks,
+        )
+        loss = trainer.train(
+            inputs=inputs,
+            outputs=outputs,
+            epochs=2,
+            lwc_lr=1e-2,
+            let_lr=1e-2,
+            weight_decay=0.0,
+        )
+        return trainer, loss
+
+    full, full_loss = run(10**9)
+    tiled, tiled_loss = run(16)
+    assert full_loss == tiled_loss
+    assert full.let_scales.keys() == tiled.let_scales.keys()
+    for path in full.let_scales:
+        assert torch.equal(full.let_scales[path], tiled.let_scales[path])
+    for path in full.lwc_factors:
+        for left, right in zip(full.lwc_factors[path], tiled.lwc_factors[path]):
+            assert torch.equal(left, right)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+@pytest.mark.parametrize("with_output_scale", [False, True])
+def test_fold_linear_parameters_in_place_matches_reference(dtype, with_output_scale):
+    torch.manual_seed(31)
+    weight = torch.randn(8, 12, dtype=dtype, requires_grad=True)
+    bias = torch.randn(8, dtype=dtype, requires_grad=True)
+    input_scale = (torch.rand(12) + 0.5).detach().requires_grad_(True)
+    output_scale = (torch.rand(8) + 0.5).detach().requires_grad_(True)
+    w_ref = weight.detach().clone().requires_grad_(True)
+    b_ref = bias.detach().clone().requires_grad_(True)
+    i_ref = input_scale.detach().clone().requires_grad_(True)
+    o_ref = output_scale.detach().clone().requires_grad_(True)
+    expected_w = w_ref.float()
+    expected_b = b_ref.float()
+    if with_output_scale:
+        expected_w = expected_w / o_ref[:, None]
+        expected_b = expected_b / o_ref
+    expected_w = expected_w * i_ref[None, :]
+    upstream = torch.randn(8, 12)
+    ((expected_w * upstream).sum() + expected_b.sum()).backward()
+    expected_grads = [
+        w_ref.grad.clone(),
+        b_ref.grad.clone(),
+        i_ref.grad.clone(),
+        o_ref.grad.clone() if with_output_scale else None,
+    ]
+
+    actual_w, actual_b = fold_linear_parameters(
+        weight,
+        bias,
+        input_scale=input_scale,
+        output_scale=output_scale if with_output_scale else None,
+    )
+    ((actual_w * upstream).sum() + actual_b.sum()).backward()
+    assert torch.equal(actual_w, expected_w)
+    assert torch.equal(actual_b, expected_b)
+    for left, right in zip(
+        (
+            weight.grad,
+            bias.grad,
+            input_scale.grad,
+            output_scale.grad if with_output_scale else None,
+        ),
+        expected_grads,
+    ):
+        if right is None:
+            assert left is None
+        else:
+            assert torch.equal(left, right)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_fold_let_scales_matches_out_of_place_reference(dtype):
+    torch.manual_seed(37)
+    block = _ToyBlock().to(dtype=dtype)
+    scales = {
+        "input_layernorm": torch.rand(8) + 0.2,
+        "post_attn_layernorm": torch.rand(8) + 0.2,
+        "self_attn.v": torch.rand(8) + 0.2,
+    }
+    before = {name: tensor.detach().clone() for name, tensor in block.named_parameters()}
+    fold_let_scales(
+        block,
+        norm_groups={
+            "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
+            "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+        },
+        v_out=("self_attn.v", "self_attn.out"),
+        let_scales=scales,
+    )
+    updated = dict(block.named_parameters())
+    for name, original in before.items():
+        if name.startswith("input_layernorm."):
+            expected = (original.float() / scales["input_layernorm"]).to(dtype)
+        elif name.startswith("post_attn_layernorm."):
+            expected = (original.float() / scales["post_attn_layernorm"]).to(dtype)
+        elif name == "self_attn.q.weight" or name == "self_attn.k.weight":
+            expected = (original.float() * scales["input_layernorm"][None, :]).to(dtype)
+        elif name == "self_attn.v.weight":
+            first = (original.float() * scales["input_layernorm"][None, :]).to(dtype)
+            expected = (first.float() / scales["self_attn.v"][:, None]).to(dtype)
+        elif name == "self_attn.v.bias":
+            expected = (original.float() / scales["self_attn.v"]).to(dtype)
+        elif name == "self_attn.out.weight":
+            expected = (original.float() * scales["self_attn.v"][None, :]).to(dtype)
+        elif name.startswith("mlp.gate.") or name.startswith("mlp.up."):
+            expected = (original.float() * scales["post_attn_layernorm"][None, :]).to(dtype)
+        else:
+            expected = original
+        assert torch.equal(updated[name].detach(), expected), name
+
+
+def test_clone_block_is_private_float32_copy():
+    torch.manual_seed(41)
+    block = _ToyBlock().half()
+    source = {name: tensor.detach().clone() for name, tensor in block.named_parameters()}
+    clone = _clone_block(block, torch.device("cpu"))
+    source_ptrs = {tensor.data_ptr() for tensor in block.parameters()}
+    for name, tensor in clone.named_parameters():
+        assert tensor.dtype == torch.float32
+        assert not tensor.requires_grad
+        assert tensor.data_ptr() not in source_ptrs
+        assert torch.equal(tensor, source[name].float())
+
+
+def test_fake_quant_forward_peak_bounded_cpu():
+    script = f"""
+import gc, sys, threading, time, torch
+sys.path.insert(0, {str(REPO_ROOT)!r})
+from gptqmodel.quantization.omniquant import fake_quant_weight
+def rss():
+    for line in open("/proc/self/status"):
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1])
+torch.set_num_threads(4)
+torch.manual_seed(0)
+w = torch.randn(4096, 4096)
+lo = torch.rand(4096, 32)
+up = torch.rand(4096, 32)
+def run():
+    wg = w.detach().requires_grad_(True)
+    lg = lo.detach().requires_grad_(True)
+    ug = up.detach().requires_grad_(True)
+    return fake_quant_weight(
+        wg, bits=4, group_size=128, low_factor=lg, up_factor=ug,
+        learn=True, replay_dtype=torch.float16,
+    )
+result = run()
+del result
+gc.collect()
+base = rss()
+peak = [base]
+stop = [False]
+def sampler():
+    while not stop[0]:
+        value = rss()
+        if value > peak[0]:
+            peak[0] = value
+        time.sleep(0.001)
+thread = threading.Thread(target=sampler)
+thread.start()
+result = run()
+stop[0] = True
+thread.join()
+assert torch.isfinite(result.quantized).all()
+print(peak[0] - base)
+"""
+    peak_kb = _run_peak_script(script)
+    # Unbounded full planes peak near 700 MiB; tiled scratch stays under 380 MiB.
+    assert peak_kb < 380 * 1024, f"CPU peak {peak_kb / 1024:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_fake_quant_forward_peak_bounded_cuda():
+    torch.manual_seed(0)
+    device = torch.device("cuda")
+    rows, cols = 4096, 4096
+    weight = torch.randn(rows, cols, device=device)
+    low = torch.rand(rows, cols // 128, device=device)
+    up = torch.rand(rows, cols // 128, device=device)
+
+    def run():
+        return fake_quant_weight(
+            weight.detach().requires_grad_(),
+            bits=4,
+            group_size=128,
+            low_factor=low.detach().requires_grad_(),
+            up_factor=up.detach().requires_grad_(),
+            learn=True,
+            replay_dtype=torch.float16,
+        )
+
+    result = run()
+    del result
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = run()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert torch.isfinite(result.quantized).all()
+    # Unbounded full planes peak near 714 MiB; tiled scratch stays under 360 MiB.
+    assert peak < 360 * MIB, f"CUDA peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_trainer_peak_bounded_cuda():
+    class _Block(nn.Module):
+        def __init__(self, hidden, mlp):
+            super().__init__()
+            self.input_layernorm = nn.LayerNorm(hidden)
+            self.self_attn = nn.Module()
+            self.self_attn.q = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.k = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.v = nn.Linear(hidden, hidden, bias=False)
+            self.self_attn.out = nn.Linear(hidden, hidden, bias=False)
+            self.post_attn_layernorm = nn.LayerNorm(hidden)
+            self.mlp = nn.Module()
+            self.mlp.gate = nn.Linear(hidden, mlp, bias=False)
+            self.mlp.up = nn.Linear(hidden, mlp, bias=False)
+            self.mlp.down = nn.Linear(mlp, hidden, bias=False)
+
+        def forward(self, x):
+            normed = self.input_layernorm(x)
+            value = self.self_attn.v(normed)
+            hidden = x + self.self_attn.out(value)
+            normed2 = self.post_attn_layernorm(hidden)
+            gate = self.mlp.gate(normed2)
+            up = self.mlp.up(normed2)
+            return hidden + self.mlp.down(torch.nn.functional.silu(gate) * up)
+
+    torch.manual_seed(0)
+    device = torch.device("cuda")
+    hidden, mlp, seq = 1024, 2048, 32
+    block = _Block(hidden, mlp).to(device)
+    x = torch.randn(1, seq, hidden, device=device)
+    inputs = [[x], [x * 0.5]]
+    with torch.no_grad():
+        outputs = [[block(x)], [block(x * 0.5)]]
+    targets = {
+        path: {"bits": 4, "group_size": 128}
+        for path in (
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
+        )
+    }
+    norm_groups = {
+        "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
+        "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+    }
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    trainer = OmniQuantBlockTrainer(
+        block,
+        targets=targets,
+        norm_groups=norm_groups,
+        v_out=("self_attn.v", "self_attn.out"),
+        lwc=True,
+        let=False,
+        alpha=0.5,
+        group_size=128,
+    )
+    trainer.train(
+        inputs=inputs,
+        outputs=outputs,
+        epochs=1,
+        lwc_lr=1e-2,
+        let_lr=1e-2,
+        weight_decay=0.0,
+    )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    # Full-plane autograd peaks near 211 MiB; tiled training stays under 190 MiB.
+    assert peak < 190 * MIB, f"trainer peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+def test_clone_block_peak_bounded_cuda():
+    class _Block(nn.Module):
+        def __init__(self, hidden, mlp):
+            super().__init__()
+            self.q = nn.Linear(hidden, hidden, bias=False)
+            self.k = nn.Linear(hidden, hidden, bias=False)
+            self.v = nn.Linear(hidden, hidden, bias=False)
+            self.out = nn.Linear(hidden, hidden, bias=False)
+            self.gate = nn.Linear(hidden, mlp, bias=False)
+            self.up = nn.Linear(hidden, mlp, bias=False)
+            self.down = nn.Linear(mlp, hidden, bias=False)
+
+    device = torch.device("cuda")
+    torch.manual_seed(0)
+    block = _Block(2048, 4096).to(device).half()
+    _clone_block(_Block(8, 16).to(device).half(), device)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    clone = _clone_block(block, device)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    assert clone.q.weight.dtype == torch.float32
+    # Full source-dtype copy plus float32 copy peaks near 208 MiB; direct
+    # float32 materialization stays under 185 MiB.
+    assert peak < 185 * MIB, f"clone peak {peak / MIB:.1f} MiB"
