@@ -3025,6 +3025,16 @@
       }
     }
   },
+  "fsmt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/fsmt/config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "fun_asr_nano": {
     "default": {
       "layers": {
