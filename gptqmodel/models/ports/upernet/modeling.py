@@ -44,9 +44,8 @@ def resize(grid, target):
 
 
 class PyramidHead(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, widths):
         super().__init__()
-        widths = config.backbone_config.hidden_sizes
         dim = config.hidden_size
         self.psp_modules = nn.ModuleList(
             nn.Sequential(nn.AdaptiveAvgPool2d(scale), FeatureConv(widths[-1], dim, 1)) for scale in config.pool_scales
@@ -73,9 +72,9 @@ class PyramidHead(nn.Module):
 class AuxiliaryHead(nn.Module):
     """Retain the released training branch during inference and packed export."""
 
-    def __init__(self, config):
+    def __init__(self, config, inputs):
         super().__init__()
-        self.convs = nn.ModuleList([FeatureConv(config.auxiliary_in_channels, config.auxiliary_channels)])
+        self.convs = nn.ModuleList([FeatureConv(inputs, config.auxiliary_channels)])
         self.classifier = nn.Conv2d(config.auxiliary_channels, config.num_labels, 1)
 
 
@@ -89,8 +88,8 @@ class UperNetForSemanticSegmentation(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.backbone = FeatureBackbone(config.backbone_config)
-        self.decode_head = PyramidHead(config)
-        self.auxiliary_head = AuxiliaryHead(config) if config.use_auxiliary_head else None
+        self.decode_head = PyramidHead(config, config.backbone_config.hidden_sizes)
+        self.auxiliary_head = AuxiliaryHead(config, config.auxiliary_in_channels) if config.use_auxiliary_head else None
         self.post_init()
 
     def _init_weights(self, module):

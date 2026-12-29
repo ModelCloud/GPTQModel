@@ -58,11 +58,16 @@ class BeitEncoder(CLIPEncoder):
     layer_class = BeitLayer
 
 
-class BeitBackbone(nn.Module):
+class BeitTokenEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.embedder = BeitEmbeddings(config)
         self.encoder = BeitEncoder(config)
+
+
+class BeitBackbone(BeitTokenEncoder):
+    def __init__(self, config):
+        super().__init__(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, pixels):
@@ -70,7 +75,7 @@ class BeitBackbone(nn.Module):
         return self.final_layernorm(tokens[:, 1:].mean(dim=1))
 
 
-class BeitForImageClassification(DinoV2ModelBase):
+class BeitModelBase(DinoV2ModelBase):
     config_class = BeitConfig
     base_model_prefix = "beit"
     main_input_name = "pixel_values"
@@ -80,12 +85,6 @@ class BeitForImageClassification(DinoV2ModelBase):
     _no_split_modules = ["BeitLayer"]
     _can_record_outputs = {"attentions": BeitAttn, "hidden_states": BeitLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.add_module(self.base_model_prefix, BeitBackbone(config))
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -97,6 +96,14 @@ class BeitForImageClassification(DinoV2ModelBase):
 
     def get_input_embeddings(self):
         return None
+
+
+class BeitForImageClassification(BeitModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.add_module(self.base_model_prefix, BeitBackbone(config))
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
 
     @can_return_tuple
     @capture_outputs(tie_last_hidden_states=False)

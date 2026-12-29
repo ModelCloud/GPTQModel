@@ -270,6 +270,10 @@ def local_model_loader_for_config(payload):
         from .definitions.mbart import mbart_definition
 
         return mbart_definition(payload.get("architectures"), payload.get("is_encoder_decoder", True)).loader
+    if payload.get("model_type") == "beit":
+        from .definitions.beit import beit_definition
+
+        return beit_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "marian":
         from .definitions.marian import marian_definition
 
