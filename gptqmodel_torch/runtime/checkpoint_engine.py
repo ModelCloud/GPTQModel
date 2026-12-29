@@ -736,20 +736,23 @@ def _direct_checkpoint_keys(state_dict):
             def key(path):
                 return tuple(cache.natural_key(path))
 
-            # Bound list shifts and insert equal keys after earlier entries.
-            if len(state_dict) - index <= 32 and index >= 64:
+            remaining = len(state_dict) - index
+            short = remaining <= 32 and index >= 64
+            if short or remaining * 8 <= len(state_dict):
                 names = list(state_dict)
                 tail = names[index:]
-                del names[index:]
-                for item in tail:
-                    insort_right(names, item, key=key)
-                return names
-            # Limit the extra minimum scan to the final eighth. Equal keys
-            # in the verified prefix precede all equal keys in the tail.
-            if (len(state_dict) - index) * 8 <= len(state_dict):
-                names = list(state_dict)
-                smallest = min(map(key, names[index:]))
-                start = bisect_right(names, smallest, hi=index, key=key)
+                # Locate the affected suffix once. Equal prefix keys stay first.
+                if short and remaining < 4:
+                    start = 0
+                else:
+                    start = bisect_right(names, min(map(key, tail)), hi=index, key=key)
+                # Use insertion for tiny tails or distant moves to bound sort memory.
+                if short and (remaining < 4 or index - start > 32):
+                    del names[index:]
+                    for item in tail:
+                        insort_right(names, item, key=key)
+                    return names
+                del tail
                 if start == 0:
                     names.sort(key=key)
                 else:
