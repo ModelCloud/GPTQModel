@@ -12,6 +12,7 @@ pages below document specific features, compatibility boundaries, and implementa
 | Install and run a model | [Installation and quickstart](https://github.com/ModelCloud/GPTQModel/wiki/Installation-and-Quickstart) · [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference) |
 | Quantize a model | [The `Quantize` API](quantize-api.md) |
 | Calibrate speech recognition models | [Sample rates, packing targets and decoding](speech-calibration.md) |
+| Check a mixed-precision rule | [Module names, matching and an offline test](module-targets.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
