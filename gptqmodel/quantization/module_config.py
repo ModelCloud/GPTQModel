@@ -349,6 +349,13 @@ def module_constructor_config(
             "in_group_size": module.in_group_size,
             "out_group_size": module.out_group_size,
         }
+    elif quant_type == "gptvq":
+        options = {
+            "vector_size": module.vector_size,
+            "index_bits": module.index_bits,
+            "group_columns": module.group_columns,
+            "group_rows": module.group_rows,
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

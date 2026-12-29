@@ -96,6 +96,39 @@ flowchart TD
 The ROCm capture exclusion and existing compiled-call fallback are preserved.
 Removing environment decisions does not add a kernel or change kernel selection.
 
+## Best-state snapshots and weight staging
+
+The stage runners compare validation loss each epoch and keep the best state.
+They previously copied the entire `state_dict`, including the frozen weight, on
+stage entry and on every improvement. The snapshot now includes only parameters
+that appear in the stage's optimizer groups and therefore can change, captured
+as one fresh tensor per active parameter (optionally dtype-compressed per
+`best_state_dtype`), refreshed in place with `copy_`, and restored only into
+those parameters. Buffers and frozen parameters remain live and untouched.
+
+`_ParoOptimLinear` also takes `clone_weight`. `optimize_paro_linear` casts the
+input weight to FP32 once; when that cast created a fresh tensor (FP16/BF16
+input), the model adopts it without a second clone. When the FP32 cast aliases
+the caller's storage, the model still clones so optimization never mutates the
+caller's weight. `weight_opt` and `bias_opt` are released immediately after
+model construction.
+
+| Path | Before | After |
+| --- | --- | --- |
+| Rotation stage best-state snapshot | Full `state_dict`, including 4096x4096 FP32 weight (64 MiB) | Active rotation parameters only (`channel_scales_opt`, `theta`) |
+| Finetune stage best-state snapshot | Full `state_dict` including frozen rotation parameters | Active weight and quantizer parameters only |
+| Validation improvement | New full `state_dict` copies allocated | Existing snapshot refreshed in place |
+| CUDA-graph rollback state | Full `state_dict` copy | Active parameters only |
+| FP16/BF16 input weight | FP32 cast plus `_ParoOptimLinear` clone | FP32 cast adopted directly, no second copy |
+| FP32 input weight | Clone | Clone (caller tensor remains immutable) |
+
+Measured on RTX 4090 with `optimize_paro_linear` at 4096x4096 FP32, group 128,
+one rotation and one finetune epoch: both-stages peak dropped 546.2 to
+518.6 MiB, rotation-only 546.2 to 482.1 MiB, and finetune-only was unchanged at
+518.7/518.6 MiB because the weight is optimizer-active there. The full
+before/after table, including the STE reductions, is in
+[Paro STE calibration scratch](kernel-scratch-lifecycle.md#paro-ste-calibration-scratch).
+
 ## Validation contracts
 
 `tests/test_paro.py` compares independent FP64 scales, integer zero points,

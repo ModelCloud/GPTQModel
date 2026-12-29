@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..marian.modeling import MarianDecoderLayer, MarianEncoderLayer
-from ..native.bart.modeling_bart import BartDecoder, BartEncoder, BartModelBase
+from ..native.bart.modeling_bart import BartDecoder, BartEncoder, BartModelBase, PreScaledBartAttention
 from ..runtime import BaseModelOutput, GenerationMixin, Seq2SeqLMOutput, can_return_tuple, merge_with_config_defaults
 from ..runtime import initialization as init
 from ..runtime.loss import seq2seq_logits_and_loss
@@ -48,7 +48,9 @@ class _FSMTStack:
         depth = config.layers_hidden if decoder else config.encoder_layers
         self.token_embedding = nn.Embedding(vocab, width, padding)
         self.position_embedding = FSMTPositionEmbedding(config.max_position_embeddings + padding + 1, width, padding)
-        self.layers = nn.ModuleList(layer_class(config, index) for index in range(depth))
+        self.layers = nn.ModuleList(
+            layer_class(config, index, attention_cls=PreScaledBartAttention) for index in range(depth)
+        )
         self.gradient_checkpointing = False
         self.layerdrop = config.decoder_layerdrop if decoder else config.encoder_layerdrop
         self.dropout = config.dropout

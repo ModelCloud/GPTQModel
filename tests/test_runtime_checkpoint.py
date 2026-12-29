@@ -345,6 +345,28 @@ def _engine_load_config(weight_mapping):
     )
 
 
+def test_rename_replaces_only_the_matched_suffix():
+    rule = checkpoint.WeightRenaming(r"weight$", "bias")
+    assert rule.rename_source_key("weight.layer.weight") == ("weight.layer.bias", r"weight$")
+
+
+def test_rename_selects_outer_branch_with_nested_capture():
+    rule = checkpoint.WeightRenaming([r"^old\.(\d+)", r"^other\.(\d+)"], r"layer.\1")
+    assert rule.rename_source_key("other.12.weight") == ("layer.12.weight", r"^other\.(\d+)")
+
+
+def test_direct_checkpoint_keys_are_literal():
+    model = _engine_model()
+    model.register_parameter("weight[", nn.Parameter(torch.zeros(2, 2)))
+    state = {"weight[": torch.ones(2, 2)}
+
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([]))
+
+    torch.testing.assert_close(getattr(model, "weight["), state["weight["])
+    assert info.missing_keys == {"first", "second"}
+    assert not info.unexpected_keys
+
+
 def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
     tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
     state_dict = {
@@ -402,6 +424,28 @@ def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
     assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
     for name in ("first", "second"):
         assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
+
+
+def test_unsharded_converter_skips_shard_index(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    spawn = engine.spawn_materialize
+    calls = []
+
+    def record(pool, tensor, device, dtype, **kwargs):
+        calls.append((device, kwargs["sharding_op"], kwargs["tensor_idx"]))
+        return spawn(pool, tensor, device, dtype, **kwargs)
+
+    monkeypatch.setattr(engine, "spawn_materialize", record)
+    model = _engine_model()
+    packed = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    converter = checkpoint.WeightConverter(
+        "packed", ["first", "second"], operations=[checkpoint.Chunk(dim=0)], force_cpu=True
+    )
+    checkpoint.convert_and_load_state_dict_in_model(model, {"packed": packed}, _engine_load_config([converter]))
+    assert calls == [("cpu", None, None)]
+    torch.testing.assert_close(model.first, packed[:2])
+    torch.testing.assert_close(model.second, packed[2:])
 
 
 def test_owned_conversion_engine_accepts_framework_transforms():
@@ -825,6 +869,52 @@ def test_owned_special_operations_reverse_is_owned():
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
 
 
+@pytest.mark.parametrize("prefix", ["", "old."])
+def test_unmatched_lazy_checkpoint_keys_reported_without_reads(prefix):
+    class LazyState(dict):
+        def __getitem__(self, key):
+            assert key == prefix + "first"
+            return super().__getitem__(key)
+
+    model = _engine_model()
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")] if prefix else [])
+    state = LazyState({prefix + "first": torch.ones(2, 2), prefix + "unused": None})
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+
+    assert info.unexpected_keys == {"unused"}
+    assert info.missing_keys == {"second"}
+    torch.testing.assert_close(model.first, torch.ones(2, 2))
+
+
+def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):
+    import weakref
+
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    refs = {}
+
+    class LazyState(dict):
+        def __getitem__(self, key):
+            tensor = torch.ones(2, 2)
+            refs[key] = weakref.ref(tensor)
+            return tensor
+
+    seen = []
+
+    def record(key, model, loading_info):
+        seen.append(key)
+        if key == "y":
+            assert refs["old.x"]() is None
+
+    monkeypatch.setattr(engine, "_add_unmatched_checkpoint_key", record)
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")])
+    config.dense_dtypes = object()
+    config.resolve_storage_dtypes = lambda model, tensors: {}
+    state = LazyState.fromkeys(["old.y", "old.x"])
+    checkpoint.convert_and_load_state_dict_in_model(_engine_model(), state, config)
+    assert seen == ["x", "y"]
+
+
 def test_dense_planning_reuses_canonical_checkpoint_mapping():
     model = _engine_model()
     state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
@@ -1060,3 +1150,297 @@ def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
     state = {"layer.10": 10, "layer.2": 2}
     entries = engine._checkpoint_load_entries(state, (), (), prefix, state, set())
     assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]
+
+
+def test_prefix_only_entries_skip_empty_transform_lists(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args):
+        pytest.fail("No rename or converter rules were supplied")
+
+    monkeypatch.setattr(engine, "apply_renamings", unexpected)
+    monkeypatch.setattr(engine, "apply_converters", unexpected)
+    state = {"model.x": 1, "layer.10": 2, "layer.2": 3}
+    meta = {"x": 1, "model.layer.10": 2}
+    assert list(engine._checkpoint_load_entries(state, (), (), "model", meta, set())) == [
+        ("layer.2", "layer.2", None, 3),
+        ("layer.10", "model.layer.10", None, 2),
+        ("model.x", "x", None, 1),
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "model"])
+def test_direct_dtype_planning_precedes_entry_reads(prefix):
+    reads = []
+
+    class State(dict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    state = State(first=torch.ones(2, 2), second=torch.zeros(2, 2))
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert tensors is state
+        assert not reads
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    model = _engine_model()
+    model.base_model_prefix = prefix
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert reads == ["first", "second"]
+
+
+def test_prefix_dtype_planning_keeps_late_rename():
+    model = _engine_model()
+    model.base_model_prefix = "model"
+    state = {"first": torch.ones(2, 2), "model.second": torch.full((2, 2), 2.0)}
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert set(tensors) == {"first", "second"}
+        assert tensors["second"] is state["model.second"]
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    torch.testing.assert_close(model.second, state["model.second"])
+
+
+def test_naturally_ordered_direct_load_skips_sort(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Already ordered keys do not require sorting")
+
+    monkeypatch.setattr(engine, "sorted", unexpected, raising=False)
+    state = {"layer.2": 1, "layer.02": 2, "layer.10": 3}
+    rows = engine._checkpoint_load_entries(state, (), (), None, state, set())
+    assert [row[-1] for row in rows] == [1, 2, 3]
+
+
+def test_direct_load_handles_late_inversion():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    state = {f"layer.{i}": i for i in (*range(100), 101, 100)}
+    rows = _checkpoint_load_entries(state, (), (), None, state, set())
+    assert [row[-1] for row in rows] == list(range(102))
+
+
+def test_short_unordered_tail_reuses_sorted_prefix(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A short tail should reuse the verified prefix")
+
+    monkeypatch.setattr(engine, "sorted", unexpected, raising=False)
+    state = {f"layer.{i}": i for i in range(100)}
+    state.update({"layer.02": 200, "layer.01": 100})
+    keys = list(engine._direct_checkpoint_keys(state))
+    assert keys[:5] == ["layer.0", "layer.1", "layer.01", "layer.2", "layer.02"]
+    assert keys[5:] == list(state)[3:100]
+
+
+def test_long_local_checkpoint_tail_skips_verified_prefix(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(name, **kwargs):
+        calls.append(name)
+        return natural_key(name, **kwargs)
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {f"layer.{i}": i for i in (*range(1000), *reversed(range(1000, 1100)))}
+    state["layer.0999"] = -1
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=natural_key)
+    assert calls.count("layer.0") == 1
+
+
+def test_checkpoint_component_cache_parses_only_misses():
+    from gptqmodel_torch.runtime.conversion_utils import _ComponentCache
+
+    cache = _ComponentCache()
+    assert cache["expert10"] == (1, "expert", 10)
+    assert cache["02"] == (0, 2)
+    for i in range(5000):
+        assert cache[str(i)] == (0, i)
+    assert len(cache) == 4096
+
+
+def test_saturated_numeric_cache_skips_general_parser(monkeypatch):
+    from gptqmodel_torch.runtime import conversion_utils as utils
+
+    cache = utils._ComponentCache()
+    for index in range(4096):
+        assert cache[str(index)] == (0, index)
+
+    def unexpected(part):
+        pytest.fail(f"General component parser invoked for numeric index {part}")
+
+    monkeypatch.setattr(utils, "_parse_component", unexpected)
+    assert utils.dot_natural_key("0005000.5001", cache=cache) == [(0, 5000), (0, 5001)]
+    assert len(cache) == 4096
+
+
+def test_full_cache_classifies_text_component_once():
+    from gptqmodel_torch.runtime.conversion_utils import _ComponentCache
+
+    class TrackedName(str):
+        checks = 0
+
+        def isdigit(self):
+            self.checks += 1
+            return super().isdigit()
+
+    cache = _ComponentCache.fromkeys(range(4096))
+    name = TrackedName("expert0042")
+    assert cache[name] == (1, "expert", 42)
+    assert name.checks == 1
+    assert name not in cache
+
+
+def test_checkpoint_device_paths_are_literal_and_component_bounded():
+    from gptqmodel_torch.runtime.checkpoint_engine import _expand_device_map, _get_device
+
+    devices = {"": "cpu", "layers.1": "disk", "layers.1.q": 0, "layers.1.q.bias": 1, "a+b": 2}
+    expected = {
+        "layers.10.weight": "cpu",
+        "layers.1.q_proj.weight": "disk",
+        "layers.1.q.weight": 0,
+        "layers.1.q.bias": 1,
+        "layersX1.weight": "cpu",
+        "a+b.weight": 2,
+    }
+    assert _expand_device_map(devices, list(expected)) == expected
+    for name, device in expected.items():
+        assert _get_device(devices, name) == device
+    assert _get_device(devices, "layers.1.weight", valid_torch_device=True) == "cpu"
+    assert _get_device(None, "weight") == _get_device({}, "weight") == "cpu"
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_checkpoint_assignment_checks_distribution_once(monkeypatch, distributed):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    model = nn.Linear(3, 2, bias=False)
+    ref = model.weight
+    calls = []
+
+    def classify(value):
+        assert value is ref
+        calls.append(value)
+        return distributed
+
+    monkeypatch.setattr(engine, "_is_dtensor", classify)
+    if distributed:
+        ref._local_tensor = torch.zeros(1, 3)
+        ref.requires_grad_(False)
+        monkeypatch.setattr(engine, "_dtensor_from_local_like", lambda local, _: local)
+    value = torch.ones(1 if distributed else 2, 3)
+    info = SimpleNamespace(missing_keys={"weight"}, mismatched_keys=set())
+    engine.set_param_for_module(model, "weight", value, info, None)
+    assert len(calls) == 1
+    assert not info.missing_keys and not info.mismatched_keys
+    assert model.weight.requires_grad == (not distributed)
+    torch.testing.assert_close(model.weight, value)
+
+
+def test_plain_checkpoint_tensors_skip_distributed_import(monkeypatch):
+    import builtins
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _is_dtensor
+
+    imports = []
+    original = builtins.__import__
+
+    def track(name, *args, **kwargs):
+        if name == "torch.distributed.tensor":
+            imports.append(name)
+        return original(name, *args, **kwargs)
+
+    tensor = torch.ones(1)
+    parameter = nn.Parameter(tensor)
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", track)
+        assert not _is_dtensor(tensor)
+        assert not _is_dtensor(parameter)
+    assert not imports
+
+
+def test_checkpoint_assignment_resolves_live_children_once():
+    from gptqmodel_torch.runtime.checkpoint_engine import set_param_for_module
+
+    calls = []
+
+    class Model(nn.Module):
+        def __getattr__(self, name):
+            if name == "child":
+                calls.append(name)
+            return super().__getattr__(name)
+
+    model = Model()
+    first = nn.Linear(2, 2)
+    second = nn.Linear(2, 2)
+    info = SimpleNamespace(missing_keys=set(), mismatched_keys=set())
+    for i, child in enumerate((first, second)):
+        model.child = child
+        set_param_for_module(model, "child.weight", torch.full((2, 2), float(i)), info, None)
+    assert calls == ["child", "child"]
+    torch.testing.assert_close(first.weight, torch.zeros(2, 2))
+    torch.testing.assert_close(second.weight, torch.ones(2, 2))
+
+
+def test_checkpoint_assignment_respects_custom_get_submodule():
+    from gptqmodel_torch.runtime.checkpoint_engine import set_param_for_module
+
+    class Model(nn.Module):
+        def get_submodule(self, target):
+            assert target == "alias"
+            return self.child
+
+    model = Model()
+    model.child = nn.Linear(2, 2)
+    info = SimpleNamespace(missing_keys=set(), mismatched_keys=set())
+    set_param_for_module(model, "alias.weight", torch.ones(2, 2), info, None)
+    torch.testing.assert_close(model.child.weight, torch.ones(2, 2))
+
+
+@pytest.mark.parametrize("path", ["0.absent", "0.weight"])
+def test_checkpoint_owner_preserves_invalid_path_diagnostics(path):
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_owner
+
+    model = nn.Sequential(nn.Linear(2, 2))
+    with pytest.raises(AttributeError) as expected:
+        model.get_submodule(path)
+    with pytest.raises(AttributeError) as actual:
+        _checkpoint_owner(model, path)
+    assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("module", [checkpoint, framework_core])
+def test_checkpoint_fan_in_copies_converter_once_per_destination(monkeypatch, module):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    copies = []
+    original = engine.deepcopy
+    converter = module.WeightConverter(["left", "right"], "first", operations=[module.Concatenate(dim=0)])
+
+    def track(obj):
+        if obj is converter:
+            copies.append(obj)
+        return original(obj)
+
+    monkeypatch.setattr(engine, "deepcopy", track)
+    model = _engine_model()
+    state = {"left": torch.ones(1, 2), "right": torch.zeros(1, 2)}
+    for _ in range(2):
+        checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([converter]))
+        torch.testing.assert_close(model.first, torch.cat([state["left"], state["right"]]))
+        assert not converter.collected_tensors
+    assert len(copies) == 2

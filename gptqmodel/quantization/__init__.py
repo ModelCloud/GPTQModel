@@ -31,7 +31,9 @@ from .config import (
                      CPTCodebookConfig,
                      CDQuantConfig,
                      KronQConfig,
+                     SqueezeLLMConfig,
                      ReCastConfig,
+                     GPTVQConfig,
                      EBSSConfig,
                      DRQConfig,
                      EXL3Config,
@@ -156,3 +158,4 @@ from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
 from .kronq import KronQ
+from .squeezellm import SqueezeLLM

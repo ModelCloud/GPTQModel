@@ -277,17 +277,10 @@ def compute_sinq_awq_scale(
             group_size=group_size,
             validate=False,
         )
-        effective = apply_sinq_scale(tiles.replay, tiles.sinq_scale, tiles.group_size)
-        with torch.autocast(device_type=weight.device.type, enabled=False):
-            if normalize:
-                effective.div_(weight_unit)
-            error = (score_inputs @ effective.t() - reference).square().mean()
         # The checkpoint stores every row scale as FP16, so a candidate that
         # cannot be stored must not win the search for either codebook.
         stored = tiles.scale.to(torch.float16)
         storable = (torch.isfinite(stored) & (stored > 0)).all()
-        loss_valid = torch.isfinite(error) | ~storable
-        error = torch.where(storable, error, float("inf"))
         fit_valid = (
             torch.isfinite(tiles.replay).all()
             & torch.isfinite(tiles.scale).all()
@@ -298,7 +291,30 @@ def compute_sinq_awq_scale(
         )
         if scale is not None:
             fit_valid = fit_valid & torch.isfinite(scale).all() & (scale > 0).all()
-        del tiles, effective
+
+        # The fitted replay and column scale are fresh candidate tensors. Fold
+        # the one-dimensional scale in place and release the replay before the
+        # projection so the candidate never pins two full FP32 planes.
+        replay = tiles.replay
+        candidate_scale = tiles.sinq_scale
+        tile_rows = tiles.group_size
+        del tiles
+        if candidate_scale.ndim == 1:
+            replay.mul_(candidate_scale)
+            effective = replay
+        else:
+            effective = apply_sinq_scale(replay, candidate_scale, tile_rows)
+            del replay
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            if normalize:
+                effective.div_(weight_unit)
+            error = score_inputs @ effective.t()
+            error.sub_(reference)
+            error.square_()
+            error = error.mean()
+        del effective
+        loss_valid = torch.isfinite(error) | ~storable
+        error = torch.where(storable, error, float("inf"))
         return error, fit_valid, loss_valid
 
     if search not in ("full", "two-stage"):

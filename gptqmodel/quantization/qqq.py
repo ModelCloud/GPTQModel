@@ -623,12 +623,14 @@ class QQQ:
             mse_steps = smooth_method.steps
             mse_maxshrink = smooth_method.maxshrink
 
-        W = self.layer.weight.data.clone()
+        # One cast owns the FP32 working copy; a separate clone followed by
+        # ``float()`` held two full-size copies while narrowing a half
+        # precision layer.
+        W = self.layer.weight.data.to(dtype=torch.float32, copy=True)
         if isinstance(self.layer, (nn.Conv1d, nn.Conv2d)):
             W = W.flatten(1)
         if isinstance(self.layer, Conv1D):
             W = W.t()
-        W = W.float()
         # ``Q`` is narrowed back to the module's weight dtype below. The grid
         # is fitted on this FP32 copy, so bound the codes it may select by the
         # finite range of that destination dtype.
@@ -654,7 +656,10 @@ class QQQ:
                 col_weights = hessian_column_weights(
                     hessian_diag, self.columns, device=W.device
                 )
-        Q = torch.empty_like(W)
+        # The block pass consumes ``W`` column by column, so the quantized
+        # result can overwrite columns that no longer have a reader instead
+        # of holding a second full FP32 plane beside the working copy.
+        Q = W
         scale_chunks = []
         zero_chunks = []
 
@@ -797,7 +802,7 @@ class QQQ:
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
             extra_weight = Q.t() if isinstance(self.layer, Conv1D) else Q
-            quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
+            quantizer_extra.fit_weight(extra_weight, FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
         self._validate_outputs(Q, scale, zero, scale_extra)
@@ -1165,12 +1170,14 @@ class QQQ:
         actorder = self.qcfg.desc_act
         static_groups = self.qcfg.static_groups
 
-        W = self.layer.weight.data.clone()
+        # One cast owns the FP32 working copy; a separate clone followed by
+        # ``float()`` held two full-size copies while narrowing a half
+        # precision layer.
+        W = self.layer.weight.data.to(dtype=torch.float32, copy=True)
         if isinstance(self.layer, (nn.Conv1d, nn.Conv2d)):
             W = W.flatten(1)
         if isinstance(self.layer, Conv1D):
             W = W.t()
-        W = W.float()
         # ``Q`` is narrowed back to the module's weight dtype, so every weight
         # fit below must exclude codes whose reconstruction leaves that dtype's
         # finite range. FP32 weights keep the unconstrained grid.
@@ -1346,7 +1353,11 @@ class QQQ:
                 device=W.device,
             )
             loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
-            Q = torch.empty_like(W)
+            # The block pass consumes ``W`` column by column, so the quantized
+            # result can overwrite columns that no longer have a reader
+            # instead of holding a second full FP32 plane beside the working
+            # copy.
+            Q = W
 
             # The eager path issues one tiny launch per column. On CUDA the
             # shared GPTQ block-update kernel folds the whole 128-column block
@@ -1650,7 +1661,7 @@ class QQQ:
             # ``Q`` is back in the source ``Conv1D`` [in, out] orientation;
             # the per-channel scale belongs to the output axis.
             extra_weight = Q.t() if isinstance(self.layer, Conv1D) else Q
-            quantizer_extra.fit_weight(extra_weight.clone(), FitLimits.for_module(self.layer))
+            quantizer_extra.fit_weight(extra_weight, FitLimits.for_module(self.layer))
             scale_extra = quantizer_extra.scale
 
         self._validate_outputs(Q, scale, zero, scale_extra)

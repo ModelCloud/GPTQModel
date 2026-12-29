@@ -539,6 +539,8 @@ def test_quantease_retries_only_allocation_failures(monkeypatch, oom):
     torch.manual_seed(79)
     weight = torch.randn(3, 8)
     x = torch.randn(16, 8)
+    weight[:, 0] = 1000.0
+    x[:, 0] = 0.0
     qcfg = QuantEaseConfig(
         group_size=4, rounds=3, desc_act=True, damp_percent=0.1, offload_to_disk=False,
     )

@@ -57,6 +57,12 @@ code  = clip(round(W / scale) + zero, 0, M)
 
 The literal paper grid is opt-in with `literal=True`: it uses
 `scale = beta * (max W - min W) / M`, `zero = 0`, and codes in `[0, M]`.
+Non-constant one-sided groups (`min W >= 0` or `max W <= 0`) use the
+zero-anchored affine grid above. The affine range allows negative decoded
+weights and includes the positive endpoint before applying `beta`. The
+selected candidate can still clip endpoints. Mixed-sign groups
+retain the literal grid, and constant groups start with unit scale and zero
+point `0`.
 Symmetric mode uses a zero-centered range and the midpoint zero point.
 
 Every candidate scale is rounded to FP16 before codes and loss are scored,

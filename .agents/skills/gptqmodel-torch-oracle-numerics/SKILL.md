@@ -62,6 +62,9 @@ For changed inference/storage paths:
   each supported fallback and opt-in path. Add targeted regression coverage
   that demonstrates no dense/expanded weight is retained; do not only check a
   cache's name or serialization behavior.
+- For inference-only Torch paths, drive a forward in grad mode with an
+  activation that requires gradients. Use saved tensor hooks to check that
+  autograd retains no decoded weights on either the single-tile or tiled path.
 - Verify allowed packed caches invalidate on weight/scale mutation or
   replacement, checkpoint loading, device moves, and dtype casts made before
   the first forward. A dtype cast after a forward must raise

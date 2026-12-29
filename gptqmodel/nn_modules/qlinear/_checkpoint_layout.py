@@ -430,6 +430,74 @@ def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def gptvq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the GPTVQ 2D codebook module."""
+
+    from ...quantization.gptvq_codec import (
+        GPTVQ_CODEBOOK_SIZE,
+        GPTVQ_GROUP_BYTES,
+        GPTVQ_VECTOR_SIZE,
+        gptvq_group_count,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_rows = int(module_config.get("group_rows", 8))
+    group_columns = int(module_config.get("group_columns", 256))
+    vector_size = int(module_config.get("vector_size", GPTVQ_VECTOR_SIZE))
+    groups = gptvq_group_count(
+        out_features,
+        in_features,
+        group_rows=group_rows,
+        group_columns=group_columns,
+    )
+    rules = {
+        "gptvq_indices": TensorRule.fixed(
+            (groups, GPTVQ_GROUP_BYTES), (torch.uint8,)
+        ),
+        "gptvq_codebook": TensorRule.fixed(
+            (groups, GPTVQ_CODEBOOK_SIZE, vector_size), (torch.int8,)
+        ),
+        "gptvq_codebook_scale": TensorRule.fixed(
+            (groups,), (torch.float32,)
+        ),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def squeezellm_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SqueezeLLM codebook + sparse residual module."""
+
+    from ...quantization.squeezellm_codec import packed_words, validate_bits
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    validate_bits(bits)
+    words = packed_words(in_features, bits)
+    max_residuals = out_features * in_features
+    rules = {
+        "squeezellm_qweight": TensorRule.fixed(
+            (words, out_features), (torch.int32,)
+        ),
+        "squeezellm_codebook": TensorRule.fixed(
+            (out_features, 1 << bits), (torch.float32,)
+        ),
+        "squeezellm_rows": TensorRule.fixed((out_features + 1,), (torch.int32,)),
+        "squeezellm_cols": TensorRule.bounded(
+            ((0, max_residuals),), (torch.int32,)
+        ),
+        "squeezellm_vals": TensorRule.bounded(
+            ((0, max_residuals),), (torch.float32,)
+        ),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -553,10 +621,12 @@ __all__ = [
     "cptc_tensor_rules",
     "fitq_tensor_rules",
     "gptq_tensor_rules",
+    "gptvq_tensor_rules",
     "macaq_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
     "recast_tensor_rules",
+    "squeezellm_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

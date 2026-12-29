@@ -24,6 +24,7 @@ from gptqmodel.utils.model import (
 _REMOVED_SUFFIX_TABLE = {
     "bitsandbytes": ("weight_quant_state",),
     "nf12": ("nf12_escapes", "nf12_exp_base"),
+    "squeezellm": ("squeezellm_cols", "squeezellm_vals"),
 }
 
 

@@ -7,8 +7,9 @@ The block pass only reads the per-block loss as one scalar for ``avg_loss``.
 It used to zero-fill a W-sized fp32 ``Losses`` tensor (plus a per-block
 ``Losses1`` in GPTAQ/FOEM). The tests below pin the replacement contract:
 
-* GPTQ/GPTAQ/FOEM keep only the W-sized quantized output ``Q``;
-* QQQ also overwrites ``Q`` and makes no W-sized ``zeros_like`` allocation;
+* GPTQ and QQQ write quantized columns in place and make no W-sized
+  ``zeros_like`` allocation;
+* GPTAQ/FOEM still keep only the W-sized quantized output ``Q``;
 * ``avg_loss`` still equals the independently summed per-column loss.
 
 The loss oracle uses a positive diagonal Hessian: with no off-diagonal
@@ -158,8 +159,10 @@ def test_block_pass_keeps_no_full_loss_buffer(kind, monkeypatch):
 
     task.quantize(blocksize=BLOCK)
 
-    # ``Q`` is the result and must stay W-sized; the loss must not.
-    assert calls == [torch.float32]
+    # GPTQ replaces processed columns of ``W`` in place, while GPTAQ/FOEM
+    # keep their existing W-sized quantized output and still avoid a full loss
+    # buffer.
+    assert calls == ([] if kind == "gptq" else [torch.float32])
 
 
 def test_qqq_block_pass_keeps_no_full_loss_or_quantized_buffer(monkeypatch):

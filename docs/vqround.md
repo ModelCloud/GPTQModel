@@ -21,15 +21,18 @@ fractional residual:
 ```
 u = w / s
 B = floor(u)
-R = clip(u - B - e, 0, 1)
+R = clip(u - B - e / s, 0, 1)
 ```
 
 With `initialization="rtn"`, `e` is zero and the residual is the plain
 round-to-nearest fraction. With `initialization="gptq"` (the default), a
 GPTQ-style column sweep over the damped inverse-Hessian Cholesky factor
 `U` (`U^T U = (H + lambda I)^-1`) computes
-`e = (w - q) / U[j, j]` and propagates the error to later columns. The
-weight is snapshotted before each in-place update.
+`e = (w - q) / U[j, j]` and propagates it to later columns in weight units.
+GPT-QModel divides `e` by the current grid scale `s` for the rounding
+residual, so rescaling both `w` and `s` at a fixed Hessian leaves `R`
+invariant in exact arithmetic. Equation (13) of the paper subtracts `e`
+directly. The sweep snapshots each column before the in-place update.
 
 The latent rounding matrix is `A = log((R - gamma) / (zeta - R))` with the
 paper's rectified sigmoid bounds `gamma = -0.1`, `zeta = 1.1`. The flattened

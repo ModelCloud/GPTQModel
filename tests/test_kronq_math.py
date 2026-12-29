@@ -868,3 +868,123 @@ def test_working_solver_preserves_finite_loss_across_columns(device):
     fp32_max = torch.finfo(weight.dtype).max
     assert squared_error.max().item() < fp32_max < squared_error.sum().item()
     assert result.loss_sum == pytest.approx(squared_error.sum().item() / 2, rel=1e-6)
+
+
+AUTOCAST_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+            reason="accelerator BF16 autocast is unavailable",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_biip_preprocess_ignores_ambient_autocast(device):
+    torch.manual_seed(7)
+    w = torch.randn(16, 52, device=device, dtype=torch.float32)
+    h = torch.eye(52, device=device, dtype=torch.float32)
+    g = torch.eye(16, device=device, dtype=torch.float32)
+    s_in = torch.ones(52, device=device, dtype=torch.float32)
+    s_out = torch.ones(16, device=device, dtype=torch.float32)
+    device_type = torch.device(device).type
+
+    reference = biip_preprocess(
+        w, h, None, g, rotation="hadamard", sign_in=s_in, sign_out=s_out
+    )
+    with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device_type)
+        actual = biip_preprocess(
+            w, h, None, g, rotation="hadamard", sign_in=s_in, sign_out=s_out
+        )
+
+    for name in (
+        "weight",
+        "hessian",
+        "drift",
+        "scale_in",
+        "scale_out",
+        "sign_in",
+        "sign_out",
+        "input_mul",
+        "output_mul",
+    ):
+        expected = getattr(reference, name)
+        observed = getattr(actual, name)
+        assert observed.dtype == torch.float32
+        torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_kronq_working_solver_ignores_ambient_autocast(device):
+    torch.manual_seed(13)
+    w = torch.randn(4, 8, device=device, dtype=torch.float32) * 0.4
+    h = torch.eye(8, device=device, dtype=torch.float32) * 3.0 + 0.1
+    c = torch.randn(8, 8, device=device, dtype=torch.float32) * 0.05
+    kwargs = {
+        "bits": 4,
+        "group_size": 4,
+        "damp_percent": 0.01,
+        "damp_auto_increment": 0.0,
+        "alpha": 0.25,
+        "block_size": 4,
+        "desc_act": False,
+    }
+    device_type = torch.device(device).type
+
+    reference = kronq_quantize_working(w, h, c, **kwargs)
+    with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device_type)
+        actual = kronq_quantize_working(w, h, c, **kwargs)
+
+    for name in ("codes", "scale", "zero", "gid"):
+        expected = getattr(reference, name)
+        observed = getattr(actual, name)
+        if expected is None:
+            assert observed is None
+        else:
+            torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+    assert actual.loss_sum == reference.loss_sum
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_kronq_effective_weight_uses_weight_device_for_autocast(device):
+    rows, columns = 4, 52
+    weight = torch.arange(rows * columns, dtype=torch.float32).sin().reshape(rows, columns).to(device)
+    input_mul = torch.linspace(0.3, 1.5, columns)
+    output_mul = torch.tensor([-1.5, 1.0, -2.0, 0.1])
+    expected = _hadamard_matrix(rows) @ weight.cpu().double() @ _hadamard_matrix(columns).T
+    expected = expected * output_mul[:, None] * input_mul[None, :]
+    reference = kronq_effective_weight(weight, input_mul, output_mul)
+    torch.testing.assert_close(reference.cpu().double(), expected, rtol=1e-6, atol=1e-6)
+
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device)
+        actual = kronq_effective_weight(
+            input_mul=input_mul, output_mul=output_mul, working_weight=weight
+        )
+        assert torch.is_autocast_enabled(device)
+
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_kronq_grid_fit_preserves_bfloat16_scoring_under_autocast(device):
+    values = torch.tensor([[-28, 4, 5]], device=device, dtype=torch.bfloat16) / 7
+    expected_scale = values.new_tensor([0.310546875])
+    expected_zero = values.new_tensor([13])
+
+    scale, zero = fit_kronq_grid(values, 4)
+    torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+    torch.testing.assert_close(zero, expected_zero, rtol=0, atol=0)
+
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device)
+        scale, zero = fit_kronq_grid(values, 4)
+        assert torch.is_autocast_enabled(device)
+
+    torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+    torch.testing.assert_close(zero, expected_zero, rtol=0, atol=0)

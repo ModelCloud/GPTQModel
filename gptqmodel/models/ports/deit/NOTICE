@@ -1,0 +1,5 @@
+DeiT native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+- facebook/deit-tiny-distilled-patch16-224 at 488ad407f8f6bcfc79829ece3507658c46d15563
+- Training data-efficient image transformers, arXiv:2012.12877
+- Independent numerical checks with Transformers 5.26.0

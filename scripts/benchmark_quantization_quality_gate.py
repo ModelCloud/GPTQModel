@@ -57,6 +57,7 @@ from gptqmodel.quantization.config import (
     OmniQuantConfig,
     QEPConfig,
     RTNConfig,
+    SqueezeLLMConfig,
     TesseraQConfig,
 )
 from gptqmodel_torch.tokenization._framework import load_tokenizer
@@ -77,6 +78,7 @@ LPCD_PAIRS = {
 }
 ALL_CONFIGS = (
     "gptq4", "gptq4_desc_act", "gptq3", "gptq4_asym", "rtn4", "rtn4_asym", "awq4", "awq4_sym", "nf12", "nvfp4",
+    "sq4", "sq4_dense", "sq3", "sq3_dense", "sq4_iqr",
     "tesseraq4", "tesseraq2",
     "qep4", "lpcd4", "qep_lpcd4", *LPCD_PAIRS, "mdbf",
     "omniquant4", "omniquant3", "omniquant4_lwc", "omniquant4_let",
@@ -205,6 +207,22 @@ def _build_config(
                 offload_to_disk=False,
             ),
             BACKEND.AUTO,
+        )
+    if name in ("sq4", "sq4_dense", "sq3", "sq3_dense", "sq4_iqr"):
+        bits = 3 if name.startswith("sq3") else 4
+        dense = name.endswith("_dense")
+        iqr = name.endswith("_iqr")
+        return (
+            SqueezeLLMConfig(
+                bits=bits,
+                sensitivity_percent=0.0 if dense else 0.05,
+                outlier_mode="iqr" if iqr else "percent",
+                outlier_percent=0.0 if dense else 0.4,
+                device=device,
+                calibration_data_device=device,
+                offload_to_disk=False,
+            ),
+            BACKEND.SQUEEZELLM_TORCH,
         )
     if name in ("tesseraq4", "tesseraq2"):
         bits = 4 if name == "tesseraq4" else 2

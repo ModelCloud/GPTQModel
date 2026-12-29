@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.hiera import HieraQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.hiera.checkpoint import checkpoint_key, normalize_checkpoint_state
+from gptqmodel.models.ports.hiera.configuration import HieraConfig
+from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification
+from gptqmodel.weight_loader import safe_open
+
+
+_TINY = {
+    "image_size": [64, 64],
+    "embed_dim": 16,
+    "depths": [1, 2, 7, 2],
+    "num_heads": [1, 2, 4, 8],
+    "num_labels": 5,
+}
+_PROJECTIONS = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_hiera_released_projection_plan():
+    config = HieraConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "hiera")
+    with torch.device("meta"):
+        model = HieraForImageClassification(config)
+    assert len(model.state_dict()) == 157
+    assert model.embeddings.position_embedding.shape == (1, 3136, 96)
+    assert model.classifier.weight.shape == (1000, 768)
+    assert model.encoder.stage_ends == {1, 3, 10, 12}
+    plan = ModulePlan.from_tree(HieraQModel.module_tree)
+    for idx, layer in enumerate(model.encoder.layers):
+        owners = {name for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
+        assert {name for name in owners if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
+        assert ("residual_projection" in owners) == (idx in {1, 3, 10})
+    with pytest.raises(ValueError, match="depths"):
+        HieraConfig(depths=[2, 3, 16, 3])
+    with pytest.raises(ValueError, match="mask units"):
+        HieraConfig(image_size=[56, 64])
+    with pytest.raises(ValueError, match="Multiple Hiera"):
+        normalize_checkpoint_state({"encoder.layers.1.self_attn.out.bias": 1,
+                                    "hiera.encoder.stages.1.layers.0.attn.proj.bias": 2})
+
+
+@torch.inference_mode()
+def test_hiera_matches_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    reference = oracle.HieraForImageClassification(oracle.HieraConfig(**_TINY, attn_implementation="eager")).eval()
+    native = HieraForImageClassification(HieraConfig(**_TINY)).eval()
+    native.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
+    pixels = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(17))
+    inputs = {"pixel_values": pixels, "output_hidden_states": True, "output_attentions": True}
+    actual, expected = native(**inputs), reference(**inputs)
+    for field in ("logits", "hidden_states", "attentions"):
+        torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+    source = tmp_path / "variants/base"
+    dense = HieraForImageClassification(HieraConfig(**_TINY)).eval().bfloat16()
+    state = dense.state_dict()
+    for name in ("hiera.embeddings.position_embeddings", "hiera.encoder.stages.1.layers.0.proj.bias",
+                 "hiera.encoder.stages.2.layers.6.attn.qkv.weight", "hiera.encoder.stages.3.layers.1.mlp.fc2.weight"):
+        state[name] = state.pop(checkpoint_key(name))
+    dense.save(source, state_dict=state)
+    (source / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}), encoding="utf-8")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    rng = torch.Generator().manual_seed(61)
+    images = torch.randint(0, 256, (5, 3, 71, 69), generator=rng, dtype=torch.uint8)
+    rows = [dict(working.processor(im, return_tensors="pt")) for im in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dest = tmp_path / "packed"
+    working.save(dest)
+    paths = {f"encoder.layers.{idx}.{name}" for idx in range(12) for name in _PROJECTIONS}
+    with safe_open(dest / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in dense.state_dict().items():
+            if key.removesuffix(".weight") not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    assert packed.tokenizer is None
+    inputs = packed.processor(images[-1], return_tensors="pt")
+    assert inputs.pixel_values.shape == (1, 3, 64, 64)
+    with torch.inference_mode():
+        torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)

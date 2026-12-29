@@ -46,7 +46,7 @@ settings are stored under `meta`.
 | Stage | Standard GPTQ | TesseraQ |
 | --- | --- | --- |
 | Calibration | Capture projection inputs and accumulate Hessians. | Replay each pristine decoder block to obtain clean targets. |
-| Fit | Quantize projections with Hessian-based error feedback. | Train rounding variables and group scales against block outputs. |
+| Fit | Quantize projections with Hessian-based error feedback. | Capture live columns from the student stream, then train rounding variables and group scales against block outputs. |
 | Pack | Recover integer codes from replay weights and the affine grid. | Pass the final integer codes and stored FP16 scales to the packer. |
 
 ```mermaid
@@ -54,10 +54,16 @@ flowchart TD
     A["GPTQModel.quantize"] --> B{"Supported options?"}
     B -->|No| X["Reject before calibration replay"]
     B -->|Yes| C["Replay pristine block on clean inputs"]
-    C --> D["Fit FP32 block copy to clean targets"]
-    N["Use quantized prefix if quant_out is enabled"] --> D
-    D --> E["Harden codes and fold FP16 scales"]
-    E --> F{"Replay weights fit source dtype?"}
+    B -->|Yes| N["Select the student prefix with quant_out"]
+    N --> R["Replay the dense FP32 copy to capture live columns"]
+    R --> Q["Fit grids, excluding dead columns in partially observed projections"]
+    C --> L["Score initial soft weights with _evaluate_block_loss"]
+    Q --> L
+    L --> D["Restore masked source weights and fit FP32 block copy"]
+    D --> E["Harden codes, fold scales and offload each projection"]
+    E --> P["Score final weights with _evaluate_block_loss"]
+    L & P --> Z["Reject missing tokens or non-finite loss"]
+    P --> F{"Replay weights fit source dtype?"}
     F -->|No| Y["Reject non-finite reconstruction"]
     F -->|Yes| G["Replay quantized block and pack_with_codes"]
     G --> H["Save GPTQ checkpoint"]
@@ -68,10 +74,13 @@ flowchart TD
 For each linear layer the weight `w` is split into contiguous groups of
 `group_size` input columns. A group uses an asymmetric affine grid:
 
-- `s = max(hi - lo, scale_floor) / (2**bits - 1)` (constant groups use an
-  exact grid: all-zero `s=1, z=0`, positive constant `s=c/Q, z=0`, negative
-  constant `s=|c|/Q, z=Q`)
-- `z = clamp(round(-lo / s), 0, Q)`
+- the range is anchored at zero, `lo_eff = min(lo, 0)` and
+  `hi_eff = max(hi, 0)`, because integral zero points in `[0, Q]` require the
+  representable grid to contain zero:
+  `s = max(hi_eff - lo_eff, scale_floor) / (2**bits - 1)`
+  (all-zero groups use `s=1, z=0`; constant groups then get exact endpoint
+  grids: positive constant `s=c/Q, z=0`, negative constant `s=|c|/Q, z=Q`)
+- `z = clamp(round(-lo_eff / s), 0, Q)`
 - soft code `q = clamp(floor(w/s) + alpha + z, 0, Q)`
 - soft decode `w_hat = s * f(v) * (q - z)`
 
@@ -89,6 +98,8 @@ optimizer updates the remaining rounding variables and scale factors for
 With `quant_out=True`, later blocks train against the quantized prefix output
 while their target comes from the floating-point prefix; set it to `False` to
 train both streams from the same floating-point input.
+Grid initialization uses live columns observed on the selected student inputs.
+Projections with no observed signal use their original weight ranges.
 
 After the final round, the remaining variables harden and the learned scale
 factor is folded into one FP16 scale per group:
@@ -102,6 +113,17 @@ while the scale times a selected code overflows the model's replay dtype.
 The processor validates the reconstructed weight in that dtype before it
 installs the weight. Bias values are preserved and added once by the GPTQ
 inference kernel.
+
+The processor evaluates initial soft weights and final hardened weights on
+the FP32 block copy. For each evaluation it sums squared output residuals
+over the hidden dimension and averages over all valid calibration tokens,
+excluding padding. Both evaluations use the same student inputs and clean
+targets. The training sampler can affect the learned weights. For fixed
+weights, the diagnostic always uses the full capture.
+
+The initial and final evaluations reuse the projection weight buffers on
+the training copy. Finalization copies each projection's export tensors to
+CPU before processing the next projection.
 
 ## Defaults and differences from the reference
 
@@ -162,6 +184,9 @@ The repository tests cover:
 - clean-stream continuity across skipped blocks and independent branches,
   backward through captured masks and rotary embeddings, batches that bypass
   trainable projections, and replay overflow;
+- full-block diagnostics with unequal valid token counts, masked padding,
+  fixed weights across different training samples, and per-projection
+  finalization scratch release;
 - padded, two-block tiny Llama quantization, save, reload, and forward in
   GPTQ and GPTQ_V2.
 
