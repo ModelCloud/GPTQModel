@@ -228,6 +228,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [Table Transformer](#table-transformer) | `table-transformer` |
+| [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
 | [DETR ResNet-50](#detr-resnet-50) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -1729,6 +1730,28 @@ flowchart LR
     B --> C[Pre-normalized encoder]
     C --> D[15 object queries in the decoder]
     D --> E[Table labels and boxes]
+```
+
+### Conditional DETR ResNet-50
+
+Load [Microsoft Conditional DETR](https://huggingface.co/microsoft/conditional-detr-resnet-50/tree/8f8795fb7c319c7862d4f4cd699e76bb09cf2593)
+with `model = GPTQModel.load("microsoft/conditional-detr-resnet-50", device="cpu")`.
+Follow the [RT-DETRv2 example](#rt-detrv2-r18) and keep the processor's
+`pixel_mask` alongside `pixel_values` during calibration and inference.
+The processor ranks 100 query-class pairs by sigmoid score before applying
+the confidence threshold. Multiple classes can refer to the same box.
+
+GPTQ and plain AWQ pack all 36 encoder projections. The ResNet-50 backbone,
+conditional decoder and detection heads stay dense. Query and key inputs
+include spatial positions, so the plan leaves AWQ groups independent.
+
+```mermaid
+flowchart LR
+    Image --> Backbone[ResNet-50] --> Encoder
+    Queries --> Centers[Reference points] --> Decoder
+    Encoder --> Decoder[Content and spatial cross-attention]
+    Decoder --> Scores[Independent class scores]
+    Decoder --> Boxes[Boxes relative to reference points]
 ```
 
 ### DETR ResNet-50

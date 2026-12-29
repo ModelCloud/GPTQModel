@@ -1,0 +1,3 @@
+Independent implementation of Conditional DETR for Fast Training Convergence
+(Meng et al., arXiv:2108.06152). Behavior checked against Transformers 5.26
+and microsoft/conditional-detr-resnet-50 at 8f8795fb7c319c7862d4f4cd699e76bb09cf2593.
