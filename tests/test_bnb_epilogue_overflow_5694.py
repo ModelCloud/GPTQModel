@@ -105,6 +105,7 @@ def test_extreme_absmax_ratio_survives_chunked_epilogue(monkeypatch):
 
     # One row per chunk so the chunk boundary is exercised too.
     monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_CHUNK_ELEMENTS", 4)
+    monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS", 0)
     actual = _int8_chunked_fp32_epilogue(
         mm_out,
         x_stats,

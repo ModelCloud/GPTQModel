@@ -325,6 +325,7 @@ def test_bitsandbytes_int8_chunked_epilogue_matches_single_expression(
 
     # Force a ragged 5-row chunking so the boundary rows are exercised.
     monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_CHUNK_ELEMENTS", 5 * cols)
+    monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS", 0)
     actual = _int8_chunked_fp32_epilogue(
         mm_out,
         x_stats,
