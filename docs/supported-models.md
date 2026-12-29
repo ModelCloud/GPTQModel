@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
+| [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
@@ -1087,6 +1088,34 @@ For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
 Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+### VideoMAE video classification
+
+[VideoMAE Base fine-tuned on Kinetics](https://huggingface.co/MCG-NJU/videomae-base-finetuned-kinetics/tree/488eb9a0565f257b32866000305c8178965eb9f6)
+classifies clips across 400 action categories. Sample 16 RGB frames per
+clip before calling the processor. It resizes, center crops and normalizes
+each frame. The mean-pooled classifier consumes batches shaped
+`[batch, 16, 3, 224, 224]`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("MCG-NJU/videomae-base-finetuned-kinetics", device="cpu")
+inputs = model.processor(videos=frames, return_tensors="pt")
+scores = model(**inputs).logits.softmax(dim=-1)
+```
+
+Pass processor output dictionaries for individual clips to calibration.
+GPTQ and plain AWQ pack 72 encoder attention and feed-forward projections.
+The 3D tubelet projection, layer norms and classifier stay dense.
+
+On two synthetic motion clips, 4-bit GPTQ with group size 64 retained both
+dense top predictions. Plain AWQ with group sizes 32 and 64 changed both.
+Restricting group-size-32 AWQ to blocks 8–11 retained both predictions
+and packed 24 projections. Set
+`dynamic={r"-:^videomae[.]encoder[.]layers[.][0-7][.]": {}}` in
+`AWQConfig` to use that scope. Measure accuracy on representative clips
+before choosing a configuration.
 
 ### ViT image classification
 

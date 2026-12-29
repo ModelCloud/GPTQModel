@@ -144,6 +144,10 @@
       "definition": "DeiTQModel",
       "reason": "DeiT uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "videomae": {
+      "definition": "VideoMAEQModel",
+      "reason": "VideoMAE uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "vit": {
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."

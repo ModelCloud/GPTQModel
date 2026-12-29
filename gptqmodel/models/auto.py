@@ -408,6 +408,7 @@ from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
+from .definitions.videomae import VideoMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
@@ -558,6 +559,7 @@ MODEL_MAP = {
     "swinv2": Swinv2QModel,
     "swin": SwinQModel,
     "deit": DeiTQModel,
+    "videomae": VideoMAEQModel,
     "vit": ViTQModel,
     "vit_msn": ViTMSNQModel,
     "depth_anything": DepthAnythingQModel,
