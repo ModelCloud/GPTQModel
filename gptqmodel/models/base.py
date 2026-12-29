@@ -122,6 +122,7 @@ from ..utils.calibration import (
     calibration_masked_input_width,
     calibration_position_budget,
     prepare_calibration_dataset,
+    resolve_calibration_mask_kind,
     tokenize_calibration_text,
 )
 from ..utils.device import get_device
@@ -859,12 +860,15 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
     longest = 0
     texts: List[str] = []
     chat_rows: List[Any] = []
+    mask_kind = resolve_calibration_mask_kind(rows)
     for row in rows:
         ids = row.get("input_ids") if isinstance(row, Mapping) else row
         length = _sequence_length(ids) if ids is not None else 0
         if length:
             if isinstance(row, Mapping) and row.get("attention_mask") is not None:
-                actual_width = calibration_masked_input_width(ids, row["attention_mask"])
+                actual_width = calibration_masked_input_width(
+                    ids, row["attention_mask"], mask_kind=mask_kind
+                )
                 if actual_width is not None:
                     length = actual_width
             longest = max(longest, length)
