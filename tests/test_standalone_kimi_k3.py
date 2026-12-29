@@ -161,7 +161,7 @@ def _converted_reference(target, mode, reference):
     weights = unpack_weights(dict(checkpoint_tensors(target)), mode, _GROUP, torch.float32)
     result = {}
     for key in reference:
-        canonical = key.replace(".block_sparse_moe.", ".mlp.")
+        canonical = key.replace(".block_sparse_moe.", ".mlp.").replace(".self_attn_res_", ".self_attention_res_")
         for bank, name in ((1, "gate"), (2, "down"), (3, "up")):
             if ".experts." in canonical and canonical.endswith(f".w{bank}.weight"):
                 canonical = canonical.removesuffix(f"w{bank}.weight") + name + ".weight"

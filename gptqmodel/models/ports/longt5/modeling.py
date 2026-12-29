@@ -146,8 +146,8 @@ class LongT5Encoder(T5Encoder):
     def _prepare_attn_mask(self, hidden, attention_mask):
         if hidden.size(1) == 0:
             raise ValueError("LongT5 requires at least one encoder token")
-        first_attention = self.layers[0].self_attn
-        device = first_attention.relative_attn_bias.weight.device
+        first_attn = self.layers[0].self_attn
+        device = first_attn.relative_attn_bias.weight.device
         token_mask = (
             torch.ones(hidden.shape[:2], dtype=torch.bool, device=device)
             if attention_mask is None else attention_mask.to(device=device, dtype=torch.bool)
