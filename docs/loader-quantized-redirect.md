@@ -200,6 +200,18 @@ flowchart LR
     A -->|Now| C[Embedding and head both report FP16]
 ```
 
+Standard `torch.nn.LayerNorm` can keep FP16 or BF16 parameters when the
+input uses a different dtype. The layer casts its weight and optional bias
+for each call. Custom LayerNorm subclasses retain their own forward methods
+and require parameter storage in the compute dtype or FP32.
+
+```mermaid
+flowchart LR
+    A[FP16 LayerNorm and FP32 input] -->|Before| B[Load error]
+    A -->|Now| C[Keep FP16 parameters]
+    C --> D[Cast affine parameters to FP32 for this call]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string

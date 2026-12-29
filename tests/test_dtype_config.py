@@ -159,3 +159,38 @@ def test_installed_plan_reports_all_shared_tensor_names():
     assert model.dtypes.for_module("head") == model.dtypes.for_module("embed") == torch.float16
     assert model.dtypes.for_tensor("positions_alias") == model.dtypes.for_tensor("positions") == torch.int64
     assert model.head(model.embed(torch.tensor([1]))).dtype == torch.float32
+
+
+@pytest.mark.parametrize("storage,compute,bias", [
+    (torch.float16, torch.float32, True),
+    (torch.bfloat16, torch.float16, False),
+])
+def test_layernorm_keeps_checkpoint_storage(storage, compute, bias):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.LayerNorm((2, 4), eps=0.002, bias=bias, dtype=compute)).eval()
+    state = {"0.weight": torch.randn(2, 4, dtype=storage)}
+    if bias:
+        state["0.bias"] = torch.randn(2, 4, dtype=storage)
+    plan = DtypePlan.resolve(model, DtypeConfig(), compute, state)
+    assert plan.for_module("0") == storage
+    model.load_state_dict(state, assign=True)
+    plan.install(model)
+    x = torch.randn(3, 2, 4, dtype=compute)
+    expected = torch.nn.functional.layer_norm(
+        x, (2, 4), state["0.weight"].to(compute), state["0.bias"].to(compute) if bias else None, 0.002
+    )
+    torch.testing.assert_close(model(x), expected)
+    assert not model[0].training
+    assert all(p.dtype == storage for p in model.parameters())
+
+
+def test_custom_layernorm_rejects_unsupported_storage():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    class CustomNorm(torch.nn.LayerNorm):
+        pass
+
+    model = torch.nn.Sequential(CustomNorm(4))
+    with pytest.raises(ValueError, match="layer normalization"):
+        DtypePlan.resolve(model, DtypeConfig(dynamic={"0": torch.float16}), torch.float32)
