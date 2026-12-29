@@ -11,6 +11,8 @@ pages below document specific features, compatibility boundaries, and implementa
 | --- | --- |
 | Install and run a model | [Installation and quickstart](https://github.com/ModelCloud/GPTQModel/wiki/Installation-and-Quickstart) · [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference) |
 | Quantize a model | [The `Quantize` API](quantize-api.md) |
+| Calibrate speech recognition models | [Sample rates, packing targets and decoding](speech-calibration.md) |
+| Check a mixed-precision rule | [Module names, matching and an offline test](module-targets.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
@@ -87,6 +89,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
 - [Qronos first-code and damped-tail rounding](qronos.md)
+- [DRQ distributionally robust integer-code refinement](drq.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)

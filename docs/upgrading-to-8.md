@@ -41,6 +41,28 @@ The config takes a read-only snapshot of `dynamic`. Editing the original
 mapping later has no effect. Use `dataclasses.replace(config, dynamic=new_rules)`
 to create an updated policy. See [rule order and equality](loader-quantized-redirect.md#reusing-dtype-rules).
 
+### Check storage after a manual cast
+
+`model.dtypes` describes the tensors at load time. If you later cast a dense
+Torch module, take a fresh snapshot of the underlying module. This offline
+example shows why an earlier plan can still report FP32 after a cast.
+
+```python
+import torch
+from gptqmodel import DtypePlan
+
+layer = torch.nn.Linear(4, 2, dtype=torch.float32)
+before = DtypePlan.from_model(layer, compute=torch.float32)
+layer.to(dtype=torch.bfloat16)
+after = DtypePlan.from_model(layer, compute=torch.float32)
+assert before.for_tensor("weight") == torch.float32
+assert after.for_tensor("weight") == torch.bfloat16
+```
+
+The compute argument stays fixed here to isolate the storage change.
+For a loaded GPT-QModel wrapper, inspect `model.model` with the intended
+compute dtype. See [resolved storage](loader-quantized-redirect.md#inspecting-resolved-storage).
+
 ## Preview a mixed recipe offline
 
 This example shows the policy for a mixture-of-experts model before downloading

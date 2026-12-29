@@ -1126,6 +1126,38 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             if not math.isclose(result.best_loss, observed_loss.item(), rel_tol=1e-6):
                 raise AssertionError("SignRound reported a different loss from its decoded grid")
 
+    drq_indices = iter(range(THREADS * ITERS))
+    drq_lock = threading.Lock()
+    drq_ready = threading.Barrier(THREADS, timeout=30)
+
+    def drq_refinement() -> None:
+        from gptqmodel.quantization.drq import refine_drq
+
+        with drq_lock:
+            index = next(drq_indices)
+        device = torch.device("cuda", index % 2)
+        torch.cuda.set_device(device)
+        with torch.cuda.stream(torch.cuda.Stream(device=device)), torch.inference_mode():
+            for width, dtype in ((16, torch.float32), (257, torch.float64)):
+                row = index % width
+                weight = torch.zeros((width, width), dtype=dtype, device=device)
+                weight[row, 0] = 0.75
+                codes = torch.zeros_like(weight, dtype=torch.long)
+                scales = torch.ones((width, 1), dtype=dtype, device=device)
+                zeros = torch.zeros_like(scales)
+                drq_ready.wait()
+                result = refine_drq(
+                    weight=weight, codes=codes, scales=scales, zeros=zeros,
+                    g_idx=None, bits=4, group_size=-1, rows=None, alpha=0.5,
+                    beta=1.0, rounds=1, shortlist=8, fractions=(1.0,),
+                    tolerance=0, work_dtype=dtype,
+                )
+                codes[row, 0] = 1
+                torch.testing.assert_close(result.codes, codes, rtol=0, atol=0)
+                torch.testing.assert_close(result.weight, codes.to(dtype), rtol=0, atol=0)
+                if not math.isclose(result.diagnostics["final_j"], 0.09375, rel_tol=1e-6):
+                    raise AssertionError("DRQ returned the wrong objective for a rank-one residual")
+
     svd_thread = threading.local()
     svd_device_lock = threading.Lock()
     svd_worker_count = 0
@@ -1973,6 +2005,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "MagR eigensolve and grouped prox": magr_eigensolve_and_prox,
         "QuantEase coordinate sweep": quantease_coordinate_sweep,
         "SignRound autograd": signround_autograd,
+        "DRQ refinement": drq_refinement,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
@@ -2113,6 +2146,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "MagR eigensolve and grouped prox",
                 "QuantEase coordinate sweep",
                 "SignRound autograd",
+                "DRQ refinement",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
@@ -2165,6 +2199,7 @@ def run_child(name: str) -> int:
         "MagR eigensolve and grouped prox",
         "QuantEase coordinate sweep",
         "SignRound autograd",
+        "DRQ refinement",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VQRound vector codebook",

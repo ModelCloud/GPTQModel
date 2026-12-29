@@ -180,6 +180,35 @@ flowchart TD
     G --> H
 ```
 
+#### Checkpoint names
+
+The loader resolves direct renames before planning dense storage. For
+example, a checkpoint’s `q_proj` weight and bias keep their individual
+dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
+overrides. Converter inputs retain their original keys.
+
+The loader sorts checkpoint names in natural order before fetching values.
+This avoids allocating a temporary pair for every name and tensor handle.
+If no direct rename changes a lookup key, the dtype planner reads the
+original checkpoint mapping. It still records the load order so stateful
+renames run once.
+
+```mermaid
+flowchart LR
+    A[Checkpoint] -->|Before| B[Sort name and tensor pairs]
+    A -->|Now| C[Sort names only]
+    C --> D[Fetch each value in order]
+    D --> E[Reuse mapping for canonical keys]
+```
+
+```mermaid
+flowchart LR
+    A[Checkpoint names] -->|Before| B[Plan storage before renaming]
+    A -->|Now| C[Resolve direct renames once]
+    C --> D[Plan storage from tensor metadata]
+    D --> E[Load tensors]
+```
+
 #### Reusing dtype rules
 
 `DtypeConfig` takes a read-only snapshot of `dynamic`. Rule order affects

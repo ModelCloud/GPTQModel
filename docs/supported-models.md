@@ -205,6 +205,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
+| [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | Qwen2-Audio | `qwen2_audio` |
 | RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
@@ -2463,6 +2464,42 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Audio Flamingo 3
+
+GPT-QModel supports audio-conditioned text generation from NVIDIA's Audio Flamingo 3
+base checkpoint. The Whisper-style encoder consumes 16 kHz mono waveforms in
+30-second windows. Tokenicer renders the released chat template and encodes the
+text. A request packs one recording per prompt and keeps up to 600 seconds of audio.
+[Pinned NVIDIA release](https://huggingface.co/nvidia/audio-flamingo-3-hf/tree/7d4bae64ee29878af6504ae6f6bb3e40492838ad)
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel
+
+model = GPTQModel.load(
+    "nvidia/audio-flamingo-3-hf", device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16),
+)
+batch = model.processor.apply_transcription_request(samples, sampling_rate=16_000)
+output = model.generate(**batch.to(model.model.device), max_new_tokens=128, use_cache=True)
+transcript = model.processor.batch_decode(output[:, batch.input_ids.shape[1]:], skip_special_tokens=True)
+```
+
+Pass processor batches through `CalibrationConfig(dataset=batches)` to
+quantize the 196 Qwen2 decoder projections with GPTQ or plain AWQ. The Whisper
+encoder, audio projector, input embedding, and language-model head remain dense.
+This port covers the base audio-to-text checkpoint.
+
+```mermaid
+flowchart LR
+    A["AudioFlamingo3Processor"] --> B["Speech windows and valid mel frames"]
+    A --> C["Tokenicer prompt with audio positions"]
+    B --> D["Whisper encoder and audio projection"]
+    C --> E["Validate audio positions"]
+    D --> E
+    E --> F["Qwen2 text generation"]
+    E -->|Count mismatch| G["ValueError"]
+```
 
 ### Voxtral Realtime
 

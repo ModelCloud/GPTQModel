@@ -63,7 +63,8 @@ job = Quantize(GPTQConfig(bits=4, group_size=32, damp_percent=0.1), model="Qwen/
 
 ## Different settings for different parts
 
-A `RecipeMix` starts from one recipe and names the exceptions:
+[Check the loaded module names](module-targets.md) before targeting individual
+projections. A `RecipeMix` starts from one recipe and names the exceptions:
 
 ```python
 from gptqmodel import KEEP, RecipeMix, T

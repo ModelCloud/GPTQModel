@@ -433,6 +433,50 @@ def test_legacy_mqa_accepts_only_equivalent_explicit_kv_metadata(kv):
         RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, multi_query=True, n_head_kv=2)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("scaling", [None, 0.25])
+def test_eager_attention_uses_configured_scaling(dtype, scaling):
+    from gptqmodel.models.ports.native.falcon.modeling_falcon import (
+        FalconAttention,
+        eager_attention_forward,
+    )
+    from gptqmodel_torch.attention import expand_grouped_kv
+
+    torch.manual_seed(32)
+    cfg = tiny_config(
+        "gqa",
+        num_hidden_layers=1,
+        alibi=False,
+        attention_dropout=0.0,
+        attn_implementation="eager",
+    )
+    attn = FalconAttention(cfg, 0).to(dtype).eval()
+    for param in attn.parameters():
+        param.data.mul_(0.5)
+    hidden = torch.randn(1, 17, cfg.hidden_size, dtype=dtype) * 2
+    batch, length, _ = hidden.shape
+    packed = attn.fused_qkv(hidden).reshape(batch, length, attn.num_kv_heads, attn.num_key_value_groups + 2, attn.head_dim)
+    query = packed[:, :, :, : attn.num_key_value_groups].reshape(batch, length, attn.num_heads, attn.head_dim).transpose(1, 2)
+    key, value = (packed[:, :, :, idx].transpose(1, 2) for idx in (-2, -1))
+    mask = torch.full((1, 1, length, length), torch.finfo(dtype).min, dtype=dtype).triu(1)
+    effective_scale = attn.scaling if scaling is None else scaling
+
+    out, weights = eager_attention_forward(attn, query, key, value, mask, scaling=effective_scale)
+
+    expanded_key = expand_grouped_kv(key, attn.num_key_value_groups)
+    expanded_value = expand_grouped_kv(value, attn.num_key_value_groups)
+    expected_scores = (query @ expanded_key.transpose(-1, -2)) * effective_scale + mask
+    expected_weights = expected_scores.softmax(-1, dtype=query.dtype)
+    expected_out = (expected_weights @ expanded_value).transpose(1, 2)
+    assert torch.equal(weights, expected_weights)
+    assert torch.equal(out, expected_out)
+    if scaling is None:
+        attn_out, attn_weights = attn(hidden, attention_mask=mask, output_attentions=True)
+        expected_proj = attn.out(expected_out.reshape(batch, length, cfg.hidden_size))
+        assert torch.equal(attn_weights, expected_weights)
+        assert torch.equal(attn_out, expected_proj)
+
+
 @pytest.mark.parametrize("alibi", [False, True])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch):

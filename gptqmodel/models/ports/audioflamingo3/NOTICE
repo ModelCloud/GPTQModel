@@ -1,0 +1,4 @@
+Audio Flamingo 3 is independently implemented in GPT-QModel using the documented
+NVIDIA checkpoint contract and behavioral tests against the Transformers release.
+The published NVIDIA checkpoint is subject to its own license.
+https://huggingface.co/nvidia/audio-flamingo-3-hf

@@ -939,6 +939,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vibevoice_asr.configuration.VibeVoiceAsrConfig": [
         "vibevoice_asr"
     ],
+    "gptqmodel.models.ports.audioflamingo3.configuration.AudioFlamingo3Config": [
+        "audioflamingo3"
+    ],
     "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
         "voxtral_realtime"
     ],

@@ -62,7 +62,9 @@ These changes are on `main`. For a working 7.15 installation, start with the
 - [Model coverage](../supported-models.md) now includes encoder-decoder
   translation and summarization (Marian, NLLB, LED), document recognition
   (PaddleOCR-VL, TrOCR), image and video understanding (Molmo2, VideoLLaMA3)
-  and speech recognition (Kyutai, Parakeet, Whisper). Check each entry for
+  and speech recognition (Kyutai, Parakeet, VibeVoice ASR, Whisper).
+  The [speech guide](../speech-calibration.md) compares sample rates, packed
+  components and transcript decoding. Check each entry for
   the components that can be quantized.
 - [AllSpark](../allspark-checkpoint-layout.md) uses cuBLAS for eligible large
   prefills. Fused GPTQ supports larger RDNA4 batches. The

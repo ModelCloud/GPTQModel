@@ -28,6 +28,7 @@ from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
 from ..quantization.config import (
+    FORMAT,
     FallbackStrategy,
     SmoothMSE,
     mse_search_exponent,
@@ -42,6 +43,7 @@ from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
 from .device_order import ordered_partial_devices as _ordered_partial_devices
+from .drq import DRQCapture, refine_drq
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -69,6 +71,8 @@ from .quantizer import (
     _lane_aligned,
     _neutralize_dead_columns,
     _replace_zero_scale,
+    finite_grid_steps,
+    gptq_storage_scales,
     narrowing_loses_codes,
 )
 
@@ -1416,6 +1420,21 @@ class GPTQ:
         self.qcfg = qcfg if qcfg else QuantizeConfig()  # HF compat will not pass qcfg
         self._validate_act_group_aware_shape()
 
+        drq_cfg = getattr(self.qcfg, "drq", None)
+        self._drq_capture: Optional[DRQCapture] = None
+        self.drq_diagnostics: Optional[Dict[str, Any]] = None
+        if (
+            drq_cfg is not None
+            and not isinstance(self.module, nn.Embedding)
+            and not isinstance(self.module, _ConvNd)
+        ):
+            capacity = int(drq_cfg.search_size) + 2 * int(drq_cfg.check_size)
+            self._drq_capture = DRQCapture(
+                self._original_columns,
+                capacity=capacity,
+                seed=int(drq_cfg.seed),
+            )
+
         self.module_copy = None
         # The block pass publishes its replay/pack handoff here; the processor
         # takes it once after the last calibration forward (#5960).
@@ -1889,6 +1908,13 @@ class GPTQ:
     ):
         if not self._hessian_capture_enabled:
             return
+        if self._drq_capture is not None:
+            if row_weights is not None:
+                raise ValueError(
+                    "DRQ does not support weighted calibration rows "
+                    "(attention-sink weighting or MoEQuant AGQ)."
+                )
+            self._drq_capture.add(inp, batch_index=batch_index)
         if isinstance(self.module, nn.Embedding):
             if row_weights is not None:
                 raise ValueError("MoEQuant AGQ: embedding capture does not accept affinity weights.")
@@ -3276,6 +3302,96 @@ class GPTQ:
         return torch.zeros((self.columns, self.columns), dtype=torch.float32,
                            device=self._select_hessian_target_device(target_device))
 
+    def _apply_drq(
+        self,
+        Q: torch.Tensor,
+        scale: torch.Tensor,
+        zero: torch.Tensor,
+        g_idx: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cfg = getattr(self.qcfg, "drq", None)
+        if cfg is None or self._drq_capture is None:
+            return Q, scale
+        try:
+            rows = self._drq_capture.finalize()
+            columns = Q.shape[1]
+            bits = int(self.qcfg.bits)
+            max_code = (1 << bits) - 1
+            group_map = g_idx.to(device=Q.device, dtype=torch.long).reshape(-1)
+            if group_map.numel() != columns:
+                raise ValueError(
+                    f"DRQ: g_idx length {group_map.numel()} does not match {columns}."
+                )
+            scale = scale.to(device=Q.device, dtype=torch.float32)
+            zero = zero.to(device=Q.device, dtype=torch.float32)
+            weight_dtype = self.module.weight.dtype
+            stored_scales = gptq_storage_scales(
+                scale,
+                zero,
+                maxq=max_code,
+                sym=bool(self.qcfg.sym),
+                format_code=getattr(self.qcfg, "format", FORMAT.GPTQ),
+                weight_dtype=weight_dtype,
+                name=f"{self.name}.scales",
+            )
+            zero_cols = zero.index_select(1, group_map)
+
+            def pack_codes(weight: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+                grid_cols = grid.float().index_select(1, group_map)
+                return ((weight.float() + zero_cols * grid_cols) / grid_cols).round().clamp_(0, max_code).long()
+
+            # The base packer recovers codes on the fitted grid. DRQ scores the
+            # resulting codes on the rounded checkpoint grid.
+            codes = pack_codes(Q.to(dtype=weight_dtype), scale)
+            limit = float(torch.finfo(weight_dtype).max)
+            steps = finite_grid_steps(stored_scales.float(), limit).clamp_(max=max_code)
+            zero_int = zero.long()
+            step_int = steps.to(dtype=torch.int64)
+            code_lo = (zero_int - step_int).clamp_(0, max_code)
+            code_hi = (zero_int + step_int).clamp_(0, max_code)
+
+            target = self.clone_module(device=Q.device)
+            if self._tp_pad_cols:
+                target = target[:, : self._original_columns]
+
+            work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
+            tolerance = (
+                float(cfg.tolerance)
+                if cfg.tolerance is not None
+                else 0.03
+            )
+            result = refine_drq(
+                weight=target,
+                codes=codes,
+                scales=stored_scales,
+                zeros=zero,
+                g_idx=g_idx,
+                bits=bits,
+                group_size=int(self.qcfg.group_size),
+                rows=rows,
+                alpha=float(cfg.alpha),
+                beta=float(cfg.beta),
+                rounds=int(cfg.rounds),
+                shortlist=int(cfg.shortlist),
+                fractions=(1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 0.5, 1.0),
+                tolerance=tolerance,
+                work_dtype=work_dtype,
+                search_size=int(cfg.search_size),
+                check_size=int(cfg.check_size),
+                seed=int(cfg.seed),
+                code_lo=code_lo,
+                code_hi=code_hi,
+            )
+            replay = result.weight.to(dtype=weight_dtype)
+            if not torch.equal(pack_codes(replay, stored_scales), result.codes):
+                raise ValueError("DRQ: refined codes do not round-trip through the GPTQ packer.")
+            self.drq_diagnostics = dict(result.diagnostics)
+            # Give the base packer the same scale that generated the replay
+            # weight. The FP16 scale is already in its final stored form.
+            return replay, stored_scales
+        finally:
+            self._drq_capture.release()
+
     def _fallback_quantize(
         self,
         strategy: FallbackStrategy,
@@ -3475,6 +3591,7 @@ class GPTQ:
         group_size = effective_group_size if effective_group_size != -1 else self.columns
         g_idx = torch.arange(valid_cols, device=Q.device, dtype=torch.int32) // group_size
 
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
         Q = self._narrow_reconstruction(Q)
 
         Q = safe_move_to(Q, self.module.weight.data.device)
@@ -4823,8 +4940,6 @@ class GPTQ:
             Q = Q[:, :valid_cols]
             g_idx = g_idx[:valid_cols]
 
-        Q = self._narrow_reconstruction(Q)
-
         if scale == []:
             scale.append(self.quantizer.scale)
             zero.append(self.quantizer.zero)
@@ -4838,6 +4953,9 @@ class GPTQ:
             zero = self.truncate_last_dim(zero, valid_cols)
 
         scale, zero = self._sanitize_scale_and_log(scale, zero)
+
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
+        Q = self._narrow_reconstruction(Q)
 
         if cpu_fallback_used and Q.device != result_device:
             log.info(
@@ -4971,6 +5089,8 @@ class GPTQ:
     def free(self):
         self.release_replay_pack()
         self.release_hessian_state()
+        if self._drq_capture is not None:
+            self._drq_capture.release()
         if hasattr(self, "_H_diag"):
             del self._H_diag
         self._device_embedding_counts.clear()

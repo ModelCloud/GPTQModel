@@ -35,7 +35,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
-| FP8 | E4M3 or E5M2 weights with scales | The native Torch path consumes floating-point activations; this config alone does not select W8A8 | Not required |
+| [FP8 input](#fp8-weights-load-only) | Existing E4M3 or E5M2 weights with scales | Torch uses floating-point activations by default | Loading only. Requantization follows the destination recipe. |
 | BitsAndBytes 4-bit | NF4 or FP4 | Floating-point activations | Not required |
 | BitsAndBytes 8-bit | INT8 | Native INT8 matmul quantizes activations dynamically; fallback arithmetic can differ | Not required |
 | EXL3 | Variable-rate codebooks; `bits` is a target average bits per weight | Floating-point model activations | Required |
@@ -48,8 +48,9 @@ device combination works. Check the [method/format/backend matrix](support-matri
 and [hardware table](support-matrix.md#hardware-and-operating-systems). `BACKEND.AUTO`
 selects a compatible installed kernel; it cannot make an unsupported combination
 valid. The portable Torch kernels are useful for establishing a working baseline.
-An FP8 **source checkpoint** decoded for requantization is also distinct from
-choosing an FP8 **output recipe**.
+You can decode a supported FP8 source for conversion to another format.
+GPT-QModel cannot produce an FP8 weight checkpoint. FP8 activation options
+for GPTQ affect computation while the stored weights remain INT4.
 
 ### Requantizing a native floatx checkpoint
 

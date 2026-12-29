@@ -50,7 +50,7 @@ class FalconLinear(nn.Linear):
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = expand_grouped_kv(key, module.num_key_value_groups)
     value = expand_grouped_kv(value, module.num_key_value_groups)
-    scores = (query @ key.transpose(-1, -2)) / module.head_dim**0.5
+    scores = (query @ key.transpose(-1, -2)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
     weights = F.dropout(scores.softmax(-1, dtype=query.dtype), dropout, module.training)
