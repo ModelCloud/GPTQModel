@@ -1,0 +1,2 @@
+Native DINOv2 image feature extraction.
+Checkpoint and configuration: https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056

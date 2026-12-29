@@ -779,6 +779,7 @@ CONFIG_FAMILIES = {
         "pp_formulanet"
     ],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
+    "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],

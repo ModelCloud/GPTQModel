@@ -39,9 +39,13 @@ class DinoV2Embeddings(nn.Module):
         resized = F.interpolate(spatial.float(), size=grid, mode="bicubic", align_corners=False)
         return torch.cat((position[:, :1], resized.to(position.dtype).flatten(2).transpose(1, 2)), dim=1)
 
-    def forward(self, pixel_values):
+    def forward(self, pixel_values, bool_masked_pos=None):
         patches = self.patch_embedding(pixel_values.to(dtype=self.patch_embedding.weight.dtype))
         tokens = patches.flatten(2).transpose(1, 2)
+        if bool_masked_pos is not None:
+            if self.mask_embedding is None or bool_masked_pos.shape != tokens.shape[:2]:
+                raise ValueError("DINOv2 masking requires one flag per patch and a mask embedding")
+            tokens = torch.where(bool_masked_pos.unsqueeze(-1), self.mask_embedding.to(tokens), tokens)
         tokens = torch.cat((self.class_embedding.expand(patches.shape[0], -1, -1), tokens), dim=1)
         return self.dropout(tokens + self.image_positions(patches.shape[-2:]))
 
@@ -201,7 +205,19 @@ class DepthAnythingOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
-class DepthAnythingForDepthEstimation(TypedModelBase):
+class DinoV2ModelBase(TypedModelBase):
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, DinoV2Embeddings):
+            init.trunc_normal_(module.class_embedding, std=module.config.initializer_range)
+            init.trunc_normal_(module.position_embedding, std=module.config.initializer_range)
+            if module.mask_embedding is not None:
+                init.zeros_(module.mask_embedding)
+        elif isinstance(module, DinoV2LayerScale):
+            init.constant_(module.weight, module.initial_scale)
+
+
+class DepthAnythingForDepthEstimation(DinoV2ModelBase):
     config_class = DepthAnythingConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -217,16 +233,6 @@ class DepthAnythingForDepthEstimation(TypedModelBase):
         self.neck = DepthNeck(config)
         self.depth_head = RelativeDepthHead(config)
         self.post_init()
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, DinoV2Embeddings):
-            init.trunc_normal_(module.class_embedding, std=module.config.initializer_range)
-            init.trunc_normal_(module.position_embedding, std=module.config.initializer_range)
-            if module.mask_embedding is not None:
-                init.zeros_(module.mask_embedding)
-        elif isinstance(module, DinoV2LayerScale):
-            init.constant_(module.weight, module.initial_scale)
 
     def get_input_embeddings(self):
         return None
