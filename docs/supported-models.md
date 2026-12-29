@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
+| [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
@@ -1173,6 +1174,19 @@ Use processed image batches for calibration. GPTQ and plain AWQ pack
 both linear MLP projections in each of the 18 blocks. A group size of
 32 divides every stage width. Convolutions, normalization, residual
 scales and the classifier stay dense.
+
+### ConvNeXt V2 Tiny
+
+[ConvNeXt V2 Tiny 1K 224](https://huggingface.co/facebook/convnextv2-tiny-1k-224/tree/f4db009e63145e02b3c075aa64d90ce41bcca4b1)
+uses global response normalization between the two MLP projections.
+Load the published safetensors with
+`model = GPTQModel.load("facebook/convnextv2-tiny-1k-224", device="cpu")`.
+For a PIL image, use `inputs = model.processor(image.convert("RGB"))`
+and `model(**inputs).logits.argmax(dim=-1).item()` for its label ID.
+
+GPTQ and plain AWQ pack all 36 MLP projections with a group size of 32.
+Use processed image batches for calibration. Global response normalization,
+convolutions, layer normalization and the classifier stay dense.
 
 ### DeiT Tiny Distilled
 

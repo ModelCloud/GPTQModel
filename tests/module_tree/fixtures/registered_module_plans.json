@@ -10,6 +10,7 @@
     "audio-spectrogram-transformer": "ASTQModel",
     "swinv2": "Swinv2QModel",
     "convnext": "ConvNextQModel",
+    "convnextv2": "ConvNextV2QModel",
     "mobilevit": "MobileViTQModel",
     "cvt": "CvtQModel",
     "swin": "SwinQModel",
@@ -1398,6 +1399,14 @@
       ]
     },
     "ConvNextQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ConvNextV2QModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["layernorm:!"],

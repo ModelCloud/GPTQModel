@@ -140,6 +140,10 @@
       "definition": "ConvNextQModel",
       "reason": "ConvNeXt has no attention projections."
     },
+    "convnextv2": {
+      "definition": "ConvNextV2QModel",
+      "reason": "ConvNeXt V2 has no attention projections."
+    },
     "mobilevit": {
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."
