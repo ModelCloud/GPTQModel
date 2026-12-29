@@ -125,6 +125,13 @@ class BartAttention(nn.Module):
         return self.out(context), weights
 
 
+class PreScaledBartAttention(BartAttention):
+    """Attention whose projected query is scaled before the key matmul."""
+
+    def _project_query(self, hidden_states):
+        return self.q(hidden_states) * self.scaling, 1.0
+
+
 class BartEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx=None, *, decoder=False, attention_cls=BartAttention):
         super().__init__()

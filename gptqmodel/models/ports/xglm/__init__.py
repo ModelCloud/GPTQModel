@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
-from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
+from ..native.bart.modeling_bart import BartScaledWordEmbedding, PreScaledBartAttention
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -99,10 +99,8 @@ class XGLMSinusoidalPositionalEmbedding(nn.Module):
         return self.weights.index_select(0, positions.view(-1)).view(batch, sequence, -1).detach()
 
 
-class XGLMAttention(BartAttention):
-    def _project_query(self, hidden_states):
-        # The source scales the projected query before the key matmul.
-        return self.q(hidden_states) * self.scaling, 1.0
+class XGLMAttention(PreScaledBartAttention):
+    pass
 
 
 class XGLMDecoderLayer(GradientCheckpointingLayer):
