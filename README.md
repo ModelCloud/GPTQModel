@@ -160,6 +160,7 @@ compatible deployment engine.
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[MagR](docs/magr.md)** | Calibration-Hessian magnitude preprocessing for GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels; opt-in through `GPTQConfig(magr=MagRConfig(...))`. |
 | **[Qronos](docs/qronos.md)** | First-code and damped-tail rounding solver for GPTQ. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(qronos=...)`. |
+| **[DRQ](docs/drq.md)** | Distributionally robust integer-code refinement after GPTQ or AWQ. Keeps the existing checkpoint layout and kernels; opt-in through `GPTQConfig(drq=...)` or `AWQConfig(drq=...)`. |
 | **[QEP and LPCD](docs/onecompression-ptq.md)** | Sequential GPTQ refinements for input drift, affine residuals, and alternating Q/K, V/O, and up/down projections across compatible dense, MoE, and hybrid decoders. |
 | **[ResComp](docs/rescomp.md)** | GPTQ refinement that corrects for input drift and weight changes during compensation. Keeps the GPTQ checkpoint layout. Enable with `GPTQConfig(rescomp=True)`. |
 | **[MDBF](docs/onecompression-ptq.md#mdbf)** | Model-independent affine weight packing with double-binary factors, FP16 envelopes, a per-projection bit budget, native CUDA/HIP kernels for RTX 4090, RTX 5090, and R9700, and Triton CUDA/ROCm fallback inference. |
@@ -851,6 +852,7 @@ details are available in the [citation reference](docs/citations.md).
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [MagR](docs/magr.md) | Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin | [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Code](https://github.com/AozhongZhang/MagR) |
 | [Qronos](docs/qronos.md) | Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab | [Paper](https://arxiv.org/abs/2505.11695v3) · [ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/hash/8d22a09f18d9fc85dcbe6f482e13e1d7-Abstract-Conference.html) · [Code](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) |
+| [DRQ](docs/drq.md) | Yanlong Zhao, Xiaoyuan Cheng, Huihang Liu, Baihua He, Xinyu Zhang, Harrison Bo Hua Zhu, Wenlong Chen, Li Zeng, and Zhuo Sun | [Paper](https://arxiv.org/abs/2610.11226v1) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |
 | [LPCD](docs/onecompression-ptq.md#alternating-lpcd) | Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai | [Paper](https://arxiv.org/abs/2512.01546) |
 | [MDBF](docs/onecompression-ptq.md#mdbf) | Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa | [Paper](https://arxiv.org/abs/2512.24545) |

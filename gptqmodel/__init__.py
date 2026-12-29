@@ -476,6 +476,7 @@ from .quantization import (
     CodeBookSearchConfig,
     CPTCConfig,
     CPTCodebookConfig,
+    DRQConfig,
     EBSSConfig,
     EXL3Config,
     FITQConfig,
