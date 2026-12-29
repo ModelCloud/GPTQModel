@@ -14,6 +14,13 @@ from torch.nn import functional as F
 _DENSE = (torch.float16, torch.bfloat16, torch.float32)
 
 
+def _shared_dtype(names, values, default=None):
+    distinct = {value for value in values if value is not None}
+    if len(distinct) > 1:
+        raise ValueError(f"Conflicting storage dtypes for shared module paths {names}")
+    return next(iter(distinct), default)
+
+
 def _checkpoint_dtype(value):
     if hasattr(value, "get_dtype"):
         return {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
@@ -107,46 +114,58 @@ class DtypePlan:
             for dst, src in ties.items():
                 if dst in state_dict:
                     stored.setdefault(src, dst)
-        for name, module in model.named_modules():
+        paths = {}
+        for name, module in model.named_modules(remove_duplicate=False):
+            paths.setdefault(id(module), (module, []))[1].append(name)
+        for module, names in paths.values():
             linear = type(module) is nn.Linear
             embedding = type(module) is nn.Embedding
             norm = isinstance(module, nn.LayerNorm) or type(module).__name__.endswith("RMSNorm")
             if not (linear or embedding or norm):
                 continue
-            key = f"{name}.weight"
+            keys = [f"{path}.weight" for path in names]
             weight = getattr(module, "weight", None)
-            if weight is None or weight.dtype not in _DENSE or key in protected or (keep and keep(key)):
+            if weight is None or weight.dtype not in _DENSE or any(
+                key in protected or (keep and keep(key)) for key in keys
+            ):
                 continue
             # A model may have deliberately constructed this slot in a wider dtype.
             if weight.dtype != compute:
                 continue
-            matches = [pattern for pattern in rules if fnmatchcase(name, pattern)]
-            unused.difference_update(matches)
-            target = rules[matches[0]] if matches else config.weights
-            if norm and not matches:
-                # A global weight conversion never narrows normalization parameters.
-                target = None
+            requests = []
+            for path in names:
+                matches = [pattern for pattern in rules if fnmatchcase(path, pattern)]
+                unused.difference_update(matches)
+                if matches:
+                    requests.append(rules[matches[0]])
+            # A global weight conversion never narrows normalization parameters.
+            target = _shared_dtype(names, requests, None if norm else config.weights)
             infer = target is None and state_dict is not None
             if infer:
-                lookup = key
-                if key not in state_dict:
-                    source = ties.get(key, key)
-                    lookup = source if source in state_dict else stored.get(source, key)
-                target = _checkpoint_dtype(state_dict.get(lookup))
+                values = []
+                for key in keys:
+                    lookup = key
+                    if key not in state_dict:
+                        source = ties.get(key, key)
+                        lookup = source if source in state_dict else stored.get(source, key)
+                    values.append(_checkpoint_dtype(state_dict.get(lookup)))
+                target = _shared_dtype(names, values)
             custom_layer_norm = isinstance(module, nn.LayerNorm) and type(module) is not nn.LayerNorm
             if custom_layer_norm and target not in (None, compute, torch.float32):
-                raise ValueError(f"{name} requires the compute dtype or FP32 for layer normalization")
+                raise ValueError(f"{names[0]} requires the compute dtype or FP32 for layer normalization")
             if target in _DENSE and target != compute:
-                targets[key] = target
-            bias_key = f"{name}.bias"
+                targets.update(dict.fromkeys(keys, target))
+            bias_keys = [f"{path}.bias" for path in names]
             bias = getattr(module, "bias", None)
-            if bias is None or bias.dtype != compute or bias_key in protected or (keep and keep(bias_key)):
+            if bias is None or bias.dtype != compute or any(
+                key in protected or (keep and keep(key)) for key in bias_keys
+            ):
                 continue
             bias_target = target
-            if infer and type(module) in (nn.Linear, nn.LayerNorm) and bias_key in state_dict:
-                bias_target = _checkpoint_dtype(state_dict[bias_key])
+            if infer and type(module) in (nn.Linear, nn.LayerNorm):
+                bias_target = _shared_dtype(names, (_checkpoint_dtype(state_dict.get(k)) for k in bias_keys), target)
             if bias_target in _DENSE and bias_target != compute:
-                targets[bias_key] = bias_target
+                targets.update(dict.fromkeys(bias_keys, bias_target))
         if unused:
             raise ValueError(f"DtypeConfig.dynamic matched no eligible dense module: {sorted(unused)}")
         for dst, src in ties.items():
@@ -165,7 +184,8 @@ class DtypePlan:
             actual = getattr(module, slot).dtype
             if actual != dtype:
                 raise ValueError(f"{name} was loaded as {actual}, expected {dtype}")
-        for module in paths.values():
+        unique_modules = {id(module): module for module in paths.values()}
+        for module in unique_modules.values():
             # These subclasses only override forward. Keep the original object
             # so shared references and registered hook handles remain valid.
             if type(module) is nn.Linear:
