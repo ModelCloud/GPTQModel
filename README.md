@@ -53,6 +53,7 @@
   | Translation and summarization | T5, FLAN-T5, mT5, UMT5, LongT5, LED, Pegasus-X, M2M100, dense NLLB, FSMT, Marian OPUS-MT, mBART and mBART-50, Switch Transformers |
   | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, HyperCLOVAX Vision V2, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
   | Image features | [DINOv2 Small](docs/supported-models.md#dinov2-small) |
+  | Image classification | [Swin Tiny](docs/supported-models.md#swin-tiny) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) |
   | Object detection | [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
@@ -596,6 +597,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](docs/supported-models.md#dinov2-small) | `dinov2` |
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |
+| [Swin Tiny](docs/supported-models.md#swin-tiny) | `swin` |
 | [D-FINE Nano](docs/supported-models.md#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](docs/supported-models.md#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) | `rt_detr_v2` |
