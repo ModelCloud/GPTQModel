@@ -217,12 +217,15 @@ when every input adds, removes, or replaces the same complete path prefix.
 For example, replacing `model.` with `decoder.core.` preserves the order
 of expert rows if the remaining paths match exactly. Otherwise the loader
 sorts in place before assigning rows and shards. Equal names retain their
-input order. The loader releases changed names after sorting.
+input order. The loader stores the prefix change once and
+keeps only names that diverge from it. If sorting is needed, it reconstructs
+the other names without running the renaming rules again.
 
 ```mermaid
 flowchart LR
-    A[Prefix replaced] -->|Before| B[Sort again]
-    A -->|Now| C{Uniform replacement and unchanged suffixes?}
+    A[Prefix replaced] -->|Before| B[Retain every renamed path]
+    A -->|Now| F[Keep prefix change and exceptions]
+    F --> C{Uniform replacement and unchanged suffixes?}
     C -->|No| D[Sort in place]
     C -->|Yes| E[Keep initial order]
 ```

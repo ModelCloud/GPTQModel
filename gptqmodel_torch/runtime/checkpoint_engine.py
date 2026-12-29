@@ -663,35 +663,23 @@ def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
         loading_info.unexpected_keys.add(key)
 
 
-def _changes_common_prefix(renamed_sources):
-    """A uniform prefix of complete dotted components preserves natural order."""
-    original, renamed = next(iter(renamed_sources.items()))
-    # Infer the candidate prefixes from the first pair, then verify every
-    # suffix. Matching whole components keeps numeric sort boundaries intact.
+def _source_prefixes(original, renamed):
+    """Infer a substitution at complete dotted component boundaries."""
     old, new = original.split("."), renamed.split(".")
     if old[-1] != new[-1]:
-        return False
+        return "", ""
     while old and new and old[-1] == new[-1]:
         old.pop()
         new.pop()
-    if not old:
-        prefix = ".".join(new) + "."
-        return all(prefix + key == source for key, source in renamed_sources.items())
-    if not new:
-        prefix = ".".join(old) + "."
-        return all(key == prefix + source for key, source in renamed_sources.items())
-    before, after = ".".join(old) + ".", ".".join(new) + "."
-    return all(
-        key.startswith(before) and after + key[len(before):] == source
-        for key, source in renamed_sources.items()
-    )
+    return (".".join(old) + "." if old else "", ".".join(new) + "." if new else "")
 
 
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
     ordered_entries = []
-    renamed_sources = {}
+    before = after = ""
+    exceptions = {}
     for original_key in sorted(state_dict, key=partial(dot_natural_key, cache={})):
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
@@ -705,21 +693,32 @@ def _checkpoint_load_entries(
 
         entry = original_key, target_key, source_pattern, state_dict[original_key]
         if source_pattern in ordered_source_patterns:
-            if source_key != original_key:
-                renamed_sources[original_key] = source_key
+            if not ordered_entries and source_key != original_key:
+                before, after = _source_prefixes(original_key, source_key)
+            # Retain only paths that cannot be reconstructed from the first pair.
+            if before or after:
+                if not original_key.startswith(before) or after + original_key[len(before):] != source_key:
+                    exceptions[original_key] = source_key
+            elif source_key != original_key:
+                exceptions[original_key] = source_key
             ordered_entries.append(entry)
         else:
             yield entry
 
     # The collection order determines both the stacked row and its shard.
-    # Unchanged source names already form a sorted subsequence.
-    if renamed_sources and (
-        len(renamed_sources) != len(ordered_entries) or not _changes_common_prefix(renamed_sources)
-    ):
+    if exceptions:
         cache = {}
-        ordered_entries.sort(key=lambda entry: dot_natural_key(renamed_sources.get(entry[0], entry[0]), cache=cache))
-        del cache
-    renamed_sources.clear()
+
+        def sort_key(entry):
+            original = entry[0]
+            source = exceptions.get(original)
+            if source is None:
+                source = after + original[len(before):]
+            return dot_natural_key(source, cache=cache)
+
+        ordered_entries.sort(key=sort_key)
+        exceptions.clear()
+        cache.clear()
     yield from ordered_entries
 
 
