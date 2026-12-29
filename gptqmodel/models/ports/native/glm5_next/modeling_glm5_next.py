@@ -341,6 +341,9 @@ class Glm5NextTextIndexer(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         d, h = config.index_head_dim, config.index_n_heads
+        self.head_dim = d
+        self.n_heads = h
+        self.softmax_scale = d**-0.5
         self.index_kpool_compress_ape = nn.Parameter(torch.zeros(config.index_kpool, d))
         self.index_kpool_compress_gate = nn.Parameter(torch.empty(d, config.hidden_size))
         self.wq_b = nn.Linear(config.q_lora_rank, h * d, bias=False)
@@ -379,7 +382,8 @@ class Glm5NextTextIndexer(nn.Module):
         slots[bi, offset[bi, ti]] = raw[bi, ti]
         blocks = slots[:, : max_groups * group].unflatten(1, (-1, group))
         keys, gates = blocks.chunk(2, -1)
-        pooled = ((gates + self.index_kpool_compress_ape).softmax(-2) * keys).sum(-2)
+        weights = (gates.float() + self.index_kpool_compress_ape.float()).softmax(dim=2)
+        pooled = (weights.to(keys.dtype) * keys).sum(dim=2)
         groups_done = (counts[:, -1] // group - counts[:, 0] // group).long()
         tail = slots.unflatten(1, (-1, group))[batch_idx, groups_done]
         active_groups = (counts[:, -1] + group - 1) // group - counts[:, 0] // group
@@ -389,8 +393,11 @@ class Glm5NextTextIndexer(nn.Module):
                 pooled, self.layer_idx, attention_mask, length, group, tail=tail, groups=blocks
             )
         q = self.wq_b(q_resid).unflatten(-1, (cfg.index_n_heads, cfg.index_head_dim))
-        dot = torch.einsum("bqhd,bkd->bqhk", q.float(), pooled.float()).relu()
-        scores = (dot * self.weights_proj(x).unsqueeze(-1)).sum(-2)
+        scores = torch.matmul(q.float(), pooled.float().transpose(-1, -2).unsqueeze(1))
+        scores = F.relu(scores * self.softmax_scale)
+        weights = self.weights_proj(x.to(self.weights_proj.weight.dtype)).float()
+        weights = weights * self.n_heads**-0.5
+        scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)
         group_ids = torch.arange(pooled.size(1), device=x.device)
         valid = (group_ids < counts[:, 1:, None] // group) & live[:, :, None]
         if packed:
