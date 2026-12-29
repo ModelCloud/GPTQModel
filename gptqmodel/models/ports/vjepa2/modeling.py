@@ -33,11 +33,12 @@ class VJEPA2Output(ModelOutput):
 
 def _positions(indices, side, head_dim, dtype):
     # Each axis owns an even number of lanes. Any remainder passes through unchanged.
+    # Form frequencies in the activation dtype. Rounding after sin/cos changes reduced-precision attention.
     bands = head_dim // 6
-    frequency = 1 / (10000 ** (torch.arange(bands, device=indices.device, dtype=torch.float32) / bands))
+    frequency = 1 / (10000 ** (torch.arange(bands, device=indices.device, dtype=dtype) / bands))
     grid = torch.stack((indices // (side * side), indices // side % side, indices % side), dim=-1)
     phase = (grid.unsqueeze(-1) * frequency).repeat(1, 1, 1, 2).flatten(2).unsqueeze(1)
-    return phase.cos().to(dtype), phase.sin().to(dtype)
+    return phase.cos(), phase.sin()
 
 
 def _rotate(states, position_embeddings):

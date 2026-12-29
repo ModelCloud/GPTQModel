@@ -1108,6 +1108,14 @@ and plain AWQ target the 144 attention and MLP projections in the 24
 encoder blocks. The tubelet projection, layer norms and 12-block
 predictor remain dense.
 
+On two synthetic motion clips, plain 4-bit AWQ with BF16 compute and group
+size 32 yielded encoder cosine similarities of 0.80–0.81 against FP32.
+Using FP16 compute and limiting AWQ to blocks 20–23 raised both to about
+0.98 while packing 24 projections. To try this scope, set
+`dynamic={r"-:^encoder[.]layers[.]([0-9]|1[0-9])[.]": {}}` in `AWQConfig`
+and pass `dtypes=DtypeConfig(compute=torch.float16)` at load time.
+Check downstream quality on representative clips.
+
 ### ViT-MSN Small
 
 [ViT-MSN Small](https://huggingface.co/facebook/vit-msn-small/tree/a50267de5e56f5b66a7fec6d2d8a8c60db24a704)

@@ -123,3 +123,18 @@ def test_vjepa2_rejects_ambiguous_masks():
         model(clips, context_mask=[indices, indices])
     with pytest.raises(ValueError, match="each clip"):
         model(clips, target_mask=[indices[:1]])
+
+
+@torch.inference_mode()
+def test_vjepa2_bfloat16_rotary_attention_matches_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = _TINY | {"hidden_size": 128, "attn_implementation": "eager"}
+    with torch.random.fork_rng():
+        torch.manual_seed(17)
+        reference = oracle.VJEPA2Model(oracle.VJEPA2Config(**opts)).eval().bfloat16()
+        pixels = torch.randn(1, 4, 3, 16, 16, dtype=torch.bfloat16)
+    native = VJEPA2Model(VJEPA2Config(**opts)).eval().bfloat16()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    expected = reference(pixels, skip_predictor=True, output_attentions=True)
+    actual = native(pixels, skip_predictor=True, output_attentions=True)
+    torch.testing.assert_close(actual.attentions[0], expected.attentions[0], rtol=0, atol=0)
