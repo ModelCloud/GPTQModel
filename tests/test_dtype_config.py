@@ -290,3 +290,37 @@ def test_shared_layer_infers_checkpoint_from_either_name():
     state["first.weight"] = model.first.weight
     with pytest.raises(ValueError, match="shared"):
         DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+
+
+@pytest.mark.parametrize("slot", ["weight", "bias"])
+@pytest.mark.parametrize("stored", ["0", "1"])
+def test_implicit_parameter_ties(slot, stored):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    parameter = getattr(model[0], slot)
+    setattr(model[1], slot, parameter)
+    state = {f"{stored}.{slot}": parameter.half()}
+    if slot == "weight":
+        state.update({"0.bias": model[0].bias, "1.bias": model[1].bias})
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    for index in range(2):
+        assert plan.for_tensor(f"{index}.{slot}") == torch.float16
+        other = "weight" if slot == "bias" else "bias"
+        assert plan.for_tensor(f"{index}.{other}") == torch.float32
+    state[f"{1 - int(stored)}.{slot}"] = parameter
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(dynamic={"0": torch.float16}), torch.float32)
+
+
+def test_independent_meta_parameters_do_not_imply_a_tie():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    with torch.device("meta"):
+        model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    config = DtypeConfig(dynamic={"0": torch.float16})
+    plan = DtypePlan.resolve(model, config, torch.float32)
+    assert plan.for_module("0") == torch.float16
+    assert plan.for_module("1") == torch.float32

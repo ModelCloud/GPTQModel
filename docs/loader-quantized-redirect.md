@@ -244,6 +244,16 @@ flowchart LR
     C --> D[Adapt once]
 ```
 
+If two modules already share a weight or bias object during planning, the
+loader can infer its dtype from either checkpoint name without a declared
+tie. Conflicting storage requests for that parameter raise an error.
+
+```mermaid
+flowchart LR
+    A[One saved copy of a shared bias] -->|Before| B[Missing name defaults to compute]
+    A -->|Now| C[Both names use the saved dtype]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
