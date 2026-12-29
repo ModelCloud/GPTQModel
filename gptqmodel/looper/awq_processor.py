@@ -333,8 +333,7 @@ class _AWQTokenRowOwner:
                 budget_cap = None
             else:
                 budget_cap = self._processor._reservoir_budget_cap(
-                    configured_max_tokens, plan, entry,
-                    module_name=self.module_name,
+                    configured_max_tokens, plan, entry
                 )
                 entry["max_tokens"] = budget_cap
             self._processor._enable_reservoir_candidates(entry, configured_max_tokens, plan)
@@ -372,8 +371,7 @@ class _AWQTokenRowOwner:
                 else:
                     if planned:
                         budget_cap = self._processor._reservoir_budget_cap(
-                            configured_max_tokens, plan, entry,
-                            module_name=self.module_name,
+                            configured_max_tokens, plan, entry
                         )
                         entry["max_tokens"] = budget_cap
                         priorities = self._processor._reservoir_priorities(
@@ -1153,7 +1151,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         self._scale_feature_by_module: Dict[str, str] = {}
         self._feature_task_names: Set[str] = set()
         self._awq_feature_kwargs: Dict[str, Dict[str, Any]] = {}
-        self._module_full_names: Dict[str, str] = {}
         # Sibling projections (q/k/v, gate/up) are hooked separately but receive the
         # *same* source activation object in the same batch. Cache one host copy per
         # source tensor so the D2H transfer, the host allocation and the later
@@ -1165,7 +1162,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         # host copy can be freed mid-batch and its address handed to the next
         # module's copy, so the pointer key alone is not an identity.
         self._capture_sampled_cache: Dict[Any, Tuple[Tuple[Any, ...], torch.Tensor]] = {}
-        self._token_row_plans: Dict[Tuple[int, Optional[int], int], _TokenRowPlan] = {}
+        self._token_row_plans: Dict[Tuple[int, Optional[int]], _TokenRowPlan] = {}
         self._reservoir_locks: Dict[str, threading.Lock] = {}
         self._token_row_owners: Dict[str, _AWQTokenRowOwner] = {}
         self._capture_host_batch: Any = None
@@ -1382,41 +1379,13 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         """
         return _resolve_module_sym(self.qcfg, module_name, resolved_cfg)
 
-    def _module_drq(
-        self,
-        module_name: Optional[str] = None,
-        *,
-        resolved_cfg=None,
-    ) -> Optional[DRQConfig]:
-        """Resolve the normalized DRQ refinement config for one module."""
-
-        qcfg = getattr(self, "qcfg", None)
-        if qcfg is None:
-            return None
-        if resolved_cfg is None and module_name:
-            full_names = getattr(self, "_module_full_names", None)
-            full_name = full_names.get(module_name, module_name) if full_names else module_name
-            resolver = getattr(qcfg, "resolve_module_config", None)
-            if callable(resolver):
-                resolved_cfg = resolver(full_name)
-        if resolved_cfg is not None:
-            raw = resolved_cfg.get("drq", getattr(qcfg, "drq", None))
-        else:
-            raw = getattr(qcfg, "drq", None)
-        return _normalize_drq(raw)
-
-    def _drq_token_capacity(
-        self,
-        module_name: Optional[str] = None,
-        *,
-        resolved_cfg=None,
-    ) -> int:
-        """Return the calibration rows DRQ needs for one module."""
-
-        cfg = self._module_drq(module_name, resolved_cfg=resolved_cfg)
-        if cfg is None:
-            return 0
-        return int(cfg.search_size) + 2 * int(cfg.check_size)
+    def _module_drq(self, module: NamedModule, resolved_cfg=None) -> Optional[DRQConfig]:
+        if resolved_cfg is None:
+            resolved_cfg = get_resolved_module_config(module)
+        if resolved_cfg is None:
+            resolver = getattr(self.qcfg, "resolve_module_config", None)
+            resolved_cfg = resolver(module.full_name) if resolver is not None else {}
+        return _normalize_drq(resolved_cfg.get("drq", getattr(self.qcfg, "drq", None)))
 
     def _fallback_for_module(self, resolved_cfg=None, module_name: Optional[str] = None) -> Optional[Fallback]:
         """Resolve the fallback policy that applies to one module.
@@ -2104,14 +2073,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             )
         )
 
-    def _reservoir_budget_cap(
-        self,
-        configured_max_tokens,
-        plan,
-        entry=None,
-        *,
-        module_name: Optional[str] = None,
-    ) -> int:
+    def _reservoir_budget_cap(self, configured_max_tokens, plan, entry=None) -> int:
         """Resolve the routed-expert reservoir size for one capture.
 
         A configured ``max_tokens`` wins. Otherwise a routed expert sizes its
@@ -2124,21 +2086,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         growing buffer keeps every row it already held.
         """
 
-        drq_capacity = self._drq_token_capacity(module_name)
-        raw_tokens = 0
-        if entry is not None:
-            raw_tokens = int(entry.get("raw_tokens", 0) or 0)
-            if raw_tokens <= 0:
-                raw_tokens = sum(
-                    int(count)
-                    for count in (entry.get("batch_row_counts") or [])
-                    if int(count) > 0
-                )
-        drq_budget = (
-            self._cap_token_rows(min(raw_tokens, drq_capacity))
-            if drq_capacity > 0 and raw_tokens > 0
-            else 0
-        )
         if configured_max_tokens is not None:
             budget_cap = self._cap_token_rows(int(configured_max_tokens))
         else:
@@ -2150,7 +2097,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 budget_cap = self._cap_token_rows(int(budget_cap))
             if budget_cap <= 0:
                 budget_cap = self._cap_token_rows(plan.budget if plan is not None else 906)
-        budget_cap = max(budget_cap, drq_budget)
         return budget_cap if budget_cap > 0 else 906
 
     @staticmethod
@@ -2870,8 +2816,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             cache_plans = {}
             self._token_row_plans = cache_plans
 
-        drq_capacity = self._drq_token_capacity(module_name)
-        cache_key = (id(cache), configured_max_tokens, drq_capacity)
+        cache_key = (id(cache), configured_max_tokens)
         with self.lock:
             plan = cache_plans.get(cache_key)
             if plan is not None:
@@ -2881,17 +2826,11 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         largest_batch = max(lengths)
         contributing_batches = len([l for l in lengths if l > 0])
         budget = min(raw_tokens, max(largest_batch, contributing_batches))
-        if drq_capacity > 0:
-            budget = max(budget, min(raw_tokens, drq_capacity))
-        if configured_max_tokens is not None:
-            max_tokens = self._cap_token_rows(int(configured_max_tokens))
-            if drq_capacity > 0:
-                max_tokens = max(
-                    max_tokens,
-                    self._cap_token_rows(min(raw_tokens, drq_capacity)),
-                )
-        else:
-            max_tokens = self._cap_token_rows(budget)
+        max_tokens = (
+            self._cap_token_rows(int(configured_max_tokens))
+            if configured_max_tokens is not None
+            else self._cap_token_rows(budget)
+        )
         quotas, local_indices = self._compute_token_row_quotas(lengths, max_tokens)
         plan = _TokenRowPlan(
             lengths=lengths,
@@ -4181,35 +4120,11 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 self._reorder_token_row_capture(entry, order)
             if aggregation_mode == "token_rows":
                 configured_max_tokens = (policy or {}).get("max_tokens")
-                named = state.modules.get(name)
-                resolved_cfg = (
-                    get_resolved_module_config(named)
-                    if isinstance(named, NamedModule)
-                    else None
+                max_tokens = (
+                    self._cap_token_rows(int(configured_max_tokens))
+                    if configured_max_tokens is not None
+                    else self._cap_token_rows(self._token_row_budget(tensors))
                 )
-                drq_capacity = self._drq_token_capacity(
-                    name,
-                    resolved_cfg=resolved_cfg,
-                )
-                raw_tokens = 0
-                if drq_capacity > 0:
-                    raw_tokens = sum(
-                        int(tensor.numel() // max(int(tensor.shape[-1]), 1))
-                        for tensor in tensors
-                        if tensor.dim() >= 2 and int(tensor.shape[-1]) > 0
-                    )
-                if configured_max_tokens is not None:
-                    max_tokens = self._cap_token_rows(int(configured_max_tokens))
-                else:
-                    budget = self._token_row_budget(tensors)
-                    if drq_capacity > 0:
-                        budget = max(budget, min(raw_tokens, drq_capacity))
-                    max_tokens = self._cap_token_rows(budget)
-                if drq_capacity > 0:
-                    max_tokens = max(
-                        max_tokens,
-                        self._cap_token_rows(min(raw_tokens, drq_capacity)),
-                    )
                 owner = self._token_row_owner_for(name, entry)
                 view = owner.finalize(max_tokens=max_tokens)
                 if view is None:
@@ -4394,7 +4309,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if isinstance(unwrap(module), tuple(SUPPORTS_MODULE_TYPES))
         }
 
-        if input_feat is None:
+        if input_feat is None and any(self._module_drq(module) for module in named_childs.values()):
             input_feat = self._layer_input_features(state)
 
         log.warning(
@@ -7040,26 +6955,20 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             max_code,
         )
 
-        decode_dtype = _awq_symmetric_decode_dtype(wq.dtype, format)
-        limit = float(torch.finfo(decode_dtype).max)
-        steps = torch.floor(
-            limit / stored_scales.float()
-        ).clamp(min=0.0, max=float(max_code)).to(dtype=torch.int64)
-        stored_decode_scales = stored_scales.to(dtype=decode_dtype)
-        while True:
-            product = stored_scales * steps.to(dtype=stored_scales.dtype)
-            decode_product = stored_decode_scales * steps.to(dtype=decode_dtype)
-            bad = ~(torch.isfinite(product) & torch.isfinite(decode_product))
-            if not bool(bad.any()):
-                break
-            if not bool((steps[bad] > 0).any()):
-                raise ValueError(
-                    f"AWQ DRQ cannot bound codes for `{module_label}`: stored scale "
-                    f"exceeds the {decode_dtype} decode range."
-                )
-            steps = torch.where(bad, (steps - 1).clamp(min=0), steps)
-        code_lo = (zeros_logical - steps).clamp(0, max_code)
-        code_hi = (zeros_logical + steps).clamp(0, max_code)
+        offsets = (
+            scaled_zero_offset(stored_scales, zeros_logical)
+            if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
+            else None
+        )
+        code_grid = torch.arange(max_code + 1, device=codes.device)
+        scales_wide = stored_scales.float()
+        if offsets is None:
+            grid_values = (code_grid - zeros_logical.unsqueeze(-1)) * scales_wide.unsqueeze(-1)
+        else:
+            grid_values = code_grid * scales_wide.unsqueeze(-1) + offsets.float().unsqueeze(-1)
+        valid = torch.isfinite(grid_values.to(stored_scales.dtype)) & torch.isfinite(grid_values.to(wq.dtype))
+        code_lo = torch.where(valid, code_grid, max_code + 1).amin(dim=-1)
+        code_hi = torch.where(valid, code_grid, -1).amax(dim=-1)
         if group_size > 0:
             group_map = (
                 torch.arange(original_cols, device=codes.device, dtype=torch.long)
@@ -7075,7 +6984,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if bool(outside.any()):
             raise ValueError(
                 f"AWQ DRQ initial codes for `{module_label}` fall outside the "
-                f"{decode_dtype} decode range."
+                "stored or replay dtype range."
             )
 
         rows = None
@@ -7120,6 +7029,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             seed=int(cfg.seed),
             code_lo=code_lo,
             code_hi=code_hi,
+            offsets=offsets,
         )
         refined_wq = result.weight.to(dtype=wq.dtype)
         if not bool(torch.isfinite(refined_wq).all()):
@@ -7127,6 +7037,11 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 f"AWQ DRQ refined weight for `{module_label}` overflows {wq.dtype}."
             )
         refined_pack = result.weight.to(dtype=torch.float32)
+        if offsets is not None:
+            # The packer recovers codes on the integer-origin scale grid and
+            # writes the separately rounded offset for inference.
+            centered = result.codes - zeros_logical.index_select(1, group_map)
+            refined_pack = centered * scales_wide.index_select(1, group_map)
         recovered = awq_affine_codes(
             refined_pack,
             stored_scales,
@@ -7151,18 +7066,12 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         scales_list,
         input_feat: Optional[Dict[str, torch.Tensor]],
     ) -> None:
-        """Call ``apply_quant`` with the layer's scaled inputs for DRQ.
+        """Pass scaled inputs when the selected modules use DRQ."""
 
-        Passing the mapping through an instance attribute keeps the
-        two-argument ``apply_quant`` call shape used by existing monkeypatched
-        tests while still giving DRQ the post-scale calibration features.
-        """
-
-        self._drq_input_feat = input_feat
-        try:
+        if input_feat and any(self._module_drq(module) for module in named_linears.values()):
+            self.apply_quant(named_linears, scales_list, input_feat=input_feat)
+        else:
             self.apply_quant(named_linears, scales_list)
-        finally:
-            self._drq_input_feat = None
 
     def apply_quant(
         self,
@@ -7178,8 +7087,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         """
 
         start_time = time.time()
-        if input_feat is None:
-            input_feat = getattr(self, "_drq_input_feat", None)
         for name, named_module in named_linears.items():
             base_title = f"Quantizing {named_module.name} in layer"
             self.draw_progress(base_title)
@@ -7285,10 +7192,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                         zeros = zeros[:, :original_cols]
 
             if not gsq_active:
-                drq_cfg = self._module_drq(
-                    named_module.full_name,
-                    resolved_cfg=resolved_cfg,
-                )
+                drq_cfg = self._module_drq(named_module, resolved_cfg=resolved_cfg)
                 if drq_cfg is not None:
                     wq, pack_weight, scales, zeros = self._apply_drq_to_module(
                         named_module,
@@ -7503,11 +7407,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 layer_state.pending_modules.update(all_linears.keys())
             layer_state.pending_modules.add(module.name)
         with self.lock:
-            full_names = getattr(self, "_module_full_names", None)
-            if full_names is None:
-                full_names = {}
-                self._module_full_names = full_names
-            full_names[module.name] = module.full_name
             # Seed a policy-requested MoE root before lifecycle forwarding.
             # This removes dependence on hook/preprocess ordering for the
             # shared pointwise input used by gate/up scale search.
@@ -7771,8 +7670,6 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         model.quantize_config.method = METHOD.AWQ
 
         super().finalize(model=model, **kwargs)
-        with self.lock:
-            self._module_full_names = {}
 
     calibration_dataset_owner = "GPTQProcessor"
 

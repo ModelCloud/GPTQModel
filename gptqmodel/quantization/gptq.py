@@ -29,7 +29,6 @@ from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
 from ..quantization.config import (
     FORMAT,
-    GPTQ_EXPORT_FORMATS,
     FallbackStrategy,
     MSEConfig,
     SmoothMSE,
@@ -72,58 +71,12 @@ from .quantizer import (
     _neutralize_dead_columns,
     _replace_zero_scale,
     finite_grid_steps,
+    gptq_storage_scales,
     narrowing_loses_codes,
 )
 
 
 log = setup_logger()
-
-
-def _gptq_storage_scales(
-    scales: torch.Tensor,
-    zeros: torch.Tensor,
-    *,
-    maxq: int,
-    sym: bool,
-    format_code: FORMAT,
-    weight_dtype: torch.dtype,
-    name: str,
-) -> torch.Tensor:
-    """Cast GPTQ scales to the FP16 checkpoint layout with the packer's repair.
-
-    This mirrors ``BaseQuantLinear._affine_scales_for_storage`` so DRQ scores
-    and decodes on exactly the scale values the packer will store.
-    """
-
-    stored = scales.to(dtype=torch.float16)
-    finite = torch.isfinite(scales)
-    overflow = finite & ~torch.isfinite(stored)
-    underflow = finite & (scales != 0) & (stored == 0)
-    bad = ~finite | overflow | underflow
-    if bool(bad.any()):
-        count = int(bad.sum())
-        raise ValueError(
-            f"{name}: {count} scale value(s) cannot be stored as fp16 "
-            f"(max {torch.finfo(torch.float16).max:.0f}; source nonfinite="
-            f"{int((~finite).sum())}, cast overflow={int(overflow.sum())}, "
-            f"cast underflow={int(underflow.sum())})."
-        )
-    if (
-        sym
-        or scales.dtype == torch.float16
-        or (format_code or FORMAT.GPTQ) not in GPTQ_EXPORT_FORMATS
-    ):
-        return stored
-    factor = torch.maximum(zeros, maxq - zeros)
-    if weight_dtype == torch.float16:
-        first_limit = finite_grid_steps(scales, torch.finfo(torch.float16).max)
-        factor = torch.minimum(factor, first_limit)
-    fits_before_rounding = torch.isfinite((scales * factor).to(torch.float16))
-    overflows_after_rounding = ~torch.isfinite(stored * factor.to(torch.float16))
-    previous = stored - stored * (torch.finfo(torch.float16).eps / 2)
-    return torch.where(
-        fits_before_rounding & overflows_after_rounding, previous, stored
-    )
 
 
 @contextlib.contextmanager
@@ -1902,7 +1855,7 @@ class GPTQ:
                     "DRQ does not support weighted calibration rows "
                     "(attention-sink weighting or MoEQuant AGQ)."
                 )
-            self._drq_capture.add(inp)
+            self._drq_capture.add(inp, batch_index=batch_index)
         if isinstance(self.module, nn.Embedding):
             if row_weights is not None:
                 raise ValueError("MoEQuant AGQ: embedding capture does not accept affinity weights.")
@@ -3300,10 +3253,10 @@ class GPTQ:
         scale: torch.Tensor,
         zero: torch.Tensor,
         g_idx: torch.Tensor,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         cfg = getattr(self.qcfg, "drq", None)
         if cfg is None or self._drq_capture is None:
-            return Q
+            return Q, scale
         try:
             rows = self._drq_capture.finalize()
             columns = Q.shape[1]
@@ -3314,52 +3267,30 @@ class GPTQ:
                 raise ValueError(
                     f"DRQ: g_idx length {group_map.numel()} does not match {columns}."
                 )
-            scale = scale.to(device=Q.device)
-            zero = zero.to(device=Q.device)
-            stored_scales = _gptq_storage_scales(
+            scale = scale.to(device=Q.device, dtype=torch.float32)
+            zero = zero.to(device=Q.device, dtype=torch.float32)
+            weight_dtype = self.module.weight.dtype
+            stored_scales = gptq_storage_scales(
                 scale,
                 zero,
                 maxq=max_code,
                 sym=bool(self.qcfg.sym),
                 format_code=getattr(self.qcfg, "format", FORMAT.GPTQ),
-                weight_dtype=self.module.weight.dtype,
+                weight_dtype=weight_dtype,
                 name=f"{self.name}.scales",
             )
-            if stored_scales.device != zero.device:
-                stored_scales = stored_scales.to(device=zero.device)
-            if stored_scales.device != Q.device:
-                stored_scales = stored_scales.to(device=Q.device)
+            zero_cols = zero.index_select(1, group_map)
 
-            # The GPTQ packer recovers codes from the replay weight with
-            # ``round((W + zero * source_scale) / stored_scale)``.  Mirror
-            # that formula so DRQ starts from the exact codes the packer
-            # will see.
-            base_source = Q
-            if not narrowing_loses_codes(
-                self.module.weight.dtype, bits, bool(self.qcfg.sym)
-            ):
-                base_source = Q.to(dtype=self.module.weight.dtype).to(
-                    dtype=torch.float32
-                )
-            source_cols = scale.to(dtype=torch.float32).index_select(1, group_map)
-            stored_cols = stored_scales.to(dtype=torch.float32).index_select(
-                1, group_map
-            )
-            zero_cols = zero.to(dtype=torch.float32).index_select(1, group_map)
-            codes = torch.round(
-                (base_source.to(dtype=torch.float32) + zero_cols * source_cols)
-                / stored_cols
-            ).clamp_(0, max_code).to(dtype=torch.int64)
+            def pack_codes(weight: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+                grid_cols = grid.float().index_select(1, group_map)
+                return ((weight.float() + zero_cols * grid_cols) / grid_cols).round().clamp_(0, max_code).long()
 
-            # Codes the replay dtype can represent without overflowing.  The
-            # base grid already bounds its used codes; DRQ enumerates every
-            # code on the grid, so it must keep the same bound.
-            scale32 = stored_scales.to(dtype=torch.float32)
-            zero32 = zero.to(dtype=torch.float32)
-            limit = float(torch.finfo(self.module.weight.dtype).max)
-            steps = torch.floor(limit / scale32).clamp_(max=max_code)
-            steps = torch.where(scale32 * steps > limit, steps - 1.0, steps)
-            zero_int = zero32.round().to(dtype=torch.int64)
+            # The base packer recovers codes on the fitted grid. DRQ scores the
+            # resulting codes on the rounded checkpoint grid.
+            codes = pack_codes(Q.to(dtype=weight_dtype), scale)
+            limit = float(torch.finfo(weight_dtype).max)
+            steps = finite_grid_steps(stored_scales.float(), limit).clamp_(max=max_code)
+            zero_int = zero.long()
             step_int = steps.to(dtype=torch.int64)
             code_lo = (zero_int - step_int).clamp_(0, max_code)
             code_hi = (zero_int + step_int).clamp_(0, max_code)
@@ -3396,28 +3327,13 @@ class GPTQ:
                 code_lo=code_lo,
                 code_hi=code_hi,
             )
-            refined = result.weight.to(device=Q.device, dtype=Q.dtype)
-            if narrowing_loses_codes(
-                self.module.weight.dtype, bits, bool(self.qcfg.sym)
-            ):
-                pack_source = refined
-            else:
-                pack_source = refined.to(
-                    dtype=self.module.weight.dtype
-                ).to(dtype=torch.float32)
-            source_cols = source_cols.to(device=Q.device)
-            stored_cols = stored_cols.to(device=Q.device)
-            zero_cols = zero_cols.to(device=Q.device)
-            recovered = torch.round(
-                (pack_source + zero_cols * source_cols) / stored_cols
-            ).clamp_(0, max_code).to(dtype=torch.int64)
-            expected = result.codes.to(device=Q.device, dtype=torch.int64)
-            if not torch.equal(recovered, expected):
-                raise ValueError(
-                    "DRQ: refined codes do not round-trip through the GPTQ packer."
-                )
+            replay = result.weight.to(dtype=weight_dtype)
+            if not torch.equal(pack_codes(replay, stored_scales), result.codes):
+                raise ValueError("DRQ: refined codes do not round-trip through the GPTQ packer.")
             self.drq_diagnostics = dict(result.diagnostics)
-            return refined
+            # Give the base packer the same scale that generated the replay
+            # weight. The FP16 scale is already in its final stored form.
+            return replay, stored_scales
         finally:
             self._drq_capture.release()
 
@@ -3620,7 +3536,7 @@ class GPTQ:
         group_size = effective_group_size if effective_group_size != -1 else self.columns
         g_idx = torch.arange(valid_cols, device=Q.device, dtype=torch.int32) // group_size
 
-        Q = self._apply_drq(Q, scale, zero, g_idx)
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
         Q = self._narrow_reconstruction(Q)
 
         Q = safe_move_to(Q, self.module.weight.data.device)
@@ -4915,7 +4831,7 @@ class GPTQ:
 
         scale, zero = self._sanitize_scale_and_log(scale, zero)
 
-        Q = self._apply_drq(Q, scale, zero, g_idx)
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
         Q = self._narrow_reconstruction(Q)
 
         if cpu_fallback_used and Q.device != result_device:

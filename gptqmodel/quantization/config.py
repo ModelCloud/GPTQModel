@@ -3551,8 +3551,8 @@ class DRQConfig:
                 raise ValueError("DRQConfig: `tolerance` must be less than 1.")
         if self.dtype not in ("float32", "float64"):
             raise ValueError("DRQConfig: `dtype` must be `float32` or `float64`.")
-        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or self.seed < 0:
-            raise ValueError("DRQConfig: `seed` must be an integer >= 0.")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < (1 << 64):
+            raise ValueError("DRQConfig: `seed` must be an integer between 0 and 2**64 - 1.")
 
 
 def _normalize_drq(
@@ -11589,37 +11589,45 @@ class AWQConfig(PreProcessorConfig):
             ):
                 raise ValueError("AWQConfig: `moequant` cannot be combined with GSQ.")
         self.validate_drq()
+        for pattern, overrides in (self.dynamic or {}).items():
+            if not pattern.startswith("-:") and isinstance(overrides, Mapping):
+                self.validate_drq(overrides)
         self._awq_declared_dynamic = self._derived_declared_exclusions()
         self._awq_post_init_done = True
 
-    def validate_drq(self) -> None:
-        """Reject configurations the DRQ post-quantization refinement cannot honor."""
+    def validate_drq(self, overrides: Optional[Mapping] = None) -> None:
+        """Reject unsupported DRQ options on the effective AWQ configuration."""
 
-        if self.drq is None:
+        overrides = overrides or {}
+
+        def effective(name):
+            return overrides.get(name, getattr(self, name, None))
+
+        if effective("drq") in (None, False):
             return
         if self.method != METHOD.AWQ:
             raise ValueError(
                 f"AWQConfig: `drq` requires method `awq`; got `{self.method.value}`."
             )
+        # AWQ's GSQ training and scalar refinement are selected at run scope.
         if (self.gsq is not None and self.gsq.enabled) or (
             self.gsq_training is not None and self.gsq_training.enabled
         ):
             raise ValueError("AWQConfig: `drq` cannot be combined with GSQ.")
         if self.moequant is not None:
             raise ValueError("AWQConfig: `drq` cannot be combined with `moequant`.")
-        if self.desc_act:
-            raise ValueError("AWQConfig: `drq` does not support `desc_act=True`.")
-        if getattr(self, "static_groups", False):
-            raise ValueError("AWQConfig: `drq` does not support `static_groups=True`.")
-        if getattr(self, "act_group_aware", None) is True:
-            raise ValueError("AWQConfig: `drq` does not support `act_group_aware=True`.")
-        if getattr(self, "mock_quantization", False):
+        for name in ("desc_act", "static_groups", "act_group_aware"):
+            if effective(name):
+                raise ValueError(f"AWQConfig: `drq` does not support `{name}=True`.")
+        if effective("mock_quantization"):
             raise ValueError("AWQConfig: `drq` is incompatible with mock quantization.")
-        if self.activation is not None:
+        if effective("activation") is not None:
             raise ValueError("AWQConfig: `drq` cannot use the W4A activation stream.")
-        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in (2, 3, 4):
+        bits = effective("bits")
+        if isinstance(bits, bool) or not isinstance(bits, int) or bits not in (2, 3, 4):
             raise ValueError("AWQConfig: `drq` supports 2, 3, or 4 bit weights only.")
-        if self.format not in (
+        format_code = resolve_quant_format(effective("format"), self.method)
+        if format_code not in (
             FORMAT.GEMM,
             FORMAT.GEMV,
             FORMAT.GEMV_FAST,
@@ -11628,6 +11636,9 @@ class AWQConfig(PreProcessorConfig):
             raise ValueError(
                 "AWQConfig: `drq` supports GEMM, GEMV, GEMV_FAST, and LLM_AWQ formats only."
             )
+
+        if format_code is not FORMAT.GEMM and bits != 4:
+            raise ValueError(f"AWQConfig: `drq` requires 4-bit weights with FORMAT.{format_code.name}.")
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)

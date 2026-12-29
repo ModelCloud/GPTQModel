@@ -601,6 +601,47 @@ def test_sparse_row_split_counts(n, expected):
     assert sum(got) == min(n, 512 + 2 * 256)
 
 
+@pytest.mark.parametrize(
+    "count, search_size, check_size, expected",
+    [(1, 1, 2, (1, 0, 0)), (2, 1, 2, (1, 0, 0)),
+     (5, 1, 2, (1, 2, 2)), (9, 3, 4, (3, 3, 3)), (10, 8, 2, (6, 2, 2))],
+)
+def test_row_split_respects_each_configured_capacity(count, search_size, check_size, expected):
+    rows = torch.arange(count).view(-1, 1)
+    split = drq._split_rows(rows, search_size=search_size, check_size=check_size, seed=42)
+    assert tuple(0 if part is None else len(part) for part in split) == expected
+    retained = torch.cat([part for part in split if part is not None])
+    assert retained.unique().numel() == retained.numel()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_lanczos_direction_is_invariant_to_small_weight_scale(dtype):
+    error = torch.diag(torch.tensor([1.0, 2.0, 3.0], dtype=dtype))
+    sigma2, _ = drq._max_singular(error, exact_limit=1)
+    scale = 2**-24
+    tiny_sigma2, direction = drq._max_singular(error * scale, exact_limit=1)
+    torch.testing.assert_close(sigma2, error.new_tensor(9.0), rtol=1e-6, atol=0)
+    torch.testing.assert_close(tiny_sigma2 / scale**2, sigma2, rtol=1e-6, atol=0)
+    torch.testing.assert_close(direction.abs(), error.new_tensor([0.0, 0.0, 1.0]), atol=1e-6, rtol=0)
+
+
+def test_float32_refinement_uses_the_same_objective_under_autocast():
+    kwargs = {
+        "weight": torch.tensor([[0.75, 0.1], [0.25, 0.5]]),
+        "codes": torch.tensor([[1, 0], [0, 1]]),
+        "scales": torch.ones((2, 1)),
+        "zeros": torch.zeros((2, 1)),
+        "rows": torch.tensor([[1.0, 1.0625], [1.0625, 0.0]]),
+        "work_dtype": torch.float32,
+        "rounds": 1,
+    }
+    control = _call_refine(**kwargs)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        result = _call_refine(**kwargs)
+    assert result.diagnostics == control.diagnostics
+    assert torch.equal(result.codes, control.codes)
+
+
 def test_sparse_row_split_is_disjoint_and_complete():
     weight = torch.zeros((3, 3), dtype=torch.float64)
     codes = torch.eye(3, dtype=torch.int64)
@@ -1157,6 +1198,23 @@ def test_drq_capture_batch_invariance_and_eviction():
     selected = [tuple(row.tolist()) for row in final_more]
     assert len(selected) == len(set(selected))
     assert set(selected) <= row_tuples
+
+
+def test_drq_capture_tagged_rows_are_independent_of_batch_completion_order():
+    rows = _capture_rows(12)
+    forward = DRQCapture(2, capacity=5, seed=42)
+    forward.add(rows[:5], batch_index=0)
+    forward.add(rows[5:], batch_index=1)
+    reverse = DRQCapture(2, capacity=5, seed=42)
+    reverse.add(rows[5:], batch_index=1)
+    reverse.add(rows[:2], batch_index=0)
+    reverse.add(rows[2:5], batch_index=0)
+
+    assert torch.equal(reverse.finalize(), forward.finalize())
+    reverse.release()
+    reverse.add(rows[:5], batch_index=0)
+    reverse.add(rows[5:], batch_index=1)
+    assert torch.equal(reverse.finalize(), forward.finalize())
 
 
 @pytest.mark.skipif(

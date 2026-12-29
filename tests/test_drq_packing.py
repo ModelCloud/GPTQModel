@@ -102,6 +102,43 @@ def _pack_gptq(layer, qcfg, handoff, Q, scales, zeros, g_idx):
     return packed
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="No accelerator"))],
+)
+@pytest.mark.parametrize("scale", [1.4 * 2**-24, 0.125])
+def test_gptq_drq_replays_the_codes_that_are_actually_packed(scale, device):
+    row = torch.linspace(-7.5, 7.5, _GPTQ_IN, device=device) * scale
+
+    def pack(drq):
+        layer = nn.Linear(_GPTQ_IN, _GPTQ_OUT, bias=False, dtype=torch.float32, device=device)
+        layer.weight.data.copy_(row.expand_as(layer.weight))
+        qcfg = GPTQConfig(
+            bits=4,
+            group_size=-1,
+            sym=True,
+            desc_act=False,
+            act_group_aware=False,
+            offload_to_disk=False,
+            drq=drq,
+        )
+        gptq = GPTQ(layer, qcfg=qcfg)
+        gptq.quantizer.configure(perchannel=True)
+        gptq.add_batch(torch.eye(_GPTQ_IN, device=device), None)
+        replay, scales, zeros, g_idx, *_ = gptq.quantize(blocksize=16)
+        handoff = gptq.take_replay_pack()
+        packed = _pack_gptq(layer, qcfg, handoff, replay, scales, zeros, g_idx)
+        return replay.cpu(), packed, zeros.cpu()
+
+    _, base, _ = pack(None)
+    replay, packed, zeros = pack(_gptq_drq_config())
+    assert torch.equal(packed.scales, base.scales)
+    assert torch.equal(packed.qzeros, base.qzeros)
+    codes = _unpack_gptq_codes(packed.qweight, _GPTQ_IN, 4)
+    decoded = (codes - zeros) * packed.scales.float().T
+    assert torch.equal(replay, decoded)
+
+
 def _unpack_gptq_codes(qweight, in_features, bits):
     words = qweight.long()
     out_features = words.shape[1]
@@ -129,13 +166,12 @@ def _unpack_gptq_codes(qweight, in_features, bits):
     return codes
 
 
-def _expected_gptq_codes(Q, scales, zeros, g_idx, stored_scales, bits):
+def _expected_gptq_codes(pack_source, scales, zeros, g_idx, bits):
     columns = g_idx.long()
     source_cols = scales.float()[:, columns]
     zero_cols = zeros.float()[:, columns]
-    stored_cols = stored_scales.float().T[:, columns]
     max_code = (1 << bits) - 1
-    return torch.round((Q.float() + zero_cols * source_cols) / stored_cols).clamp(0, max_code).to(torch.long)
+    return torch.round((pack_source.float() + zero_cols * source_cols) / source_cols).clamp(0, max_code).to(torch.long)
 
 
 def _save_and_reload(module, fresh_module, tmp_path, name):
@@ -181,7 +217,7 @@ def test_gptq_drq_packed_roundtrip_and_reload(tmp_path, bits, sym, group_size):
     assert torch.isfinite(handoff.pack_source).all()
 
     packed = _pack_gptq(layer, qcfg, handoff, Q, scales, zeros, g_idx)
-    expected = _expected_gptq_codes(Q, scales, zeros, g_idx, packed.scales, bits)
+    expected = _expected_gptq_codes(handoff.pack_source, scales, zeros, g_idx, bits)
     actual = _unpack_gptq_codes(packed.qweight, _GPTQ_IN, bits)
     assert torch.equal(actual, expected)
 
@@ -210,7 +246,7 @@ def test_gptq_v2_drq_packed_roundtrip_and_reload(tmp_path, bits, sym, group_size
 
     assert gptq.drq_diagnostics is not None
     packed = _pack_gptq(layer, qcfg, handoff, Q, scales, zeros, g_idx)
-    expected = _expected_gptq_codes(Q, scales, zeros, g_idx, packed.scales, bits)
+    expected = _expected_gptq_codes(handoff.pack_source, scales, zeros, g_idx, bits)
     actual = _unpack_gptq_codes(packed.qweight, _GPTQ_IN, bits)
     assert torch.equal(actual, expected)
 
@@ -241,7 +277,7 @@ def test_gptq_drq_changes_packed_codes_without_payload_growth(tmp_path):
         assert drq_state[key].dtype == tensor.dtype
     assert not torch.equal(base_state["qweight"], drq_state["qweight"])
 
-    expected = _expected_gptq_codes(drq[3], drq[4], drq[5], drq[6], drq_packed.scales, 3)
+    expected = _expected_gptq_codes(drq[7].pack_source, drq[4], drq[5], drq[6], 3)
     assert torch.equal(_unpack_gptq_codes(drq_packed.qweight, _GPTQ_IN, 3), expected)
 
     fresh = _save_and_reload(
@@ -311,6 +347,7 @@ def _run_awq(
         "q_zeros": state["q_zeros"].clone(),
         "pack_wq": state["pack_wq"].clone() if state.get("pack_wq") is not None else None,
         "drq_diagnostics": state.get("drq_diagnostics"),
+        "replay": linear.weight.detach().clone(),
     }
     processor.pack_module(named)
     return model[0], snapshot
@@ -481,6 +518,10 @@ def test_awq_gemv_formats_drq_packed_roundtrip_and_reload(
     expected = _expected_awq_codes(snapshot, group_size, in_features, 4)
     actual = _unpack_awq_codes(packed, fmt, 4, in_features, out_features, group_size)
     assert torch.equal(actual, expected)
+    if fmt in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ):
+        offsets = packed.scaled_zeros if fmt is FORMAT.LLM_AWQ else packed.qzeros
+        decoded = _dequantize_awq_gemv_fast(packed.qweight, offsets, packed.scales, 4, group_size)
+        torch.testing.assert_close(snapshot["replay"], decoded.half(), rtol=0, atol=0)
     assert "weight" not in packed.state_dict()
 
     fresh = _fresh_awq_kernel(kernel, 4, sym, group_size, in_features, out_features, pack_dtype)

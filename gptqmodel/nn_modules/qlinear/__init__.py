@@ -20,8 +20,8 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
-from ...quantization.config import GPTQ_EXPORT_FORMATS
-from ...quantization.quantizer import finite_grid_steps
+from ...quantization.quantizer import _scales_for_storage as _scales_for_storage
+from ...quantization.quantizer import gptq_storage_scales
 from ...utils.backend import BACKEND
 from ...utils.backend_config import resolve_backend_config
 from ...utils.checkpoint_state import is_checkpoint_serialization
@@ -1969,34 +1969,6 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
             missing_keys[:] = [key for key in missing_keys if key != marker_key]
 
 
-def _scales_for_storage(scales: t.Tensor, *, name: str) -> t.Tensor:
-    """Reject scales that become nonfinite or zero in the GPTQ FP16 layout.
-
-    Check the cast result rather than comparing the source to ``finfo.max``:
-    a finite FP32 value at the FP16 overflow midpoint also rounds to infinity.
-    A nonzero scale that rounds to zero would erase the corresponding weights.
-    Ordinary finite FP16 rounding remains part of this checkpoint layout.
-    """
-    stored = scales.to(dtype=t.float16)
-    finite = t.isfinite(scales)
-    nonfinite = ~finite
-    overflow = finite & ~t.isfinite(stored)
-    underflow = finite & (scales != 0) & (stored == 0)
-    bad = nonfinite | overflow | underflow
-    if bool(bad.any()):
-        count = int(bad.sum())
-        finite_bad = bad & finite
-        worst = float(scales[finite_bad].abs().max()) if bool(finite_bad.any()) else None
-        magnitude = f"; largest finite source magnitude is {worst:.3e}" if worst is not None else ""
-        raise ValueError(
-            f"{name}: {count} scale value(s) cannot be stored as fp16 "
-            f"(max {t.finfo(t.float16).max:.0f}; source nonfinite={int(nonfinite.sum())}, "
-            f"cast overflow={int(overflow.sum())}, cast underflow={int(underflow.sum())})"
-            f"{magnitude}."
-        )
-    return stored
-
-
 def _validate_pack_affine(scales: t.Tensor, zeros: t.Tensor, *, maxq: int) -> None:
     """Validate the FP32 affine operands before packing or registering buffers."""
 
@@ -3140,34 +3112,10 @@ class PackableQuantLinear(GPTQQuantLinear):
     def _affine_scales_for_storage(
         self, scales: t.Tensor, zeros: t.Tensor, *, weight_dtype: t.dtype,
     ) -> t.Tensor:
-        """Cast GPTQ scales and repair FP16 overflow introduced by that cast.
-
-        For FP16 replay, preserve every code magnitude that rounded to finite on
-        the supplied asymmetric grid. Wider replay can use legitimately wide
-        codes, so only repair it when the whole grid originally fit FP16.
-        """
-        stored = _scales_for_storage(scales, name=f"{self.name}.scales")
-        # Other formats can reuse the word layout while applying more scales
-        # before the decoded weight is narrowed (e.g. SINQ column scales).
-        if self.sym or scales.dtype == t.float16 or (self.format or FORMAT.GPTQ) not in GPTQ_EXPORT_FORMATS:
-            return stored
-
-        factor = t.maximum(zeros, self.maxq - zeros)
-        if weight_dtype == t.float16:
-            # A bounded fit can exclude the nominal endpoint while using an
-            # interior code right at the FP16 limit. Bound the factor by the
-            # largest code whose reconstruction is finite on the supplied grid,
-            # matching the quantizer's code bound.
-            first_limit = finite_grid_steps(scales, t.finfo(t.float16).max)
-            factor = t.minimum(factor, first_limit)
-        fits_before_rounding = t.isfinite((scales * factor).to(t.float16))
-        overflows_after_rounding = ~t.isfinite(stored * factor.to(t.float16))
-        # The cast rounded up across the bound, so the previous FP16 value is
-        # the largest safe scale. These scales are normal. Subtracting half the
-        # relative FP16 spacing rounds to the predecessor within a binade and
-        # lands exactly on it at a power of two.
-        previous = stored - stored * (t.finfo(t.float16).eps / 2)
-        return t.where(fits_before_rounding & overflows_after_rounding, previous, stored)
+        return gptq_storage_scales(
+            scales, zeros, maxq=self.maxq, sym=self.sym, format_code=self.format,
+            weight_dtype=weight_dtype, name=f"{self.name}.scales",
+        )
 
     def _register_pack_g_idx(self, g_idx: t.Tensor) -> None:
         """Register the group map as the first buffer written by a packer."""

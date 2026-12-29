@@ -17,7 +17,14 @@ import torch.nn as nn
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from ..utils.logger import setup_logger
-from .config import BaseQuantizeConfig, MSEConfig, _normalize_quant_bits, resolve_quant_format
+from .config import (
+    FORMAT,
+    GPTQ_EXPORT_FORMATS,
+    BaseQuantizeConfig,
+    MSEConfig,
+    _normalize_quant_bits,
+    resolve_quant_format,
+)
 
 
 log = setup_logger()
@@ -351,6 +358,71 @@ def finite_grid_steps(
         limit = _scalar_limit_tensor(value_limit, scale)
     steps = torch.floor(limit / scale)
     return torch.where(scale * steps > limit, steps - 1, steps).clamp_min(0)
+
+
+def _scales_for_storage(scales: torch.Tensor, *, name: str) -> torch.Tensor:
+    """Reject scales that become nonfinite or zero in the GPTQ FP16 layout.
+
+    Check the cast result rather than comparing the source to ``finfo.max``:
+    a finite FP32 value at the FP16 overflow midpoint also rounds to infinity.
+    A nonzero scale that rounds to zero would erase the corresponding weights.
+    Ordinary finite FP16 rounding remains part of this checkpoint layout.
+    """
+    stored = scales.to(dtype=torch.float16)
+    finite = torch.isfinite(scales)
+    nonfinite = ~finite
+    overflow = finite & ~torch.isfinite(stored)
+    underflow = finite & (scales != 0) & (stored == 0)
+    bad = nonfinite | overflow | underflow
+    if bool(bad.any()):
+        count = int(bad.sum())
+        finite_bad = bad & finite
+        worst = float(scales[finite_bad].abs().max()) if bool(finite_bad.any()) else None
+        magnitude = f"; largest finite source magnitude is {worst:.3e}" if worst is not None else ""
+        raise ValueError(
+            f"{name}: {count} scale value(s) cannot be stored as fp16 "
+            f"(max {torch.finfo(torch.float16).max:.0f}; source nonfinite={int(nonfinite.sum())}, "
+            f"cast overflow={int(overflow.sum())}, cast underflow={int(underflow.sum())})"
+            f"{magnitude}."
+        )
+    return stored
+
+
+def gptq_storage_scales(
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    *,
+    maxq: int,
+    sym: bool,
+    format_code: FORMAT | None,
+    weight_dtype: torch.dtype,
+    name: str,
+) -> torch.Tensor:
+    """Cast GPTQ scales and repair FP16 overflow introduced by that cast.
+
+    For FP16 replay, preserve every code magnitude that rounded to finite on
+    the supplied asymmetric grid. Wider replay can use legitimately wide
+    codes, so only repair it when the whole grid originally fit FP16.
+    """
+
+    stored = _scales_for_storage(scales, name=name)
+    if (
+        sym
+        or scales.dtype == torch.float16
+        or (format_code or FORMAT.GPTQ) not in GPTQ_EXPORT_FORMATS
+    ):
+        return stored
+    factor = torch.maximum(zeros, maxq - zeros)
+    if weight_dtype == torch.float16:
+        first_limit = finite_grid_steps(scales, torch.finfo(torch.float16).max)
+        factor = torch.minimum(factor, first_limit)
+    fits_before_rounding = torch.isfinite((scales * factor).to(torch.float16))
+    overflows_after_rounding = ~torch.isfinite(stored * factor.to(torch.float16))
+    # Step to the previous normal FP16 number when rounding crossed the bound.
+    previous = stored - stored * (torch.finfo(torch.float16).eps / 2)
+    return torch.where(
+        fits_before_rounding & overflows_after_rounding, previous, stored
+    )
 
 
 def _rounded_scalar(value: float | int, dtype: torch.dtype) -> float:

@@ -11,7 +11,10 @@ owned by the base quantizer.
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import wraps
+from threading import Lock
 from typing import Dict, Optional, Sequence, Tuple
 
 import torch
@@ -50,8 +53,8 @@ class DRQCapture:
     """Bounded deterministic row reservoir for one module.
 
     The reservoir keeps at most ``capacity`` calibration rows.  Selection is
-    based on a deterministic priority derived from the row's arrival index and
-    the configured seed, so CPU and CUDA runs select the same rows.
+    based on a deterministic priority derived from the configured seed and
+    each row's batch and position. Untagged rows use stream order.
     """
 
     def __init__(
@@ -71,8 +74,10 @@ class DRQCapture:
         self.rows: Optional[torch.Tensor] = None
         self.priorities: Optional[torch.Tensor] = None
         self.next_index = 0
+        self._batch_offsets: Dict[int, int] = {}
+        self._lock = Lock()
 
-    def add(self, rows: Optional[torch.Tensor]) -> None:
+    def add(self, rows: Optional[torch.Tensor], *, batch_index: Optional[int] = None) -> None:
         if rows is None:
             return
         if rows.ndim == 0:
@@ -85,50 +90,49 @@ class DRQCapture:
                 f"DRQCapture: expected {self.columns} columns, got {rows.shape[1]}."
             )
         count = rows.shape[0]
-        indices = torch.arange(
-            self.next_index,
-            self.next_index + count,
-            dtype=torch.int64,
-        )
-        new_priorities = _row_priority(indices, self.seed)
-        self.next_index += count
-
-        if self.rows is not None:
-            storage_dtype = self.rows.dtype
-        else:
-            storage_dtype = (
-                torch.float64 if rows.dtype == torch.float64 else torch.float32
-            )
-        new_rows = rows.detach().to(device="cpu", dtype=storage_dtype)
-
-        if self.rows is None:
-            all_rows = new_rows
-            all_priorities = new_priorities
-        else:
-            all_rows = torch.cat((self.rows, new_rows), dim=0)
-            all_priorities = torch.cat((self.priorities, new_priorities))
-
-        if all_priorities.numel() <= self.capacity:
-            keep = torch.arange(all_priorities.numel())
-        else:
-            keep = torch.argsort(all_priorities, stable=True)[: self.capacity]
-
-        # Select rows and priorities with the same index vector so they stay
-        # aligned across incremental captures and capacity eviction.
-        self.rows = all_rows.index_select(0, keep).contiguous()
-        self.priorities = all_priorities.index_select(0, keep).contiguous()
+        storage_dtype = torch.float64 if rows.dtype == torch.float64 else torch.float32
+        new_rows = rows.to(device="cpu", dtype=storage_dtype)
+        with self._lock:
+            if batch_index is None or batch_index < 0:
+                start = self.next_index
+            else:
+                offset = self._batch_offsets.get(batch_index, 0)
+                start = (batch_index << 32) + offset
+            indices = torch.arange(start, start + count, dtype=torch.int64)
+            priorities = _row_priority(indices, self.seed)
+            if self.rows is not None:
+                new_rows = torch.cat((self.rows, new_rows), dim=0)
+                priorities = torch.cat((self.priorities, priorities))
+            if priorities.numel() > self.capacity:
+                keep = torch.argsort(priorities, stable=True)[: self.capacity]
+                new_rows = new_rows.index_select(0, keep)
+                priorities = priorities.index_select(0, keep)
+            else:
+                # The input may alias a CPU activation view whose caller
+                # reuses its storage after the hook returns.
+                new_rows = new_rows.clone()
+            self.rows = new_rows
+            self.priorities = priorities
+            if batch_index is None or batch_index < 0:
+                self.next_index += count
+            else:
+                self._batch_offsets[batch_index] = offset + count
 
     def finalize(self) -> Optional[torch.Tensor]:
         """Return the selected rows in deterministic priority order."""
 
-        if self.rows is None or self.rows.shape[0] == 0:
-            return None
-        order = torch.argsort(self.priorities, stable=True)
-        return self.rows.index_select(0, order).contiguous()
+        with self._lock:
+            if self.rows is None:
+                return None
+            order = torch.argsort(self.priorities, stable=True)
+            return self.rows.index_select(0, order)
 
     def release(self) -> None:
-        self.rows = None
-        self.priorities = None
+        with self._lock:
+            self.rows = None
+            self.priorities = None
+            self.next_index = 0
+            self._batch_offsets.clear()
 
 
 def _split_rows(
@@ -142,26 +146,29 @@ def _split_rows(
         return None, None, None
     rows = rows.detach()
     count = rows.shape[0]
+    if count < 3:
+        return rows[:search_size], None, None
+
     capacity = search_size + 2 * check_size
     if count > capacity:
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
-        order = torch.randperm(count, generator=generator)[:capacity]
-        rows = rows.index_select(0, order.to(rows.device))
-        count = rows.shape[0]
-    if count < 3:
-        return rows, None, None
-
+        order = torch.randperm(count, generator=generator)[:capacity].to(rows.device)
+        rows = rows.index_select(0, order)
+        count = capacity
     generator = torch.Generator(device="cpu").manual_seed(int(seed))
     order = torch.randperm(count, generator=generator).to(rows.device)
     rows = rows.index_select(0, order)
-    check_count = max(1, min(check_size, count // 4))
-    search_count = count - 2 * check_count
-    if search_count <= 0:
-        return rows, None, None
+    # Keep the sparse-data quarter split when it fits the search budget.
+    # Give the checks more rows if needed to respect that budget.
+    check_count = min(
+        check_size, (count - 1) // 2,
+        max(1, count // 4, (count - search_size + 1) // 2),
+    )
+    search_count = min(search_size, count - 2 * check_count)
     return (
         rows[:search_count].contiguous(),
         rows[search_count : search_count + check_count].contiguous(),
-        rows[search_count + check_count :].contiguous(),
+        rows[search_count + check_count : search_count + 2 * check_count].contiguous(),
     )
 
 
@@ -325,7 +332,7 @@ def _lanczos_top_eigenpair(
         residual = residual - subspace @ (subspace.T @ residual)
         residual = residual - subspace @ (subspace.T @ residual)
         next_beta = residual.norm()
-        if float(next_beta) <= tolerance * max(1.0, abs(float(coefficient))):
+        if float(next_beta) <= tolerance * abs(float(coefficient)):
             count = index + 1
             break
         beta[index] = next_beta
@@ -346,7 +353,7 @@ def _lanczos_top_eigenpair(
     top_value = eigenvalues[-1]
     eps = torch.finfo(dtype).eps
     eigenvalue_tolerance = (
-        max(abs(float(top_value)), 1.0) * eps * max(matrix.shape) * 8.0
+        abs(float(top_value)) * eps * count * 8.0
     )
     selected = eigenvalues >= top_value - eigenvalue_tolerance
     ritz_vectors = basis[:, :count] @ eigenvectors[:, selected]
@@ -364,7 +371,7 @@ def _max_singular(
     """Return ``(sigma_max^2, right_singular_vector)`` for ``matrix``.
 
     Small layers use an exact SVD with a deterministic repeated-singular-value
-    tie break.  Large layers use deterministic power iteration from several
+    tie break.  Large layers use deterministic Lanczos iteration from several
     fixed starts, including a nonzero row of the matrix; the paper permits
     numerical estimates of the worst-case direction.
     """
@@ -588,6 +595,24 @@ def _choose_row_updates(
     )
 
 
+def _solver_precision(refine):
+    @wraps(refine)
+    def run(*, weight, **kwargs):
+        device_type = weight.device.type
+        if device_type == "mps":
+            device_type = "cpu"
+        context = (
+            torch.autocast(device_type, enabled=False)
+            if torch.amp.is_autocast_available(device_type)
+            else nullcontext()
+        )
+        with context:
+            return refine(weight=weight, **kwargs)
+
+    return run
+
+
+@_solver_precision
 def refine_drq(
     *,
     weight: torch.Tensor,
@@ -610,6 +635,7 @@ def refine_drq(
     seed: int = 42,
     code_lo: Optional[torch.Tensor] = None,
     code_hi: Optional[torch.Tensor] = None,
+    offsets: Optional[torch.Tensor] = None,
 ) -> DRQResult:
     """Refine integer codes of one linear layer under the DRQ objective."""
 
@@ -634,7 +660,8 @@ def refine_drq(
     if rows is not None and rows.ndim != 2:
         raise ValueError("DRQ: rows must be a 2-D [tokens, columns] tensor.")
 
-    device = weight.device
+    # MPS lacks FP64 and the required SVD. Keep the solver on CPU there.
+    device = torch.device("cpu") if weight.device.type == "mps" else weight.device
     rows_count, columns = weight.shape
     if rows_count <= 0 or columns <= 0:
         raise ValueError("DRQ: weight must have positive rows and columns.")
@@ -701,7 +728,16 @@ def refine_drq(
         code_lo_cols = None
         code_hi_cols = None
 
+    if offsets is not None:
+        if offsets.shape != scales_w.shape or not bool(torch.isfinite(offsets).all()):
+            raise ValueError("DRQ: stored offsets must be finite and match the scale shape.")
+        offset_cols = offsets.detach().to(device=device, dtype=work_dtype).index_select(1, group_map)
+    else:
+        offset_cols = None
+
     def decode(c: torch.Tensor) -> torch.Tensor:
+        if offset_cols is not None:
+            return scale_cols * c + offset_cols
         return scale_cols * (c - zero_cols)
 
     current_codes = codes_w
@@ -762,6 +798,9 @@ def refine_drq(
         sigma2, right_vector = _max_singular(basis)
         direction = inverse_transpose @ right_vector
         current_j = float(search_loss) + float(alpha) * float(sigma2)
+
+    if not all(map(math.isfinite, (current_j, initial_check1_loss, initial_check2_loss))):
+        raise ValueError("DRQ: initial objective and reconstruction losses must be finite.")
 
     initial_codes = current_codes.clone()
     accepted_rounds = 0
@@ -899,7 +938,6 @@ def refine_drq(
                 continue
 
             candidate_j = float(cand_search_loss)
-            candidate_basis = None
             candidate_right = None
             if float(alpha) > 0.0:
                 safe_c2 = torch.where(c2 >= 0, c2, torch.zeros_like(c2))
@@ -912,9 +950,8 @@ def refine_drq(
                 )
                 cand_sigma2, candidate_right = _max_singular(basis)
                 candidate_j += float(alpha) * float(cand_sigma2)
-                candidate_basis = basis
 
-            if candidate_j >= current_j:
+            if not math.isfinite(candidate_j) or candidate_j >= current_j:
                 continue
             if best is None or candidate_j < best[0]:
                 best = (
@@ -927,7 +964,6 @@ def refine_drq(
                     new2.index_select(0, selected),
                     d1,
                     d2,
-                    candidate_basis,
                     candidate_right,
                 )
 
@@ -943,7 +979,6 @@ def refine_drq(
             n2,
             d1,
             d2,
-            new_basis,
             new_right_vector,
         ) = best
 
@@ -988,7 +1023,7 @@ def refine_drq(
             )
             check2_loss = check2_projection.square().sum() / check2_rows.shape[0]
         current_j = new_j
-        if new_basis is not None and new_right_vector is not None:
+        if new_right_vector is not None:
             direction = inverse_transpose @ new_right_vector
         else:
             direction = None
@@ -1006,6 +1041,8 @@ def refine_drq(
         }
     )
     refined_weight = decode(current_codes)
+    if weight.device.type == "mps":
+        refined_weight = refined_weight.to(device=weight.device, dtype=torch.float32)
     return DRQResult(
         codes=current_codes.to(dtype=codes.dtype, device=codes.device),
         weight=refined_weight,

@@ -139,9 +139,10 @@ def test_drq_config_defaults_and_meta_payload():
         ({"tolerance": 1.0}, "less than 1"),
         ({"tolerance": float("nan")}, "finite"),
         ({"dtype": "float16"}, "`float32` or `float64`"),
-        ({"seed": -1}, "integer >= 0"),
-        ({"seed": True}, "integer >= 0"),
-        ({"seed": 1.5}, "integer >= 0"),
+        ({"seed": -1}, "must be an integer between"),
+        ({"seed": True}, "must be an integer between"),
+        ({"seed": 1.5}, "must be an integer between"),
+        ({"seed": 1 << 64}, "must be an integer between"),
     ],
     ids=[
         "negative-alpha",
@@ -168,6 +169,7 @@ def test_drq_config_defaults_and_meta_payload():
         "negative-seed",
         "bool-seed",
         "float-seed",
+        "oversized-seed",
     ],
 )
 def test_drq_option_validation(kwargs, fragment):
@@ -380,6 +382,19 @@ def test_gptq_drq_dynamic_override_accepts_explicit_act_group_aware():
     assert clone.act_group_aware is True
 
 
+@pytest.mark.parametrize(
+    "run_options, rule, message",
+    [
+        ({"bits": 8}, {"drq": True}, "2, 3, or 4"),
+        ({"drq": True}, {"bits": 8}, "2, 3, or 4"),
+        ({"gsq": GSQConfig(enabled=True)}, {"drq": True}, "GSQ"),
+    ],
+)
+def test_awq_dynamic_drq_validates_effective_options(run_options, rule, message):
+    with pytest.raises(ValueError, match=message):
+        AWQConfig(group_size=128, dynamic={LAYER: rule}, **run_options)
+
+
 def test_awq_dynamic_drq_rule_is_accepted_and_resolved():
     config = AWQConfig(
         bits=4,
@@ -405,15 +420,13 @@ def test_awq_dynamic_drq_rule_is_accepted_and_resolved():
     ],
 )
 def test_awq_drq_dynamic_rule_rejects_unsupported_flags(flag, fragment):
-    config = AWQConfig(
-        bits=4,
-        group_size=128,
-        drq=DRQConfig(),
-        dynamic={LAYER: {flag: True}},
-    )
-
     with pytest.raises(ValueError, match=fragment):
-        clone_config_for_module(config, LAYER)
+        AWQConfig(
+            bits=4,
+            group_size=128,
+            drq=DRQConfig(),
+            dynamic={LAYER: {flag: True}},
+        )
 
 
 @pytest.mark.parametrize(
@@ -538,10 +551,10 @@ def test_awq_drq_rejects_incompatible_options(kwargs, fragment):
         AWQConfig(**options)
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize(
-    "format_value",
-    [FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ],
+    "bits,format_value",
+    [(2, FORMAT.GEMM), (3, FORMAT.GEMM), (4, FORMAT.GEMM), (4, FORMAT.GEMV),
+     (4, FORMAT.GEMV_FAST), (4, FORMAT.LLM_AWQ)],
 )
 def test_awq_drq_accepts_supported_bits_and_formats(bits, format_value):
     config = AWQConfig(
@@ -553,6 +566,13 @@ def test_awq_drq_accepts_supported_bits_and_formats(bits, format_value):
 
     assert config.bits == bits
     assert config.format == format_value
+
+
+@pytest.mark.parametrize("bits", [2, 3])
+@pytest.mark.parametrize("format_value", [FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.LLM_AWQ])
+def test_awq_drq_rejects_non_w4_gemv_formats(bits, format_value):
+    with pytest.raises(ValueError, match="requires 4-bit weights"):
+        AWQConfig(bits=bits, group_size=128, format=format_value, drq=True)
 
 
 def test_admmq_rejects_drq():

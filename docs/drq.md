@@ -18,6 +18,28 @@ Quantization*, [arXiv:2610.11226v1](https://arxiv.org/abs/2610.11226v1)
 located, so reference revision, license, and byte parity are UNKNOWN.
 [BibTeX](citations.md).
 
+## Quantization flow
+
+| Stage | Base quantization | With DRQ |
+| --- | --- | --- |
+| Calibration | GPTQ collects Hessians and AWQ collects rows for scale and clip search. | GPTQ also keeps a bounded row reservoir. AWQ reuses its captured rows after scale folding. |
+| Weight reconstruction | The base quantizer stages its reconstruction for replay and packing. | DRQ recovers the base codes, scores candidates on the checkpoint grid and stages the selected codes. |
+| Save and reload | The base packer writes the checkpoint tensors. | The same packer writes the same tensor layout. |
+
+```mermaid
+flowchart TD
+    G["GPTQ._apply_drq"] --> GS["Recover codes on fitted grid and round scales for storage"]
+    A["AWQProcessor._apply_drq_to_module"] --> AS["Recover codes on stored grid and reuse folded inputs"]
+    GS --> R["refine_drq"]
+    AS --> R
+    R --> C{"Lower objective and all reconstruction checks pass?"}
+    C -->|Yes| U["Accept the best passing prefix"]
+    C -->|No| K["Keep the last accepted codes or base codes"]
+    U --> P["Check code recovery and stage replay"]
+    K --> P
+    P --> B["Base packer writes checkpoint tensors"]
+```
+
 ## Usage
 
 DRQ is nested inside `GPTQConfig` or `AWQConfig`, and the backward-compatible
@@ -134,31 +156,30 @@ and returns the best solution found, including the initial solution.
 
 ### Calibration rows
 
-The calibration reservoir has capacity `search_size + 2 * check_size` (by
-default `512 + 2 * 256 = 1024` rows). Rows are ranked by a deterministic
-priority derived from their arrival index and `seed`; the lowest priorities
-are retained and returned in priority order. For the three-set split, a
-deterministic permutation seeded with `seed` orders the retained rows:
+GPTQ retains up to `search_size + 2 * check_size` rows. The reservoir
+ranks rows by a seeded priority derived from the calibration batch index and
+position within that batch. Concurrent completion order has no effect. Untagged
+rows use stream position. AWQ splits the rows already retained by its normal
+calibration policy, so DRQ leaves the scale and clip search budgets intact.
 
-```text
-check_count  = max(1, min(check_size, count // 4))
-search_count = count - 2 * check_count
-```
+A seeded permutation orders the retained rows. For three or more rows, each
+checking subset receives up to one quarter of the rows, subject to
+`check_size`. The split can grow the checking subsets to respect
+`search_size` while keeping at least one search row. A row left over after
+applying the caps may remain unused. The default split with at least 1,024
+available rows is 512 search rows and two 256-row checking subsets.
 
-The first `search_count` rows form the search set and the remaining rows form
-two disjoint checking subsets of `check_count` rows each. With enough rows
-and the default sizes this is 512 search rows and two 256-row checks.
+With one or two rows, the search uses up to `search_size` rows without
+checking subsets. With zero rows, the solver uses `H = C = I` and
+`L = ||E||_F^2`, starting from the base quantizer's codes.
 
-With fewer than three rows, all rows form the search set and no checking
-subsets are created. With zero rows, the solver uses `H = C = I`,
-`L = ||E||_F^2`, and starts from the base quantizer's codes (RTN when the
-base path fell back to RTN); no synthetic calibration tokens are generated.
-
-The paper specifies search and checking subsets but does not fix a concrete
-reservoir priority, permutation, or seed. Those choices, and the `count // 4`
-cap above, are GPT-QModel implementation choices (UNKNOWN in the paper).
+The reservoir priority, seed, and sparse split policy are local implementation
+choices. The paper gives the default subset sizes and the sparse-expert policy.
 
 ### Numerical solver
+
+The solve uses the configured precision even under autocast. MPS runs the
+linear algebra on the host and returns the reconstruction to the source device.
 
 For matrices with `min(rows, cols) <= 256`, DRQ computes an exact SVD. For
 larger matrices it uses a deterministic Lanczos estimate from two fixed starts
@@ -176,9 +197,10 @@ not an exact singular-value guarantee.
 
 DRQ is exposed only through `GPTQConfig` and `AWQConfig`:
 
-- Bits: 2, 3, or 4.
-- `sym=True` and `sym=False`.
-- `group_size` positive or `-1`.
+- GPTQ and AWQ GEMM support 2-, 3-, and 4-bit codes. AWQ GEMV, GEMV_FAST,
+  and LLM_AWQ support 4-bit codes.
+- Both symmetric and asymmetric grids use the selected packer's group-size
+  and shape constraints.
 - GPTQ `act_group_aware=True` and `act_group_aware=False`; DRQ does not
   change the base GPTQ default.
 - GPTQ formats: `FORMAT.GPTQ` and `FORMAT.GPTQ_V2`.
@@ -211,13 +233,20 @@ DRQ never refits scales, zero points, groups, or `g_idx`, and it adds no
 checkpoint tensor. The packed layout and expected stored bits per weight are
 unchanged; `meta.drq` is configuration metadata, not a weight payload.
 
-Scoring and decoding use the scales rounded to the dtype the base packer
-actually stores (for example, FP16 scales for GPTQ or the AWQ packer's storage
-dtype), not the pre-cast grid. A scale that is non-finite or that underflows
-to zero in the storage dtype is rejected. Candidate codes are restricted to
-bounds whose decoded values stay finite in the module's weight/replay dtype,
-and the refined codes must round-trip through the base packer before being
-written.
+Scoring and replay use the values the base packer stores. GPTQ recovers the
+initial codes using the fitted scale, then stages the refined reconstruction and
+its rounded FP16 scale together. AWQ GEMV_FAST and LLM_AWQ also use the stored
+FP16 zero-point offset when scoring and replaying. Their packers still recover
+the selected codes from a reconstruction using the integer zero point.
+Candidate codes must remain finite in the replay dtype and round-trip through
+the base packer.
+
+In the one-layer Llama round-trip fixture, seven projections contain 34,816
+source weights. With four-bit codes and group size 32, GPTQ uses 22,048 tensor
+bytes (5.066 bits per weight) and AWQ GEMM uses 20,128 bytes (4.625 bits per
+weight) with and without DRQ. This counts packed codes, scales, zero points
+and GPTQ's group map. The denominator covers only those projections, and the
+byte count excludes file headers and sidecar metadata.
 
 DRQ follows the [deterministic ordering
 contract](../contracts/quantization/deterministic-ordering.md): reservoir
@@ -236,7 +265,7 @@ checkpoint tensors.
   for some models and datasets and also reports settings that do not improve
   or slightly regress (for example, its W3 GPTQ WikiText-2 perplexity moves
   from 18.65 to 17.64 on 1B but from 8.60 to 8.61 on 8B). Treat those numbers
-  as paper-reported only; GPT-QModel has not measured PPL or latency here.
+  as paper-reported examples.
 - The checking subsets are used during acceptance, so they are not a held-out
   test set and must not be reported as final quality data.
 - No author reference implementation was located. Its revision, license, and
