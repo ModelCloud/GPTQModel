@@ -117,7 +117,7 @@ SGLang, a merged module and all its shards must have one compatible precision:
 routed experts merge into `experts`, gate/up projections into `gate_up_proj`,
 and Q/K/V projections into `qkv_proj`.
 
-A rule that excludes only `down_proj` inside an expert can produce a checkpoint
+A rule that excludes only the native `down` projection inside an expert can produce a checkpoint
 that loads natively but fails in an external engine. Match the merged expert
 module and all its children instead:
 
@@ -131,8 +131,10 @@ mix = (
 )
 ```
 
-For sibling projections, use an alternation such as
-`(gate_proj|up_proj|gate_up_proj)`. GPT-QModel warns about incompatible rules
+For native sibling projections, a quantization rule such as
+`r"^model\.layers\.[0-9]+\.mlp\.(gate|up|fused_gate_up)$"` matches split or
+fused gate and up modules in this decoder layout. Confirm the names with the
+[module targeting guide](module-targets.md). GPT-QModel warns about incompatible rules
 before quantization. Keep the default `fallback` enabled for external-engine
 checkpoints: with `fallback=None`, unvisited experts retain their source dtype,
 which can mix precisions inside a merged module.
