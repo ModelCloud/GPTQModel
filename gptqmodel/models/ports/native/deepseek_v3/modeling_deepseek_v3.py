@@ -317,6 +317,7 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
 
 class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
     decoder_class = DeepseekV3Model
+    logits_in_fp32 = False
 
     @can_return_tuple
     def forward(
@@ -341,6 +342,8 @@ class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
+        if self.logits_in_fp32:
+            logits = logits.float()
         loss = (
             None
             if labels is None
