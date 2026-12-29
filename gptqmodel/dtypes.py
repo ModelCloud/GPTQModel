@@ -73,8 +73,8 @@ class DtypePlan:
         """Describe existing storage without touching tensors owned by a specialized loader."""
         return cls(
             compute,
-            {name: tensor.dtype for name, tensor in model.named_parameters() if tensor.dtype != compute},
-            {name: tensor.dtype for name, tensor in model.named_buffers() if tensor.dtype != compute},
+            {name: tensor.dtype for name, tensor in model.named_parameters(remove_duplicate=False) if tensor.dtype != compute},
+            {name: tensor.dtype for name, tensor in model.named_buffers(remove_duplicate=False) if tensor.dtype != compute},
         )
 
     @classmethod
