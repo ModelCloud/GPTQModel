@@ -10800,6 +10800,7 @@ class GPTQConfig(PreProcessorConfig):
             ("jointq", self.jointq),
             ("magr", self.magr),
             ("qronos", self.qronos),
+            ("drq", self.drq),
             ("qep", self.qep),
             ("lpcd", self.lpcd),
         ):

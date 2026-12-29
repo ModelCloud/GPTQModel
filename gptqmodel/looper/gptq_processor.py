@@ -625,6 +625,13 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             model=model,
         )
 
+    def clear_cache_data(self):
+        """Release the completed layer's FEED state alongside its capture tasks."""
+
+        super().clear_cache_data()
+        if self._feed_runtime is not None:
+            self._feed_runtime.clear()
+
     def is_skipped(self, module: NamedModule) -> bool:
         """Reports whether preprocessing omitted this module from GPTQ work."""
 

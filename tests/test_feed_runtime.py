@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from weakref import ref
 
 import pytest
 import torch
@@ -14,8 +15,10 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel.looper.feed_runtime import FeedRuntime
+from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.models.module_plan import ModulePlan, ModuleSpec
-from gptqmodel.quantization.config import FeedConfig
+from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+from gptqmodel.quantization.config import CalibrationConfig, FeedConfig, GPTQConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -376,3 +379,75 @@ def test_feed_runtime_uses_per_expert_activation_host():
     expert = experts.get_submodule("0")
     expected = F.gelu(rows @ expert.gate.weight.t()) * (rows @ expert.up.weight.t())
     torch.testing.assert_close(tasks["mlp.experts.0.down"].batches[0], expected, atol=1e-6, rtol=1e-6)
+
+
+def test_feed_layer_cleanup_releases_tasks_and_preserves_diagnostics():
+    processor = GPTQProcessor(
+        tokenizer=None,
+        qcfg=GPTQConfig(feed=FeedConfig(tau=None, chunk_rows=4), offload_to_disk=False),
+        calibration=CalibrationConfig(),
+    )
+    layer, experts = _build_fixture()
+    tasks = _register(processor._feed_runtime, layer, experts, real_counts=[0, 1, 2, 3])
+    processor.tasks.update(tasks)
+    for roles in (("gate", "up"), ("down",)):
+        processor.complete_feed_capture(
+            layer_module=layer,
+            subset=_subset(tasks, roles),
+            layer_index=0,
+            model=_Model(),
+        )
+
+    down_task = ref(tasks["mlp.experts.0.down"])
+    del tasks
+    assert down_task() is not None
+    processor.clear_cache_data()
+    assert down_task() is None
+    assert processor.feed_diagnostics["0:mlp.experts"]["synthetic_rows"] == 12
+
+
+def test_feed_uses_activation_dtype_for_packed_forward_modules():
+    layer, experts = _build_fixture()
+    layer.to(dtype=torch.bfloat16)
+    def check_norm_input(_module, inputs):
+        assert inputs[0].dtype == torch.bfloat16
+
+    layer.post_attention_layernorm.register_forward_pre_hook(check_norm_input)
+    layer.post_attention_layernorm(torch.ones(1, 4, dtype=torch.bfloat16))
+    runtime = FeedRuntime(FeedConfig(tau=None, chunk_rows=4))
+    tasks = _register(runtime, layer, experts, real_counts=[0, 0, 0, 0])
+    weights = {}
+    for name, task in tasks.items():
+        weight = task.module.weight.detach().to(torch.float8_e4m3fn)
+        weights[name] = weight.to(torch.bfloat16)
+        live = TorchFP8Linear(
+            bits=8,
+            group_size=-1,
+            desc_act=False,
+            sym=True,
+            in_features=task.module.in_features,
+            out_features=task.module.out_features,
+            bias=False,
+            format="float8_e4m3fn",
+            weight_scale_method="tensor",
+            register_buffers=False,
+        )
+        live.register_buffer("weight", weight)
+        live.register_buffer("weight_scale_inv", torch.ones(1))
+        live.bias = None
+        task._named_module = SimpleNamespace(module=live)
+        task.module.to("meta")
+
+    for roles in (("gate", "up"), ("down",)):
+        runtime.complete_subset(
+            layer_module=layer, subset=_subset(tasks, roles), layer_index=0, model=_Model()
+        )
+
+    for index in range(4):
+        prefix = f"mlp.experts.{index}"
+        rows = torch.cat(tasks[f"{prefix}.gate"].batches)
+        gate = F.linear(rows, weights[f"{prefix}.gate"])
+        up = F.linear(rows, weights[f"{prefix}.up"])
+        down_rows = torch.cat(tasks[f"{prefix}.down"].batches)
+        assert rows.dtype == down_rows.dtype == torch.bfloat16
+        assert torch.equal(down_rows, F.silu(gate) * up)

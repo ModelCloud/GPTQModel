@@ -11,19 +11,23 @@ stages down-projection inputs until the down subset is processed.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import torch
 from torch import nn
 
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
+
 from ..models.module_plan import _model_module_plan
 from ..quantization.config import FeedConfig
 from ..quantization.feed import (
-    FEED_SUPPORTED_MODEL_TYPES,
     FeedStats,
     compute_expert_intermediate,
     iter_feed_chunks,
+    validate_feed_model_type,
 )
+from ..utils.device import get_device
 from ..utils.logger import setup_logger
 from ..utils.model import MOE_TOPK_FIELD_NAMES
 from ..utils.p2p import safe_move_to
@@ -32,6 +36,7 @@ from ..utils.p2p import safe_move_to
 log = setup_logger()
 
 _PROJECTION_ROLES = ("gate", "up", "down")
+_NORM_EPS_FIELDS = ("variance_epsilon", "eps", "epsilon")
 
 
 def _task_module(task: Any) -> nn.Module:
@@ -52,11 +57,10 @@ def _task_module(task: Any) -> nn.Module:
     raise RuntimeError("FEED: task exposes no live module.")
 
 
-def _module_weight(module: nn.Module, *, label: str) -> torch.Tensor:
-    weight = getattr(module, "weight", None)
-    if not torch.is_tensor(weight):
-        raise RuntimeError(f"FEED: {label} module exposes no tensor weight.")
-    return weight
+def _task_activation_dtype(task: Any) -> torch.dtype:
+    # GPTQ's source template keeps the model dtype even when the live forward
+    # module stores its weights as packed bytes or float8.
+    return task.module.weight.dtype
 
 
 def _unwrap_layer(layer_module: Any) -> nn.Module:
@@ -82,7 +86,7 @@ def _is_rms_norm(module: nn.Module) -> bool:
     name = type(module).__name__.lower()
     if "norm" not in name:
         return False
-    return any(hasattr(module, field) for field in ("variance_epsilon", "eps", "epsilon"))
+    return any(hasattr(module, field) for field in _NORM_EPS_FIELDS)
 
 
 def _expert_activation_host(experts_module: nn.Module, expert_index: int) -> nn.Module:
@@ -207,10 +211,7 @@ class FeedRuntime:
         """Add FEED rows for the subset that just finished its native forward."""
 
         model_type = _model_type(model)
-        if model_type not in FEED_SUPPORTED_MODEL_TYPES:
-            raise ValueError(
-                f"FEED: unsupported model_type `{model_type}`; supported: {sorted(FEED_SUPPORTED_MODEL_TYPES)}."
-            )
+        validate_feed_model_type(model_type)
         self._model_type = model_type
 
         layer = _unwrap_layer(layer_module)
@@ -295,18 +296,10 @@ class FeedRuntime:
         router = _resolve_router(moe_module, container)
         norm = _resolve_pre_moe_norm(layer, moe_root, model)
 
-        first_gate = _task_module(active_bindings[0]["tasks"]["gate"][1])
-        activation_dtype = _module_weight(
-            first_gate, label=f"{container}.{active_bindings[0]['expert_index']}.gate"
-        ).dtype
+        activation_dtype = _task_activation_dtype(active_bindings[0]["tasks"]["gate"][1])
         for binding in active_bindings:
             for role in ("gate", "up"):
-                task_module = _task_module(binding["tasks"][role][1])
-                weight = _module_weight(
-                    task_module,
-                    label=f"{container}.{binding['expert_index']}.{role}",
-                )
-                if weight.dtype != activation_dtype:
+                if _task_activation_dtype(binding["tasks"][role][1]) != activation_dtype:
                     raise RuntimeError(
                         f"FEED: routed expert projections for `{container}` disagree on activation dtype."
                     )
@@ -342,9 +335,16 @@ class FeedRuntime:
         candidate_count = 0
         synthetic_rows = 0
         stats = FeedStats()
+        # Apply the learned gain in FP32 without forwarding FP32 inputs
+        # through the live normalization module.
+        normalize = partial(
+            rms_norm_with_float32_gain,
+            weight=norm.weight.detach().to(device=router.weight.device),
+            eps=next(getattr(norm, field) for field in _NORM_EPS_FIELDS if hasattr(norm, field)),
+        )
         for chunk in iter_feed_chunks(
             router,
-            norm,
+            normalize,
             activation_dtype,
             self.config.chunk_rows,
             stats=stats,
@@ -404,23 +404,20 @@ class FeedRuntime:
         experts_module: nn.Module,
         subset_names: set[str],
     ) -> None:
-        gate_name, gate_task = binding["tasks"]["gate"]
-        up_name, up_task = binding["tasks"]["up"]
+        _, gate_task = binding["tasks"]["gate"]
+        _, up_task = binding["tasks"]["up"]
         gate_module = _task_module(gate_task)
         up_module = _task_module(up_task)
-        gate_weight = _module_weight(gate_module, label=f"{container}.{binding['expert_index']}.gate")
-        up_weight = _module_weight(up_module, label=f"{container}.{binding['expert_index']}.up")
-        gate_device = gate_weight.device
-        up_device = up_weight.device
+        gate_device = get_device(gate_module)
+        up_device = get_device(up_module)
         if gate_device != up_device:
             raise RuntimeError(f"FEED: gate and up for `{container}.{binding['expert_index']}` must share one device.")
 
-        gate_rows = safe_move_to(rows, gate_device, dtype=gate_weight.dtype)
-        up_rows = safe_move_to(rows, up_device, dtype=up_weight.dtype)
+        expert_rows = safe_move_to(rows, gate_device)
         gate_real_samples = int(gate_task.nsamples)
         up_real_samples = int(up_task.nsamples)
-        gate_task.add_batch(gate_rows, None)
-        up_task.add_batch(up_rows, None)
+        gate_task.add_batch(expert_rows, None)
+        up_task.add_batch(expert_rows, None)
         self._mark_augmented(gate_task, gate_real_samples, int(rows.shape[0]))
         self._mark_augmented(up_task, up_real_samples, int(rows.shape[0]))
 
@@ -428,13 +425,10 @@ class FeedRuntime:
         if down_entry is None:
             return
         down_name, down_task = down_entry
-        down_module = _task_module(down_task)
-        down_weight = _module_weight(down_module, label=f"{container}.{binding['expert_index']}.down")
         activation_host = _expert_activation_host(experts_module, binding["expert_index"])
-        intermediate = compute_expert_intermediate(activation_host, gate_module, up_module, gate_rows)
+        intermediate = compute_expert_intermediate(activation_host, gate_module, up_module, expert_rows)
         if down_name in subset_names:
-            down_device = down_weight.device
-            down_rows = safe_move_to(intermediate, down_device, dtype=down_weight.dtype)
+            down_rows = safe_move_to(intermediate, get_device(_task_module(down_task)))
             down_real_samples = int(down_task.nsamples)
             down_task.add_batch(down_rows, None)
             self._mark_augmented(down_task, down_real_samples, int(down_rows.shape[0]))
@@ -466,18 +460,15 @@ class FeedRuntime:
             binding = self._experts.get(int(layer_index), {}).get((container, int(expert_index)))
             if binding is None or "down" not in binding["tasks"]:
                 raise RuntimeError(f"FEED: staged down rows for `{container}.{expert_index}` have no task.")
-            down_name, down_task = binding["tasks"]["down"]
+            _, down_task = binding["tasks"]["down"]
             staged_rows = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
-            down_module = _task_module(down_task)
-            down_weight = _module_weight(down_module, label=f"{container}.{expert_index}.down")
-            down_device = down_weight.device
-            down_rows = safe_move_to(staged_rows, down_device, dtype=down_weight.dtype)
+            down_rows = safe_move_to(staged_rows, get_device(_task_module(down_task)))
             down_real_samples = int(down_task.nsamples)
             down_task.add_batch(down_rows, None)
             self._mark_augmented(down_task, down_real_samples, int(down_rows.shape[0]))
 
     def clear(self) -> None:
-        """Release staged CPU rows and per-layer references after the run."""
+        """Release transient layer state while retaining diagnostic counters."""
 
         self._staged_down.clear()
         self._experts.clear()

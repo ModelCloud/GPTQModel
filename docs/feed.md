@@ -8,11 +8,11 @@ Jian Yang, Jun Li, and Dawei Yang,
 [arXiv:2612.29854v1](https://arxiv.org/abs/2612.29854)) augments a sparse MoE
 calibration set with synthetic tokens constructed from the router's own weight
 differences. It is a calibration option for GPTQ, not a new quantization format
-or inference kernel: the packed weights, checkpoint layout, `quant_method`, and
-inference kernels are unchanged, and `meta.feed` records the calibration policy.
+or inference kernel. FEED changes the calibration statistics used to fit the
+packed weights. It uses the existing GPTQ checkpoint layout and records the
+calibration policy in `meta.feed`.
 
-This implementation is a clean-room realization of the paper's Eqs. 5-16 and
-Algorithm 1; no official code was available and no code was copied. See
+This implementation follows the paper's Eqs. 5–16 and Algorithm 1. See
 [Attributions and citations](citations.md) for the BibTeX entry and
 [CREDITS](../CREDITS.md) for the project credits.
 
@@ -37,7 +37,7 @@ model.quantize(calibration_config)
 ```
 
 `tau=None` means infinity: every routed expert is augmented. `tau=0` augments
-nothing, which is useful as a byte-identical baseline against plain GPTQ.
+nothing and produces the same packed tensors as plain GPTQ.
 `reject_target_miss=True` enables the strict Eq. 13 retention rule and drops a
 pair when its target expert is not selected by the router; the default follows
 Algorithm 1 and Eq. 16, adding each synthetic vector to every expert selected
@@ -78,6 +78,29 @@ low-coverage threshold fallback is bypassed so the synthetic Hessian is not
 discarded; zero-sample, zero-trace, and Hessian decomposition failures still
 fall back to RTN and are reported through the normal GPTQ diagnostics.
 
+## Calibration flow
+
+| Stage | Plain GPTQ | GPTQ with FEED |
+| --- | --- | --- |
+| Expert capture | Collect real routed rows | Collect real routed rows and count them against `tau` |
+| Down-projection capture | Use the inputs from native replay | Append staged synthetic inputs from the expert's gate/up activation |
+| Coverage | Apply the configured low-coverage fallback | Use augmented Hessians when synthetic rows contributed |
+| Export | Pack the fitted GPTQ grid | Pack the fitted GPTQ grid and record `meta.feed` |
+
+```mermaid
+flowchart TD
+    A["GPTQProcessor captures real rows"] --> B["FeedRuntime.complete_subset"]
+    B --> C{"Gate/up expert below tau?"}
+    C -- No --> G["GPTQ coverage check and solve"]
+    C -- Yes --> D["iter_feed_chunks builds and routes FP32-normalized vectors"]
+    D --> E["Add selected rows to gate/up Hessians"]
+    E --> F["Stage the expert intermediate for the down subset"]
+    E --> G
+    F --> H["Add staged rows after real down capture"]
+    H --> G
+    G --> I["clear_cache_data releases layer tasks and staged rows"]
+```
+
 ## Runtime diagnostics
 
 After quantization, `model.feed_diagnostics["layers"]` contains one record per
@@ -102,18 +125,20 @@ The payload is runtime-only and is not written into the checkpoint config.
 ## Supported models and limits
 
 FEED currently supports GPTQ with native routing on `qwen3_moe`, `qwen2_moe`,
-`mixtral`, and `gpt_oss`. Other model families fail closed before calibration
-rows are added.
+`mixtral`, and `gpt_oss`. Quantization rejects other model families before
+preparing the calibration dataset.
 
 Configuration validation rejects:
 
 - non-GPTQ methods, `desc_act=True`, W4A activation streams, preprocessors and
   smoothers, mock quantization, GSQ, and GPTQ solver variants that replace the
-  plain GPTQ solve;
+  plain GPTQ solve, and DRQ code refinement;
 - MoEQuant AGQ row weighting, which conflicts with FEED's unweighted rows;
   EBSS calibration remains compatible;
 - routing bypass or routing override, which remove the native router from
   calibration;
-- per-module `dynamic` overrides for `feed`.
+- per-module `dynamic` overrides for `feed`;
+- quantization with `checkpoint=`, because the resume state does not contain
+  the staged down-projection rows.
 
 FEED adds no persistent checkpoint tensors and no inference-time work.

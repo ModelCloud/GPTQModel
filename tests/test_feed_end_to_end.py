@@ -15,9 +15,11 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CheckpointConfig, GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
 from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.models.ports.native.mixtral.configuration_mixtral import MixtralConfig
 from gptqmodel.models.ports.native.mixtral.modeling_mixtral import MixtralForCausalLM
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import (
@@ -108,6 +110,7 @@ def _quantize(
         device="cpu",
         feed=feed,
         fallback=fallback,
+        offload_to_disk_path=str(model_dir.parent / "offload"),
     )
     model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(
@@ -147,8 +150,8 @@ def test_feed_tiny_qwen3_moe_end_to_end(tmp_path: Path):
     assert diagnostics["augmented_experts"] == [0, 1, 2, 3]
     assert diagnostics["candidate_pairs"] == 12
     assert diagnostics["target_hits"] > 0
-    # Every hit candidate is delivered to its top-k selected experts.
-    assert diagnostics["synthetic_rows"] == diagnostics["target_hits"] * 2
+    # The default delivers every candidate to both selected experts.
+    assert diagnostics["synthetic_rows"] == diagnostics["candidate_pairs"] * 2
     assert diagnostics["zero_differences"] == 0
 
     # FEED changes routed experts only; dense projections keep the same bytes.
@@ -263,4 +266,48 @@ def test_feed_tiny_supported_model_families(tmp_path: Path, model_type, config_c
     assert diagnostics["model_type"] == model_type
     assert diagnostics["augmented_experts"] == [0, 1, 2, 3]
     assert diagnostics["candidate_pairs"] == 12
-    assert diagnostics["synthetic_rows"] == diagnostics["target_hits"] * 2
+    assert diagnostics["synthetic_rows"] == diagnostics["candidate_pairs"] * 2
+
+
+def test_feed_rejects_checkpoint_before_calibration(tmp_path):
+    model_dir = tmp_path / "native"
+    tokenizer = _build_tiny_fixture(model_dir)
+    qcfg = QuantizeConfig(
+        feed=FeedConfig(tau=None),
+        device="cpu",
+        offload_to_disk_path=str(tmp_path / "offload"),
+    )
+    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    checkpoint = tmp_path / "checkpoint"
+
+    with pytest.raises(NotImplementedError, match="FEED.*checkpoint"):
+        model.quantize(
+            CalibrationConfig(dataset=_calibration(tokenizer), min_length=1),
+            checkpoint=CheckpointConfig(path=checkpoint, interval="subset:1"),
+            backend=BACKEND.TORCH,
+        )
+    assert not checkpoint.exists()
+    assert not model.quantized
+
+
+def test_feed_rejects_unsupported_model_before_preparing_calibration(tmp_path):
+    config = LlamaConfig(
+        num_hidden_layers=1,
+        hidden_size=64,
+        intermediate_size=64,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        vocab_size=128,
+    )
+    model_dir = tmp_path / "native"
+    LlamaForCausalLM(config).save(model_dir)
+    _save_tokenizer(model_dir)
+    qcfg = QuantizeConfig(feed=FeedConfig(tau=None), device="cpu", offload_to_disk=False)
+    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+
+    def calibration_rows():
+        pytest.fail("unsupported FEED models must be rejected before reading calibration")
+        yield {}
+
+    with pytest.raises(ValueError, match="FEED: unsupported model_type `llama`"):
+        model.quantize(CalibrationConfig(dataset=calibration_rows(), min_length=1), backend=BACKEND.TORCH)

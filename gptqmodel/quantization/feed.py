@@ -28,6 +28,13 @@ from ..utils.model import MOE_TOPK_FIELD_NAMES
 FEED_SUPPORTED_MODEL_TYPES = frozenset({"qwen3_moe", "qwen2_moe", "mixtral", "gpt_oss"})
 
 
+def validate_feed_model_type(model_type: Optional[str]) -> None:
+    if model_type not in FEED_SUPPORTED_MODEL_TYPES:
+        raise ValueError(
+            f"FEED: unsupported model_type `{model_type}`; supported: {sorted(FEED_SUPPORTED_MODEL_TYPES)}."
+        )
+
+
 @dataclass
 class FeedStats:
     """Mutable counters accumulated while FEED chunks are produced."""
@@ -304,4 +311,5 @@ __all__ = [
     "router_logits",
     "router_top_k",
     "router_weight",
+    "validate_feed_model_type",
 ]

@@ -349,6 +349,11 @@ CHECKPOINT_MODEL_TYPES = frozenset({"llama", "qwen2", "qwen3_moe"})
 
 def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None):
     config = model.quantize_config
+    if getattr(config, "feed", None) is not None:
+        raise NotImplementedError(
+            "FEED does not support `checkpoint` resume because its staged "
+            "down-projection calibration is not persisted."
+        )
     if config.method == METHOD.OSTQUANT:
         raise NotImplementedError(
             "OSTQuant does not support `checkpoint` resume; the transform "

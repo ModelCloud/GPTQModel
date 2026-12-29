@@ -130,6 +130,7 @@ def test_feed_rejects_conflicting_gptq_options():
         ("jointq", True, "jointq"),
         ("magr", True, "magr"),
         ("qronos", True, "qronos"),
+        ("drq", True, "drq"),
         ("qep", QEPConfig(), "qep"),
         ("lpcd", LPCDConfig(), "lpcd"),
         ("gsq", GSQConfig(enabled=True), "GSQ"),
@@ -186,6 +187,13 @@ def test_feed_rejects_per_module_solver_or_ordering_overrides():
     )
     with pytest.raises(ValueError, match="gptaq"):
         clone_gptq_config_for_module(gptaq, "model.layers.0.self_attn.q_proj")
+
+    drq = GPTQConfig(
+        feed=FeedConfig(tau=64),
+        dynamic={"model.layers.0": {"drq": True}},
+    )
+    with pytest.raises(ValueError, match="drq"):
+        clone_gptq_config_for_module(drq, "model.layers.0.self_attn.q")
 
     desc_act = GPTQConfig(
         bits=4,
