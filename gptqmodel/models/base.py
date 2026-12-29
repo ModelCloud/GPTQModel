@@ -262,6 +262,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
     ProcessorStep.TETRA,
+    ProcessorStep.AQLM,
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
     ProcessorStep.CDQUANT,
@@ -1318,6 +1319,7 @@ def _quant_device_type(device) -> str:
 _METHOD_PACK_BACKEND = {
     METHOD.VPTQ: BACKEND.VPTQ_TORCH,
     METHOD.TETRA: BACKEND.TETRA_TORCH,
+    METHOD.AQLM: BACKEND.AQLM_TORCH,
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
@@ -10360,6 +10362,7 @@ class BaseQModel(nn.Module):
             METHOD.PARO,
             METHOD.VPTQ,
             METHOD.TETRA,
+            METHOD.AQLM,
             METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.CDQUANT,
@@ -10376,7 +10379,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/SQUEEZELLM/RECAST/GPTVQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/KRONQ/SQUEEZELLM/RECAST/GPTVQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

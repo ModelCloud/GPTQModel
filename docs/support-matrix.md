@@ -19,6 +19,7 @@ reference inventories, not a promise that every combination works on every devic
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OmniQuant](omniquant.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [AQLM](aqlm.md)           | ✅          | x | x | x | x             |
 | Paro                 | ✅          | x | x | x | ✅             |
 | GGUF                      | ✅          | x | x | x | x             |
 | FP8                       | ✅          | x | x | x | x             |
@@ -56,6 +57,10 @@ reference inventories, not a promise that every combination works on every devic
 | MoEQuant (GPTQ/AWQ calibration) | ✅ | ✅ | ✅ | ✅ | x |
 
 `GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
+
+AQLM is loaded with `GPTQModel.load`. Official Hugging Face AQLM base-layout
+checkpoints are readable, while GPT-QModel-native AQLM checkpoints are not
+claimed to load directly in Transformers. See [AQLM](aqlm.md).
 
 † GSQ and DRQ preserve the initializer's checkpoint format; neither adds a runtime format.
 
@@ -171,6 +176,7 @@ which can mix precisions inside a merged module.
 | `METHOD.QQQ` | `FORMAT.QQQ` | `BACKEND.QQQ`, `BACKEND.QQQ_TORCH` |
 | `METHOD.VPTQ` | `FORMAT.VPTQ` | `BACKEND.VPTQ_CUDA`, `BACKEND.VPTQ_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.TETRA` | `FORMAT.TETRA` | `BACKEND.TETRA_TORCH`, `BACKEND.MLX` |
+| `METHOD.AQLM` (`aqlm`) | `FORMAT.AQLM` (`aqlm`) | `BACKEND.AQLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm; no dedicated CUDA/ROCm lookup-sum kernel in this version) |
 | `METHOD.LLVQ` | `FORMAT.LLVQ` | `BACKEND.LLVQ_TORCH`, `BACKEND.MLX` |
 | `METHOD.TWLA` | `FORMAT.TWLA` | `BACKEND.TWLA_TORCH`, `BACKEND.MLX` on Apple Silicon |
 | `METHOD.MACAQ` | `FORMAT.MXFP4_MACAQ` | `BACKEND.MACAQ_TRITON`, `BACKEND.MACAQ_TORCH` |

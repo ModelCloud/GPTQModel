@@ -342,6 +342,13 @@ def module_constructor_config(
         }
     elif quant_type == "recast":
         options = {"recast_mode": module.recast_mode}
+    elif quant_type == "aqlm":
+        options = {
+            "num_codebooks": module.num_codebooks,
+            "nbits_per_codebook": module.nbits_per_codebook,
+            "in_group_size": module.in_group_size,
+            "out_group_size": module.out_group_size,
+        }
     elif quant_type == "gptvq":
         options = {
             "vector_size": module.vector_size,
