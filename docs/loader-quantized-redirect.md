@@ -380,18 +380,18 @@ flowchart LR
 
 #### Combining checkpoint tensors
 
-The first input for each destination creates a converter copy. Subsequent
-inputs reuse it in order. Native copies share the compiled source pattern
-because matching happens on the original rule. Each copy owns its operations,
-collected tensors and layer targets. Custom and framework converters retain
-their existing copy behavior.
+Each destination gets one converter copy and collects its inputs in order.
+Native copies share the compiled source pattern because the original rule
+handles matching. Each copy owns its operations and collection tables.
+The loader copies empty tables with built-in list or set factories directly.
+Populated tables and custom factories still use recursive copying.
 
 ```mermaid
 flowchart LR
-    A[New destination] -->|Before| B[Copy converter and compiled pattern]
-    A -->|Now| C[Reuse native compiled pattern]
-    C --> D[Copy operations and collection state]
-    D --> E[Collect inputs in order]
+    A[Native collection table] -->|Before| B[Recursive copy]
+    A -->|Now| C{Empty with standard factory?}
+    C -->|Yes| D[Create independent empty table]
+    C -->|No| B
 ```
 
 #### Converter output names
