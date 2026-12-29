@@ -17,7 +17,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 import pcre
 import torch
@@ -87,7 +87,7 @@ class LoadStateDictConfig:
     disable_mmap: bool | None = None
     checkpoint_sidecar: CheckpointSidecar | None = None
     dense_dtypes: DtypeConfig | None = None
-    storage_dtypes: dict = field(default_factory=dict)
+    storage_dtypes: Mapping[str, torch.dtype] = field(default_factory=dict)
 
     @property
     def is_quantized(self) -> bool:

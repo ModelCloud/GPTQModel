@@ -193,6 +193,19 @@ flowchart LR
     C --> D[Compare and hash in matching order]
 ```
 
+#### Inspecting resolved storage
+
+`model.dtypes` records storage at load time. Its parameter and buffer maps
+are read-only and compare by name and dtype regardless of insertion order.
+After manually casting a model, use `DtypePlan.from_model(model, compute)`
+to take a fresh snapshot with the intended compute dtype.
+
+```mermaid
+flowchart LR
+    A[Caller edits original mapping] -->|Before| B[Plan reports changed storage]
+    A -->|Now| C[Plan retains its snapshot]
+```
+
 #### Shared layers and parameters
 
 - A dynamic rule can select a shared layer through any registered path.
