@@ -1338,10 +1338,12 @@ class Quantizer(nn.Module):
         # The bounds mirror the loaded grid; re-derive them instead of keeping
         # the destination's bounds from its previous weights.
         self._maxq_value = int(self.maxq)
-        self._refresh_code_bounds(self.scale, self.zero)
-        # Preserve assigned buffers as-is. Inference tensors reuse neither
-        # sanitization nor code bounds because they have no version counter.
-        self._remember_fitted_grid()
+        if self._value_limit is not None and self._maxq_value >= 0:
+            # Derive bounds from the same repaired lanes used for rounding.
+            # Keep assigned buffers intact, including versionless tensors.
+            self._prepared_grid()
+        else:
+            self._refresh_code_bounds(self.scale, self.zero)
 
     # def enabled(self):
     #     return self.maxq > 0

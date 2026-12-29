@@ -300,6 +300,24 @@ def test_assign_preserves_inference_buffer_alias_and_observes_updates(device):
         assert target.scale is state["scale"]
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("assign", [False, True])
+def test_loaded_bounds_use_sanitized_grid(device, assign):
+    x = torch.tensor([[0.0, 1.0]], device=device)
+    target = _quantizer(4)
+    target.fit_weight(x, FitLimits.for_dtype(torch.float16))
+    target.quantize(x)
+    state = target.state_dict()
+    state["scale"] = torch.zeros_like(target.scale)
+    state["zero"] = torch.full_like(target.zero, float("nan"))
+    target.load_state_dict(state, assign=assign)
+
+    # The repaired lane has zero point zero and the smallest normal step.
+    expected = x * (15 * torch.finfo(x.dtype).tiny)
+    assert torch.equal(target.quantize(x), expected)
+    assert torch.equal(target.quantize(x), expected)
+
+
 def _same_code_bounds(left, right) -> bool:
     if left.code_lo is None or right.code_lo is None:
         return (

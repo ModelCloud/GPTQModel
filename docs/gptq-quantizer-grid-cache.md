@@ -24,7 +24,10 @@ prepared cache so copied version counters cannot validate an older grid.
 
 `find_params()` copies inference tensors once outside inference mode to keep
 the per-column cache usable. `load_state_dict(assign=True)` preserves the
-supplied tensors. If either tensor lacks a version counter, each call
+supplied tensors. When loading a bounded affine grid, the quantizer repairs
+zero scales and their undefined zero points before deriving the bounds.
+Otherwise a NaN zero point would propagate through the clamp even after
+the grid was repaired. If either tensor lacks a version counter, each call
 prepares the grid and refreshes any finite code bounds.
 
 ```mermaid
