@@ -141,6 +141,7 @@ which can mix precisions inside a merged module.
 
 | Quant Method | Formats | Backends / Kernels |
 | --- | --- | --- |
+| [`METHOD.TESSERAQ`](tesseraq.md#supported-scope) | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | Use the GPTQ backends below that support the chosen bit width and asymmetric zero points. For 3-bit packing, both linear dimensions must be divisible by 32. |
 | `METHOD.GPTQ` CPU | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TORCH_CPU_AVX512` |
 | `METHOD.AWQ` CPU | `FORMAT.GEMM` | `BACKEND.AWQ_TORCH_CPU_AVX512` |
 | `METHOD.GPTQ` Tenstorrent | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TT_XLA`, `BACKEND.GPTQ_TTNN`, `BACKEND.GPTQ_TT_BF8` (opt-in `bf8_b` conversion) |

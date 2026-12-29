@@ -36,6 +36,11 @@ and destination arguments still work. See the [keyword migration table](loader-q
 for old spellings, authentication and processor options, and the
 [adapter guide](weight-loader.md#remote-adapters) for verification.
 
+If you reuse a `DtypeConfig`, put specific patterns before broad ones.
+The config takes a read-only snapshot of `dynamic`. Editing the original
+mapping later has no effect. Use `dataclasses.replace(config, dynamic=new_rules)`
+to create an updated policy. See [rule order and equality](loader-quantized-redirect.md#reusing-dtype-rules).
+
 ## Preview a mixed recipe offline
 
 This example shows the policy for a mixture-of-experts model before downloading

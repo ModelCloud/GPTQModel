@@ -12,7 +12,9 @@ Use an unquantized model ID or local checkpoint as the source.
 ## Choose weight and activation precision
 
 `W4A16` means 4-bit weights and 16-bit activations. `bits` controls weight
-quantization; `dtype=torch.float16` or `torch.bfloat16` controls the model dtype.
+quantization. Use `dtypes=DtypeConfig(compute=torch.float16)` to select compute
+precision. Set `weights=` inside `DtypeConfig` to control dense weight storage.
+See [storage and compute](loader-quantized-redirect.md#weight-storage-and-compute).
 Neither `desc_act` (activation ordering) nor AWQ's activation-aware calibration
 means that activations are stored in INT4. Scales, zero points, codebooks, and
 unquantized modules add storage beyond the nominal weight bit width.
@@ -21,6 +23,8 @@ unquantized modules add storage beyond the nominal weight bit width.
 | --- | --- | --- | --- |
 | GPTQ | Integer 2, 3, 4, 5, 6, 7, or 8 bits | Normally FP16/BF16; kernel support varies by bit width | Required |
 | [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
+| [QuantEase](quantease.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Revisits columns with cyclic coordinate descent. |
+| [SignRound](signround.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Learns rounding offsets and group clipping for each linear layer. |
 | [VQRound](vqround.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes Hessian-aware residual initialization and vector-quantized rounding |
 | [TSGO](tsgo.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes grid optimization and optional drift refinement |
 | [TesseraQ](tesseraq.md) | Integer weights in the GPTQ layout; 2, 3, or 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; block-level reconstruction with progressive adaptive rounding and scale tuning |
