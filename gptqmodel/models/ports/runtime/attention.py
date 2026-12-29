@@ -107,7 +107,8 @@ def sdpa_attention_forward(
     sdpa_kwargs = {}
     q_length = query.shape[2]
     if hasattr(module, "num_key_value_groups") and module.num_key_value_groups > 1:
-        if use_gqa_in_sdpa(attention_mask, key, value):
+        force_gqa = getattr(module, "_sdpa_force_gqa", None)
+        if use_gqa_in_sdpa(attention_mask, key, value, force_gqa=force_gqa):
             sdpa_kwargs["enable_gqa"] = True
         elif q_length == 1 and not torch.compiler.is_compiling():
             query = pack_gqa(query, module.num_key_value_groups)

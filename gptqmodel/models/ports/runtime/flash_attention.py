@@ -390,6 +390,8 @@ def flash_attention_forward(
     softcap: float | None = None,
     is_causal: bool | None = None,
     s_aux: torch.Tensor | None = None,
+    *,
+    deterministic: bool | None = None,
     **kwargs,
 ):
     if kwargs.get("output_attentions", False):
@@ -417,6 +419,9 @@ def flash_attention_forward(
     if is_causal is None:
         is_causal = getattr(module, "is_causal", True)
 
+    if deterministic is None:
+        deterministic = getattr(module, "_flash_attention_deterministic", None)
+
     attn_output = _flash_attention_forward(
         query,
         key,
@@ -428,6 +433,7 @@ def flash_attention_forward(
         softmax_scale=scaling,
         sliding_window=sliding_window,
         softcap=softcap,
+        deterministic=deterministic,
         target_dtype=target_dtype,
         attn_implementation=getattr(module.config, "_attn_implementation", None),
         s_aux=s_aux.to(query.dtype) if s_aux is not None else None,

@@ -207,13 +207,29 @@ representation, not another machine's kernel tuning.
 
 ### Attention backends
 
-These settings are read from the process-wide policy installed by
-`GPTQModel.load` or a quantization run.
+`GPTQModel.load` stores the resolved attention settings on the loaded model's
+modules. Later loads and calls to `configure_kernel` leave those modules'
+settings intact. The attributes are runtime-only. Direct calls on modules
+constructed outside `GPTQModel.load` use the active process policy.
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load(kernel=...)"] --> B["resolve_quantize_backend"]
+    B --> C{"KernelConfig validation"}
+    C -- Invalid --> X["Raise TypeError or ValueError"]
+    C -- Valid --> D["Store attention settings on model modules"]
+    D --> E["sdpa_attention_forward"]
+    D --> F["flash_attention_forward"]
+    E --> G["use_gqa_in_sdpa<br/>Force native GQA or use the existing heuristic"]
+    F --> H{"Explicit deterministic argument?"}
+    H -- Yes --> I["_kernel_kwargs uses the call argument"]
+    H -- No --> J["_kernel_kwargs uses the module setting"]
+```
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `sdpa_force_gqa` | `False` | Force native grouped-query attention in the package SDPA backend. `False` keeps the device/dtype heuristic that may repeat K/V. |
-| `flash_attention_deterministic` | `False` | Pass the deterministic flag to FlashAttention kernels that accept it. An explicit per-call `deterministic` argument still wins. |
+| `sdpa_force_gqa` | `False` | Force native grouped-query attention in the package SDPA backend. `False` keeps the heuristic that may reshape the query or repeat K/V. |
+| `flash_attention_deterministic` | `False` | Pass the deterministic flag to FlashAttention kernels that accept it. An explicit per-call `deterministic` argument takes precedence. |
 
 ### FloatX CPU decode
 

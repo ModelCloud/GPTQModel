@@ -85,6 +85,79 @@ def test_flash_attention_determinism_uses_kernel_config(monkeypatch):
     assert _flash_kwargs(deterministic=False)["deterministic"] is False
 
 
+@pytest.fixture
+def tiny_llama(tmp_path):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    config = LlamaConfig(
+        vocab_size=128,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+    )
+    LlamaForCausalLM(config).save(dst=tmp_path)
+    write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
+    return tmp_path
+
+
+@pytest.mark.parametrize("backend", ["sdpa", "flash_attention"])
+def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
+    from gptqmodel import GPTQModel
+    from gptqmodel.backend import SDPAttn
+
+    selected = []
+    if backend == "sdpa":
+        use_gqa = runtime_attention.use_gqa_in_sdpa
+
+        def record_gqa(*args, **kwargs):
+            result = use_gqa(*args, **kwargs)
+            selected.append(result)
+            return result
+
+        monkeypatch.setattr(runtime_attention, "use_gqa_in_sdpa", record_gqa)
+        monkeypatch.setattr(runtime_attention, "_XPU_AVAILABLE", False)
+        monkeypatch.setattr(runtime_attention, "_MPS_AVAILABLE", False)
+    else:
+        def fake_flash(q, k, v, causal, softmax_scale, deterministic):
+            selected.append(deterministic)
+            return q
+
+        monkeypatch.setattr(flash_attention, "_load_kernels", lambda implementation: (fake_flash, None, None))
+
+    policy = KernelConfig(sdpa_force_gqa=True, flash_attention_deterministic=True)
+
+    def load(kernel=None):
+        return GPTQModel.load(tiny_llama, device="cpu", attn=SDPAttn(), kernel=kernel)
+
+    def forward(loaded, **kwargs):
+        module = loaded.model.get_submodule("model.layers.0.self_attn")
+        q = torch.randn(1, 4, 2, 8)
+        k = torch.randn(1, 2, 2, 8)
+        v = torch.randn_like(k)
+        if backend == "sdpa":
+            mask = torch.ones(1, 1, 2, 2, dtype=torch.bool)
+            runtime_attention.sdpa_attention_forward(module, q, k, v, mask, **kwargs)
+        else:
+            flash_attention.flash_attention_forward(module, q, k, v, None, **kwargs)
+
+    first = load(policy)
+    forward(first)
+    second = load()
+    forward(second)
+    forward(first)
+    configure_kernel(policy)
+    forward(second)
+    assert selected == [True, False, True, False]
+
+    if backend == "flash_attention":
+        forward(first, deterministic=False)
+        assert selected[-1] is False
+
+
 def test_auto_compile_does_not_write_tokenizers_parallelism(monkeypatch):
     class _CompilableCache:
         is_compileable = True
