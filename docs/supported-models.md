@@ -190,6 +190,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
+| [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
@@ -1032,6 +1033,26 @@ pack the 12 attention and feed-forward projections in the final stage at
 4 bits with group size 64. The continuous position bias networks, learned
 attention scales, earlier stages, patch merging, norms and classifier stay dense.
 This port supports the native training window size and eager attention.
+
+### ViT-MSN Small
+
+[ViT-MSN Small](https://huggingface.co/facebook/vit-msn-small/tree/a50267de5e56f5b66a7fec6d2d8a8c60db24a704)
+returns a class token and 196 patch tokens per image, each with 384 features.
+The original release uses PyTorch ZIP weights. Set `convert_bin=True` to let
+DataShoal convert them to safetensors once and reuse the cached file.
+
+```python
+from gptqmodel import GPTQModel
+
+encoder = GPTQModel.load("facebook/vit-msn-small", device="cpu", convert_bin=True)
+tokens = encoder(**encoder.processor(images=image)).last_hidden_state
+image_features = tokens[:, 0]
+patch_features = tokens[:, 1:]
+```
+
+For calibration, pass a list of processor outputs containing `pixel_values`.
+GPTQ and plain AWQ pack all 72 attention and MLP projections. Embeddings and
+normalization stay dense. This release extracts features without a classification head.
 
 ### Swin Tiny
 

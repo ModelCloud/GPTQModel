@@ -152,6 +152,10 @@
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
     },
+    "vit_msn": {
+      "definition": "ViTMSNQModel",
+      "reason": "ViT-MSN encoder projection fusion awaits qualification."
+    },
     "dinov2": {
       "definition": "Dinov2QModel",
       "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."

@@ -118,6 +118,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "deit": {"default": _released("deit/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
+    "vit_msn": {"default": _released("vit_msn/config.json")},
     "dinov2": {"default": _released("dinov2/config.json")},
     "dinov2_with_registers": {"default": _released("dinov2_with_registers/config.json")},
     "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
