@@ -858,7 +858,8 @@ def convert_and_load_state_dict_in_model(
 
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
     plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
-    direct = not (converters or has_disk) and hf_quantizer is None and (plan_dtypes or not weight_mapping)
+    direct = not (converters or has_disk) and hf_quantizer is None
+    stream_renames = direct and not plan_dtypes and bool(renamings)
     if base_model_prefix and (direct or plan_dtypes) and not (renamings or converters):
         # Resolve names before reading lazy tensors or choosing direct assignment.
         prefix = base_model_prefix + "."
@@ -910,6 +911,16 @@ def convert_and_load_state_dict_in_model(
                         else WeightRenaming(original_key, renamed_key, _resolved=True)
                     )
                     param_name_to_load[renamed_key] = mapping
+            elif stream_renames:
+                # Keep a single copy job until a second source reaches this destination.
+                mapping = param_name_to_load.get(renamed_key)
+                if isinstance(mapping, (Future, partial)):
+                    first_job = mapping
+                    mapping = WeightRenaming(renamed_key, renamed_key, _resolved=True)
+                    mapping.add_tensor(renamed_key, renamed_key, renamed_key, first_job)
+                    param_name_to_load[renamed_key] = mapping
+                    del first_job
+                source_pattern = renamed_key
             if source_pattern is None:
                 source_pattern = original_key
 

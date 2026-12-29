@@ -1089,6 +1089,47 @@ def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):
     assert seen == ["x", "y"]
 
 
+@pytest.mark.parametrize("synchronous", [False, True])
+def test_streamed_renames_group_only_repeated_destinations(monkeypatch, synchronous):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    monkeypatch.setenv("HF_DEACTIVATE_ASYNC_LOAD", "1" if synchronous else "0")
+    events = []
+
+    class Rename(checkpoint.WeightRenaming):
+        def rename_source_key(self, key):
+            events.append(("rename", key))
+            return super().rename_source_key(key)
+
+    class Lazy(dict):
+        def __getitem__(self, key):
+            events.append(("read", key))
+            return super().__getitem__(key)
+
+    config = _engine_load_config([Rename(r"^old[0-9]+\.", "")])
+    model = _engine_model()
+    state = Lazy({f"old{i}.first": torch.full((2, 2), float(i)) for i in (10, 3, 2)})
+    state["old2.second"] = torch.ones(2, 2)
+    state["old3.unused"] = None
+    groups = []
+
+    def record(source, target, **kwargs):
+        groups.append(target)
+        return checkpoint.WeightRenaming(source, target, **kwargs)
+
+    monkeypatch.setattr(engine, "WeightRenaming", record)
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert groups == ["first"]
+    keys = ["old2.first", "old2.second", "old3.first", "old3.unused", "old10.first"]
+    assert events == [
+        (action, key) for key in keys for action in ("rename", "read")
+        if action != "read" or key != "old3.unused"
+    ]
+    assert info.unexpected_keys == {"unused"}
+    torch.testing.assert_close(model.first, torch.full((2, 2), 2.0))
+    torch.testing.assert_close(model.second, torch.ones(2, 2))
+
+
 @pytest.mark.parametrize("collision", [False, True])
 def test_dense_rename_replay_groups_only_colliding_targets(monkeypatch, collision):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
