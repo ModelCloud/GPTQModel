@@ -747,7 +747,14 @@ def _checkpoint_load_entries(
             yield key, target, None, tensor
         return
 
-    keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
+    # Small transforms need only one key pass. Larger loads can reuse a
+    # verified prefix, but still snapshot names before running stateful rules.
+    if len(state_dict) < 64:
+        keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
+    else:
+        keys = _direct_checkpoint_keys(state_dict)
+        if keys is state_dict:
+            keys = list(keys)
     ordered_entries = []
     before = after = ""
     exceptions = {}
