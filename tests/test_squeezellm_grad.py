@@ -430,3 +430,19 @@ def test_model_collection_rejects_cpu_offload_hooks(monkeypatch):
     )
     with pytest.raises(SqueezeLLMGradientError, match="offload"):
         collect_model_squeezellm_fishers(qmodel, [])
+
+
+def test_collect_fisher_with_detached_projection_input():
+    class DetachedLM(LinearToyLM):
+        def forward(self, input_ids, use_cache=False):
+            hidden = self.proj(self.emb(input_ids).detach())
+            return SimpleNamespace(logits=self.head(hidden))
+
+    model = DetachedLM()
+    _init_weights(model, seed=21)
+    tokens = [1, 4, 3, 6]
+    expected = _oracle_linear_gradient(model, tokens)
+    actual = collect_squeezellm_fishers(
+        model, {"proj": model.proj}, [_batch(tokens)], device="cpu",
+    )
+    torch.testing.assert_close(actual["proj"], expected)

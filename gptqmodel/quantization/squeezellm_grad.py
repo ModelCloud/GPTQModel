@@ -133,6 +133,9 @@ def collect_squeezellm_fishers(
                 def save_gradient(gradient):
                     entry[1] = gradient.detach()
 
+                # Frozen weights and detached inputs leave no graph for this projection.
+                if not output.requires_grad:
+                    output.requires_grad_(True)
                 output.register_hook(save_gradient)
 
             return hook
