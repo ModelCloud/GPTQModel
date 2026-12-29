@@ -48,17 +48,26 @@ if TRITON_AVAILABLE:
     ):
         row = tl.program_id(0)
         k = tl.arange(0, BLOCK_K)
-        x = tl.load(x_ptr + row * stride_m + k * stride_k, k < features, other=0).to(tl.float32)
+        mask = k < features
+        x = tl.load(x_ptr + row * stride_m + k * stride_k, mask=mask, other=0).to(tl.float32)
         magnitude = tl.abs(x)
         largest = tl.max(magnitude, 0)
+        # Reduce the small-term predicate to one scalar before the shift is
+        # known, then recompute ``small`` from ``x`` below.  Keeping only the
+        # single ``x`` vector live across the reductions halves the register
+        # footprint, so a wide row no longer spills to device-local memory.
+        small_any = tl.max(
+            ((magnitude > 0.0) & (magnitude < SMALL_LIMIT)).to(tl.int32), 0
+        )
         prescale = (largest > SAFE_MAX) & (largest < float("inf"))
         # A negative restore value marks rows whose small terms are withheld
         # from the GEMM and reduced separately in the epilogue.
-        small = (magnitude > 0.0) & (magnitude < SMALL_LIMIT)
-        mixed = prescale & (tl.max(small.to(tl.int32), 0) != 0)
+        mixed = prescale & (small_any != 0)
         restore = tl.where(prescale, tl.where(mixed, -RESTORE, RESTORE), 1.0)
+        magnitude = tl.abs(x)
+        small = (magnitude > 0.0) & (magnitude < SMALL_LIMIT)
         scaled = tl.where(prescale & small, 0.0, x) * tl.where(prescale, 1.0 / RESTORE, 1.0)
-        tl.store(scaled_ptr + row * features + k, scaled.to(tl.bfloat16), k < features)
+        tl.store(scaled_ptr + row * features + k, scaled.to(tl.bfloat16), mask)
         tl.store(restore_ptr + row, restore)
 
     @triton_jit
@@ -200,6 +209,11 @@ def fp8_lean_prescale(
     scaled = torch.empty((rows, features), dtype=x.dtype, device=x.device)
     restore = torch.empty(rows, dtype=torch.float32, device=x.device)
     factor = 2.0 ** (128 - safe_exponent)
+    block_k = _next_power_of_two(features)
+    # A single row is one Triton program.  A wide block (up to the 32768
+    # element lean width) needs more warps so each thread holds fewer
+    # elements; four warps spilled 160 registers per thread at 32768.
+    num_warps = 4 if block_k <= 4096 else 8
     with _launch_device(x.device):
         _prescale_bf16_rows[(rows,)](
             x,
@@ -210,7 +224,8 @@ def fp8_lean_prescale(
             SAFE_MAX=2.0**safe_exponent,
             RESTORE=factor,
             SMALL_LIMIT=min_activation * factor,
-            BLOCK_K=_next_power_of_two(features),
+            BLOCK_K=block_k,
+            num_warps=num_warps,
         )
     return scaled, restore
 

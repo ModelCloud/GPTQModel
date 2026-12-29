@@ -1612,6 +1612,11 @@ is unaffected because these paths perform no sorting or top-k selection. Every
 decoded chunk is local to its call; no decoded or expanded weight survives the
 forward.
 
+The Triton prescale launch itself now uses eight warps above 4096 elements and
+recomputes its small-term mask after the reductions, removing register spills at
+the 32768-element lean width; see
+[BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch).
+
 [Tests](../tests/kernels/test_fp8_forward_scratch_bounds.py)
 
 ## FP4 and NVFP4 transient scratch
@@ -2488,7 +2493,127 @@ independent NumPy/Torch oracle covers bits 2, 4, and 8, symmetric remap,
 AWQ direct packing, fallback `weight_transform`, and forward dtype/bias/adapter
 behavior.  The BitBLAS operator itself was not executed on this host; the
 measurement and regression validate repository staging code only.
+The conversion loop's source-module lifetime is covered in
+[BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch).
 [Tests](../tests/test_bitblas_repack_memory.py)
+
+## BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch
+
+Two utility paths held transient memory longer than the work that needed it:
+the BitBLAS conversion loop kept every source quant-linear module alive until
+the loop ended, and the BF16 FP8 lean prescale Triton kernel spilled registers
+for the widest supported activation rows.
+
+### BitBLAS conversion
+
+`convert_to_bitblas` used `log.pb(list(model.named_modules()))`.  The list held
+every source module for the whole loop, so replacing a layer in its parent
+could not release the old tensors.  `del module` dropped only the loop local,
+and the per-layer `torch_empty_cache()` could not reclaim a layer that the
+snapshot still referenced.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: named_modules snapshot pins every source layer"]
+        S["list(model.named_modules())<br/>holds every source module"] --> C["repack layer k into BitBLAS"]
+        C --> R["replace parent attribute"]
+        R --> F["del module drops only the loop local"]
+        F --> P["torch_empty_cache()<br/>source layer still referenced"]
+        S -. "source tensors stay live" .-> P
+    end
+```
+
+The replacement first collects only matching layer names, then fetches each
+source module by name, installs the BitBLAS module, and drops the source
+before clearing the cache.  Module order, names, and dtypes are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: names only; each source layer is released as replaced"]
+        N["quant_linear_names = [name ...]"] --> L["name in log.pb(names)"]
+        L --> G["module = model.get_submodule(name)"]
+        G --> C["repack layer into BitBLAS"]
+        C --> R["setattr(parent, layer, bitblas_module)"]
+        R --> D["del module<br/>source layer freed"]
+        D --> E["torch_empty_cache() reclaims the layer"]
+        E -->|"next name"| L
+    end
+```
+
+### FP8 lean prescale
+
+`fp8_lean_prescale` launches one Triton program per activation row with
+`BLOCK_K = next_power_of_two(in_features)`, up to 32768.  The previous kernel
+kept the FP32 activation vector, its magnitude vector, and the small-term mask
+live across both reductions, and always launched with four warps.  The 32768
+case therefore spilled 60 registers per thread on SM89 and 160 on SM120.
+
+The kernel now reduces the small-term predicate to one scalar before the
+restore factor is known, recomputes `small` from the original vector for the
+final scale, and launches eight warps when the block exceeds 4096 elements.
+The scaled BF16 output and FP32 restore vector are bitwise unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: wide row keeps four vectors live"]
+        A["load x as FP32"] --> B["magnitude = abs(x)"]
+        B --> C["largest = max(magnitude)<br/>small mask stays live"]
+        C --> D["restore from largest and small"]
+        D --> E["scaled uses magnitude and small"]
+        E --> F["store scaled<br/>60-160 register spills"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one scalar crosses the reduction"]
+        A["load x as FP32"] --> B["magnitude = abs(x)"]
+        B --> C["largest = max(magnitude)<br/>small_any scalar"]
+        C --> D["restore from largest and small_any"]
+        D --> E["recompute magnitude and small from x"]
+        E --> F["store scaled<br/>zero spills at 8 warps"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| BitBLAS source-module lifetime | `list(model.named_modules())` held every source layer until the loop ended | Names collected first; each source layer fetched, replaced, and dropped before the cache clear |
+| BitBLAS conversion peak | Old model plus every new BitBLAS layer | Old model plus the replacement layer being built |
+| Prescale live vectors across reduction | FP32 activation, magnitude, and small mask | FP32 activation; small reduced to one scalar and recomputed |
+| Prescale launch geometry | `BLOCK_K = next_power_of_two(in_features)`, 4 warps | Same block, 8 warps above 4096 elements |
+| Prescale register spills at width 32768 | 60 on SM89, 160 on SM120 | 0 on both |
+| Outputs and public API | BF16 scaled activation and FP32 restore vector | Bitwise unchanged; no API change |
+
+Measured on an idle RTX 4090 (SM89) and RTX 5090 (SM120), torch 2.15.0+cu132,
+Triton 3.9.0, with `PYTHONPATH=. python scripts/bench_utils_triton_scratch.py
+--device cuda:0` on each revision.  The BitBLAS arm uses stand-in modules
+because the BitBLAS runtime cannot load on this host; the real
+`convert_to_bitblas` loop runs with eight 8 MiB layers, and
+`torch_empty_cache` is stubbed to isolate the conversion loop from its
+per-layer GC cost.
+
+| Workload | Before | After |
+| --- | --- | --- |
+| BitBLAS conversion, 8 x 8 MiB, CUDA peak delta | 128.00 MiB | 72.00 MiB |
+| BitBLAS conversion, 8 x 8 MiB, CPU RSS peak delta | 136.00 MiB | 80.99 MiB |
+| BitBLAS conversion, 16 tiny layers, median latency | 1.957 ms | 1.883 ms |
+| Prescale 4096 x 32768, RTX 4090 | 0.6348 ms / 60 spills | 0.5728 ms / 0 spills |
+| Prescale 4096 x 32768, RTX 5090 | 0.5406 ms / 160 spills | 0.3539 ms / 0 spills |
+| Prescale 1024 x 14336, RTX 4090 | 0.0194 ms / 0 spills | 0.0175 ms / 0 spills |
+| Prescale 1024 x 14336, RTX 5090 | 0.0156 ms / 0 spills | 0.0146 ms / 0 spills |
+| Prescale 1024 x 4096, RTX 4090 | 0.0142 ms | 0.0139 ms |
+| Prescale 1024 x 4096, RTX 5090 | 0.0139 ms | 0.0137 ms |
+| Prescale 1 x 14336, RTX 4090 / 5090 | 0.0135 / 0.0138 ms | 0.0139 / 0.0138 ms |
+
+The BitBLAS CUDA peak includes the 64 MiB model construction inside the
+measured call; the conversion adds only one 8 MiB replacement layer instead of
+all eight.  The prescale output allocation is unchanged; the reduction is the
+per-thread local spill memory (`n_spills * 4` bytes per thread: 240 B on SM89
+and 640 B on SM120 before, zero after).
+
+[Tests](../tests/test_bitblas_repack_memory.py),
+[Tests](../tests/kernels/test_fp8_lean_prescale_scratch.py),
+[Benchmark](../scripts/bench_utils_triton_scratch.py)
 
 ## KronQ forward scratch
 

@@ -137,7 +137,7 @@ flowchart TD
 | Numerics | One FP32 GEMM. Shifted rows and near bias cancellation use FP64 restore, scale and bias arithmetic. The epilogue sums withheld small terms separately and recomputes nonfinite elements in FP64 before rounding to BF16. |
 | Determinism | The repair is element-local, without atomics. The same input, layout and device use the same reduction order. The FP64 repair and the FP32 GEMM can use different reduction orders. |
 | Arch coverage | CUDA and ROCm paths exercised; other accelerators keep the Torch fallback. |
-| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. The FP64 dot repair runs only in tiles containing exceptional elements or shifted rows with small terms at risk. |
+| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. The FP64 dot repair runs only in tiles containing exceptional elements or shifted rows with small terms at risk. The prescale launch widens to eight warps above 4096 elements and recomputes the small-term mask after its reductions, so the 32768-element lean width compiles with no register spills. |
 | Runtime contract | No host sync or data-dependent Python branch; supports explicit CUDA-graph capture. `torch.compile` traces use the Torch fallback because the Triton launch is opaque to dynamo. |
 | Selectability | n/a; internal epilogue of `TorchFP8Linear`'s lean path. The Torch prescale path is the reference fallback when compiling or when Triton is unavailable. |
 
@@ -203,6 +203,8 @@ forwards re-read the packed payload and observe any mutation of it.
 | `tests/kernels/test_fp8_bf16_lean_10896.py::test_fp8_bf16_lean_path_is_cuda_graph_capturable` | Eager and captured BF16 forwards match before and after replay with changed input |
 | `tests/kernels/test_fp8_bf16_lean_10896.py::test_fp8_bf16_lean_path_is_fullgraph_compilable` | The compile-time Torch fallback traces as one graph and matches eager |
 | `scripts/benchmark_fp8_bf16_lean_10896.py` | Interleaved A/B and FP64-oracle check for M=1, 256 and 2048, with `--activation` for high-magnitude fixtures |
+| `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_matches_torch_oracle_bitwise` | The prescale output and restore vector match an independent Torch oracle bitwise for widths 1, 17, 4096, 14336 and 32768, including inf, NaN, signed zero and mixed-range rows |
+| `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_wide_row_has_no_register_spills` | The 32768-element prescale launch compiles with zero register spills and at least eight warps; fails on the pre-fix kernel with 60 (SM89) or 160 (SM120) spills |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_default_forward_is_w8a16` | Default W8A16 output matches the FP64 oracle at `rtol=atol=2e-3` |
 | `tests/test_fp8_native_cast_probe_5429.py` | The cast probe covers all 256 codes of all four FP8 formats, caches one verdict per device/dtype pair, stays unmeasured (and uncached) during capture/tracing, and the lean gate follows the verdict |
 | `tests/test_fp8_dequant_inplace.py` | The reference `_dequantize_native` arithmetic is unchanged |

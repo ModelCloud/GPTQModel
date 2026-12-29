@@ -89,9 +89,18 @@ def convert_to_bitblas(
 
         # Note that due to tvm compilation of per layer modules shapes, the first layer loop is
         # relatively much slower if caching is not available. estimate time remaining is highly inaccurate
-        for name, module in log.pb(list(model.named_modules())).title(message):
-            if not isinstance(module, model_quantlinear):
-                continue
+        # Resolve matching names first: a ``list(model.named_modules())`` would
+        # hold every source module alive for the whole loop, so the old layer
+        # could not be released (and ``torch_empty_cache`` could not reclaim
+        # its bytes) until conversion finished.  Fetch each source layer by
+        # name inside the loop and drop it after the replacement is installed.
+        quant_linear_names = [
+            name
+            for name, module in model.named_modules()
+            if isinstance(module, model_quantlinear)
+        ]
+        for name in log.pb(quant_linear_names).title(message):
+            module = model.get_submodule(name) if name else model
 
             parent_name, _, layer_name = name.rpartition(".")
 
