@@ -313,7 +313,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
             self.self_attn = (DeciLMLinear(config, "linear_attn") if attn.get("replace_with_linear")
                               else DeciLMAttention(config, attn, layer_idx))
         if self.has_mlp:
-            self.post_attention_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
+            self.post_attn_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.mlp = (DeciLMLinear(config, "linear_mlp") if ffn.get("replace_with_linear")
                         else DeciLMMLP(config, ffn))
 
@@ -332,7 +332,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
                 )
             hidden_states = hidden_states + value
         if self.has_mlp:
-            hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+            hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states
 
 

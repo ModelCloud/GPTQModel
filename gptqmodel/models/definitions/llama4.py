@@ -93,7 +93,7 @@ class Llama4QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",), # Llama4Router.forward() returns two values, skipping its quantization.
                 "experts:0": {
@@ -135,7 +135,7 @@ class Llama4TextQModel(Llama4QModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts:0": {

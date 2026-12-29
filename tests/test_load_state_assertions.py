@@ -393,9 +393,9 @@ def test_gpt_oss_loads_in_fp16_with_declared_keep_in_fp32_norms(tmp_path):
     assert _fp32_parameter_names(loaded.model) == {
         "model.norm.weight",
         "model.layers.0.input_layernorm.weight",
-        "model.layers.0.post_attention_layernorm.weight",
+        "model.layers.0.post_attn_layernorm.weight",
         "model.layers.1.input_layernorm.weight",
-        "model.layers.1.post_attention_layernorm.weight",
+        "model.layers.1.post_attn_layernorm.weight",
     }
 
 

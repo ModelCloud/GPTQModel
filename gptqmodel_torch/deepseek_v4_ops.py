@@ -330,5 +330,5 @@ class V4LayerForward:
         )
         hidden_states = self.attn_hc.combine(hidden_states, attn, post, mix)
         post, mix, branch = self.ffn_hc(hidden_states)
-        feed = self.mlp(self.post_attention_layernorm(branch), input_ids)
+        feed = self.mlp(self.post_attn_layernorm(branch), input_ids)
         return self.ffn_hc.combine(hidden_states, feed, post, mix)

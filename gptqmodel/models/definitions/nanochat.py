@@ -17,7 +17,7 @@ class NanoChatQModel(BaseQModel):
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:nosrc",),
         "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+        "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
         "mlp": ("up:0", "down:1"),
     }]
 

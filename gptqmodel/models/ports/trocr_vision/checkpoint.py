@@ -23,7 +23,7 @@ _VISION_SLOTS = {
     "attention.v_proj": "self_attn.v",
     "attention.o_proj": "self_attn.out",
     "layernorm_before": "input_layernorm",
-    "layernorm_after": "post_attention_layernorm",
+    "layernorm_after": "post_attn_layernorm",
     "intermediate.dense": "mlp.up",
     "output.dense": "mlp.down",
     "mlp.fc1": "mlp.up",

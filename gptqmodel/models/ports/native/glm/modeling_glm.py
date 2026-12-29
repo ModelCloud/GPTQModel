@@ -98,7 +98,7 @@ class GlmDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = GlmAttention(config, layer_idx)
         self.mlp = GlmMLP(config)
         self.input_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class GlmModelBase(NativeModelBase):

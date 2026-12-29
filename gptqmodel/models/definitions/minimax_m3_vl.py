@@ -70,7 +70,7 @@ class MiniMaxM3VLGPTQ(BaseQModel):
                 "indexer.k_norm:0:!",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by early decoder blocks.
                 "": ("gate_up_proj:0", "down:1"),

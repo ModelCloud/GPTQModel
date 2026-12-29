@@ -73,7 +73,7 @@ divided into the same norm, because each group divides it again.
 
 ```mermaid
 flowchart LR
-    N["post_attention_layernorm weight /= s"] --> X["normed hidden state x / s"]
+    N["post_attn_layernorm weight /= s"] --> X["normed hidden state x / s"]
     X --> Q1["expert gate_proj weight *= s"]
     X --> Q2["expert up_proj weight *= s"]
     X --> R["router weight *= s"]

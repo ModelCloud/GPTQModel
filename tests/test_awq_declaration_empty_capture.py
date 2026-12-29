@@ -117,7 +117,7 @@ def _layer_plan(model_type: str, *, empty_root: bool, excluded=()):
 
 
 def _norm_group(layer, nodes):
-    groups = [node for node in nodes if node.get("prev_op") is layer.post_attention_layernorm]
+    groups = [node for node in nodes if node.get("prev_op") is layer.post_attn_layernorm]
     assert len(groups) <= 1, [get_op_name(layer, node["prev_op"]) for node in nodes]
     return groups[0] if groups else None
 
@@ -149,10 +149,10 @@ def test_empty_root_keeps_the_declared_moe_fold(model_type):
     try:
         _fold(
             layer,
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             targets,
             group.get("_scale_consumers") or (),
-            layer.post_attention_layernorm.weight.numel(),
+            layer.post_attn_layernorm.weight.numel(),
         )
         with torch.inference_mode():
             actual = forward()
@@ -174,14 +174,14 @@ def test_excluded_reader_stays_in_the_group_and_only_a_full_fold_is_neutral(mode
     assert set(targets) == CASES[model_type]
     assert excluded <= set(targets)
     consumers = group.get("_scale_consumers") or ()
-    width = layer.post_attention_layernorm.weight.numel()
+    width = layer.post_attn_layernorm.weight.numel()
 
     snapshot = {name: value.clone() for name, value in layer.state_dict().items()}
     try:
         # The pre-#6630 failure mode: fold the norm into the captured siblings
         # only, leaving the excluded reader's input divided but uncompensated.
         captured_only = [name for name in targets if name not in excluded]
-        _fold(layer, "post_attention_layernorm", captured_only, consumers, width)
+        _fold(layer, "post_attn_layernorm", captured_only, consumers, width)
         with torch.inference_mode():
             partial = forward()
         partial_relative = float((partial - reference).norm() / reference.norm())
@@ -192,7 +192,7 @@ def test_excluded_reader_stays_in_the_group_and_only_a_full_fold_is_neutral(mode
     try:
         # The group's full target set is what makes this neutral: the excluded
         # reader's weights receive the same scale as the captured readers.
-        _fold(layer, "post_attention_layernorm", targets, consumers, width)
+        _fold(layer, "post_attn_layernorm", targets, consumers, width)
         with torch.inference_mode():
             actual = forward()
         relative = float((actual - reference).norm() / reference.norm())

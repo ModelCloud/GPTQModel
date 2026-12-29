@@ -92,7 +92,7 @@ def test_phi3small_awq_policy_is_limited_to_norm_inputs():
         folds = wrapper.awq_fold_declarations(layer)
         assert [(fold.source, fold.targets) for fold in folds] == [
             ("input_layernorm", ("self_attn.fused_qkv",)),
-            ("post_attention_layernorm", ("mlp.fused_gate_up",)),
+            ("post_attn_layernorm", ("mlp.fused_gate_up",)),
         ]
         assert all("out" not in fold.targets and "down" not in fold.targets for fold in folds)
         assert not folds[0].consumers
@@ -165,7 +165,7 @@ def test_phi3small_registry_and_fusion_fixtures():
         "input_layernorm:!",
         "self_attn.fused_qkv",
         "self_attn.out",
-        "post_attention_layernorm:!",
+        "post_attn_layernorm:!",
         "mlp.fused_gate_up",
         "mlp.down",
     ]

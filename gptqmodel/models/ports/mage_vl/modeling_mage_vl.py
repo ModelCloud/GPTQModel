@@ -503,7 +503,7 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = MageVLVisionAttention(config)
         self.input_layernorm = get_norm_layer(config)
         self.mlp = SiglipMLP(config)
-        self.post_attention_layernorm = get_norm_layer(config)
+        self.post_attn_layernorm = get_norm_layer(config)
 
     def forward(
         self,
@@ -527,7 +527,7 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         return residual + hidden_states
 

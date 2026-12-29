@@ -15,6 +15,6 @@ def checkpoint_key(name):
         "o_proj": "out", "fc1": "up", "fc2": "down",
     }
     if name.startswith("model.decoder.layers."):
-        names.update(fc1="fused_gate_up", encoder_attn="cross_attn", post_attention_layernorm="cross_attn_layer_norm",
+        names.update(fc1="fused_gate_up", encoder_attn="cross_attn", post_attn_layernorm="cross_attn_layer_norm",
                      final_layernorm="pre_mlp_layernorm")
     return ".".join(names.get(part, part) for part in name.split("."))

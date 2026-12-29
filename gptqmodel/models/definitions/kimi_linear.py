@@ -41,7 +41,7 @@ _LAYER_MODULES = {
         # their subset.
         "out:2",
     ),
-    "post_attention_layernorm": ("post_attention_layernorm:!",),
+    "post_attn_layernorm": ("post_attn_layernorm:!",),
     "mlp:moe:?": {
         "": ("gate:0", "up:0", "down:1"),
         "router": ("router:!",),

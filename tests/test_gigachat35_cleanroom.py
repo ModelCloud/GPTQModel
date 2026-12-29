@@ -458,7 +458,7 @@ def test_post_norm_loads_previous_checkpoint_without_applying_pre_norms():
         state = model.state_dict()
         # Previous post-only exports included two plain RMSNorm weights per layer.
         for index in range(values["num_hidden_layers"]):
-            for name in ("input_layernorm", "post_attention_layernorm"):
+            for name in ("input_layernorm", "post_attn_layernorm"):
                 key = f"model.layers.{index}.{name}.weight"
                 state[key] = torch.full((values["hidden_size"],), 7.0)
         model.load_state_dict(state, strict=True)

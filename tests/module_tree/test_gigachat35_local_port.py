@@ -127,7 +127,7 @@ def test_released_config_module_plan_covers_live_weights_and_excludes_mtp():
                 or owner.endswith(
                     (
                         "input_layernorm",
-                        "post_attention_layernorm",
+                        "post_attn_layernorm",
                         "post_self_attn_layernorm",
                         "post_feedforward_layernorm",
                         "self_attn.q_a_layernorm",

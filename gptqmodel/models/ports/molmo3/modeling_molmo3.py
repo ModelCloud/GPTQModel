@@ -133,7 +133,7 @@ class MolmoVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = VisionAttention(config, config.hidden_size, output_projection=True)
         self.mlp = SiglipMLP(config)
 
@@ -141,7 +141,7 @@ class MolmoVisionBlock(GradientCheckpointingLayer):
         normalized = self.input_layernorm(hidden_states)
         attention, _ = self.self_attn(normalized, normalized, **kwargs)
         residual = hidden_states + attention
-        return residual + self.mlp(self.post_attention_layernorm(residual))
+        return residual + self.mlp(self.post_attn_layernorm(residual))
 
 
 class Molmo3VisionModel(Molmo3ModelBase):

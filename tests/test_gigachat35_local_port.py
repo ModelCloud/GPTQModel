@@ -357,7 +357,7 @@ def test_embedding_replacement_keeps_module_identity_and_serves_token_ids():
     assert model.get_output_embeddings().weight is not original.weight
     assert original.node_name == "token_embedding"
     assert original.node_path == ".text.token_embedding"
-    assert model.model.layers[0].self_attn.conv1d.node_path == ".text.layer.0.attention.conv1d"
+    assert model.model.layers[0].self_attn.conv1d.node_path == ".text.layer.0.self_attn.conv1d"
 
     replacement = torch.nn.Embedding.from_pretrained(torch.ones_like(original.weight))
     model.set_input_embeddings(replacement)

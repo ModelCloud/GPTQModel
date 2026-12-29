@@ -129,7 +129,7 @@ def source_oracle(model, ids, positions=None, keep=None):
         out = (scores.softmax(-1) @ value).transpose(1, 2).reshape(b, s, -1)
         x = post.unsqueeze(-1) * linear(out, a + ".out").unsqueeze(2) + comb @ x
         post, comb, collapsed = hc(x, p + ".ffn_hc")
-        z = norm(collapsed, w[p + ".post_attention_layernorm.weight"], c.rms_norm_eps)
+        z = norm(collapsed, w[p + ".post_attn_layernorm.weight"], c.rms_norm_eps)
         if index < c.first_k_dense_replace:
             out = mlp(z, p + ".mlp")
         else:
@@ -298,7 +298,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     # Scale search folds into the decoder norms and compensates the router
     # weight; hyper-connection mixers, router bias and the rest stay exact.
     folded = {f"model.layers.{index}.{name}.weight" for index in range(2)
-              for name in ("input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.router")}
+              for name in ("input_layernorm", "post_attn_layernorm", "self_attn.kv_a_layernorm", "mlp.router")}
     unchanged = {name: value.clone() for name, value in source.state_dict().items()
                  if name.rsplit(".", 1)[0] not in targets and name not in folded}
     layer_index = {id(layer): index for index, layer in enumerate(wrapper.model.model.layers)}
@@ -336,10 +336,10 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
         latent = {name for name in groups if name.startswith("self_attn.") and name.endswith("layernorm")}
         assert latent == (set() if qlora else {"self_attn.kv_a_layernorm"})
         if index < dense:
-            assert groups["post_attention_layernorm"] == ("mlp.gate", "mlp.up")
+            assert groups["post_attn_layernorm"] == ("mlp.gate", "mlp.up")
             assert groups["mlp.up"] == ("mlp.down",)
         else:
-            assert {"mlp.shared_experts.gate", "mlp.shared_experts.up"} <= set(groups["post_attention_layernorm"])
+            assert {"mlp.shared_experts.gate", "mlp.shared_experts.up"} <= set(groups["post_attn_layernorm"])
             assert groups["mlp.shared_experts.up"] == ("mlp.shared_experts.down",)
     packed = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == targets

@@ -94,7 +94,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
     names = ["model.embed_tokens", "model.layers.0.input_layernorm",
              "model.layers.0.self_attn.q_proj", "model.layers.0.self_attn.k_proj",
              "model.layers.0.self_attn.v_proj", "model.layers.0.self_attn.o_proj",
-             "model.layers.0.post_attention_layernorm", "model.layers.0.mlp.gate_proj",
+             "model.layers.0.post_attn_layernorm", "model.layers.0.mlp.gate_proj",
              "model.layers.0.mlp.up_proj", "model.layers.0.mlp.down_proj", "model.layers.0"]
 
     def capture(core):

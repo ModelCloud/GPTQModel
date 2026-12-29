@@ -140,7 +140,7 @@ def test_qwen2_moe_fold_declares_router_and_shared_gate_consumers():
     consumer_map = _consumer_map(nodes, layer)
 
     assert consumer_map == {
-        "post_attention_layernorm": ["mlp.router", "mlp.shared_expert_gate"],
+        "post_attn_layernorm": ["mlp.router", "mlp.shared_expert_gate"],
     }, consumer_map
 
 
@@ -152,7 +152,7 @@ def test_qwen3_moe_fold_declares_router_consumer():
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(Qwen3MoeQModel, hf_model, hf_model.config), {})
     consumer_map = _consumer_map(nodes, layer)
 
-    assert consumer_map == {"post_attention_layernorm": ["mlp.router"]}, consumer_map
+    assert consumer_map == {"post_attn_layernorm": ["mlp.router"]}, consumer_map
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -167,8 +167,8 @@ def test_moe_identity_search_preserves_router_logits(definition, builder, chunke
     layer = hf_model.model.layers[0]
     qmodel = _bare_qmodel(definition, hf_model)
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(definition, hf_model, hf_model.config), {})
-    node = next(node for node in nodes if node["prev_op"] is layer.post_attention_layernorm)
-    inp = layer.post_attention_layernorm(torch.randn(1, 64, hf_model.config.hidden_size))
+    node = next(node for node in nodes if node["prev_op"] is layer.post_attn_layernorm)
+    inp = layer.post_attn_layernorm(torch.randn(1, 64, hf_model.config.hidden_size))
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(device="cpu", group_size=16, scale_search_chunked_activations=chunked, fallback=None),
@@ -226,21 +226,21 @@ def test_moe_fold_preserves_block_output_and_routing(definition, builder):
 
     x = torch.randn(1, 6, config.hidden_size)
     with torch.no_grad():
-        normed = layer.post_attention_layernorm(x)
-        reference_out = reference_layer.mlp(reference_layer.post_attention_layernorm(x.double()))
+        normed = layer.post_attn_layernorm(x)
+        reference_out = reference_layer.mlp(reference_layer.post_attn_layernorm(x.double()))
         reference_logits = torch.nn.functional.linear(
-            reference_layer.post_attention_layernorm(x.double()),
+            reference_layer.post_attn_layernorm(x.double()),
             reference_layer.mlp.router.weight.double(),
         )
         reference_shared = (
-            reference_layer.mlp.shared_expert_gate(reference_layer.post_attention_layernorm(x.double()))
+            reference_layer.mlp.shared_expert_gate(reference_layer.post_attn_layernorm(x.double()))
             if shared_gate_before is not None
             else None
         )
 
         apply_scale(layer, scales_list, input_feat_dict=features, consumer_map=consumer_map)
 
-        folded_normed = layer.post_attention_layernorm(x)
+        folded_normed = layer.post_attn_layernorm(x)
         folded_out = layer.mlp(folded_normed).double()
         folded_logits = torch.nn.functional.linear(folded_normed.double(), router.weight.double())
         folded_shared = (
@@ -256,7 +256,7 @@ def test_moe_fold_preserves_block_output_and_routing(definition, builder):
 
     expected_scale = torch.ones_like(router_before[0])
     for prev_op_name, _, scales, _ in scales_list:
-        if prev_op_name == "post_attention_layernorm":
+        if prev_op_name == "post_attn_layernorm":
             expected_scale = expected_scale * scales
     torch.testing.assert_close(
         router.weight.detach(),
@@ -298,9 +298,9 @@ def test_moe_fold_without_consumers_changes_the_block(definition, builder):
     reference_layer = copy.deepcopy(layer).double()
     x = torch.randn(1, 6, config.hidden_size)
     with torch.no_grad():
-        reference_out = reference_layer.mlp(reference_layer.post_attention_layernorm(x.double()))
+        reference_out = reference_layer.mlp(reference_layer.post_attn_layernorm(x.double()))
         apply_scale(layer, scales_list, input_feat_dict=features)
-        folded_out = layer.mlp(layer.post_attention_layernorm(x)).double()
+        folded_out = layer.mlp(layer.post_attn_layernorm(x)).double()
 
     # This is the measured pre-fix error (~2e-2); the fix brings it to <1e-5.
     assert _relative_error(folded_out, reference_out) > 1e-3

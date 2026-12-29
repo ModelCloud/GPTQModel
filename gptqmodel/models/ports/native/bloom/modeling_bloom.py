@@ -103,14 +103,14 @@ class BloomBlock(GradientCheckpointingLayer):
         self.apply_residual_connection_post_layernorm = config.apply_residual_connection_post_layernorm
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.self_attn = BloomAttention(config, layer_idx)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = BloomMLP(config)
 
     def forward(self, hidden_states, alibi, attention_mask, layer_past=None, **kwargs):
         norm = self.input_layernorm(hidden_states)
         residual = norm if self.apply_residual_connection_post_layernorm else hidden_states
         attended, _ = self.self_attn(norm, residual, alibi, attention_mask, layer_past=layer_past)
-        norm = self.post_attention_layernorm(attended)
+        norm = self.post_attn_layernorm(attended)
         return self.mlp(norm, norm if self.apply_residual_connection_post_layernorm else attended)
 
 

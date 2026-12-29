@@ -66,8 +66,8 @@ class AXK2QModel(BaseQModel):
             # `AXK2GatedRMSNorm.mlp` is a small low-rank gate that is
             # intentionally not quantized. Declare its leaves explicitly.
             "input_layernorm.mlp": ("fc1:!", "fc2:!"),
-            "post_attention_layernorm:!": ("norm:!:nosrc",),
-            "post_attention_layernorm.mlp": ("fc1:!", "fc2:!"),
+            "post_attn_layernorm:!": ("norm:!:nosrc",),
+            "post_attn_layernorm.mlp": ("fc1:!", "fc2:!"),
             "mlp:moe": {
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),
                 "router": ("router:!", "e_score_correction_bias:!"),

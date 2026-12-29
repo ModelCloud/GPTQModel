@@ -208,7 +208,7 @@ class Block(nn.Module):
         self.ls1 = LayerScale(dim, init_values=init_values) if init_values else nn.Identity()
         self.drop_path1 = DropPath(drop_path) if drop_path > 0.0 else nn.Identity()
 
-        self.post_attention_layernorm = norm_layer(dim)
+        self.post_attn_layernorm = norm_layer(dim)
         self.mlp = mlp_layer(
             in_features=dim,
             hidden_features=int(dim * mlp_ratio),
@@ -220,7 +220,7 @@ class Block(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x + self.drop_path1(self.ls1(self.self_attn(self.input_layernorm(x))))
-        x = x + self.drop_path2(self.ls2(self.mlp(self.post_attention_layernorm(x))))
+        x = x + self.drop_path2(self.ls2(self.mlp(self.post_attn_layernorm(x))))
         return x
 
 

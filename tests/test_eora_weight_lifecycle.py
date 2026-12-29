@@ -68,8 +68,8 @@ def _tiny_qwen3(tmp_path):
             layer.input_layernorm.weight.copy_(
                 torch.randn_like(layer.input_layernorm.weight) * 0.1 + 1.0
             )
-            layer.post_attention_layernorm.weight.copy_(
-                torch.randn_like(layer.post_attention_layernorm.weight) * 0.1 + 1.0
+            layer.post_attn_layernorm.weight.copy_(
+                torch.randn_like(layer.post_attn_layernorm.weight) * 0.1 + 1.0
             )
     model.save_pretrained(model_dir)
     _tiny_tokenizer().save_pretrained(model_dir)

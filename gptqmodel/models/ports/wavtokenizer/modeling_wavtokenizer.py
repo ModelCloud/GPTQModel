@@ -36,13 +36,13 @@ class ResidualConv(nn.Module):
         width = config.decoder_hidden_size
         self.input_layernorm = _group_norm(config)
         self.conv1 = nn.Conv1d(width, width, 3, padding=1)
-        self.post_attention_layernorm = _group_norm(config)
+        self.post_attn_layernorm = _group_norm(config)
         self.dropout = nn.Dropout(0.1)
         self.conv2 = nn.Conv1d(width, width, 3, padding=1)
 
     def forward(self, x):
         branch = self.conv1(F.silu(self.input_layernorm(x)))
-        return x + self.conv2(self.dropout(F.silu(self.post_attention_layernorm(branch))))
+        return x + self.conv2(self.dropout(F.silu(self.post_attn_layernorm(branch))))
 
 
 class TemporalAttention(nn.Module):
@@ -147,7 +147,7 @@ class WavTokenizerModel(WavTokenizerModelBase):
             for index in (0, 1, 3, 4)
         ]
         renames.extend(
-            WeightRenaming(rf"backbone\.pos_net\.{index}\.norm2\.", f"backbone.pos_net.{index}.post_attention_layernorm.")
+            WeightRenaming(rf"backbone\.pos_net\.{index}\.norm2\.", f"backbone.pos_net.{index}.post_attn_layernorm.")
             for index in (0, 1, 3, 4)
         )
         renames.append(WeightRenaming(r"backbone\.final_layer_norm\.", "backbone.final_layernorm."))

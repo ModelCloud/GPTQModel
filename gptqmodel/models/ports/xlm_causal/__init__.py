@@ -70,7 +70,7 @@ def release_names(config):
             ("self_attn", "attentions", (("q", "q_lin"), ("k", "k_lin"), ("v", "v_lin"), ("out", "out_lin"))),
             ("ffns", "ffns", (("up", "lin1"), ("down", "lin2"))),
             ("input_layernorm", "layer_norm1", (("", ""),)),
-            ("post_attention_layernorm", "layer_norm2", (("", ""),)),
+            ("post_attn_layernorm", "layer_norm2", (("", ""),)),
         ]:
             for leaf, released in leaves:
                 for attr in ("weight", "bias"):
@@ -114,7 +114,7 @@ class _Layer(GradientCheckpointingLayer):
         self.ffns = nn.Module()
         self.ffns.up = nn.Linear(config.emb_dim, 4 * config.emb_dim)
         self.ffns.down = nn.Linear(4 * config.emb_dim, config.emb_dim)
-        self.post_attention_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.activation = nn.GELU() if config.gelu_activation else nn.ReLU()
         self.dropout = nn.Dropout(config.dropout)
 
@@ -122,7 +122,7 @@ class _Layer(GradientCheckpointingLayer):
         delta, weights = self.self_attn(hidden_states, allowed, cache)
         hidden = self.input_layernorm(hidden_states + self.dropout(delta))
         ffn = self.ffns.down(self.activation(self.ffns.up(hidden)))
-        hidden = self.post_attention_layernorm(hidden + self.dropout(ffn)) * valid
+        hidden = self.post_attn_layernorm(hidden + self.dropout(ffn)) * valid
         return (hidden, weights) if output_attentions else hidden
 
 

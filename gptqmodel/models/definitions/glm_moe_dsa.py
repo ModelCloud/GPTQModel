@@ -65,7 +65,7 @@ class GlmMoeDsaQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "indexer.wq_b:1:nosrc",
                 "out:2:nosrc",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {

@@ -20,7 +20,7 @@ _BLOCK = {
     "intermediate.dense": "mlp.up",
     "output.dense": "mlp.down",
     "layernorm_before": "input_layernorm",
-    "layernorm_after": "post_attention_layernorm",
+    "layernorm_after": "post_attn_layernorm",
 }
 
 

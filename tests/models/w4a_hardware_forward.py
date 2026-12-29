@@ -127,7 +127,7 @@ class HardwareForward:
                                           use_cache=False, position_embeddings=position_embeddings, **kwargs)
                     x = boundary(residual.float() + x.float(), "post_attention_residual")
                     residual = x
-                    x = layer.post_attention_layernorm(x)
+                    x = layer.post_attn_layernorm(x)
                     x = layer.mlp(x)
                     return boundary(residual.float() + x.float(), "output")
                 _bind_forward(layer, forward)
@@ -171,7 +171,7 @@ class HardwareForward:
             self.handles.extend([
                 layer.register_forward_pre_hook(capture_layer_input),
                 layer.register_forward_hook(capture_layer_output),
-                layer.post_attention_layernorm.register_forward_pre_hook(capture_post_attention),
+                layer.post_attn_layernorm.register_forward_pre_hook(capture_post_attention),
             ])
         self.producer_keys = sorted(set(self.producer_keys))
 

@@ -39,7 +39,7 @@ class _GridBlock(nn.Module):
         self.local_window = local_window
         self.input_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.self_attn = _GridAttention(config, local_window or side)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.mlp = nn.Module()
         self.mlp.lin1 = nn.Linear(width, config["mlp_dim"])
         self.mlp.lin2 = nn.Linear(config["mlp_dim"], width)
@@ -54,7 +54,7 @@ class _GridBlock(nn.Module):
 
     def forward(self, grid):
         grid = grid + self._attend(self.input_layernorm(grid))
-        return grid + self.mlp.lin2(self.activate(self.mlp.lin1(self.post_attention_layernorm(grid))))
+        return grid + self.mlp.lin2(self.activate(self.mlp.lin1(self.post_attn_layernorm(grid))))
 
 
 class _ChannelNorm(nn.LayerNorm):
@@ -81,7 +81,7 @@ class _PatchTower(nn.Module):
         self.neck.conv1 = nn.Conv2d(width, channels, 1, bias=False)
         self.neck.input_layernorm = _ChannelNorm(channels, eps=1e-6)
         self.neck.conv2 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)
-        self.neck.post_attention_layernorm = _ChannelNorm(channels, eps=1e-6)
+        self.neck.post_attn_layernorm = _ChannelNorm(channels, eps=1e-6)
 
     def forward(self, pixels):
         patch = self.patch_embed.projection
@@ -98,7 +98,7 @@ class _PatchTower(nn.Module):
             grid = block(grid)
         neck = self.neck
         features = neck.input_layernorm(neck.conv1(grid.movedim(-1, 1)))
-        return neck.post_attention_layernorm(neck.conv2(features))
+        return neck.post_attn_layernorm(neck.conv2(features))
 
 
 class _PatchProjector(nn.Module):

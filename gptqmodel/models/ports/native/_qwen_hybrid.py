@@ -123,7 +123,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = self.moe_class(config) if sparse else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
     def residual_paths(self):
         projection = (
@@ -140,7 +140,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
         else:
             update, _ = self.self_attn(x, position_embeddings, attention_mask, cache, **kwargs)
         hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class HybridModelBase(Qwen3MoeModelBase):

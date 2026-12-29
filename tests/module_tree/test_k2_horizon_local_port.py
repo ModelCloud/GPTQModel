@@ -190,7 +190,7 @@ def test_awq_scale_folds_preserve_dense_moe_and_mova_layer_outputs(variant):
         assert not {"self_attn.q_norm", "self_attn.k_norm"} & set(groups)
         assert all("self_attn.out" not in targets for targets, _ in groups.values())
         if hasattr(layer.mlp, "experts"):
-            targets, consumers = groups["post_attention_layernorm"]
+            targets, consumers = groups["post_attn_layernorm"]
             assert targets == [
                 f"mlp.experts.{i}.{name}" for i in range(3) for name in ("gate", "up")
             ] + ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
@@ -198,5 +198,5 @@ def test_awq_scale_folds_preserve_dense_moe_and_mova_layer_outputs(variant):
             assert groups["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
             assert any(source.startswith("mlp.experts.") for source in groups)
         else:
-            assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+            assert groups["post_attn_layernorm"] == (["mlp.gate", "mlp.up"], [])
             assert groups["mlp.up"] == (["mlp.down"], [])

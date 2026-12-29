@@ -19,7 +19,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 QUANTIZED = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
              "mlp.gate", "mlp.up", "mlp.down"}
-NORMS = {"input_layernorm", "post_attention_layernorm"}
+NORMS = {"input_layernorm", "post_attn_layernorm"}
 # Audited against all 339 keys of Dream-org/Dream-v0-Instruct-7B's pinned index:
 # 12 tensors/layer * 28 layers + embedding, final norm and head.
 LAYER_KEYS = {name + ".weight" for name in QUANTIZED | NORMS} | {
@@ -88,7 +88,7 @@ def test_awq_scale_folds_preserve_bidirectional_layer_output(kv_heads):
     expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
         expected.append(("self_attn.v", ["self_attn.out"]))
-    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
+    expected += [("post_attn_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(DreamQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected
@@ -122,7 +122,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     wrapper.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     assert applied == 2 * [
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     ]
     assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14

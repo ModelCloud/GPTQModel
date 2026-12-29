@@ -94,7 +94,7 @@ def test_live_defused_owners_and_module_plan_flags(tmp_path):
 
     for norm_name in (
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "self_attn.q_norm",
         "self_attn.k_norm",
     ):

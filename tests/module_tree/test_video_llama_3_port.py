@@ -54,7 +54,7 @@ def test_released_tensor_inventory_and_plan():
     assert len(model.model.language_model.layers) == 28
     for layer in model.model.language_model.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
-        dense = {"input_layernorm", "post_attention_layernorm"}
+        dense = {"input_layernorm", "post_attn_layernorm"}
         assert owners == dense | set(_PROJECTIONS)
         assert all(plan.find(name).quantize for name in _PROJECTIONS)
         assert all(not plan.find(name).quantize for name in dense)

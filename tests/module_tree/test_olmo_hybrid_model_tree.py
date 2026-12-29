@@ -57,7 +57,7 @@ DENSE_LEAVES = (
     "linear_attn.b_proj",
     "linear_attn.conv1d",
     "linear_attn.o_norm",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
     "post_feedforward_layernorm",
 )
 
@@ -77,14 +77,14 @@ LINEAR_LAYER_OWNERS = {
     "mlp.down",
     "mlp.gate",
     "mlp.up",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
 }
 
 FULL_LAYER_OWNERS = {
     "mlp.down",
     "mlp.gate",
     "mlp.up",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
     "post_feedforward_layernorm",
     "self_attn.k_norm",
     "self_attn.k",
@@ -194,9 +194,9 @@ def test_hybrid_registration_and_block_shapes(hybrid_case):
 
     linear_children = {name for name, _ in linear_layer.named_children()}
     full_children = {name for name, _ in full_layer.named_children()}
-    assert {"input_layernorm", "linear_attn", "post_attention_layernorm", "mlp"} <= linear_children
+    assert {"input_layernorm", "linear_attn", "post_attn_layernorm", "mlp"} <= linear_children
     assert "post_feedforward_layernorm" not in linear_children
-    assert {"self_attn", "post_attention_layernorm", "mlp", "post_feedforward_layernorm"} <= full_children
+    assert {"self_attn", "post_attn_layernorm", "mlp", "post_feedforward_layernorm"} <= full_children
     assert "input_layernorm" not in full_children
     assert "linear_attn" not in full_children
 
@@ -301,7 +301,7 @@ def test_checkpoint_conversions_resolve_to_declared_dense_owners(hybrid_case):
         "linear_attn.k_conv1d.weight": "linear_attn.conv1d.weight",
         "linear_attn.v_conv1d.weight": "linear_attn.conv1d.weight",
         "attention_layer_norm.weight": "input_layernorm.weight",
-        "feedforward_layer_norm.weight": "post_attention_layernorm.weight",
+        "feedforward_layer_norm.weight": "post_attn_layernorm.weight",
     }
     for source, target in expected.items():
         converted = f"{LAYERS_NODE}.0.{source}"

@@ -198,7 +198,7 @@ class MobileLLMDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = MobileLLMAttention(config=config, layer_idx=layer_idx)
         self.mlp = MobileLLMMLP(config)
         self.input_layernorm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def forward(
         self,
@@ -223,7 +223,7 @@ class MobileLLMDecoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         return residual + hidden_states
 

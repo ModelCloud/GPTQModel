@@ -97,13 +97,13 @@ class SiglipEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = self.attention_type(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 
     def forward(self, hidden_states, attention_mask, **kwargs):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class SiglipEncoder(CLIPEncoder):

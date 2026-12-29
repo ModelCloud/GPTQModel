@@ -333,7 +333,7 @@ forward path use the canonical leaf.
 | --- | --- | --- |
 | Text tower | `text` in `node_path`, `model` in a standalone state-dict prefix | `.text` is logical tower identity. Registered tensor paths retain the framework hierarchy. |
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
-| Self-attention container | `self_attn` | Its logical node leaf is `attention`; the registered module name is `self_attn`. |
+| Self-attention container | `self_attn` | Use `self_attn` in both registered and logical paths. |
 | TimeSformer temporal mixing | `time_embedding`, `temporal_layernorm`, `temporal_attn`, `temporal_projection` | Learned frame positions, pre-normalization, attention across frames and a separate residual projection. Spatial attention uses `self_attn`. |
 | Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
@@ -348,7 +348,8 @@ forward path use the canonical leaf.
 | Relative position gate | `relative_position_gate` inside `self_attn` | WavLM applies a content-dependent sigmoid gate per head and frame to a shared relative position table. The gate owns its `projection` and per-head `scale`. |
 | Dynamic convolution generator | `dynamic_conv1d.kernel_generator.input`, `dynamic_conv1d.kernel_generator.output` | Two-stage low-rank projection producing per-channel convolution taps. `input` reduces the hidden width to the generator rank; `output` expands the rank to channel-major, oldest-first taps. The generator is owned by the mixer's convolution, not the attention projections. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
-| Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Block norms | `input_layernorm`, `pre_attn_layernorm`, `post_attn_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Post-attention operations | `post_attn_dropout`, `post_attn_convolution` | Dropout or short convolution applied after attention. Translate released spellings at the checkpoint boundary.
 | Vision transformer residual gains | `attention_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
 | Causal waveform mixer gain | `mixer_scale`, `mlp_scale` | Learned per-channel gains applied to the depthwise convolution and feed-forward residuals. The pre-MLP norm is `pre_feedforward_layernorm`. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
@@ -455,7 +456,8 @@ canonical term.
 | `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |
 | `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |
 | `input_layernorm.weight` | `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
-| `post_attention_layernorm.weight` | `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
+| `pre_attn_layernorm.weight` | `pre_attention_layernorm.weight` |
+| `post_attn_layernorm.weight` | `post_attention_layernorm.weight`, `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
 | `final_layernorm.weight` | `ln_f.weight`, `norm_f.weight`, and `final_layer_norm.weight` |
 
 Dense FFN projection aliases also apply inside each numbered LongCat-Flash
@@ -477,23 +479,24 @@ Original DBRX checkpoints store `w1`, `v1` and `w2` in fused banks. The built-in
 A vision or audio tower's post-encoder norm is a final norm: register it as
 `final_layernorm`. The released spelling is `post_layernorm`, which names the
 end of the tower, not a block's attention/MLP boundary, so it must not be
-mapped to `post_attention_layernorm`.
+mapped to `post_attn_layernorm`.
 
 `gptqmodel_torch/checkpoint_keys.py` maps the released `post_layernorm` to
 `final_layernorm`. Block-level norms keep their own released spellings
-(`norm2`, `layer_norm2`, `ln_2`), which map to `post_attention_layernorm`.
+(`norm2`, `layer_norm2`, `ln_2`), which map to `post_attn_layernorm`.
 
 ## Module identity
 
 Give each module a `node_name` and a root-relative `node_path` when assembling
 the model tree. The name is the registered leaf, such as `q` or `fused_qkv`.
-The path starts with a dot. Use `.` for the model root and `.text` for the
+Keep registered names verbatim below the layer index, including nested
+wrappers. The path starts with a dot. Use `.` for the model root and `.text` for the
 language-model tower in a composite model. The `text` segment matches the
 normalized `text_config` and names the text modality alongside `vision` and
 `audio`. Use `lang` only for a human language or locale, such as a tokenizer's
 `lang_code`. Use `layer` followed by the zero-based physical index for the
 layer stack. For example, the first text layer's query projection has
-`node_name="q"` and `node_path=".text.layer.0.attention.q"`.
+`node_name="q"` and `node_path=".text.layer.0.self_attn.q"`.
 
 Keep the identity on the module. Build it once from the assembled tree and
 retain it during replacement at the same slot, including when packing
@@ -657,7 +660,7 @@ buffer, scaling, or phase plumbing.
 | `dummy_tokens_mask` | Boolean vector of length `vocab`. True entries suppress unused output IDs before sampling. |
 | `mup_embedding_multiplier`, `mup_attn_multiplier`, `mup_width_multiplier` | Phi-3-small MuP factors for multiplying input embeddings, scaling attention scores relative to `1 / head_dim`, and dividing output logits, respectively. |
 | `gegelu` | Phi-3-small gated activation over interleaved gate and up channels. `gegelu_limit` bounds the gate above and the linear branch on both sides before gating. |
-| `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
+| `input_layernorm`, `post_attn_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
 | `sampling_offsets`, `sampling_weights` | Deformable cross-attention projections that predict xy sample offsets and per-head sample weight logits across feature levels. |

@@ -29,7 +29,7 @@ class Ernie4_5_MoeQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "gate": ("gate",),
                 "up": ("up",),

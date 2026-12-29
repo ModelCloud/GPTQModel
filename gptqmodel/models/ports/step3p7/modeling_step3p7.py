@@ -378,7 +378,7 @@ class Step3p7DecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.self_attn = Step3p7Attention(config, layer_idx)
         self.input_layernorm = Step3p7RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Step3p7RMSNorm(
+        self.post_attn_layernorm = Step3p7RMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
 
@@ -417,7 +417,7 @@ class Step3p7DecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + attended
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         return residual + self.mlp(hidden_states)
 
 
@@ -677,7 +677,7 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
         self.layer_scale_1 = Step3p7LayerScale(
             config.hidden_size, config.layer_scale_init_value
         )
-        self.post_attention_layernorm = nn.LayerNorm(
+        self.post_attn_layernorm = nn.LayerNorm(
             config.hidden_size, eps=config.layer_norm_eps
         )
         self.mlp = Step3p7VisionMLP(config)
@@ -697,7 +697,7 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
         )
         hidden_states = hidden_states + self.layer_scale_1(attention)
         return hidden_states + self.layer_scale_2(
-            self.mlp(self.post_attention_layernorm(hidden_states))
+            self.mlp(self.post_attn_layernorm(hidden_states))
         )
 
 

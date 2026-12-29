@@ -116,7 +116,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
     if family == "exaone":
         text_names = {
             "token_embedding": "wte", "final_layernorm": "ln_f", "input_layernorm": "ln_1",
-            "post_attention_layernorm": "ln_2", "self_attn": "attn", "q": "q_proj", "k": "k_proj",
+            "post_attn_layernorm": "ln_2", "self_attn": "attn", "q": "q_proj", "k": "k_proj",
             "v": "v_proj", "out": "out_proj", "gate": "c_fc_0", "up": "c_fc_1", "down": "c_proj",
         }
     else:
@@ -124,7 +124,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
             "token_embedding": "embed_tokens", "q": "q_proj", "k": "k_proj", "v": "v_proj",
             "out": "o_proj", "up": "up_proj", "down": "down_proj",
         }
-    vision_names = {"input_layernorm": "norm1", "post_attention_layernorm": "norm2"}
+    vision_names = {"input_layernorm": "norm1", "post_attn_layernorm": "norm2"}
     released = {}
     for key, shape in physical.items():
         names = vision_names if key.startswith("model.vision_tokenizer.") else text_names

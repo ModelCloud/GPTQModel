@@ -109,7 +109,7 @@ def test_awq_scale_folds_preserve_real_dense_routed_and_shared_layers(experts, s
         mlp, down = ["mlp.gate", "mlp.up"], {"mlp.up": ["mlp.down"]}
     expected = {
         "input_layernorm": (["self_attn.q", "self_attn.k", "self_attn.v"], []),
-        "post_attention_layernorm": (mlp, ["mlp.router"] if experts else []),
+        "post_attn_layernorm": (mlp, ["mlp.router"] if experts else []),
         **{source: (targets, []) for source, targets in down.items()},
     }
     # GQA makes v narrower than out's input, so that fold only exists for MHA.
@@ -139,7 +139,7 @@ def test_selection_is_request_local_and_central_proposal_is_exact():
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["self_attn.rotary_emb.inv_freq:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
     ]

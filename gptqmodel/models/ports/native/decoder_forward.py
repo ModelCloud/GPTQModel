@@ -79,7 +79,7 @@ class PreNormDecoderForward:
             attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs,
         )
         residual = hidden_states + update
-        return residual + self.mlp(self.post_attention_layernorm(residual))
+        return residual + self.mlp(self.post_attn_layernorm(residual))
 
 
 class PostNormDecoderForward:
@@ -88,5 +88,5 @@ class PostNormDecoderForward:
                 position_embeddings=None, **kwargs):
         update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
                                    attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        hidden_states = hidden_states + self.post_attention_layernorm(update)
+        hidden_states = hidden_states + self.post_attn_layernorm(update)
         return hidden_states + self.post_feedforward_layernorm(self.mlp(hidden_states))

@@ -244,7 +244,7 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
         sparse = config.mlp_layer_types[layer_idx] != "dense"
         self.mlp = self.moe_class(config) if sparse and config.n_routed_experts else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
 
 class DeepseekV3ModelBase(mistral.MistralModelBase):

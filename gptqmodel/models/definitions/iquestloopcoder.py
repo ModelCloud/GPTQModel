@@ -40,7 +40,7 @@ class IQuestLoopCoderQModel(LoopedLayerCaptureMixin, BaseQModel):
                 "out:1",
                 "query_gate:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": (
                 "gate:0:in=x",
                 "up:0:in=x",

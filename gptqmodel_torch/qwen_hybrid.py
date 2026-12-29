@@ -111,7 +111,7 @@ class _Layer(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = OffsetRMSNorm(width, eps)
-        self.post_attention_layernorm = OffsetRMSNorm(width, eps)
+        self.post_attn_layernorm = OffsetRMSNorm(width, eps)
         self.linear = config["layer_types"][index] == "linear_attention"
         if self.linear:
             delta = self.delta_class or (_CombinedDelta if config["model_type"] == "qwen3_next" else GatedDeltaNet)
@@ -151,7 +151,7 @@ class _Layer(nn.Module):
 
     def forward(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
         x = x + self.attention_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index)
-        return x + self.feed_forward(self.post_attention_layernorm(x))
+        return x + self.feed_forward(self.post_attn_layernorm(x))
 
 
 class _QwenHybridDecoder(RecurrentDecoder):

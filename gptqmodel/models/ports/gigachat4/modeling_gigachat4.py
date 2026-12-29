@@ -798,7 +798,7 @@ class GigaChat4DecoderLayer(GradientCheckpointingLayer):
 
         if self.use_pre:
             self.input_layernorm = _build_norm(config, config.hidden_size)
-            self.post_attention_layernorm = _build_norm(config, config.hidden_size)
+            self.post_attn_layernorm = _build_norm(config, config.hidden_size)
         if self.use_post:
             self.post_self_attn_layernorm = _build_norm(config, config.hidden_size)
             self.post_feedforward_layernorm = _build_norm(config, config.hidden_size)
@@ -837,7 +837,7 @@ class GigaChat4DecoderLayer(GradientCheckpointingLayer):
 
         residual = hidden_states
         if self.use_pre:
-            hidden_states = self.post_attention_layernorm(hidden_states)
+            hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         if self.use_post:
             hidden_states = self.post_feedforward_layernorm(hidden_states)
@@ -1093,7 +1093,7 @@ class GigaChat4MTPLayer(nn.Module):
         self.eh_proj = nn.Linear(config.hidden_size * 2, config.hidden_size, bias=False)
         self.input_layernorm = _build_norm(config, config.hidden_size)
         self.post_self_attn_layernorm = _build_norm(config, config.hidden_size)
-        self.post_attention_layernorm = _build_norm(config, config.hidden_size)
+        self.post_attn_layernorm = _build_norm(config, config.hidden_size)
         self.post_feedforward_layernorm = _build_norm(config, config.hidden_size)
         self.self_attn = GigaChat4Attention(
             config, config.layers_hidden, is_dsa=config.index_topk is not None
@@ -1161,7 +1161,7 @@ class GigaChat4MTPLayer(nn.Module):
         hidden = residual + attn_output
         residual = hidden
         if self.use_pre:
-            hidden = self.post_attention_layernorm(hidden)
+            hidden = self.post_attn_layernorm(hidden)
         hidden = self.mlp(hidden)
         if self.use_post:
             hidden = self.post_feedforward_layernorm(hidden)

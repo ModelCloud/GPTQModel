@@ -146,7 +146,7 @@ def source_oracle(weights, config, tokens, *, padding=None, offset=0):
         hidden = hidden + linear(
             output.transpose(1, 2).reshape(batch, length, heads * dim), prefix + "self_attn.out"
         )
-        x = norm(hidden, prefix + "post_attention_layernorm.weight")
+        x = norm(hidden, prefix + "post_attn_layernorm.weight")
         hidden += linear(
             F.gelu(linear(x, prefix + "mlp.gate")) * linear(x, prefix + "mlp.up"), prefix + "mlp.down"
         )
@@ -408,7 +408,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     }
     assert linears == expected
     assert loaded.model.model.layers[0].self_attn.fused_qkv.node_name == "fused_qkv"
-    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
+    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.self_attn.fused_qkv"
     # No placeholder dense .weight is installed on packed linears by a hook.
     for name in linears:
         assert not hasattr(loaded.model.get_submodule(name), "weight")
@@ -442,7 +442,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
         actual_state = loaded.model.state_dict()
         projection = loaded.model.model.layers[0].self_attn.fused_qkv
         assert projection.node_name == "fused_qkv"
-        assert projection.node_path == ".text.layer.0.attention.fused_qkv"
+        assert projection.node_path == ".text.layer.0.self_attn.fused_qkv"
         assert set(actual_state) == set(state)
         for key, value in state.items():
             torch.testing.assert_close(actual_state[key], value, rtol=0, atol=0)

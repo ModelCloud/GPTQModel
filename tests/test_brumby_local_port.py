@@ -243,7 +243,7 @@ def _model_oracle(model, ids, mask):
             c.sliding_window if c.layer_types[index] == "sliding_attention" and c.use_exp else None,
         )
         x = x + linear(attn.transpose(1, 2).reshape(*ids.shape, -1), "self_attn.out")
-        z = norm(x, prefix + "post_attention_layernorm")
+        z = norm(x, prefix + "post_attn_layernorm")
         x = x + linear(F.silu(linear(z, "mlp.gate")) * linear(z, "mlp.up"), "mlp.down")
     return F.linear(norm(x, "model.norm"), weights["lm_head.weight"].double()).float()
 
@@ -471,7 +471,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     layer = model.model.model.layers[0]
     # The input/post-attention norms absorb AWQ scales and the dense retention
     # gate is compensated for the input-norm fold; the per-head norms stay dense.
-    folded_names = ["input_layernorm", "post_attention_layernorm", "self_attn.g_proj"]
+    folded_names = ["input_layernorm", "post_attn_layernorm", "self_attn.g_proj"]
     dense_names = [*folded_names, "self_attn.q_norm", "self_attn.k_norm"]
     # GPT-QModel loads a meta shell backed by CheckpointSource; compare dense tensors
     # against the actual saved checkpoint, not unmaterialized shell storage.

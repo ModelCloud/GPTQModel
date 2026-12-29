@@ -276,7 +276,7 @@ _TEXT_SAVE = (
 
 _VISION_BLOCK_SAVE = (
     (".input_layernorm.", ".ln_1."),
-    (".post_attention_layernorm.", ".ln_2."),
+    (".post_attn_layernorm.", ".ln_2."),
     (".layer_scale_1.", ".ls_1."),
     (".layer_scale_2.", ".ls_2."),
     (".self_attn.fused_qkv.weight", ".attn.in_proj_weight"),

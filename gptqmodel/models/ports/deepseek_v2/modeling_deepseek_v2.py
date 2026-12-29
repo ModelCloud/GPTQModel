@@ -154,7 +154,7 @@ class DeepseekV2DecoderLayer(NativeDeepseekV2DecoderLayer):
         )
         self.mlp = DeepseekV2Moe(config) if is_moe else DeepseekV2MLP(config)
         self.input_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
 
 class _NativeCheckpointLayout:

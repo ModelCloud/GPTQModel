@@ -2680,7 +2680,7 @@ class BaseQModel(nn.Module):
 
         The flag marks eligibility; `NormConfig.types` decides which families are trained.
 
-        Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm"]
+        Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attn_layernorm"]
         """
         return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(NORM_FLAG))
 

@@ -130,7 +130,7 @@ class _Layer(Gemma4FeedForwardLayer):
         width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
         self.self_attn = _Attention(cfg, layer, index, kind, shared, source, group)
         self.input_layernorm = _Norm(width, eps)
-        self.post_attention_layernorm = _Norm(width, eps)
+        self.post_attn_layernorm = _Norm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))
         if ple_width:
             self.per_layer_input_gate = packed_linear(cfg, width, ple_width, group, False)
@@ -138,7 +138,7 @@ class _Layer(Gemma4FeedForwardLayer):
             self.post_per_layer_input_norm = _Norm(width, eps)
 
     def forward(self, x, rotation, mask, cache, shared_kv, per_layer):
-        x = x + self.post_attention_layernorm(
+        x = x + self.post_attn_layernorm(
             self.self_attn(self.input_layernorm(x), rotation, mask, cache, shared_kv)
         )
         x = x + self.feed_forward(x)

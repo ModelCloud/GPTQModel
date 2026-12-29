@@ -24,7 +24,7 @@ LINEARS = {
 }
 NORMS = {
     "input_layernorm",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
     "self_attn.q_norm",
     "self_attn.k_norm",
 }
@@ -77,7 +77,7 @@ def test_sdar_registered_plan_and_real_layer_ownership():
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
     ]

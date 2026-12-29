@@ -402,7 +402,7 @@ class LingLayer(GradientCheckpointingLayer):
         attention_cls = LinearAttention if linear else MLAttention if hybrid or config.q_lora_rank is not None else DenseAttention
         self.self_attn = attention_cls(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = SparseMoeBlock(config) if config.experts is not None and (
             mtp or layer_idx >= config.first_k_dense_replace
         ) else MLP(config, config.intermediate_size)
@@ -421,7 +421,7 @@ class LingLayer(GradientCheckpointingLayer):
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = residual + out
-        out = self.mlp(self.post_attention_layernorm(hidden_states))
+        out = self.mlp(self.post_attn_layernorm(hidden_states))
         if isinstance(out, tuple):
             out = out[0]
         hidden_states = hidden_states + out

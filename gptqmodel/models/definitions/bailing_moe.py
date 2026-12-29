@@ -132,7 +132,7 @@ class BailingMoeQModel(BaseQModel):
                 "q_a_layernorm:!",
                 "kv_a_layernorm:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",), # <-- 0.5MB per layer. Not worth quantizing
                 # `down` consumes the gate/up product, so it must be

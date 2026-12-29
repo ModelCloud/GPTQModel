@@ -203,7 +203,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         self.embed_dim = config.hidden_size
         self.input_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.self_attn = Siglip2Attention(config)
-        self.post_attention_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.mlp = Siglip2MLP(config)
 
     def forward(
@@ -225,7 +225,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
 

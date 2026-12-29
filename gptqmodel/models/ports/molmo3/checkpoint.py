@@ -47,7 +47,7 @@ def checkpoint_mapping():
         WeightRenaming(r"\.mlp\.up_proj\.", ".mlp.up."),
         WeightRenaming(r"\.mlp\.down_proj\.", ".mlp.down."),
         WeightRenaming(r"vision_tower\.layers\.(\d+)\.layer_norm1\.", r"vision_tower.layers.\1.input_layernorm."),
-        WeightRenaming(r"vision_tower\.layers\.(\d+)\.layer_norm2\.", r"vision_tower.layers.\1.post_attention_layernorm."),
+        WeightRenaming(r"vision_tower\.layers\.(\d+)\.layer_norm2\.", r"vision_tower.layers.\1.post_attn_layernorm."),
         WeightRenaming(r"vision_tower\.layers\.(\d+)\.mlp\.fc1\.", r"vision_tower.layers.\1.mlp.up."),
         WeightRenaming(r"vision_tower\.layers\.(\d+)\.mlp\.fc2\.", r"vision_tower.layers.\1.mlp.down."),
         WeightRenaming(r"image_projector\.gate_proj\.", "image_projector.gate."),

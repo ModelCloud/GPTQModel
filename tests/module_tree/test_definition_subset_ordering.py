@@ -152,8 +152,8 @@ def test_axk2_declares_every_called_linear():
     for excluded in (
         "input_layernorm.mlp.fc1",
         "input_layernorm.mlp.fc2",
-        "post_attention_layernorm.mlp.fc1",
-        "post_attention_layernorm.mlp.fc2",
+        "post_attn_layernorm.mlp.fc1",
+        "post_attn_layernorm.mlp.fc2",
         "self_attn.indexer.wq_b",
         "self_attn.indexer.wk",
         "self_attn.indexer.weights_proj",

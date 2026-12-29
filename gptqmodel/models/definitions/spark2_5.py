@@ -45,7 +45,7 @@ class Spark2_5QModel(BaseQModel):
                 "g_proj:0:!",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": (
                 "gate:0:in=x",
                 "up:0:in=x",

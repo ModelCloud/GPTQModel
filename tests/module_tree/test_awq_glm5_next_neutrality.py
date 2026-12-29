@@ -81,7 +81,7 @@ def test_glm5_next_awq_folds_compensate_dense_shared_experts():
     checked = assert_awq_folds_neutral(Glm5NextQModel, model, sparse, forward)
     gate_up = [f"mlp.experts.{e}.{leaf}" for e in range(EXPERTS) for leaf in ("gate", "up")]
     assert checked[0] == (
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         gate_up,
         # The router and the dense shared expert read the folded norm output.
         ["mlp.router", "mlp.shared_experts.gate", "mlp.shared_experts.up"],

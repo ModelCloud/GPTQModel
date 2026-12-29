@@ -116,7 +116,7 @@ def oracle(model, ids, alpha=None, mask=None, attention_bias=None):
             scores = scores + attention_bias.double()
         attn = (scores.softmax(-1) @ v.transpose(1, 2)).transpose(1, 2).reshape(batch, length, c.hidden_size)
         x = x + linear(attn, p + ".self_attn.out")
-        n = norm(x, p + ".post_attention_layernorm")
+        n = norm(x, p + ".post_attn_layernorm")
         x = x + linear(linear(n, p + ".mlp.gate") * F.silu(linear(n, p + ".mlp.up")), p + ".mlp.down")
     return linear(norm(x, "transformer.final_layernorm"), "lm_head"), caches
 
@@ -330,7 +330,7 @@ def test_public_awq_all_linears_dense_exclusions_two_reloads(tmp_path, no_bias, 
 
     def record_groups(layer, input_feat, module_kwargs):
         nodes = planner(layer, input_feat, module_kwargs)
-        emitted.append({id(node["prev_op"]) for node in nodes} == {id(layer.input_layernorm), id(layer.post_attention_layernorm), id(layer.mlp.gate)})
+        emitted.append({id(node["prev_op"]) for node in nodes} == {id(layer.input_layernorm), id(layer.post_attn_layernorm), id(layer.mlp.gate)})
         return nodes
 
     model.awq_get_modules_for_scaling = record_groups

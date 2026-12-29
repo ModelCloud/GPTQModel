@@ -53,7 +53,7 @@ def packed(request, tmp_path_factory):
         model = SolarOpenForCausalLM(config).half().eval()
         for layer in model.model.layers:
             layer.input_layernorm.weight.uniform_(0.7, 1.4)
-            layer.post_attention_layernorm.weight.uniform_(0.6, 1.3)
+            layer.post_attn_layernorm.weight.uniform_(0.6, 1.3)
             layer.mlp.router.float()
             layer.mlp.router.e_score_correction_bias.copy_(torch.tensor([-0.1, 0.04, 0.11, -0.03]))
     source = tmp_path_factory.mktemp("solar-open") / "dense"

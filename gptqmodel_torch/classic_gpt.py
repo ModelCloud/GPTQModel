@@ -145,12 +145,12 @@ class _SerialBlock(nn.Module):
             attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
         self.self_attn = attention(config, index, group)
         self.input_layernorm = nn.LayerNorm(width, eps)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps)
         self.mlp = _MLP(config, group, _activation(config))
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
         x = x + self.self_attn(self.input_layernorm(x), mask, cache, **attention_inputs)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _ParallelBlock(nn.Module):
@@ -191,11 +191,11 @@ class _PostNormBlock(nn.Module):
         self.self_attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group, _activation(config))
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
-        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
+        self.post_attn_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
 
     def forward(self, x, rotations, mask, cache):
         x = self.input_layernorm(x + self.self_attn(x, mask, cache))
-        return self.post_attention_layernorm(x + self.mlp(x))
+        return self.post_attn_layernorm(x + self.mlp(x))
 
 
 class _OpenAIBackbone(_Transformer):

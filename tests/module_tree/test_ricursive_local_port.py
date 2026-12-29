@@ -70,7 +70,7 @@ def test_all_real_decoder_owners_are_quantized_or_explicitly_dense(gated, valres
     plan = ModulePlan.from_tree(tree)
     quantized = LINEARS if gated else LINEARS - {"self_attn.g_proj"}
     expected_keys = {name + ".weight" for name in quantized} | {
-        n + ".weight" for n in ("input_layernorm", "post_attention_layernorm", "pre_feedforward_layernorm",
+        n + ".weight" for n in ("input_layernorm", "post_attn_layernorm", "pre_feedforward_layernorm",
                                  "post_feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm")}
     if valres:
         expected_keys.add("self_attn.value_res_lambda")
@@ -144,7 +144,7 @@ def test_awq_scale_folds_are_neutral(gated, valres, kv_heads):
     for checked in per_layer:
         assert {(source, tuple(targets)) for source, targets, _consumers in checked} == expected
         for source, _targets, _consumers in checked:
-            assert source not in {"post_attention_layernorm", "post_feedforward_layernorm"}
+            assert source not in {"post_attn_layernorm", "post_feedforward_layernorm"}
             assert source not in RicursiveQModel._AWQ_NON_PRODUCERS
 
 

@@ -39,7 +39,7 @@ class HYV3QModel(BaseQModel):
                 "v:0",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {

@@ -25,7 +25,7 @@ QUANTIZED = {
     "mlp.up",
     "mlp.down",
 }
-DENSE = {"input_layernorm", "post_attention_layernorm", "self_attn.g_proj", "self_attn.q_norm", "self_attn.k_norm"}
+DENSE = {"input_layernorm", "post_attn_layernorm", "self_attn.g_proj", "self_attn.q_norm", "self_attn.k_norm"}
 BLOCKS = [
     ["input_layernorm:!"],
     [
@@ -37,7 +37,7 @@ BLOCKS = [
         "self_attn.k_norm:!",
     ],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
@@ -165,6 +165,6 @@ def test_awq_scale_folds_preserve_real_decoder_output(layout, use_exp):
         # compensates it. GQA (Hkv < Hq) leaves v_proj -> o_proj shape-incompatible.
         assert checked == [
             ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], ["self_attn.g_proj"]),
-            ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+            ("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
             ("mlp.up", ["mlp.down"], []),
         ]

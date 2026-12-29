@@ -42,7 +42,7 @@ FULL_ATTENTION_LAYER_SUFFIXES = frozenset(
         "self_attn.k_proj.weight",
         "self_attn.v_proj.weight",
         "self_attn.o_proj.weight",
-        "post_attention_layernorm.weight",
+        "post_attn_layernorm.weight",
         "mlp.gate_proj.weight",
         "mlp.up_proj.weight",
         "mlp.down_proj.weight",
@@ -67,7 +67,7 @@ LINEAR_ATTENTION_LAYER_SUFFIXES = frozenset(
         "mhc_attn.weight",
         "mhc_ffn.bias",
         "mhc_ffn.weight",
-        "post_attention_layernorm.weight",
+        "post_attn_layernorm.weight",
         "mlp.gate_proj.weight",
         "mlp.up_proj.weight",
         "mlp.down_proj.weight",
@@ -209,7 +209,7 @@ class _FakeMHCDecoderLayer(nn.Module):
         self.self_attn.k_proj = nn.Linear(16, 8, bias=False)
         self.self_attn.v_proj = nn.Linear(16, 8, bias=False)
         self.self_attn.o_proj = nn.Linear(8, 16, bias=False)
-        self.post_attention_layernorm = nn.LayerNorm(16)
+        self.post_attn_layernorm = nn.LayerNorm(16)
         self.mlp = nn.Module()
         self.mlp.gate_proj = nn.Linear(16, 32, bias=False)
         self.mlp.up_proj = nn.Linear(16, 32, bias=False)

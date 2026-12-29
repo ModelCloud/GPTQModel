@@ -52,7 +52,7 @@ class SmolVLMEncoderLayer(Idefics2EncoderLayer):
         self.self_attn=SmolVLMVisionAttention(config)
         self.input_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
         self.mlp=SmolVLMVisionMLP(config)
-        self.post_attention_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
+        self.post_attn_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
 
 
 class SmolVLMEncoder(Idefics2Encoder):

@@ -233,7 +233,7 @@ class StandaloneOvisNaViT(_ImageTokenDecoder):
         post_norm = any(
             prefix + name + "." + field in keys
             for prefix in (_VISION_PREFIX, "model.vision_tower.") for field in ("weight", "bias")
-            for name in ("post_layernorm", "final_layernorm", "post_attention_layernorm")
+            for name in ("post_layernorm", "final_layernorm", "post_attn_layernorm")
         )
         # Only the 2.6 MoE release has an optional final vision norm.
         return cls(config, post_norm=post_norm or config["model_type"] != "ovis2_6_moe")

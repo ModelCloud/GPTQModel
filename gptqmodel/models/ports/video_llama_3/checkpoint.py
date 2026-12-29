@@ -12,7 +12,7 @@ _VISION_PATHS = (
 )
 _VISION_COMPONENTS = {
     "layer_norm1": "input_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attn_layernorm",
     "fc1": "up",
     "fc2": "down",
 }

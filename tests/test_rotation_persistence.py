@@ -29,7 +29,7 @@ def test_declared_norm_fusion_preserves_real_llama_forward(use_definition_plan):
     )).double().eval()
     layer = model.model.layers[0]
     with torch.no_grad():
-        for norm in (layer.input_layernorm, layer.post_attention_layernorm, model.model.norm):
+        for norm in (layer.input_layernorm, layer.post_attn_layernorm, model.model.norm):
             norm.weight.uniform_(0.5, 1.5)
         tokens = torch.tensor([[1, 4, 9, 12]])
         expected = model(tokens).logits.clone()
@@ -37,7 +37,7 @@ def test_declared_norm_fusion_preserves_real_llama_forward(use_definition_plan):
         fuse_layer_norms(model, "model.norm", "model.layers", "lm_head", plan=plan)
         actual = model(tokens).logits
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
-    for norm in (layer.input_layernorm, layer.post_attention_layernorm, model.model.norm):
+    for norm in (layer.input_layernorm, layer.post_attn_layernorm, model.model.norm):
         assert torch.equal(norm.weight, torch.ones_like(norm.weight))
 
 

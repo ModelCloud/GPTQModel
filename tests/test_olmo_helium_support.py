@@ -67,12 +67,12 @@ def test_real_decoder_layer_matches_llama_module_tree(model_type, prefix):
     assert LlamaQModel.module_tree[2] == "#"
 
     tree = LlamaQModel.module_tree[3]
-    assert set(tree) == {"input_layernorm", "self_attn", "post_attention_layernorm", "mlp"}
+    assert set(tree) == {"input_layernorm", "self_attn", "post_attn_layernorm", "mlp"}
 
     names = {name for name, _ in layer.named_modules()}
     for required in (
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "self_attn.q_proj",
         "self_attn.k_proj",
         "self_attn.v_proj",

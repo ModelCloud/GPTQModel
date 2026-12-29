@@ -230,7 +230,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self.input_layernorm = _RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = IQuestLoopCoderAttention(config, layer_idx)
-        self.post_attention_layernorm = _RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = _RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = _MLP(config)
 
     # Loop passes share mutable histories across physical layers, so the model
@@ -273,7 +273,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
             output_attentions=output_attentions,
         )
         hidden_states = residual + attended
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class IQuestLoopCoderModelBase(TypedModelBase):

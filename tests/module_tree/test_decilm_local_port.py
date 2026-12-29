@@ -135,7 +135,7 @@ def test_registry_proposal_contains_linear_variants_and_norm_exclusions():
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.linear_attn"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up", "mlp.linear_mlp"],
         ["mlp.down"],
     ]
@@ -187,10 +187,10 @@ def test_awq_folds_are_neutral_across_every_nas_layout(alias):
         elif attn is not None:
             expected["input_layernorm"] = ["self_attn.linear_attn"]
         if hasattr(mlp, "up"):
-            expected["post_attention_layernorm"] = ["mlp.gate", "mlp.up"]
+            expected["post_attn_layernorm"] = ["mlp.gate", "mlp.up"]
             expected["mlp.up"] = ["mlp.down"]
         elif mlp is not None:
-            expected["post_attention_layernorm"] = ["mlp.linear_mlp"]
+            expected["post_attn_layernorm"] = ["mlp.linear_mlp"]
         # `o_proj` never joins the input-norm group, even though the absent
         # `linear_attn` alternative ends the Q/K/V block.
         assert groups == expected

@@ -1154,7 +1154,7 @@ def test_disabled_components_and_initialization():
     for norm in (
         model.model.norm,
         model.model.layers[0].input_layernorm,
-        model.model.layers[1].post_attention_layernorm,
+        model.model.layers[1].post_attn_layernorm,
     ):
         assert torch.equal(norm.weight, torch.zeros_like(norm.weight))
 
@@ -1169,7 +1169,7 @@ def test_disabled_components_and_initialization():
     for norm in (
         model_bias.model.norm,
         model_bias.model.layers[0].input_layernorm,
-        model_bias.model.layers[1].post_attention_layernorm,
+        model_bias.model.layers[1].post_attn_layernorm,
     ):
         assert torch.equal(norm.weight, torch.ones_like(norm.weight))
     for key in (

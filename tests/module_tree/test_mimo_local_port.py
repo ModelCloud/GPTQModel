@@ -22,7 +22,7 @@ from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"],
                ["mlp.down"]],
 }
 
@@ -33,7 +33,7 @@ def expected_shapes(config):
     dim = getattr(config, "head_dim", h // config.num_attention_heads)
     q, kv = config.num_attention_heads * dim, config.num_key_value_heads * dim
     block = {
-        "input_layernorm.weight": (h,), "post_attention_layernorm.weight": (h,),
+        "input_layernorm.weight": (h,), "post_attn_layernorm.weight": (h,),
         "self_attn.q.weight": (q, h), "self_attn.q.bias": (q,),
         "self_attn.k.weight": (kv, h), "self_attn.k.bias": (kv,),
         "self_attn.v.weight": (kv, h), "self_attn.v.bias": (kv,),
@@ -128,7 +128,7 @@ def test_awq_scale_folds_preserve_real_decoder_output(kv):
         groups = {source: targets for source, targets, _ in checked}
         expected = {
             "input_layernorm": ["self_attn.q", "self_attn.k", "self_attn.v"],
-            "post_attention_layernorm": ["mlp.gate", "mlp.up"],
+            "post_attn_layernorm": ["mlp.gate", "mlp.up"],
             "mlp.up": ["mlp.down"],
         }
         # GQA makes v_proj narrower than o_proj's input, so that fold only exists for MHA.

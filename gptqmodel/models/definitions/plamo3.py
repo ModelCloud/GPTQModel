@@ -37,7 +37,7 @@ class Plamo3QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "q_norm:!", "k_norm:!", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
             "mlp": ("fused_gate_up:0", "down:1"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),

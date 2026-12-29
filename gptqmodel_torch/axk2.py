@@ -75,7 +75,7 @@ class _AXK2Layer(_IndexedLayer):
         norm = (config["hidden_size"], config["gated_norm_rank"], config["rms_norm_eps"])
         self.input_layernorm = _AXK2GatedNorm(*norm)
         if isinstance(self.mlp, _RoutedMLP):
-            self.post_attention_layernorm = _AXK2GatedNorm(*norm)
+            self.post_attn_layernorm = _AXK2GatedNorm(*norm)
 
 
 class StandaloneAXK2(StandaloneDeepseekV32):

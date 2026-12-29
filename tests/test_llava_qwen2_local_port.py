@@ -165,7 +165,7 @@ def _decoder_oracle(weights, config, embeddings, mask, positions):
         scores = scores.nan_to_num(neginf=torch.finfo(scores.dtype).min)
         y = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, -1)
         x = x + linear(y, p + ".self_attn.out")
-        y = norm(x, p + ".post_attention_layernorm")
+        y = norm(x, p + ".post_attn_layernorm")
         x = x + linear(F.silu(linear(y, p + ".mlp.gate")) * linear(y, p + ".mlp.up"), p + ".mlp.down")
     return linear(norm(x, "model.norm"), "lm_head")
 
@@ -522,7 +522,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
     # (the tiny config is GQA, so v -> out is width-ineligible).
     assert applied == 2 * [
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():

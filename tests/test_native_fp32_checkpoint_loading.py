@@ -240,7 +240,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     verified = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
                              dtype=dtype, attn=EagerAttn())
     torch.testing.assert_close(verified.model.state_dict()[bias_name], bias, rtol=0, atol=0)
-    # ERNIE AWQ folds post_attention_layernorm scales into the routed experts
+    # ERNIE AWQ folds post_attn_layernorm scales into the routed experts
     # and compensates the native-fp32 router, so the saved router equals the
     # quantized model's fp32 router, not the unquantized reference.
     router_name = "model.layers.1.mlp.router.weight"

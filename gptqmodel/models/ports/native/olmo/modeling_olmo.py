@@ -75,7 +75,7 @@ class OlmoDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = OlmoAttention(config, layer_idx)
         self.mlp = OlmoMLP(config)
         self.input_layernorm = OlmoLayerNorm(self.hidden_size)
-        self.post_attention_layernorm = OlmoLayerNorm(self.hidden_size)
+        self.post_attn_layernorm = OlmoLayerNorm(self.hidden_size)
 
 
 class OlmoModelBase(NativeModelBase):

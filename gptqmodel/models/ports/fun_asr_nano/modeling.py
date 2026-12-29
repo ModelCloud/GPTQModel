@@ -86,7 +86,7 @@ class FunAsrNanoBlock(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.input_layernorm = nn.LayerNorm(input_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.self_attn = FunAsrNanoAttention(config, input_size, memory_kernel)
         self.mlp = FunAsrNanoMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps) if normalize_output else nn.Identity()
@@ -99,7 +99,7 @@ class FunAsrNanoBlock(nn.Module):
         )
         attended = F.dropout(attended, self.dropout, self.training)
         hidden = states + attended if self.attention_residual else attended
-        return self.final_layernorm(hidden + self.mlp(self.post_attention_layernorm(hidden)))
+        return self.final_layernorm(hidden + self.mlp(self.post_attn_layernorm(hidden)))
 
 
 class FunAsrNanoEncoder(nn.Module):

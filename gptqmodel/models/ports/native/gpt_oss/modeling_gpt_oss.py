@@ -174,13 +174,13 @@ class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache, **kwargs
         )
         x = hidden_states + update
-        update, _ = self.mlp(self.post_attention_layernorm(x))
+        update, _ = self.mlp(self.post_attn_layernorm(x))
         return x + update
 
 
 class GptOssModelBase(mixtral.MixtralModelBase):
     config_class = GptOssConfig
-    _keep_in_fp32_modules = ["input_layernorm", "post_attention_layernorm", "norm"]
+    _keep_in_fp32_modules = ["input_layernorm", "post_attn_layernorm", "norm"]
     _no_split_modules = ["GptOssDecoderLayer"]
     _supports_sdpa = False
     _can_record_outputs = {

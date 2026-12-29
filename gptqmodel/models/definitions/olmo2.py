@@ -44,7 +44,7 @@ class Olmo2QModel(LlamaQModel):
             ),
             # OLMo 2 normalizes the attention output and then *adds* it to the
             # residual, so this norm's output is not the MLP input.
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm:postnorm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm:postnorm",),
             "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },

@@ -29,7 +29,7 @@ class _Starcoder2Layer(_Layer):
         self.mlp = _Starcoder2MLP(config, group)
         width, epsilon = config["hidden_size"], config["norm_epsilon"]
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=epsilon)
 
 
 class StandaloneStarcoder2(_StandaloneDecoder):

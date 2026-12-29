@@ -77,7 +77,7 @@ class Qwen3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = Qwen3Attention(config, layer_idx)
         self.mlp = Qwen3MLP(config)
         self.input_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class Qwen3ModelBase(NativeModelBase):

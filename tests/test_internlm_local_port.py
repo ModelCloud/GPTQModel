@@ -105,7 +105,7 @@ def _upstream_computation(weights, config, tokens, positions, padding=None, past
         scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
         attended = torch.matmul(scores.float().softmax(-1).to(q.dtype), v)
         hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.out")
-        normalized = norm(hidden, prefix + "post_attention_layernorm.weight")
+        normalized = norm(hidden, prefix + "post_attn_layernorm.weight")
         activated = F.silu(linear(normalized, prefix + "mlp.gate")) * linear(normalized, prefix + "mlp.up")
         hidden = hidden + linear(activated, prefix + "mlp.down")
     return linear(norm(hidden, "model.norm.weight"), "lm_head").float(), cache
@@ -294,7 +294,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     assert applied == 2 * [
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
         ("self_attn.v", ("self_attn.out",)),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():

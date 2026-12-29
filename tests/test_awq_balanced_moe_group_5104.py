@@ -129,12 +129,12 @@ def test_scale_ln_fcs_applies_the_scale_on_each_consumer_device(two_devices):
 
 
 class _SplitMoeLayer(nn.Module):
-    """A ``post_attention_layernorm``-anchored group split over two devices."""
+    """A ``post_attn_layernorm``-anchored group split over two devices."""
 
     def __init__(self, first, second):
         super().__init__()
         torch.manual_seed(0)
-        self.post_attention_layernorm = nn.LayerNorm(_NUM_CHANNELS).to(first)
+        self.post_attn_layernorm = nn.LayerNorm(_NUM_CHANNELS).to(first)
         self.experts = nn.ModuleList(
             [_linear(_NUM_CHANNELS, 4, first), _linear(_NUM_CHANNELS, 4, second)]
         )
@@ -145,7 +145,7 @@ def _apply_split_group(layer):
     before = [expert.weight.detach().clone() for expert in layer.experts]
     apply_scale(
         layer,
-        [("post_attention_layernorm", ["experts.0", "experts.1"], scales, None)],
+        [("post_attn_layernorm", ["experts.0", "experts.1"], scales, None)],
     )
     return before, scales
 

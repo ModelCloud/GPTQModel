@@ -97,7 +97,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = MiniCPMAttention(config, layer_idx)
         self.mlp = MiniCPMMoE(config) if config.experts else MiniCPMMLP(config)
         self.input_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.residual_scale = config.scale_depth / math.sqrt(config.layers_hidden)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
@@ -107,7 +107,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = hidden_states + attention * self.residual_scale
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.residual_scale
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states)) * self.residual_scale
 
 
 class MiniCPMModelBase(TypedModelBase):

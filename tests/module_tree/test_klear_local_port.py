@@ -25,7 +25,7 @@ from tests.test_klear_local_port import tiny_config
 # 25,059 keys = 3 top-level + 32 * (15 + 3 * 256) decoder keys.
 CHECKPOINT_PATTERNS = {
     "lm_head.weight", "model.embed_tokens.weight", "model.norm.weight",
-    "model.layers.#.input_layernorm.weight", "model.layers.#.post_attention_layernorm.weight",
+    "model.layers.#.input_layernorm.weight", "model.layers.#.post_attn_layernorm.weight",
     "model.layers.#.mlp.coefficient.bias", "model.layers.#.mlp.coefficient.weight",
     "model.layers.#.mlp.expert_bias", "model.layers.#.mlp.gate.weight",
     *(f"model.layers.#.mlp.experts.#.{projection}.weight" for projection in ("gate_proj", "up_proj", "down_proj")),
@@ -38,7 +38,7 @@ EXPECTED_PLAN = {
     "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
-        ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp:?"], ["mlp.router:!"],
+        ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp:?"], ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"], ["mlp.coefficient:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"], ["mlp.shared_experts.down"],
@@ -134,13 +134,13 @@ def test_awq_folds_are_neutral_on_dense_and_moe_layers(layout, kv, bias):
             # The fp32 sigmoid router and the shared/routed mixer both read the
             # normed input, so both absorb the inverse scale. expert_bias is
             # added after the sigmoid and is scale-free.
-            assert groups[("post_attention_layernorm", tuple(targets))] == ["mlp.router", "mlp.coefficient"]
+            assert groups[("post_attn_layernorm", tuple(targets))] == ["mlp.router", "mlp.coefficient"]
             for index in experts:
                 assert (f"mlp.experts.{index}.up", (f"mlp.experts.{index}.down",)) in groups
             shared = config.n_shared_experts > 0
             assert (("mlp.shared_experts.up", ("mlp.shared_experts.down",)) in groups) == shared
         else:
-            assert groups[("post_attention_layernorm", ("mlp.gate", "mlp.up"))] == []
+            assert groups[("post_attn_layernorm", ("mlp.gate", "mlp.up"))] == []
             assert ("mlp.up", ("mlp.down",)) in groups
 
 

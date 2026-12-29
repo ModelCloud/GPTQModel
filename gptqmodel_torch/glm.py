@@ -18,7 +18,7 @@ class _Glm4Layer(_InterleavedRotaryLayer):
     def forward(self, x, rotations, mask, cache):
         update = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         x = x + self.post_self_attn_layernorm(update)
-        return x + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.post_mlp_layernorm(self.mlp(self.post_attn_layernorm(x)))
 
 
 class StandaloneGlm(_StandaloneDecoder):

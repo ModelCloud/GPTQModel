@@ -97,7 +97,7 @@ def checkpoint_key(key):
             return name
         replacements = {
             "self_norm": "input_layernorm", "cross_norm": "cross_attn_layer_norm",
-            "ffn_norm": "post_attention_layernorm", "self_attention": "self_attn",
+            "ffn_norm": "post_attn_layernorm", "self_attention": "self_attn",
             "cross_attention": "cross_attn", "ffn": "mlp", "final_norm": "final_layernorm",
             "q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out", "up_proj": "up",
             "down_proj": "down", "gate_proj": "gate",
@@ -156,14 +156,14 @@ class DecoderLayer(nn.Module):
         self.mlp = FeedForward(cfg)
         self.input_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
         self.cross_attn_layer_norm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
-        self.post_attention_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
+        self.post_attn_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
 
     def forward(self, hidden_states, *, memory, attention_mask, memory_mask, tables, cache=None, use_cache=False, **kwargs):
         x = hidden_states
         normalized = self.input_layernorm(x)
         x = x + self.self_attn(normalized, normalized, attention_mask, tables, cache)
         x = x + self.cross_attn(self.cross_attn_layer_norm(x), memory, memory_mask, tables, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class CohereAsrV2Decoder(nn.Module):

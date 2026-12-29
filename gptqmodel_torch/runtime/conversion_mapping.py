@@ -349,9 +349,9 @@ def _build_checkpoint_conversion_mapping():
                 step3p7_target("model.modality_projector."),
             ),
             step3p7_vision_renamer(r"layernorm_before\.", "input_layernorm."),
-            step3p7_vision_renamer(r"layernorm_after\.", "post_attention_layernorm."),
+            step3p7_vision_renamer(r"layernorm_after\.", "post_attn_layernorm."),
             step3p7_vision_renamer(r"ln_1\.", "input_layernorm."),
-            step3p7_vision_renamer(r"ln_2\.", "post_attention_layernorm."),
+            step3p7_vision_renamer(r"ln_2\.", "post_attn_layernorm."),
             step3p7_vision_renamer(r"lambda_1", "layer_scale_1.gamma"),
             step3p7_vision_renamer(r"lambda_2", "layer_scale_2.gamma"),
             step3p7_vision_renamer(r"ls_1\.", "layer_scale_1."),
@@ -469,7 +469,7 @@ def _build_checkpoint_conversion_mapping():
         step5.append(
             WeightRenaming(
                 rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ln_2\.{layer_kind}$",
-                rf"vision_model.layers.\1.post_attention_layernorm.{layer_kind}",
+                rf"vision_model.layers.\1.post_attn_layernorm.{layer_kind}",
             )
         )
         step5.append(
@@ -513,7 +513,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"^output\.", "lm_head."),
             WeightRenaming(r"^layers\.", "model.layers."),
             WeightRenaming(r"\.attention_norm\.", ".input_layernorm."),
-            WeightRenaming(r"\.post_attention_norm\.", ".post_attention_layernorm."),
+            WeightRenaming(r"\.post_attention_norm\.", ".post_attn_layernorm."),
             WeightRenaming(r"\.ffn_norm\.", ".pre_feedforward_layernorm."),
             WeightRenaming(r"\.post_ffn_norm\.", ".post_feedforward_layernorm."),
             WeightRenaming(r"\.post_attention_residual\.scale", ".attention_residual_gate.weight"),
@@ -706,7 +706,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"\.attn\.rel_logits_proj", target_patterns=r".self_attn.rel_logits_proj"),
             WeightRenaming(source_patterns=r"attn_sconv\.weight", target_patterns=r"attn_sconv.conv1d.weight"),
             WeightRenaming(source_patterns=r"mlp_sconv\.weight", target_patterns=r"mlp_sconv.conv1d.weight"),
-            WeightRenaming(source_patterns=r"mlp_norm", target_patterns=r"post_attention_layernorm"),
+            WeightRenaming(source_patterns=r"mlp_norm", target_patterns=r"post_attn_layernorm"),
             WeightRenaming(source_patterns=r"attn_norm", target_patterns=r"input_layernorm"),
         ],
         "inkling2": [
@@ -805,14 +805,14 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"self_attn\.wo_ud", target_patterns=r"self_attn.o_proj.linear"),
             WeightRenaming(source_patterns=r"self_attn\.gate_attn", target_patterns=r"self_attn.o_proj.gate_proj"),
             WeightRenaming(source_patterns=r"self_attn\.attn_sink_proj", target_patterns=r"self_attn.sink_proj"),
-            WeightRenaming(source_patterns=r"attn_sconv\.", target_patterns=r"post_attention_convolution."),
+            WeightRenaming(source_patterns=r"attn_sconv\.", target_patterns=r"post_attn_convolution."),
             WeightRenaming(source_patterns=r"mlp_sconv\.", target_patterns=r"post_mlp_convolution."),
             WeightRenaming(source_patterns=r"(convolution|sconv)\.weight(?!_)", target_patterns=r"\1.conv1d.weight"),
             WeightRenaming(source_patterns=r"(convolution|sconv)\.static_w", target_patterns=r"\1.static_weight"),
             WeightRenaming(
                 source_patterns=r"(convolution|sconv)\.weight_proj", target_patterns=r"\1.weight_proj.weight"
             ),
-            WeightRenaming(source_patterns=r"mlp_norm", target_patterns=r"post_attention_layernorm"),
+            WeightRenaming(source_patterns=r"mlp_norm", target_patterns=r"post_attn_layernorm"),
             WeightRenaming(source_patterns=r"attn_norm", target_patterns=r"input_layernorm"),
             WeightRenaming(source_patterns=r"(q|k|v)_input_norm", target_patterns=r"\1_input_layernorm"),
             Inkling2IndexOffsetWeightRename(
@@ -1136,7 +1136,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"^model\.hc_head_scale", target_patterns="model.hc_head.hc_scale"),
             WeightRenaming(source_patterns=r"^hc_head_scale", target_patterns="model.hc_head.hc_scale"),
             WeightRenaming(source_patterns=r"\.attn_norm\.", target_patterns=r".input_layernorm."),
-            WeightRenaming(source_patterns=r"\.ffn_norm\.", target_patterns=r".post_attention_layernorm."),
+            WeightRenaming(source_patterns=r"\.ffn_norm\.", target_patterns=r".post_attn_layernorm."),
             WeightRenaming(source_patterns=r"\.hc_attn_fn", target_patterns=r".attn_hc.fn"),
             WeightRenaming(source_patterns=r"\.hc_attn_base", target_patterns=r".attn_hc.base"),
             WeightRenaming(source_patterns=r"\.hc_attn_scale", target_patterns=r".attn_hc.scale"),
@@ -1457,7 +1457,7 @@ def _build_checkpoint_conversion_mapping():
         # Scoped to the text model: its `self_attn.{q,k,v,o}_proj` targets also exist in the vision tower.
         "Molmo2TextModel": [
             WeightRenaming(source_patterns=r"\.attn_norm\.", target_patterns=".input_layernorm."),
-            WeightRenaming(source_patterns=r"\.ff_norm\.", target_patterns=".post_attention_layernorm."),
+            WeightRenaming(source_patterns=r"\.ff_norm\.", target_patterns=".post_attn_layernorm."),
             WeightConverter(
                 source_patterns="self_attn.att_proj",
                 target_patterns=["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
@@ -1528,14 +1528,14 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"\.feed_forward\.w2\.", target_patterns=".mlp.down."),
             WeightRenaming(source_patterns=r"\.attention_norm\.", target_patterns=".input_layernorm."),
             WeightRenaming(
-                source_patterns=r"\.ffn_norm\.", target_patterns=".post_attention_layernorm."
+                source_patterns=r"\.ffn_norm\.", target_patterns=".post_attn_layernorm."
             ),
         ],
         # Scoped to the text model: its `self_attn.{q,k,v,o}_proj` targets also exist in the vision tower.
         "Molmo3TextModel": [
             WeightRenaming(source_patterns=r"\.attn_norm\.", target_patterns=".input_layernorm."),
             WeightRenaming(
-                source_patterns=r"\.ff_norm\.", target_patterns=".post_attention_layernorm."
+                source_patterns=r"\.ff_norm\.", target_patterns=".post_attn_layernorm."
             ),
             WeightRenaming(source_patterns=r"\.q_norm\.", target_patterns=".self_attn.q_norm."),
             WeightRenaming(
@@ -1726,7 +1726,7 @@ def _build_checkpoint_conversion_mapping():
         ],
         "olmo_hybrid": [
             WeightRenaming("attention_layer_norm", "input_layernorm"),
-            WeightRenaming("feedforward_layer_norm", "post_attention_layernorm"),
+            WeightRenaming("feedforward_layer_norm", "post_attn_layernorm"),
             WeightConverter(
                 source_patterns=[
                     "linear_attn.q_conv1d.weight",
@@ -1744,7 +1744,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"\.attn\.attention\.", ".self_attn."),
             WeightRenaming(r"\.self_attn\.out_proj\.", ".self_attn.o_proj."),
             WeightRenaming(r"\.ln_1\.", ".input_layernorm."),
-            WeightRenaming(r"\.ln_2\.", ".post_attention_layernorm."),
+            WeightRenaming(r"\.ln_2\.", ".post_attn_layernorm."),
             WeightRenaming(r"\.mlp\.c_fc_0\.", ".mlp.gate_proj."),
             WeightRenaming(r"\.mlp\.c_fc_1\.", ".mlp.up_proj."),
             WeightRenaming(r"\.mlp\.c_proj\.", ".mlp.down_proj."),
@@ -1835,7 +1835,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"conv_stem\.conv2d3\.", "conv_stem.convs.2."),
             WeightRenaming(r"(speech_encoder\.layers\.\d+\.self_attn)\.out_proj\.", r"\1.o_proj."),
             WeightRenaming(r"\.self_attn_layer_norm\.", ".input_layernorm."),
-            WeightRenaming(r"\.final_layer_norm\.", ".post_attention_layernorm."),
+            WeightRenaming(r"\.final_layer_norm\.", ".post_attn_layernorm."),
             WeightRenaming(r"(speech_encoder\.layers\.\d+)\.fc1\.", r"\1.mlp.gate_up_proj."),
             WeightRenaming(r"(speech_encoder\.layers\.\d+)\.fc2\.", r"\1.mlp.down_proj."),
             WeightRenaming(r"^speech_encoder\.(conv_stem|layers|layer_norm)\.", r"\1."),
@@ -2193,7 +2193,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"fc11", r"up_proj"),
             WeightRenaming(r"fc12", r"gate_proj"),
             WeightRenaming(r"fc2", r"down_proj"),
-            WeightRenaming(r"norm1", r"post_attention_layernorm"),
+            WeightRenaming(r"norm1", r"post_attn_layernorm"),
             WeightRenaming(
                 r"norm2",
                 r"post_mlp_layernorm",
@@ -2212,7 +2212,7 @@ def _build_checkpoint_conversion_mapping():
             PrefixChange(prefix_to_remove="new"),
             WeightRenaming(r"encoder.layer", r"layers"),
             WeightRenaming(r"attention.o_proj", r"self_attn.o_proj"),
-            WeightRenaming(r"attn_ln", r"post_attention_layernorm"),
+            WeightRenaming(r"attn_ln", r"post_attn_layernorm"),
             WeightRenaming(r"mlp_ln", r"post_mlp_layernorm"),
             WeightRenaming(r"lm_head.norm", r"lm_head.layer_norm"),
             WeightConverter(
@@ -2237,7 +2237,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns="emb_ln", target_patterns="embeddings.LayerNorm"),
             WeightRenaming(source_patterns="encoder.layers", target_patterns="layers"),
             WeightRenaming(source_patterns="mixer.out_proj", target_patterns="self_attn.o_proj"),
-            WeightRenaming(source_patterns="norm1", target_patterns="post_attention_layernorm"),
+            WeightRenaming(source_patterns="norm1", target_patterns="post_attn_layernorm"),
             WeightRenaming(source_patterns="norm2", target_patterns="post_mlp_layernorm"),
             WeightConverter(
                 source_patterns="mixer.Wqkv",
@@ -2276,7 +2276,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"\.third_sub_layer\.dense_in", r".mlp.fc1"),
             WeightRenaming(r"\.third_sub_layer\.dense_out", r".mlp.fc2"),
             WeightRenaming(r"\.layer_norm_1\.", r".input_layernorm."),
-            WeightRenaming(r"\.layer_norm_2\.", r".post_attention_layernorm."),
+            WeightRenaming(r"\.layer_norm_2\.", r".post_attn_layernorm."),
             WeightRenaming(r"\.layer_norm_3\.", r".final_layernorm."),
             WeightRenaming(r"\.conv\.batch_norm", r".conv.norm"),
             WeightRenaming(r"log_softmax\.mlp\.layer0", r"proj_out"),
@@ -2969,7 +2969,7 @@ def _build_checkpoint_conversion_mapping():
         WeightRenaming(flow_layers + r"linear1\.", r"model.layers.\1.mlp.fc1."),
         WeightRenaming(flow_layers + r"linear2\.", r"model.layers.\1.mlp.fc2."),
         WeightRenaming(flow_layers + r"norm1\.", r"model.layers.\1.input_layernorm."),
-        WeightRenaming(flow_layers + r"norm2\.", r"model.layers.\1.post_attention_layernorm."),
+        WeightRenaming(flow_layers + r"norm2\.", r"model.layers.\1.post_attn_layernorm."),
         WeightRenaming(flow_net + r"time_embed\.(\d+)\.freqs", r"flow_head.timestep_embeddings.\1.freqs"),
         WeightRenaming(flow_net + r"time_embed\.(\d+)\.mlp\.0\.", r"flow_head.timestep_embeddings.\1.fc1."),
         WeightRenaming(flow_net + r"time_embed\.(\d+)\.mlp\.2\.", r"flow_head.timestep_embeddings.\1.fc2."),
@@ -3122,7 +3122,7 @@ def _build_checkpoint_conversion_mapping():
     mapping["iquest_q1"] = [
         WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding."),
         WeightRenaming(r"\.attention_norm\.", ".input_layernorm."),
-        WeightRenaming(r"\.feed_forward_norm\.", ".post_attention_layernorm."),
+        WeightRenaming(r"\.feed_forward_norm\.", ".post_attn_layernorm."),
         WeightRenaming(r"\.attn_out_norm\.", ".post_self_attn_layernorm."),
         WeightRenaming(r"\.ffn_out_norm\.", ".post_feedforward_layernorm."),
         WeightRenaming(r"\.self_attn\.q_proj\.", ".self_attn.q."),

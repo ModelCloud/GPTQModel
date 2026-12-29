@@ -71,7 +71,7 @@ class LlamaQModel(BaseQModel):
         return super().awq_fold_declarations(layer)
 
     # Model-wide rotation fuses `input_layernorm` into q/k/v and
-    # `post_attention_layernorm` into gate/up, then resets both norms to unit
+    # `post_attn_layernorm` into gate/up, then resets both norms to unit
     # gain. That is only exact for the plain Llama layout: an `x * w` RMSNorm
     # and a post-attention norm that is the MLP input. This class is also the
     # definition for other model types with different norm semantics (gemma,
@@ -112,7 +112,7 @@ class LlamaQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!:norm",),
             "self_attn": ("q:0:q:in=x", "k:0:k:in=x", "v:0:v:in=x", "out:1:o"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         }
     ]

@@ -23,7 +23,7 @@ EXPECTED_PLAN = {
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
     ],
@@ -87,7 +87,7 @@ def test_awq_scale_folds_preserve_real_decoder_output(version, kv_heads):
         groups = {(source, tuple(targets)) for source, targets, _ in checked}
         expected = {
             ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-            ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+            ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
             ("mlp.up", ("mlp.down",)),
         }
         # v -> out is only shape-compatible without GQA.
@@ -131,7 +131,7 @@ def test_every_real_pinned_checkpoint_key_and_header_shape(version):
             name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
             if ".layers." in name:
                 name = name.replace(".input_layernorm.", ".layer_norm1.")
-                name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+                name = name.replace(".post_attn_layernorm.", ".layer_norm2.")
             else:
                 name = name.replace(".final_layernorm.", ".post_layernorm.")
         return name

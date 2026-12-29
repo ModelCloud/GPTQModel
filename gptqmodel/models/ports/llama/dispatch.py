@@ -41,7 +41,7 @@ class YiConfig(LlamaConfig):
     pad_token_id: int | None = 0
 
 
-YI_KEY_MAPPING = {r"\.ln1\.": ".input_layernorm.", r"\.ln2\.": ".post_attention_layernorm."}
+YI_KEY_MAPPING = {r"\.ln1\.": ".input_layernorm.", r"\.ln2\.": ".post_attn_layernorm."}
 
 
 class StableLMEpochConfig(StableLmConfig):

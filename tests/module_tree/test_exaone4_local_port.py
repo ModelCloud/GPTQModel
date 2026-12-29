@@ -33,7 +33,7 @@ from tests.test_exaone4_local_port import tiny_model
 
 LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
            "mlp.gate", "mlp.up", "mlp.down"}
-NORMS = {"self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm", "post_feedforward_layernorm"}
+NORMS = {"self_attn.q_norm", "self_attn.k_norm", "post_attn_layernorm", "post_feedforward_layernorm"}
 CHECKPOINTS = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/exaone4/checkpoint_contract.json").read_text())["models"]
 
 

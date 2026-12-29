@@ -457,7 +457,7 @@ class Step3p5DecoderLayer(GradientCheckpointingLayer):
             zero_centered=config.zero_centered,
         )
         self.self_attn = Step3p5Attention(config, layer_idx)
-        self.post_attention_layernorm = Step3p5RMSNorm(
+        self.post_attn_layernorm = Step3p5RMSNorm(
             config.hidden_size,
             eps=config.rms_norm_eps,
             zero_centered=config.zero_centered,
@@ -493,7 +493,7 @@ class Step3p5DecoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + attn_output
 
         residual = hidden_states
-        normed = self.post_attention_layernorm(hidden_states)
+        normed = self.post_attn_layernorm(hidden_states)
         if isinstance(self.mlp, Step3p5MoE):
             mlp_output, router_logits = self.mlp(
                 normed, return_router_logits=True

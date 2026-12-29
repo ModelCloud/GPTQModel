@@ -25,7 +25,7 @@ from tests.test_deepseek_v4_local_port import ATTENTION_TYPES, MLP_TYPES, native
 COMMON_KEYS = {
     "attn_hc.fn", "attn_hc.base", "attn_hc.scale",
     "ffn_hc.fn", "ffn_hc.base", "ffn_hc.scale",
-    "input_layernorm.weight", "post_attention_layernorm.weight",
+    "input_layernorm.weight", "post_attn_layernorm.weight",
     "self_attn.sinks", "self_attn.q_a_norm.weight", "self_attn.kv_norm.weight",
     "mlp.router.weight",
     *(f"self_attn.{name}.weight" for name in ("q_a_proj", "q_b_proj", "kv_proj", "o_a_proj", "o_b_proj")),
@@ -200,7 +200,7 @@ def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, m
     assert checked == [
         ("input_layernorm", ["self_attn.q_a_proj", "self_attn.kv_proj"], compressor),
         (
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             [f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")],
             ["mlp.router"],
         ),

@@ -417,7 +417,7 @@ def independent_decoder(model, ids, positions):
         mask = torch.arange(ids.shape[1])[None, :] <= torch.arange(ids.shape[1])[:, None]
         weights = scores.masked_fill(~mask, -torch.inf).softmax(dim=-1)
         x = x + linear((weights @ v).transpose(1, 2).reshape(*ids.shape, -1), root + ".self_attn.out")
-        y = norm(x, root + ".post_attention_layernorm")
+        y = norm(x, root + ".post_attn_layernorm")
         if config.mlp_layer_types[index] == "dense":
             value = mlp(y, root + ".mlp")
         else:
@@ -477,7 +477,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
     projections = ("q", "k", "v", "out", "gate", "up", "down")
     # Scale search folds into the decoder norms and compensates the router;
     # the vision tower, projector, embeddings and final norm stay exact.
-    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight")
+    folded = ("input_layernorm.weight", "post_attn_layernorm.weight", "mlp.router.weight")
     dense = {key: value.to(torch.float16).clone() for key, value in source.state_dict().items()
              if not (key.startswith("model.language_model.layers.")
                      and (any(f".{p}." in key for p in projections) or key.endswith(folded)))}
@@ -519,7 +519,7 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
         assert groups["input_layernorm"] == ("self_attn.q", "self_attn.k", "self_attn.v")
         assert groups["self_attn.v"] == ("self_attn.out",)
         mlp = "mlp.shared_experts" if layer_types == "sparse" else "mlp"
-        assert {f"{mlp}.gate", f"{mlp}.up"} <= set(groups["post_attention_layernorm"])
+        assert {f"{mlp}.gate", f"{mlp}.up"} <= set(groups["post_attn_layernorm"])
         assert groups[f"{mlp}.up"] == (f"{mlp}.down",)
     for key, value in dense.items():
         torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)

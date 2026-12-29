@@ -245,7 +245,7 @@ class _TextLayer(nn.Module):
         super().__init__()
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = _TextAttention(config, layer_idx)
-        self.post_attention_layernorm = LlamaRMSNorm(
+        self.post_attn_layernorm = LlamaRMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
         is_moe = (
@@ -266,7 +266,7 @@ class _TextLayer(nn.Module):
             visible,
             cache,
         )
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 class _TextModel(nn.Module):
@@ -360,7 +360,7 @@ class _VisionLayer(nn.Module):
         hidden = config.hidden_size
         self.input_layernorm = nn.LayerNorm(hidden, eps=_VISION_NORM_EPS)
         self.self_attn = _VisionAttention(config)
-        self.post_attention_layernorm = nn.LayerNorm(hidden, eps=_VISION_NORM_EPS)
+        self.post_attn_layernorm = nn.LayerNorm(hidden, eps=_VISION_NORM_EPS)
         self.mlp = _VisionMLP(config)
 
     def forward(self, hidden, cos, sin):
@@ -368,7 +368,7 @@ class _VisionLayer(nn.Module):
         hidden = self.input_layernorm(hidden)
         hidden = residual + self.self_attn(hidden, cos, sin)
         residual = hidden
-        hidden = self.post_attention_layernorm(hidden)
+        hidden = self.post_attn_layernorm(hidden)
         return residual + self.mlp(hidden)
 
 

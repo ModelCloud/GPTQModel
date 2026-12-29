@@ -54,7 +54,7 @@ class MuseGlimmerQModel(BaseQModel):
                 "gate:0:nosrc",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
             "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),

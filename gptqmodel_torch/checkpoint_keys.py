@@ -73,15 +73,18 @@ FFN_PROJECTION_ALIASES = {
 }
 
 NORM_PROJECTION_ALIASES = {
+    "post_attention_layernorm": "post_attn_layernorm",
+    "pre_attention_layernorm": "pre_attn_layernorm",
+    "post_attention_layernorm_2": "post_attn_layernorm_2",
     "ln_1": "input_layernorm",
-    "ln_2": "post_attention_layernorm",
+    "ln_2": "post_attn_layernorm",
     "norm1": "input_layernorm",
     "layer_norm1": "input_layernorm",
     "post_layernorm": "final_layernorm",
-    "norm2": "post_attention_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "norm2": "post_attn_layernorm",
+    "layer_norm2": "post_attn_layernorm",
     "rms_norm1": "input_layernorm",
-    "rms_norm2": "post_attention_layernorm",
+    "rms_norm2": "post_attn_layernorm",
     "ln_f": "final_layernorm",
     "norm_f": "final_layernorm",
     "final_layer_norm": "final_layernorm",
@@ -97,7 +100,9 @@ DEFAULT_CHECKPOINT_LEAVES = {
     "down": "down_proj",
     "fused_gate_up": "gate_up_proj",
     "input_layernorm": "input_layernorm",
-    "post_attention_layernorm": "post_attention_layernorm",
+    "post_attn_layernorm": "post_attention_layernorm",
+    "pre_attn_layernorm": "pre_attention_layernorm",
+    "post_attn_layernorm_2": "post_attention_layernorm_2",
     "final_layernorm": "final_layernorm",
     "token_embedding_layernorm": "word_embeddings_layernorm",
     "mlp_layer_norm": "feed_forward_layer_norm",
@@ -243,6 +248,8 @@ _MOE_ROUTER_PARENTS = frozenset({
 
 
 CONTAINER_ALIASES = {
+    "post_attention_convolution": ("post_attn_convolution", "post_attn_convolution"),
+    "post_attention_dropout": ("post_attn_dropout", "post_attn_dropout"),
     # Self-attention: queries, keys, and values come from the same sequence.
     "self_attn": ("self", "self_attn"),
     "attention": ("self", "self_attn"),

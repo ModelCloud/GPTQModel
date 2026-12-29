@@ -34,12 +34,12 @@ class _ReleasedBlock(nn.Module):
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.self_attn = nn.Module()
         self.self_attn.attention = _Attention(config, index, heads, kv, dim, group)
-        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attn_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _MLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn.attention(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class StandaloneExaone(_StandaloneDecoder):

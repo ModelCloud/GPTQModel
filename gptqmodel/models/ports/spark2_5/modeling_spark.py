@@ -244,7 +244,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Spark2_5Attention(config=config, layer_idx=layer_idx)
         self.mlp = Spark2_5MLP(config)
         self.input_layernorm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
         self.layer_type = config.layer_types[layer_idx] if layer_idx < len(config.layer_types) else "full_attention"
         if self.layer_type == "sliding_attention" and config.sliding_window is not None:
@@ -281,9 +281,9 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = hidden_states.to(
-            projection_input_dtype(self.mlp.gate, self.post_attention_layernorm.weight.dtype)
+            projection_input_dtype(self.mlp.gate, self.post_attn_layernorm.weight.dtype)
         )
 
         hidden_states = self.mlp(hidden_states)

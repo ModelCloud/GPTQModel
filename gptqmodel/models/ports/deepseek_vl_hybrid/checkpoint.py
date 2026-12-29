@@ -4,7 +4,7 @@
 
 _SAM_ENCODER = "high_res_vision_model.vision_encoder."
 _VISION_MODEL = "vision_model."
-_LAYER_NORMS = {"layer_norm1": "input_layernorm", "layer_norm2": "post_attention_layernorm"}
+_LAYER_NORMS = {"layer_norm1": "input_layernorm", "layer_norm2": "post_attn_layernorm"}
 _DECODER_LEAVES = {
     "self_attn.q_proj": "self_attn.q", "self_attn.k_proj": "self_attn.k",
     "self_attn.v_proj": "self_attn.v", "self_attn.o_proj": "self_attn.out",

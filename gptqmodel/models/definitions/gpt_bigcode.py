@@ -18,7 +18,7 @@ _GPT_BIGCODE_DENSE_EXPORT_REPLACEMENTS = (
     (".crossattention.q.", ".crossattention.q_attn."),
     (".crossattention.out.", ".crossattention.c_proj."),
     (".input_layernorm.", ".ln_1."),
-    (".post_attention_layernorm.", ".ln_2."),
+    (".post_attn_layernorm.", ".ln_2."),
     (".mlp.up.", ".mlp.c_fc."),
     (".mlp.down.", ".mlp.c_proj."),
     (".final_layernorm.", ".ln_f."),
@@ -48,7 +48,7 @@ class GptBigCodeQModel(BaseQModel):
             "ln_cross_attn": ("ln_cross_attn:!",),
             # Text calibration has no separate encoder states for these projections.
             "crossattention": ("q:!", "fused_qkv:!", "out:!"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
             "mlp": ("up:0:nosrc", "down:1"),
         }

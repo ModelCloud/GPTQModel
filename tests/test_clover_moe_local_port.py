@@ -68,6 +68,7 @@ def _expected(mode: str):
 
 
 def _released_key(runtime_key: str, layer_types: list[str]) -> str:
+    runtime_key = runtime_key.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
     parts = runtime_key.split(".")
     if parts[:2] == ["model", "layers"] and parts[3] == "self_attn":
         if layer_types[int(parts[2])] == "linear_attention":
@@ -543,7 +544,7 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
     assert model.model.token_embedding is replacement
     assert replacement.node_name == old_embedding.node_name == "token_embedding"
     assert replacement.node_path == old_embedding.node_path == ".text.token_embedding"
-    assert model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
+    assert model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.self_attn.fused_qkv"
     assert set(model.state_dict()) == keys_before
     calls = {"old": 0, "new": 0}
     old_handle = old_embedding.register_forward_hook(

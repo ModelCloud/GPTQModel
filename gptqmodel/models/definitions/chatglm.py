@@ -39,7 +39,7 @@ class ChatGLMQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("fused_gate_up:0", "down:1"),
         },
     ]
@@ -51,7 +51,7 @@ class ChatGLMQModel(BaseQModel):
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        norms = (getattr(module, "input_layernorm", None), getattr(module, "post_attention_layernorm", None))
+        norms = (getattr(module, "input_layernorm", None), getattr(module, "post_attn_layernorm", None))
         if getattr(module, "apply_residual_connection_post_layernorm", False):
             # In post-layernorm residual mode both norm outputs are also the
             # residual stream, so a scale folded into either gain leaks past

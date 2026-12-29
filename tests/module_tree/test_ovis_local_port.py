@@ -24,7 +24,7 @@ from tests.test_ovis_local_port import LAYOUTS, tiny_config
 EXPECTED_PLAN = {
     "layers": ["llm.model.layers"],
     "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
+               ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
 INVENTORY = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/ovis/release_inventory.json").read_text())
@@ -66,7 +66,7 @@ def _released_key(name):
     vision_layers = "visual_tokenizer.backbone.vision_model.encoder.layers."
     if name.startswith(vision_layers):
         name = name.replace(".input_layernorm.", ".layer_norm1.")
-        name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        name = name.replace(".post_attn_layernorm.", ".layer_norm2.")
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
         name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
     if name.startswith("visual_tokenizer.backbone.vision_model.final_layernorm."):
@@ -138,7 +138,7 @@ def test_actual_cpu_meta_live_module_plans_exclusions_and_awq_norm_order(layout,
     if config.llm_config.model_type == "gemma2":
         # The MLP input norm precedes the MLP so AWQ folds gate/up into it,
         # never into the sandwich post-attention norm.
-        assert blocks.index("post_attention_layernorm") < blocks.index("pre_feedforward_layernorm") < blocks.index("mlp")
+        assert blocks.index("post_attn_layernorm") < blocks.index("pre_feedforward_layernorm") < blocks.index("mlp")
         assert blocks[-1] == "post_feedforward_layernorm"
     else:
         assert "pre_feedforward_layernorm" not in blocks

@@ -55,7 +55,7 @@ def test_released_tensor_inventory_and_quantization_plan():
     for layer in model.model.language_model.layers:
         paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in paths if plan.find(name).quantize} == _PROJECTIONS
-        assert paths - _PROJECTIONS == {"input_layernorm", "post_attention_layernorm"}
+        assert paths - _PROJECTIONS == {"input_layernorm", "post_attn_layernorm"}
     assert HyperCLOVAXVisionV2QModel.awq_fold_declarations(None, model.model.language_model.layers[0]) == []
 
 

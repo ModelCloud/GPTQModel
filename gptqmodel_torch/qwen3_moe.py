@@ -27,7 +27,7 @@ class _Qwen3MoeLayer(_Layer):
             self.mlp = self.dense_mlp_class(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.post_attn_layernorm = _RMSNorm(width, eps)
 
 
 class StandaloneQwen3Moe(_StandaloneDecoder):

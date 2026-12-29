@@ -77,7 +77,7 @@ class Ernie4_5DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = Ernie4_5Attention(config, layer_idx)
         self.mlp = Ernie4_5MLP(config)
         self.input_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class Ernie4_5ModelBase(NativeModelBase):

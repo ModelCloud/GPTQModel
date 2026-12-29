@@ -36,7 +36,7 @@ RELEASES = {
 QUANTIZED = {"self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v",
              "self_attn.attention.out", "mlp.gate", "mlp.up", "mlp.down"}
 BLOCKS = [["input_layernorm:!"], ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-          ["self_attn.attention.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
+          ["self_attn.attention.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
 
 @pytest.mark.parametrize("release", RELEASES)
@@ -73,7 +73,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
         assert {name for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(method=method, dynamic=None))
                 for name in block} == QUANTIZED
     for layer in model.transformer.h:
-        assert set(layer.state_dict()) == {name + ".weight" for name in QUANTIZED | {"input_layernorm", "post_attention_layernorm"}}
+        assert set(layer.state_dict()) == {name + ".weight" for name in QUANTIZED | {"input_layernorm", "post_attn_layernorm"}}
         for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0]
             spec = plan.find(owner)
@@ -81,7 +81,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
             if spec.quantize:
                 assert owner in QUANTIZED and isinstance(layer.get_submodule(owner), nn.Linear)
             else:
-                assert owner in {"input_layernorm", "post_attention_layernorm"} and "!" in spec.flags
+                assert owner in {"input_layernorm", "post_attn_layernorm"} and "!" in spec.flags
             assert plan.find(owner + ".undeclared") is None
             assert plan.find(owner + "_extra") is None
     for projection, role in [("q", "q"), ("k", "k"), ("v", "v")]:
@@ -93,7 +93,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
 
 ATTENTION_GROUP = ("input_layernorm", ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"], [])
 VALUE_GROUP = ("self_attn.attention.v", ["self_attn.attention.out"], [])
-MLP_GROUPS = [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []), ("mlp.up", ["mlp.down"], [])]
+MLP_GROUPS = [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []), ("mlp.up", ["mlp.down"], [])]
 
 
 @pytest.mark.parametrize("kv_heads", [2, 4])

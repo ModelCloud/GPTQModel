@@ -122,7 +122,7 @@ def _vision_oracle(model, pixels, grids):
         probs = scores.masked_fill(~allowed, -torch.inf).softmax(-1)
         y = torch.einsum("hij,jhd->ihd", probs, v).reshape_as(x)
         x = x + linear(y, p + "self_attn.out")
-        y = norm(x, p + "post_attention_layernorm")
+        y = norm(x, p + "post_attn_layernorm")
         x = x + linear(F.gelu(linear(y, p + "mlp.up"), approximate="tanh"), p + "mlp.down")
     # Source consumes the last intermediate encoder state, BEFORE post_layernorm.
     x = x.reshape(-1, c.hidden_size * c.hidden_stride ** 2)
@@ -504,7 +504,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14
     groups = [
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     ]
     if kv == 4:
@@ -514,7 +514,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     # Folding divides the two decoder norm gains; every other dense tensor
     # (vision tower, visual vocabulary, embeddings, Q/K norms) is untouched.
     folded = {f"llm.model.layers.{i}.{norm}.weight" for i in range(2)
-              for norm in ("input_layernorm", "post_attention_layernorm")}
+              for norm in ("input_layernorm", "post_attn_layernorm")}
     for key, value in dense.items():
         if key not in folded:
             assert torch.equal(wrapper.model.state_dict()[key], value), key

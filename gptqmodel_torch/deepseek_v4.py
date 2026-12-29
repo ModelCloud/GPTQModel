@@ -100,7 +100,7 @@ class _Layer(ops.V4LayerForward, nn.Module):
         self.self_attn = _Attention(cfg, index, packed)
         self.mlp = _MoE(cfg, index, packed)
         self.input_layernorm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
-        self.post_attention_layernorm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
+        self.post_attn_layernorm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.attn_hc = ops.DeepseekV4HyperConnection(cfg)
         self.ffn_hc = ops.DeepseekV4HyperConnection(cfg)
 
@@ -185,7 +185,7 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             name = pcre.sub(r"\.hc_(attn|ffn)_(fn|base|scale)$", r".\1_hc.\2", name)
             for src, dst in (
                 (".attn_norm.", ".input_layernorm."),
-                (".ffn_norm.", ".post_attention_layernorm."),
+                (".ffn_norm.", ".post_attn_layernorm."),
                 (".attn.indexer.weights_proj.", ".self_attn.compressor.indexer.scorer.weights_proj."),
                 (".attn.indexer.wq_b.", ".self_attn.compressor.indexer.q_b_proj."),
                 (".attn.indexer.compressor.", ".self_attn.compressor.indexer."),

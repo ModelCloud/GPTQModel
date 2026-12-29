@@ -28,7 +28,7 @@ def test_cohere2_moe_module_tree_expands_dense_and_sparse_moe_paths():
     assert "self_attn.k" in flat_modules
     assert "self_attn.v" in flat_modules
     assert "self_attn.out" in flat_modules
-    assert "post_attention_layernorm" not in flat_modules
+    assert "post_attn_layernorm" not in flat_modules
     assert "mlp.gate" in flat_modules
     assert "mlp.up" in flat_modules
     assert "mlp.down" in flat_modules

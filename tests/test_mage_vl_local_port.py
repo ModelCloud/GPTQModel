@@ -132,7 +132,7 @@ def _vision_oracle(model, pixels, grid, positions):
             offset += length
         h = torch.cat(outputs, 2).transpose(1, 2).reshape_as(x)
         x = x + linear(h, base + "self_attn.proj")
-        h = norm(x, base + "post_attention_layernorm")
+        h = norm(x, base + "post_attn_layernorm")
         x = x + linear(F.gelu(linear(h, base + "mlp.up")), base + "mlp.down")
     if c.use_head:
         x = norm(x, "layernorm_post")
@@ -523,7 +523,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     features = {name: torch.zeros(1, module.in_features) for name, module in layer0.named_modules()
                 if isinstance(module, torch.nn.Linear)}
     sources = {id(node["prev_op"]) for node in wrapper.awq_get_modules_for_scaling(layer0, features, {})}
-    assert {id(layer0.input_layernorm), id(layer0.post_attention_layernorm), id(layer0.mlp.up)} <= sources
+    assert {id(layer0.input_layernorm), id(layer0.post_attn_layernorm), id(layer0.mlp.up)} <= sources
     dense = {k: v.to(torch.float16) for k, v in model.state_dict().items() if k.startswith("model.visual.")}
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
     calibration = [[{"role": "user", "content": [{"type": "image", "image": image},

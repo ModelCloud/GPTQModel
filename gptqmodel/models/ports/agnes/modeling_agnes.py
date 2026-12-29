@@ -404,7 +404,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
             self.global_attn = AgnesGlobalAttention(config, layer_idx)
         self.mlp = AgnesMLP(config, config.intermediate_size, config.parallel_ffn_intermediate_size or 0)
         self.input_layernorm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = AgnesRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def forward(
         self,
@@ -427,7 +427,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
         h = skip + h
 
         skip = h
-        h = self.mlp(self.post_attention_layernorm(h))
+        h = self.mlp(self.post_attn_layernorm(h))
         return skip + h
 
 

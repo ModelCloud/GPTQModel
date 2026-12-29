@@ -78,7 +78,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
         self.self_attn = MultimodalAttention(config, layer_idx)
         self.mlp = Qwen2MLP(config)
         self.input_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class MultimodalTextModel(Qwen2ModelBase):

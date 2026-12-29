@@ -47,7 +47,7 @@ def tiny_molmo3_config():
 def _released_parameter_name(name):
     if ".vision_tower." in name:
         name = name.replace(".input_layernorm.", ".layer_norm1.")
-        name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        name = name.replace(".post_attn_layernorm.", ".layer_norm2.")
         name = name.replace(".mlp.up.", ".mlp.fc1.")
         name = name.replace(".mlp.down.", ".mlp.fc2.")
     else:

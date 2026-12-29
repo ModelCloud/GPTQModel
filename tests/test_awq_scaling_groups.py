@@ -568,9 +568,9 @@ def test_routed_and_shared_experts_share_one_group(family):
 @pytest.mark.parametrize(
     "family,forbidden",
     [
-        ("olmo2", ["post_attention_layernorm"]),
-        ("olmo3", ["post_attention_layernorm"]),
-        ("exaone4", ["post_attention_layernorm"]),
+        ("olmo2", ["post_attn_layernorm"]),
+        ("olmo3", ["post_attn_layernorm"]),
+        ("exaone4", ["post_attn_layernorm"]),
         ("phi", ["input_layernorm", "self_attn.out", "mlp.up"]),
         ("gptj", ["input_layernorm", "self_attn.out", "mlp.fc_in"]),
         ("starcoder2", ["mlp.up"]),
@@ -592,7 +592,7 @@ def test_routed_and_shared_experts_share_one_group(family):
         # remaining neutral folds; the `:nosrc` flags keep the non-homogeneous
         # activation projections out of the source set. `olmo_hybrid` is absent
         # on purpose: its
-        # `post_attention_layernorm` is a valid source on linear-attention
+        # `post_attn_layernorm` is a valid source on linear-attention
         # layers, so only the per-layer fold invariant can pin it.
         # Issue #4355: the routed and shared expert MLPs are the same `relu2`
         # network as `mixer.up`, so neither may be a fold source.
@@ -760,7 +760,7 @@ def test_exaone4_5_marks_post_attention_norm_as_postnorm():
 
     from gptqmodel.models.definitions.exaone4 import Exaone4_5QModel
 
-    assert "post_attention_layernorm" in Exaone4_5QModel.get_post_norm_modules()
+    assert "post_attn_layernorm" in Exaone4_5QModel.get_post_norm_modules()
 
 
 @pytest.mark.parametrize(
@@ -768,7 +768,7 @@ def test_exaone4_5_marks_post_attention_norm_as_postnorm():
     [
         # Vision-language wrappers with no tiny CausalLM build path.
         ("gptqmodel.models.definitions.muse_glimmer", "MuseGlimmerQModel", "self_attn.gate"),
-        ("gptqmodel.models.definitions.exaone4", "Exaone4_5QModel", "post_attention_layernorm"),
+        ("gptqmodel.models.definitions.exaone4", "Exaone4_5QModel", "post_attn_layernorm"),
         # Gated attention and non-homogeneous MLP activations.
         ("gptqmodel.models.definitions.hrm_text", "HrmTextQModel", "self_attn.gate"),
         ("gptqmodel.models.definitions.afmoe", "AfMoeQModel", "self_attn.gate"),

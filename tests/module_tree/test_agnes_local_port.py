@@ -44,7 +44,7 @@ LAYER_KEYS = {
         "A_log", "conv1d.weight", "dt_bias", "in_proj_a.weight", "in_proj_b.weight", "in_proj_qkv.weight",
         "in_proj_z.weight", "norm.weight", "out.weight")},
     "global_attn": {f"global_attn.{name}.weight" for name in ("k_norm", "k", "out", "q_norm", "q", "v")},
-    "common": {"input_layernorm.weight", "post_attention_layernorm.weight",
+    "common": {"input_layernorm.weight", "post_attn_layernorm.weight",
                *(f"mlp.{p}{name}.weight" for p in ("", "parallel_ffn.") for name in ("gate", "up", "down"))},
 }
 
@@ -149,7 +149,7 @@ def test_awq_folds_preserve_delta_and_global_layer_output(parallel, kv_heads):
     def forward():
         return model(input_ids=ids, use_cache=False).logits
 
-    mlp = [("post_attention_layernorm", ["mlp.gate", "mlp.up"]
+    mlp = [("post_attn_layernorm", ["mlp.gate", "mlp.up"]
             + (["mlp.parallel_ffn.gate", "mlp.parallel_ffn.up"] if parallel else []), [])]
     mlp.append(("mlp.up", ["mlp.down"], []))
     if parallel:
@@ -234,9 +234,9 @@ def test_awq_scaled_quantization_covers_every_declared_linear(parallel, monkeypa
             assert not torch.equal(named.module.weight, original[named.name + ".weight"])
         changed = {name for name, value in layer.state_dict().items() if not torch.equal(value, original[name])}
         # Scale search folded into both RMS norms (plus the delta gate inputs).
-        assert {"input_layernorm.weight", "post_attention_layernorm.weight"} <= changed
+        assert {"input_layernorm.weight", "post_attn_layernorm.weight"} <= changed
         allowed = {named.name + ".weight" for named in named_linears} | {
-            "input_layernorm.weight", "post_attention_layernorm.weight"}
+            "input_layernorm.weight", "post_attn_layernorm.weight"}
         assert changed <= allowed | {"delta_attn.in_proj_b.weight", "delta_attn.in_proj_a.weight"}
     output = model(input_ids=ids, use_cache=False).logits
     assert torch.isfinite(output).all()

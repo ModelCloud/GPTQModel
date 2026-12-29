@@ -77,9 +77,9 @@ def test_prequant_hooks_preserve_embedding_and_rotary_owners(architecture, monke
 
 ATTENTION = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
 VALUE = ("self_attn.v", ["self_attn.out"])
-MLP = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+MLP = ("post_attn_layernorm", ["mlp.gate", "mlp.up"])
 DOWN = ("mlp.up", ["mlp.down"])
-MOE = ("post_attention_layernorm",
+MOE = ("post_attn_layernorm",
        ["mlp.experts.0.gate", "mlp.experts.0.up", "mlp.experts.1.gate", "mlp.experts.1.up"])
 # Each routed expert also folds its own up_proj -> down_proj.
 EXPERT_DOWN = [(f"mlp.experts.{index}.up", [f"mlp.experts.{index}.down"]) for index in range(2)]
@@ -129,4 +129,4 @@ def test_awq_scale_folds_preserve_decoder_logits(architecture, kv):
         assert [(source, targets) for source, targets, _ in checked] == EXPECTED_AWQ_GROUPS[architecture, kv]
         consumers = {source: names for source, _, names in checked}
         if architecture == "Qwen3MoeForCausalLM":
-            assert consumers["post_attention_layernorm"] == ["mlp.router"]
+            assert consumers["post_attn_layernorm"] == ["mlp.router"]

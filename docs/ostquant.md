@@ -84,7 +84,7 @@ norms:
 
 ```text
 input_layernorm.weight       = 1 / S_norm_qkv
-post_attention_layernorm.weight = 1 / S_norm_upgate
+post_attn_layernorm.weight = 1 / S_norm_upgate
 final_norm.weight            = 1
 ```
 

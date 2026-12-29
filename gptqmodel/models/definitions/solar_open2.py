@@ -64,7 +64,7 @@ class SolarOpen2QModel(BaseQModel):
                 "k_conv1d:!",
                 "v_conv1d:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback for configurations with leading dense layers.
                 "": ("gate:0", "up:0", "down:1"),

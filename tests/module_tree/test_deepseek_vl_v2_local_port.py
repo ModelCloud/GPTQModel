@@ -30,7 +30,7 @@ EXPECTED_BLOCKS = [
     ],
     ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
     ["mlp.router:!"],
@@ -110,7 +110,7 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
                     name.replace(".self_attn.", ".attn.")
                     .replace(".fused_qkv.", ".qkv.")
                     .replace(".input_layernorm.", ".norm1.")
-                    .replace(".post_attention_layernorm.", ".norm2.")
+                    .replace(".post_attn_layernorm.", ".norm2.")
                 )
         if not name.startswith("language.model."):
             return name
@@ -159,13 +159,13 @@ def test_awq_scale_folds_preserve_real_text_decoder_output(mla, q_lora):
         expected = set(attention)
         if index == 0:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("post_attn_layernorm", ("mlp.gate", "mlp.up"), ()),
                 ("mlp.up", ("mlp.down",), ()),
             }
         else:
             owners = [*(f"mlp.experts.{e}" for e in range(4)), "mlp.shared_experts"]
             expected.add((
-                "post_attention_layernorm",
+                "post_attn_layernorm",
                 tuple(f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")),
                 ("mlp.router",),
             ))

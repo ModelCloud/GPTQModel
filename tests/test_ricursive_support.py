@@ -34,7 +34,7 @@ _QUANTIZED_PER_LAYER = (
 # Modules the definition must leave dense (norms + the value-residual scalar).
 _DENSE_PER_LAYER = (
     "input_layernorm",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
     "pre_feedforward_layernorm",
     "post_feedforward_layernorm",
     "self_attn.q_norm",
@@ -61,7 +61,7 @@ def test_ricursive_module_tree_covers_perinorm_and_gated_attention():
     assert set(layer) == {
         "input_layernorm",
         "self_attn:!",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "pre_feedforward_layernorm",
         "mlp",
         "post_feedforward_layernorm",

@@ -83,7 +83,7 @@ def test_registered_definition_and_module_plan():
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"],
     ]
@@ -126,7 +126,7 @@ def test_canonical_module_tree_and_bias_contract():
             "self_attn",
             "self_attn.fused_qkv",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "mlp",
             "mlp.fused_gate_up",
             "mlp.down",
@@ -203,7 +203,7 @@ def test_awq_fold_declarations_match_inventory():
         (fold.source, fold.targets) for fold in definition.awq_folds
     ] == [
         ("input_layernorm", ("self_attn.fused_qkv",)),
-        ("post_attention_layernorm", ("mlp.fused_gate_up",)),
+        ("post_attn_layernorm", ("mlp.fused_gate_up",)),
     ]
 
 
@@ -226,7 +226,7 @@ def test_awq_folds_are_neutral_for_packed_rows_and_document_boundaries():
     separate_mask = torch.ones((1, 3), dtype=torch.bool)
     expected = [
         ("input_layernorm", ["self_attn.fused_qkv"]),
-        ("post_attention_layernorm", ["mlp.fused_gate_up"]),
+        ("post_attn_layernorm", ["mlp.fused_gate_up"]),
     ]
     cases = (
         (0, bool_grid),
@@ -279,7 +279,7 @@ def test_awq_folds_are_neutral_for_sparse_and_dense_layouts():
     embeddings = model.model.rotary_embeddings(hidden, positions)
     expected = [
         ("input_layernorm", ["self_attn.fused_qkv"]),
-        ("post_attention_layernorm", ["mlp.fused_gate_up"]),
+        ("post_attn_layernorm", ["mlp.fused_gate_up"]),
     ]
     for layer_index in (0, 1):
         layer = model.model.layers[layer_index]

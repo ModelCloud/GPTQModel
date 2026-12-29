@@ -178,7 +178,7 @@ def test_layer_norm_tuning_through_requantize_on_quantized_gpt2(tmp_path, monkey
     names = model.norm_module_names((NormType.LAYERNORM,))
     assert names == [
         "transformer.h.0.input_layernorm",
-        "transformer.h.0.post_attention_layernorm",
+        "transformer.h.0.post_attn_layernorm",
         "transformer.final_layernorm",
     ]
     # The first-release default stays RMSNorm-only, so this definition has nothing to tune.

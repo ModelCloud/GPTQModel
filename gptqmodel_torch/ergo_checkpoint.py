@@ -26,7 +26,7 @@ def ergo_release_weights(layer_types, *, native):
             ("self_attn.q_norm.weight", "attention.q_norm.weight", False),
             ("self_attn.k_norm.weight", "attention.k_norm.weight", False),
             ("input_layernorm.weight", "attention_norm.weight", False),
-            ("post_attention_layernorm.weight", "post_attention_norm.weight", False),
+            ("post_attn_layernorm.weight", "post_attention_norm.weight", False),
             ("pre_feedforward_layernorm.weight", "ffn_norm.weight", False),
             ("post_feedforward_layernorm.weight", "post_ffn_norm.weight", False),
             ("attention_residual_gate.weight", "post_attention_residual.scale", False),

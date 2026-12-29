@@ -143,7 +143,7 @@ class MllamaSelfAttentionDecoderLayer(LlamaDecoderLayer):
         self.self_attn = MllamaTextSelfAttention(config, layer_idx)
         self.mlp = MllamaTextMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class MllamaCrossAttentionDecoderLayer(GradientCheckpointingLayer):
@@ -154,7 +154,7 @@ class MllamaCrossAttentionDecoderLayer(GradientCheckpointingLayer):
         self.cross_attn_attn_gate = nn.Parameter(torch.zeros(1))
         self.cross_attn_mlp_gate = nn.Parameter(torch.zeros(1))
         self.mlp = MllamaTextMLP(config)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(
         self,

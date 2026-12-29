@@ -26,7 +26,7 @@ class MiniCPMV4_7QModel(MiniCPMV4_6QModel):
             prefix, leaf, slot = name.rsplit(".", 2)
             leaf = {
                 "input_layernorm": "layer_norm1",
-                "post_attention_layernorm": "layer_norm2",
+                "post_attn_layernorm": "layer_norm2",
                 "final_layernorm": "post_layernorm",
                 "up": "fc1",
                 "down": "fc2",

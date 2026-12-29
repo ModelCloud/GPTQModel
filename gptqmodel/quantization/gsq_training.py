@@ -446,10 +446,10 @@ def reconstruction_cached_llama_mlp_loss(layer, batch, student_weights, *, activ
     residual, teacher = batch
     from .gsq_cuda_relaxation import cuda_rms_norm
 
-    norm_input = cuda_rms_norm(residual, layer.post_attention_layernorm.weight,
-                               layer.post_attention_layernorm.variance_epsilon)
+    norm_input = cuda_rms_norm(residual, layer.post_attn_layernorm.weight,
+                               layer.post_attn_layernorm.variance_epsilon)
     if norm_input is None:
-        norm_input = layer.post_attention_layernorm(residual)
+        norm_input = layer.post_attn_layernorm(residual)
     from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
     names = tuple(
@@ -691,11 +691,11 @@ class LlamaGSQMLPStage(torch.nn.Module):
 
     def __init__(self, decoder_layer):
         super().__init__()
-        self.post_attention_layernorm = decoder_layer.post_attention_layernorm
+        self.post_attn_layernorm = decoder_layer.post_attn_layernorm
         self.mlp = decoder_layer.mlp
 
     def forward(self, hidden_states):
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 def stage_learning_rate(step, total_steps, *, base_lr, warmup_steps=0, min_lr=0., decay='linear'):

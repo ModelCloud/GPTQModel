@@ -71,7 +71,7 @@ class MoshiDecoderLayer(GradientCheckpointingLayer):
             setattr(self.self_attn, name, MoshiProjection(getattr(self.self_attn, name)))
         self.mlp = MoshiMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class MoshiModel(LlamaModelBase):

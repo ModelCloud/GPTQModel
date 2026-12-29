@@ -327,7 +327,7 @@ def test_loaded_adaptive_norm_weights_survive_post_init(tmp_path):
     bias_sentinel = -0.456
     with torch.no_grad():
         for layer in model.model.dit.layers:
-            for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+            for norm in (layer.input_layernorm, layer.post_attn_layernorm):
                 norm.dense.weight.fill_(weight_sentinel)
                 norm.dense.bias.fill_(bias_sentinel)
 
@@ -335,6 +335,6 @@ def test_loaded_adaptive_norm_weights_survive_post_init(tmp_path):
     loaded = PI05ForConditionalGeneration.load(tmp_path)
 
     for layer in loaded.model.dit.layers:
-        for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+        for norm in (layer.input_layernorm, layer.post_attn_layernorm):
             torch.testing.assert_close(norm.dense.weight, torch.full_like(norm.dense.weight, weight_sentinel))
             torch.testing.assert_close(norm.dense.bias, torch.full_like(norm.dense.bias, bias_sentinel))

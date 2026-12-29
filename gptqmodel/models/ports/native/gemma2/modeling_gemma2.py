@@ -88,7 +88,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Gemma2Attention(config, layer_idx)
         self.mlp = Gemma2MLP(config)
         self.input_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
@@ -97,7 +97,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
                                      attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        residual = hidden_states + self.post_attention_layernorm(attended)
+        residual = hidden_states + self.post_attn_layernorm(attended)
         return residual + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(residual)))
 
 

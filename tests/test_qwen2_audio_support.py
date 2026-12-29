@@ -196,7 +196,7 @@ def test_qwen2_audio_module_tree_covers_decoder_paths():
 
     full_modules = {name for block in Qwen2AudioGPTQ.full_layer_modules(config) for name in block}
     assert "input_layernorm:!" in full_modules
-    assert "post_attention_layernorm:!" in full_modules
+    assert "post_attn_layernorm:!" in full_modules
 
     from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import (
         Qwen2AudioConfig as NativeQwen2AudioConfig,

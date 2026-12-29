@@ -87,7 +87,7 @@ class _Layer(nn.Module):
         else:
             self.input_layernorm = nn.LayerNorm(*norm)
             if not config["parallel_attn"]:
-                self.post_attention_layernorm = nn.LayerNorm(*norm)
+                self.post_attn_layernorm = nn.LayerNorm(*norm)
         self.self_attn = _Attention(config, index, group)
         self.mlp = _MLP(config, group)
 
@@ -98,7 +98,7 @@ class _Layer(nn.Module):
             mlp_input = self.ln_mlp(x) if self.dual_norm else normalized
             return self.mlp(mlp_input) + attended + x
         x = x + attended
-        return self.mlp(self.post_attention_layernorm(x)) + x
+        return self.mlp(self.post_attn_layernorm(x)) + x
 
 
 class StandaloneFalcon(_StandaloneDecoder):

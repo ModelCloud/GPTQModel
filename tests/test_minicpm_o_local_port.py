@@ -334,7 +334,7 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
     )
     x = x + embedding.position_embedding.weight.double()[[0, 2, 8, 10]].unsqueeze(0)
     x = x + attention(norm(x, layer.input_layernorm), layer.self_attn, 2)
-    x = x + linear(F.gelu(linear(norm(x, layer.post_attention_layernorm), layer.mlp.up), approximate="tanh"), layer.mlp.down)
+    x = x + linear(F.gelu(linear(norm(x, layer.post_attn_layernorm), layer.mlp.up), approximate="tanh"), layer.mlp.down)
     expected = norm(x, model.vpm.final_layernorm)
     with torch.no_grad():
         actual = model.vpm(pixels, tgt_sizes=torch.tensor([[2, 2]])).last_hidden_state
@@ -691,7 +691,7 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
     # AWQ folds its scales into the decoder input/post-attention norms; every
     # other non-decoder tensor and the per-head q/k norms stay dense.
-    folded = ("input_layernorm.", "post_attention_layernorm.")
+    folded = ("input_layernorm.", "post_attn_layernorm.")
     dense = {
         key: value.clone()
         for key, value in source.state_dict().items()

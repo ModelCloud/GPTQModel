@@ -554,7 +554,7 @@ def test_checkpoint_key_translation():
         "model.layers.1.mlp.down_proj.bias": "model.layers.1.mlp.down.bias",
         "model.final_layernorm.weight": "model.final_layernorm.weight",
         "model.layers.2.input_layernorm.bias": "model.layers.2.input_layernorm.bias",
-        "model.layers.2.post_attention_layernorm.weight": "model.layers.2.post_attention_layernorm.weight",
+        "model.layers.2.post_attn_layernorm.weight": "model.layers.2.post_attn_layernorm.weight",
     }
     for released, runtime in pairs.items():
         assert runtime_checkpoint_name(released) == runtime
@@ -990,8 +990,8 @@ def test_initialization_contract(work_dir, cleanroom):
     for layer in model.model.layers:
         assert torch.all(layer.input_layernorm.weight == 1)
         assert torch.all(layer.input_layernorm.bias == 0)
-        assert torch.all(layer.post_attention_layernorm.weight == 1)
-        assert torch.all(layer.post_attention_layernorm.bias == 0)
+        assert torch.all(layer.post_attn_layernorm.weight == 1)
+        assert torch.all(layer.post_attn_layernorm.bias == 0)
         assert torch.all(layer.self_attn.fused_qkv.bias == 0)
         assert torch.all(layer.self_attn.out.bias == 0)
         assert torch.all(layer.mlp.fused_gate_up.bias == 0)

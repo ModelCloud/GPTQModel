@@ -49,7 +49,7 @@ def test_smollm3_transformers_runtime_uses_llama_projection_paths():
         "self_attn.k_proj",
         "self_attn.v_proj",
         "self_attn.o_proj",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "mlp.gate_proj",
         "mlp.up_proj",
         "mlp.down_proj",

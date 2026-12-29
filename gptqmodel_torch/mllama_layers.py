@@ -22,7 +22,7 @@ def cross_qkv(layer, hidden, states, cache):
 
 def gated_cross_residual(layer, hidden, attended, row_mask):
     x = hidden + layer.cross_attn_attn_gate.tanh() * attended
-    y = layer.mlp(layer.post_attention_layernorm(x))
+    y = layer.mlp(layer.post_attn_layernorm(x))
     if row_mask is not None:
         y = y * row_mask.squeeze(1)
     return x + layer.cross_attn_mlp_gate.tanh() * y

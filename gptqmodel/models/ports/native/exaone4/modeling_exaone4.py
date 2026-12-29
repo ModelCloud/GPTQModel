@@ -88,14 +88,14 @@ class Exaone4DecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.self_attn = Exaone4Attention(config, layer_idx)
         self.mlp = Exaone4MLP(config)
-        self.post_attention_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,
                                      attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
-        residual = hidden_states + self.post_attention_layernorm(attended)
+        residual = hidden_states + self.post_attn_layernorm(attended)
         return residual + self.post_feedforward_layernorm(self.mlp(residual))
 
 

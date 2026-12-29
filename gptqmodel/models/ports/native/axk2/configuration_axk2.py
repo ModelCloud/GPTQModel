@@ -39,7 +39,7 @@ class AXK2Config(TokenClassificationConfig):
         Number of heads for the indexer projections (DSA).
     gated_norm_rank (`int`, *optional*, defaults to 16):
         Bottleneck rank for the low-rank input-dependent gate used by `AXK2GatedRMSNorm`. The gate wraps
-        `input_layernorm` on every layer and `post_attention_layernorm` on MoE layers.
+        `input_layernorm` on every layer and `post_attn_layernorm` on MoE layers.
 
     ```python
     >>> from transformers import AXK2Config, AXK2Model

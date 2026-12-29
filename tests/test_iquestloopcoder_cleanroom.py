@@ -76,6 +76,7 @@ def _fixture(case: str):
     raw = json.loads((FIXTURES / f"{case}.json").read_text())
     released = load_file(FIXTURES / f"{case}-released.safetensors")
     canonical = load_file(FIXTURES / f"{case}-weights.safetensors")
+    canonical = {iquestloopcoder_checkpoint_key_for_load(k): v for k, v in canonical.items()}
     inputs = load_file(FIXTURES / "inputs.safetensors")
     return raw, released, canonical, inputs
 
@@ -889,7 +890,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
     for layer in wrapper.model.model.layers:
         assert isinstance(layer.self_attn.query_gate.weight, torch.nn.Parameter)
         assert isinstance(layer.input_layernorm.weight, torch.nn.Parameter)
-        assert isinstance(layer.post_attention_layernorm.weight, torch.nn.Parameter)
+        assert isinstance(layer.post_attn_layernorm.weight, torch.nn.Parameter)
 
     destination = tmp_path / "quantized"
     wrapper.save(str(destination))
@@ -963,7 +964,7 @@ def test_standalone_config_geometry_defaults():
     for key in ("loop_num", "loop_window_size", "num_key_value_heads", "head_dim"):
         del raw[key]
     model = StandaloneIQuestLoopCoder(raw)
-    assert model.text_backbone.layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
+    assert model.text_backbone.layers[0].self_attn.q.node_path == ".text.layer.0.self_attn.q"
     with torch.inference_mode():
         result = model(inputs["ids"][:1], use_cache=True)
     assert result.cache.get_seq_length() == inputs["ids"].shape[1]
@@ -1029,6 +1030,8 @@ from gptqmodel_torch.iquestloopcoder import StandaloneIQuestLoopCoder
 root = Path("tests/fixtures/cleanroom/iquestloopcoder")
 config = json.loads((root / "dual.json").read_text())
 weights = load_file(root / "dual-weights.safetensors")
+from gptqmodel_torch.checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
+weights = {iquestloopcoder_checkpoint_key_for_load(k): v for k, v in weights.items()}
 inputs = load_file(root / "inputs.safetensors")
 model = StandaloneIQuestLoopCoder(config).eval()
 model.load_state_dict(weights, strict=True)

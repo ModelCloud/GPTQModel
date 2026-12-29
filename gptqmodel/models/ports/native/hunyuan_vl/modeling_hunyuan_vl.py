@@ -153,13 +153,13 @@ class HunYuanVLVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = HunYuanVLVisionAttention(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = HunYuanVLVisionMLP(config)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         x = hidden_states + attn
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class HunYuanVLVisionPatchMerger(nn.Module):

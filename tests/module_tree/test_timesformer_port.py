@@ -42,7 +42,7 @@ def test_timesformer_released_projection_plan():
     for layer in model.timesformer.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
-        assert owners - _PROJECTIONS == {"temporal_layernorm", "input_layernorm", "post_attention_layernorm"}
+        assert owners - _PROJECTIONS == {"temporal_layernorm", "input_layernorm", "post_attn_layernorm"}
 
 
 @torch.inference_mode()

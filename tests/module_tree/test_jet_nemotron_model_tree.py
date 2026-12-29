@@ -105,7 +105,7 @@ def test_jet_nemotron_registration_and_plan_contract():
         "self_attn.norm",
         "self_attn.A_log",
         "self_attn.dt_bias",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
     ):
         spec = plan.find(path)
         assert spec is not None and not spec.quantize, path
@@ -150,7 +150,7 @@ def test_real_decoder_weight_owners_resolve_in_plan():
     assert {name for name, _ in jet.named_children()} == {
         "input_layernorm",
         "self_attn",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "mlp",
     }
     assert isinstance(jet.self_attn.dynamic_conv1d.kernel_generator.input, nn.Linear)

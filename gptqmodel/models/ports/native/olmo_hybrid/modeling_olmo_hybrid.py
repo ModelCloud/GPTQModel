@@ -48,12 +48,12 @@ class OlmoHybridLinearAttentionDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.mlp = OlmoHybridMLP(config)
         self.input_layernorm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.linear_attn = OlmoHybridGatedDeltaNet(config, layer_idx)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         hidden_states = hidden_states + self.linear_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache)
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class OlmoHybridModelBase(olmo.Olmo2ModelBase):

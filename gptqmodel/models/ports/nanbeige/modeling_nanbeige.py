@@ -930,7 +930,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = NanbeigeAttention(config=config, layer_idx=layer_idx)
         self.mlp = NanbeigeMLP(config)
         self.input_layernorm = NanbeigeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = NanbeigeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = NanbeigeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         if self.enable_hyper_connection:
             self.self_attn_hc = NanbeigeHyperConnectionModule(
                 config,
@@ -1053,7 +1053,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         if self.enable_hyper_connection:
             mlp_hc = self._get_mlp_hc(mhc_loop_idx)
             hidden_states, h_res, h_post = mlp_hc(hidden_states)
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         if self.enable_hyper_connection:
             hidden_states = mlp_hc.fuse_residual(h_res, residual, h_post, hidden_states)

@@ -290,7 +290,7 @@ def test_gemma2_mlp_prev_op_is_pre_feedforward_layernorm():
 
     assert attention["prev_op"] is layer.input_layernorm
     assert mlp["prev_op"] is layer.pre_feedforward_layernorm
-    assert mlp["prev_op"] is not layer.post_attention_layernorm
+    assert mlp["prev_op"] is not layer.post_attn_layernorm
 
 
 def test_gemma2_mlp_scale_fold_is_output_neutral():
@@ -340,7 +340,7 @@ class _MoeLayer(nn.Module):
         self.self_attn.k_norm = nn.LayerNorm(4)
         for name in ("q", "k", "v", "out"):
             setattr(self.self_attn, name, nn.Linear(4, 4, bias=False))
-        self.post_attention_layernorm = nn.LayerNorm(4)
+        self.post_attn_layernorm = nn.LayerNorm(4)
         self.mlp = nn.Module()
         self.mlp.router = nn.Linear(4, 2, bias=False)
         self.mlp.experts = nn.ModuleList([_MoeExpert(), _MoeExpert()])
@@ -367,7 +367,7 @@ def test_moe_router_is_not_selected_as_prev_op():
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     gate_up = next(node for node in nodes if len(node["layers"]) == 4)
 
-    assert gate_up["prev_op"] is layer.post_attention_layernorm
+    assert gate_up["prev_op"] is layer.post_attn_layernorm
     assert gate_up["prev_op"] is not layer.mlp.router
 
 

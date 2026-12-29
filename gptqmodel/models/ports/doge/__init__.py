@@ -102,13 +102,13 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = DogeAttention(config, idx)
         self.mlp = DogeCDMoE(config) if config.is_moe else LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout)
 
     def forward(self, hidden_states, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         residual = hidden_states * self.input_residual + self.dropout(attended)
-        branch = self.mlp(self.post_attention_layernorm(residual))
+        branch = self.mlp(self.post_attn_layernorm(residual))
         if isinstance(branch, tuple):
             branch = branch[0]
         return residual * self.post_attention_residual + self.dropout(branch)

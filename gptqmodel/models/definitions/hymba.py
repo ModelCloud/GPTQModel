@@ -43,7 +43,7 @@ class HymbaQModel(BaseQModel):
                 "pre_avg_layernorm1:!", "pre_avg_layernorm2:!", "self_attn.q_norm:!", "self_attn.k_norm:!",
             ),
             # Hymba's MoE reads `pre_moe_layernorm`; it has no
-            # `post_attention_layernorm`. Declaring a norm the layer does not
+            # `post_attn_layernorm`. Declaring a norm the layer does not
             # own left the routed-expert gate/up block without a producer of
             # its own, so it was folded into `input_layernorm` and every
             # layer's experts were scaled by the wrong norm (#4891).

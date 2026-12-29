@@ -411,7 +411,7 @@ class _IQuestQ1Layer(nn.Module):
         width = config["hidden_size"]
         self.input_layernorm = Float32GainRMSNorm(width, eps)
         self.post_self_attn_layernorm = Float32GainRMSNorm(width, eps)
-        self.post_attention_layernorm = Float32GainRMSNorm(width, eps)
+        self.post_attn_layernorm = Float32GainRMSNorm(width, eps)
         self.attn_scale = (
             config["first_layer_attn_out_scale"]
             if index == 0
@@ -448,7 +448,7 @@ class _IQuestQ1Layer(nn.Module):
             residual = hidden + attention
         else:
             residual = attention_input + attention
-        ffn_input = self.post_attention_layernorm(residual)
+        ffn_input = self.post_attn_layernorm(residual)
         mlp = self.mlp(ffn_input)
         if self.index == 0:
             mlp = self.post_feedforward_layernorm(mlp) * self.ffn_scale
@@ -657,7 +657,7 @@ def _checkpoint_to_runtime(name):
     if name.startswith("model.embed_tokens."):
         name = "model.token_embedding." + name[len("model.embed_tokens.") :]
     name = name.replace(".attention_norm.", ".input_layernorm.")
-    name = name.replace(".feed_forward_norm.", ".post_attention_layernorm.")
+    name = name.replace(".feed_forward_norm.", ".post_attn_layernorm.")
     name = name.replace(".attn_out_norm.", ".post_self_attn_layernorm.")
     name = name.replace(".ffn_out_norm.", ".post_feedforward_layernorm.")
     name = name.replace(".self_attn.q_proj.", ".self_attn.q.")
@@ -676,7 +676,7 @@ def _runtime_to_checkpoint(name):
     if name.startswith("model.token_embedding."):
         name = "model.embed_tokens." + name[len("model.token_embedding.") :]
     name = name.replace(".input_layernorm.", ".attention_norm.")
-    name = name.replace(".post_attention_layernorm.", ".feed_forward_norm.")
+    name = name.replace(".post_attn_layernorm.", ".feed_forward_norm.")
     name = name.replace(".post_self_attn_layernorm.", ".attn_out_norm.")
     name = name.replace(".post_feedforward_layernorm.", ".ffn_out_norm.")
     for source, target in (

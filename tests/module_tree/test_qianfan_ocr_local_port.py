@@ -26,7 +26,7 @@ from gptqmodel_torch.defusing import get_checkpoint_conversion_mapping
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
-DENSE = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+DENSE = {"input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
 PACKED = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
 TEMPLATE = (
     "{% for message in messages %}{% for content in message.content %}"

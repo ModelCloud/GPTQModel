@@ -114,7 +114,7 @@ def oracle(model, ids, *, causal=False, position_ids=None, padding=None, block_t
         weights = score.masked_fill(~keep, -torch.inf).softmax(-1).nan_to_num()
         attn = (weights @ v).transpose(1, 2).reshape(ids.shape[0], n, -1)
         x = x + attn @ s[p + "self_attn.out.weight"].T
-        z = norm(x, s[p + "post_attention_layernorm.weight"])
+        z = norm(x, s[p + "post_attn_layernorm.weight"])
         gate = F.silu(z @ s[p + "mlp.gate.weight"].T)
         x = x + (gate * (z @ s[p + "mlp.up.weight"].T)) @ s[p + "mlp.down.weight"].T
     return norm(x, s["encoder.norm.weight"]) @ s["diffusion_head.weight"].T
@@ -544,7 +544,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
     # AWQ scale search folds its scales into the decoder input norms; every other
     # dense tensor (embeddings, final norm, diffusion head) must stay untouched.
     folded_norms = {key for key in original_dense if key.endswith(("input_layernorm.weight",
-                                                                     "post_attention_layernorm.weight"))}
+                                                                     "post_attn_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
     config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
     loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,

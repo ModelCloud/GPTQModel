@@ -222,7 +222,7 @@ class _Block(nn.Module):
         super().__init__()
         norm = _RMSNorm if gated else nn.LayerNorm
         self.input_layernorm = norm(width, eps=norm_eps)
-        self.post_attention_layernorm = norm(width, eps=norm_eps)
+        self.post_attn_layernorm = norm(width, eps=norm_eps)
         self.self_attn = _Attention(
             width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
@@ -231,7 +231,7 @@ class _Block(nn.Module):
 
     def forward(self, x, tables, lengths):
         x = x + self.self_attn(self.input_layernorm(x), tables, lengths)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _VisionPatchMerger(nn.Module):

@@ -10,12 +10,12 @@ _TEXT_NAMES = {
     "attn_out": "self_attn.out",
     "q_norm": "self_attn.q_norm",
     "k_norm": "self_attn.k_norm",
-    "ff_norm": "post_attention_layernorm",
+    "ff_norm": "post_attn_layernorm",
     "ff_out": "mlp.down",
 }
 _VISION_NAMES = {
     "attention_norm": "input_layernorm",
-    "ffn_norm": "post_attention_layernorm",
+    "ffn_norm": "post_attn_layernorm",
     "feed_forward.w1": "mlp.up",
     "feed_forward.w2": "mlp.down",
     "attention.wq": "self_attn.q",

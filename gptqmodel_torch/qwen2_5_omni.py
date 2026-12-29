@@ -136,7 +136,7 @@ class _OmniThinker(_ImageTokenDecoder):
         if name.startswith("thinker.visual."):
             name = name.replace(".self_attn.", ".attn.")
             name = name.replace(".input_layernorm.", ".norm1.").replace(
-                ".post_attention_layernorm.", ".norm2."
+                ".post_attn_layernorm.", ".norm2."
             )
             return default_checkpoint_leaf(name)
         return default_checkpoint_leaf(default_checkpoint_attention_key(name))

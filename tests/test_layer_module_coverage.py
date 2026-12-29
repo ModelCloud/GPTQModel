@@ -179,7 +179,7 @@ def test_module_looper_create_named_modules_records_undeclared_leaf():
             {
                 "input_layernorm": ("input_layernorm:!",),
                 "self_attention": {"dense": ("dense",)},
-                "post_attention_layernorm": ("post_attention_layernorm:!",),
+                "post_attn_layernorm": ("post_attn_layernorm:!",),
                 "mlp": ("gate_proj:0", "up_proj:0", "down_proj:1"),
             },
         ]

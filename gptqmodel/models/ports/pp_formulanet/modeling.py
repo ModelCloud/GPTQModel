@@ -56,7 +56,7 @@ class PPFormulaNetVisionLayer(GradientCheckpointingLayer):
         self.window_size = window
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = PPFormulaNetVisionAttention(config, window or config.image_size // config.patch_size)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
 
     def forward(self, hidden, output_attentions=False):
@@ -67,7 +67,7 @@ class PPFormulaNetVisionLayer(GradientCheckpointingLayer):
         if self.window_size:
             state = restore_vision_windows(state, self.window_size, padded, hidden.shape[1:3])
         hidden = hidden + state
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 class PPFormulaNetProjector(nn.Module):

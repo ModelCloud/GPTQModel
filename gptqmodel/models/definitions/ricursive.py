@@ -151,7 +151,7 @@ class RicursiveQModel(BaseQModel):
                 "v:1:v",
                 "out:2:o",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!:norm",),
             "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!:norm",),

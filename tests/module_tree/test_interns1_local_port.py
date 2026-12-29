@@ -43,7 +43,7 @@ PUBLISHED = json.loads(r'''{
       "model.language_model.layers.#.mlp.down_proj.weight",
       "model.language_model.layers.#.mlp.gate_proj.weight",
       "model.language_model.layers.#.mlp.up_proj.weight",
-      "model.language_model.layers.#.post_attention_layernorm.weight",
+      "model.language_model.layers.#.post_attn_layernorm.weight",
       "model.language_model.layers.#.self_attn.k_norm.weight",
       "model.language_model.layers.#.self_attn.k_proj.weight",
       "model.language_model.layers.#.self_attn.o_proj.weight",
@@ -181,7 +181,7 @@ PUBLISHED = json.loads(r'''{
       "model.language_model.layers.#.mlp.experts.#.gate_proj.weight",
       "model.language_model.layers.#.mlp.experts.#.up_proj.weight",
       "model.language_model.layers.#.mlp.gate.weight",
-      "model.language_model.layers.#.post_attention_layernorm.weight",
+      "model.language_model.layers.#.post_attn_layernorm.weight",
       "model.language_model.layers.#.self_attn.k_norm.weight",
       "model.language_model.layers.#.self_attn.k_proj.weight",
       "model.language_model.layers.#.self_attn.o_proj.weight",
@@ -464,7 +464,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
             experts = range(model.config.text_config.num_experts)
             expected = [
                 attention,
-                ("post_attention_layernorm",
+                ("post_attn_layernorm",
                  [f"mlp.experts.{e}.{leaf}" for e in experts for leaf in ("gate", "up")],
                  ["mlp.router"]),
                 *((f"mlp.experts.{e}.up", [f"mlp.experts.{e}.down"], []) for e in experts),
@@ -472,7 +472,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
         else:
             expected = [
                 attention,
-                ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+                ("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
                 ("mlp.up", ["mlp.down"], []),
             ]
         assert checked == expected
@@ -528,7 +528,7 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
     assert state.quantized
     assert not state.modules
     assert processor._awq_feature_kwargs == {}
-    excluded = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+    excluded = {"input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
     if hasattr(layer.mlp, "experts"):
         excluded.update({"mlp.gate", "mlp.router"})
     assert set(named) == {entry.rsplit(".", 1)[0] for entry in originals if entry.endswith(".weight")
@@ -539,7 +539,7 @@ def test_awq_real_consumer_scales_and_quantizes_every_linear_and_retries(layout,
         assert not torch.equal(module.weight, originals[name + ".weight"])
     # Both pre-norms absorb their AWQ scale; the router is compensated with
     # the inverse column scale, and the head-dim Q/K norms are never sources.
-    for name in ("input_layernorm", "post_attention_layernorm"):
+    for name in ("input_layernorm", "post_attn_layernorm"):
         assert not torch.equal(layer.get_submodule(name).weight, originals[name + ".weight"])
     for name in ("self_attn.q_norm", "self_attn.k_norm"):
         torch.testing.assert_close(layer.get_submodule(name).weight, originals[name + ".weight"], rtol=0, atol=0)
@@ -638,7 +638,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
 
     monkeypatch.setattr(wrapper, "awq_get_modules_for_scaling", record)
     routed = wrapper.model.model.language_model.layers[1]
-    norm = routed.post_attention_layernorm.weight.detach().clone()
+    norm = routed.post_attn_layernorm.weight.detach().clone()
     experts = [f"mlp.experts.{e}.{leaf}" for e in range(8) for leaf in ("gate", "up")]
     wrapper.quantize(
         CalibrationConfig(dataset=["A scientific test about atoms.", "Proteins."], batch_size=1, min_length=1),
@@ -646,7 +646,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     )
     features, nodes = planned[id(routed)]
     assert any(features.get(name) is None or features[name].numel() == 0 for name in experts), "every expert was routed"
-    gate_up = next(node for node in nodes if node["prev_op"] is routed.post_attention_layernorm)
+    gate_up = next(node for node in nodes if node["prev_op"] is routed.post_attn_layernorm)
     # The effective-tree MoE root is captured, so the shared router/expert
     # input drives the search instead of one expert's routed subset.
     assert gate_up["_input_feature_name"] == "mlp"
@@ -654,7 +654,7 @@ def test_public_awq_routed_gate_up_searches_moe_root_with_unrouted_experts(token
     # quantized with the fallback after it.
     assert len(gate_up["layers"]) == len(experts)
     assert gate_up["_scale_consumers"] == ["mlp.router"]
-    assert not torch.equal(routed.post_attention_layernorm.weight, norm.to(routed.post_attention_layernorm.weight.dtype))
+    assert not torch.equal(routed.post_attn_layernorm.weight, norm.to(routed.post_attn_layernorm.weight.dtype))
     assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 7 + 4 + 24
     ids = torch.tensor([[1, 17, 18, 19]])
     with torch.inference_mode():

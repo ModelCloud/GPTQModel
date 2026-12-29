@@ -6183,7 +6183,7 @@ def test_paro_processor_layer_scope_strips_hooked_linear_wrappers():
             self.self_attn.k_proj = torch.nn.Linear(8, 8, bias=False)
             self.self_attn.v_proj = torch.nn.Linear(8, 8, bias=False)
             self.self_attn.o_proj = torch.nn.Linear(8, 8, bias=False)
-            self.post_attention_layernorm = _ToyNorm()
+            self.post_attn_layernorm = _ToyNorm()
 
         def forward(self, x, attention_mask=None, position_ids=None, use_cache=False):
             del attention_mask, position_ids, use_cache
@@ -6193,7 +6193,7 @@ def test_paro_processor_layer_scope_strips_hooked_linear_wrappers():
                 + self.self_attn.v_proj(x)
             )
             hidden_states = self.self_attn.o_proj(hidden_states)
-            return self.post_attention_layernorm(hidden_states)
+            return self.post_attn_layernorm(hidden_states)
 
     def _dynamic_get(_module_name, _key, default=None):
         return default
@@ -6315,7 +6315,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
             super().__init__()
             self.config = _ToyConfig()
             self.self_attn = _ToyAttn(self.config)
-            self.post_attention_layernorm = _ToyNorm()
+            self.post_attn_layernorm = _ToyNorm()
 
         def forward(self, x, attention_mask=None, position_ids=None, use_cache=False):
             attn_out, _ = self.self_attn(
@@ -6324,7 +6324,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
                 position_ids=position_ids,
                 use_cache=use_cache,
             )
-            return self.post_attention_layernorm(attn_out)
+            return self.post_attn_layernorm(attn_out)
 
     def _dynamic_get(_module_name, _key, default=None):
         return default
@@ -6332,7 +6332,7 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
     layer = _ToyLayer()
     # A tensor the live layer keeps wider than the projections must not be
     # narrowed by layer-scope training.
-    layer.post_attention_layernorm.register_buffer("wide", torch.full((8,), 1 + 2**-20, dtype=torch.float32))
+    layer.post_attn_layernorm.register_buffer("wide", torch.full((8,), 1 + 2**-20, dtype=torch.float32))
     x = torch.randn(1, 2, 8, dtype=torch.bfloat16)
     y = layer(x).detach()
 
@@ -6392,9 +6392,9 @@ def test_paro_processor_layer_scope_restores_live_layer_dtype_after_fp32_trainin
     assert layer.self_attn.k_proj.weight.dtype == torch.bfloat16
     assert layer.self_attn.v_proj.weight.dtype == torch.bfloat16
     assert layer.self_attn.o_proj.weight.dtype == torch.bfloat16
-    assert layer.post_attention_layernorm.weight.dtype == torch.bfloat16
-    assert layer.post_attention_layernorm.wide.dtype == torch.float32
-    assert torch.all(layer.post_attention_layernorm.wide == 1 + 2**-20)
+    assert layer.post_attn_layernorm.weight.dtype == torch.bfloat16
+    assert layer.post_attn_layernorm.wide.dtype == torch.float32
+    assert torch.all(layer.post_attn_layernorm.wide == 1 + 2**-20)
     assert layer.config._attn_implementation == "flash_attention_2"
     assert layer(x).dtype == torch.bfloat16
 

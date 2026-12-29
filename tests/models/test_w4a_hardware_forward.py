@@ -41,10 +41,10 @@ def test_producer_capture_covers_boundaries_without_nvfp4_quantizers():
     class _FakeLayer(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.post_attention_layernorm = _FakeNorm()
+            self.post_attn_layernorm = _FakeNorm()
 
         def forward(self, hidden_states):
-            self.post_attention_layernorm(hidden_states + 1)
+            self.post_attn_layernorm(hidden_states + 1)
             return hidden_states + 2
 
     class _FakeRuntime(torch.nn.Module):

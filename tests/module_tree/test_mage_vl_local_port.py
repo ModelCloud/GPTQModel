@@ -27,7 +27,7 @@ def _checkpoint_shapes():
               "model.visual.merger.ln_q.weight": (1024,), "model.visual.merger.ln_q.bias": (1024,),
               "model.visual.merger.mlp.0.weight": (4096, 4096), "model.visual.merger.mlp.0.bias": (4096,),
               "model.visual.merger.mlp.2.weight": (2560, 4096), "model.visual.merger.mlp.2.bias": (2560,)}
-    text = {"input_layernorm.weight": (2560,), "post_attention_layernorm.weight": (2560,),
+    text = {"input_layernorm.weight": (2560,), "post_attn_layernorm.weight": (2560,),
             "self_attn.q.weight": (4096, 2560), "self_attn.k.weight": (1024, 2560),
             "self_attn.v.weight": (1024, 2560), "self_attn.out.weight": (2560, 4096),
             "self_attn.q_norm.weight": (128,), "self_attn.k_norm.weight": (128,),
@@ -35,7 +35,7 @@ def _checkpoint_shapes():
             "mlp.down.weight": (2560, 9728)}
     vision = {
         f"{name}.{kind}": (1024,)
-        for name in ("input_layernorm", "post_attention_layernorm")
+        for name in ("input_layernorm", "post_attn_layernorm")
         for kind in ("weight", "bias")
     }
     for name, dims in (("self_attn.qkv", (3072, 1024)), ("self_attn.proj", (1024, 1024)),
@@ -113,6 +113,6 @@ def test_awq_text_decoder_folds_preserve_layer_output(kv, bias):
         checked = assert_awq_folds_neutral(MageVLQModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == [
             ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
-            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
             ("mlp.up", ["mlp.down"]),
         ]

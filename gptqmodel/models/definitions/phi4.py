@@ -45,7 +45,7 @@ class Phi4MMGPTQ(BaseQModel):
                     "lora_B": ("vision:!", "speech:!"),
                 },
             },
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": {
                 "gate_up_proj": {
                     "base_layer": ("base_layer",),
@@ -77,7 +77,7 @@ class Phi4MMGPTQ(BaseQModel):
             partial_replay=True,
         ),
         AWQFoldDeclaration(
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "mlp.gate_up_proj.base_layer",
             consumers=("mlp.gate_up_proj.lora_A.vision", "mlp.gate_up_proj.lora_A.speech"),
             partial_replay=True,

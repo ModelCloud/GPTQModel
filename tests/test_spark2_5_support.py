@@ -49,7 +49,7 @@ def test_spark2_5_module_tree_matches_decoder_boundaries():
     assert {
         "input_layernorm:!",
         "self_attn.g_proj:!",
-        "post_attention_layernorm:!",
+        "post_attn_layernorm:!",
     } <= full_modules
     assert "self_attn.g_proj" not in {module for block in layer_modules for module in block}
 

@@ -22,7 +22,7 @@ IDS = torch.tensor([[1, 7, 4, 11, 3, 9], [1, 8, 5, 6, 10, 12]])
 
 QKV = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
 VO = ("self_attn.v", ["self_attn.out"])
-GATE_UP = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+GATE_UP = ("post_attn_layernorm", ["mlp.gate", "mlp.up"])
 UP_DOWN = ("mlp.up", ["mlp.down"])
 
 

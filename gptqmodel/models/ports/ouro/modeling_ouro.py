@@ -135,7 +135,7 @@ class OuroDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = OuroAttention(config, layer_idx)
         self.mlp = Qwen2MLP(config)
-        for name in ("input_layernorm", "input_layernorm_2", "post_attention_layernorm", "post_attention_layernorm_2"):
+        for name in ("input_layernorm", "input_layernorm_2", "post_attn_layernorm", "post_attn_layernorm_2"):
             setattr(self, name, Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps))
         self.attention_type = config.layer_types[layer_idx]
 
@@ -145,8 +145,8 @@ class OuroDecoderLayer(GradientCheckpointingLayer):
             self.input_layernorm(hidden_states), position_embeddings, attention_mask=attention_mask, **kwargs
         )
         hidden_states = residual + self.input_layernorm_2(attention)
-        hidden_states = hidden_states + self.post_attention_layernorm_2(
-            self.mlp(self.post_attention_layernorm(hidden_states))
+        hidden_states = hidden_states + self.post_attn_layernorm_2(
+            self.mlp(self.post_attn_layernorm(hidden_states))
         )
         return hidden_states
 

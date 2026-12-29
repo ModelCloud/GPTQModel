@@ -98,7 +98,7 @@ def native_reference(model, *, load_dtype=None):
         for short, released in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
             name = name.replace(f".mlp.{short}.", f".mlp.{released}.")
         if ".visual.blocks." in name:
-            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attention_layernorm.", ".norm2.")
+            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attn_layernorm.", ".norm2.")
             name = name.replace(".self_attn.fused_qkv.", ".attn.qkv.").replace(".self_attn.proj.", ".attn.proj.")
         return name
 
@@ -380,7 +380,7 @@ def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatc
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected
     state = {key: value.clone() for key, value in loaded.model.state_dict().items()}
     # AWQ folds its scales into the decoder input/post-attention norms.
-    folded = (".input_layernorm.", ".post_attention_layernorm.")
+    folded = (".input_layernorm.", ".post_attn_layernorm.")
     for key, value in original.state_dict().items():
         if any(name in key for name in folded):
             continue

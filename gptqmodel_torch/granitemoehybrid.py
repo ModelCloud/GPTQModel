@@ -21,7 +21,7 @@ class _Layer(nn.Module):
     def __init__(self, c, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.input_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
-        self.post_attention_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
+        self.post_attn_layernorm = _RMSNorm(c["hidden_size"], c["rms_norm_eps"])
         self.residual_multiplier = c["residual_multiplier"]
         self.full_attention = c["layers_block_type"][index] == "full_attention"
         if self.full_attention:
@@ -39,7 +39,7 @@ class _Layer(nn.Module):
         else:
             update = self.mamba(h, recurrent_mask, cache)
         residual = x + update * self.residual_multiplier
-        h = self.post_attention_layernorm(residual)
+        h = self.post_attn_layernorm(residual)
         update = self.mlp(h) if self.mlp is not None else 0
         if self.shared_experts is not None:
             update = update + self.shared_experts(h)

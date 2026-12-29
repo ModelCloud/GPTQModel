@@ -21,7 +21,7 @@ def test_norm_tuning_checks_finite_gradients_once_per_device():
         num_attention_heads=4, num_key_value_heads=4,
     )).cuda().eval()
     student = copy.deepcopy(teacher)
-    names = ["model.layers.0.input_layernorm", "model.layers.0.post_attention_layernorm", "model.norm"]
+    names = ["model.layers.0.input_layernorm", "model.layers.0.post_attn_layernorm", "model.norm"]
     params = [student.get_submodule(name).weight for name in names]
     with torch.no_grad():
         for param in params:

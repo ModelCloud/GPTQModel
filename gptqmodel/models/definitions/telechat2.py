@@ -34,7 +34,7 @@ class TeleChat2QModel(BaseQModel):
             # KV head, so its output rows are not `dense`'s input channels even
             # when the widths match: never an AWQ source (`nosrc`).
             "self_attn": ("q:0", "fused_kv:0:nosrc", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
@@ -44,7 +44,7 @@ class TeleChat2QModel(BaseQModel):
         if not getattr(layer, "apply_residual_connection_post_layernorm", False):
             return folds
         # The residual is the norm output itself; a norm fold would rescale it.
-        return [fold for fold in folds if fold.source not in ("input_layernorm", "post_attention_layernorm")]
+        return [fold for fold in folds if fold.source not in ("input_layernorm", "post_attn_layernorm")]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Give TeleChat2's attention replay the arguments its forward requires.

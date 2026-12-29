@@ -118,7 +118,7 @@ class DecoderLayer(nn.Module):
     def __init__(self, cfg, index):
         super().__init__()
         self.input_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
-        self.post_attention_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
+        self.post_attn_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
         self.eps = cfg.rms_norm_eps
         if cfg.layer_types[index] == "linear_attention":
             self.linear_attn = GatedDeltaNet(cfg, index)
@@ -130,7 +130,7 @@ class DecoderLayer(nn.Module):
         h = self.input_layernorm(mix_depth(sources, queries[0], self.eps))
         mixer = self.linear_attn if hasattr(self, "linear_attn") else self.self_attn
         sources.append(mixer(h, cache=cache))
-        h = self.post_attention_layernorm(mix_depth(sources, queries[1], self.eps))
+        h = self.post_attn_layernorm(mix_depth(sources, queries[1], self.eps))
         sources.append(self.mlp(h))
 
 

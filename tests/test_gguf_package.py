@@ -166,7 +166,7 @@ def _build_checkpoint(
     put("model.embed_tokens.weight", embed.to(embed_dtype))
     put("model.norm.weight", torch.ones(HIDDEN))
     put(_layer(0, "input_layernorm.weight"), torch.ones(HIDDEN))
-    put(_layer(0, "post_attention_layernorm.weight"), torch.ones(HIDDEN))
+    put(_layer(0, "post_attn_layernorm.weight"), torch.ones(HIDDEN))
     if model_type == "qwen3":
         put(_layer(0, "self_attn.q_norm.weight"), torch.ones(HEAD_DIM))
         put(_layer(0, "self_attn.k_norm.weight"), torch.ones(HEAD_DIM))

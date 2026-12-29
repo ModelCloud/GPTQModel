@@ -4,7 +4,7 @@
 
 _LAYER_OWNERS = (
     ("input_layernorm", "input_layernorm"),
-    ("post_attention_layernorm", "post_attention_layernorm"),
+    ("post_attention_layernorm", "post_attn_layernorm"),
     ("self_attn.q_proj", "self_attn.attention.q"),
     ("self_attn.k_proj", "self_attn.attention.k"),
     ("self_attn.v_proj", "self_attn.attention.v"),

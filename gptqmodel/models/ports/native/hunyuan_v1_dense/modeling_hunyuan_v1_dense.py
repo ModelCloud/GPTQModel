@@ -74,7 +74,7 @@ class HunYuanDenseV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLay
         self.self_attn = self.attention_class(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
 
 
 class HunYuanDenseV1ModelBase(NativeModelBase):

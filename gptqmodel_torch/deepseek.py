@@ -192,7 +192,7 @@ class _DeepseekLayer(_Layer):
         mlp = self.routed_mlp_class if sparse and config["n_routed_experts"] else self.dense_mlp_class
         self.mlp = mlp(config, group)
         self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
-        self.post_attention_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attn_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
 
 
 class _GroupedExpertDecoder(_StandaloneDecoder):

@@ -70,7 +70,7 @@ class HYV3DecoderLayer(mistral.MistralDecoderLayer):
         self.self_attn = HYV3Attention(config, index)
         self.mlp = HYV3MLP(config) if config.mlp_layer_types[index] == "dense" else HYV3MoE(config)
         self.input_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class HYV3ModelBase(mla.DeepseekV3ModelBase):

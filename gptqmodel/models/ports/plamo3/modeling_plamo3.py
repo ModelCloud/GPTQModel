@@ -304,7 +304,7 @@ class Plamo3DecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = Plamo3RMSNorm(
             config.hidden_size, config.rms_norm_eps, 1.0
         )
-        self.post_attention_layernorm = Plamo3RMSNorm(
+        self.post_attn_layernorm = Plamo3RMSNorm(
             config.hidden_size, config.rms_norm_eps, 0.2
         )
         self.pre_feedforward_layernorm = Plamo3RMSNorm(
@@ -337,7 +337,7 @@ class Plamo3DecoderLayer(GradientCheckpointingLayer):
             rotary_emb=rotary_emb,
             **kwargs,
         )
-        hidden_states = residual + self.post_attention_layernorm(attended)
+        hidden_states = residual + self.post_attn_layernorm(attended)
         residual = hidden_states
         hidden_states = self.mlp(
             self.pre_feedforward_layernorm(hidden_states)

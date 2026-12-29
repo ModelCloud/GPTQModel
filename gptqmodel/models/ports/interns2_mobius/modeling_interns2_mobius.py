@@ -191,7 +191,7 @@ class InternS2MobiusDecoderLayer(GradientCheckpointingLayer):
             self.self_attn = InternS2MobiusAttention(config, layer_idx)
         self.mlp = InternS2MobiusLocalExpert(config)
         self.input_layernorm = InternS2MobiusRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = InternS2MobiusRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = InternS2MobiusRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(
         self,
@@ -212,7 +212,7 @@ class InternS2MobiusDecoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + update
 
         residual = hidden_states
-        normed = self.post_attention_layernorm(hidden_states)
+        normed = self.post_attn_layernorm(hidden_states)
         combined = self.mlp(normed)
         if self.routed:
             if bank is None:
@@ -429,7 +429,7 @@ class InternS2MobiusVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.self_attn = InternS2MobiusVisionAttention(config)
         self.mlp = Qwen3VLVisionMLP(config)
 
@@ -437,7 +437,7 @@ class InternS2MobiusVisionBlock(GradientCheckpointingLayer):
         hidden_states = hidden_states + self.self_attn(
             self.input_layernorm(hidden_states), **kwargs
         )
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class InternS2MobiusVisionModel(InternS2MobiusModelBase):

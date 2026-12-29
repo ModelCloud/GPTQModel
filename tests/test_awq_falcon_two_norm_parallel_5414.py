@@ -6,7 +6,7 @@
 With ``new_decoder_architecture=True`` (or ``num_ln_in_parallel_attn=2``) the
 decoder normalizes each branch on its own: ``ln_attn`` feeds ``self_attention``
 and ``ln_mlp`` feeds ``mlp``. The Falcon module plan declared the older
-``input_layernorm``/``post_attention_layernorm`` names, neither of which exists
+``input_layernorm``/``post_attn_layernorm`` names, neither of which exists
 there, so the AWQ scaling builder fell back to the previous module and folded
 ``self_attention.dense`` into ``mlp.dense_h_to_4h``. Those projections are on
 separate branches, so the fold changed the model (relative logit error ~0.2).
@@ -114,5 +114,5 @@ def test_sequential_control_keeps_the_post_attention_norm_group():
     # part of the declaration plan.
     assert groups == {
         "input_layernorm": {"self_attn.fused_qkv"},
-        "post_attention_layernorm": {"mlp.up"},
+        "post_attn_layernorm": {"mlp.up"},
     }

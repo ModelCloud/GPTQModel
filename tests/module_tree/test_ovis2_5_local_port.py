@@ -27,7 +27,7 @@ EXPECTED_PLAN = {
     "layers": ["llm.model.layers"],
     "blocks": [["input_layernorm:!"],
                ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"],
+               ["self_attn.out"], ["post_attn_layernorm:!"],
                ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 
@@ -58,7 +58,7 @@ def _released_key(name):
     vision_layers = "visual_tokenizer.vit.vision_model.encoder.layers."
     if name.startswith(vision_layers):
         name = name.replace(".input_layernorm.", ".layer_norm1.")
-        name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+        name = name.replace(".post_attn_layernorm.", ".layer_norm2.")
         name = name.replace(".self_attn.o_proj.", ".self_attn.out_proj.")
         name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
     if name.startswith("visual_tokenizer.vit.vision_model.final_layernorm."):
@@ -137,7 +137,7 @@ def test_awq_scale_folds_preserve_image_decoder_output(kv, bias):
 
     expected = [
         ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
-        ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+        ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
         ("mlp.up", ["mlp.down"]),
     ]
     if kv == 4:

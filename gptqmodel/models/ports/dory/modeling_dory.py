@@ -103,7 +103,7 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = DoryAttention(config, layer_idx)
         self.mlp = DoryMLP(config)
         self.input_layernorm = DoryL2Norm()
-        self.post_attention_layernorm = DoryL2Norm()
+        self.post_attn_layernorm = DoryL2Norm()
         self.pre_feedforward_layernorm = DoryL2Norm()
         self.post_feedforward_layernorm = DoryL2Norm()
         self.lambda_1 = nn.Parameter(torch.full((config.hidden_size,), config.initializer_range))
@@ -113,7 +113,7 @@ class DoryDecoderLayer(GradientCheckpointingLayer):
     def forward(self, hidden_states, **kwargs):
         state = self.input_layernorm(hidden_states)
         attended, _ = self.self_attn(state, **kwargs)
-        state = dory_interpolate(state, self.post_attention_layernorm(attended), self.lambda_1, self.alpha_scale)
+        state = dory_interpolate(state, self.post_attn_layernorm(attended), self.lambda_1, self.alpha_scale)
         state = self.pre_feedforward_layernorm(state)
         proposal = self.post_feedforward_layernorm(self.mlp(state))
         return dory_interpolate(state, proposal, self.lambda_2, self.alpha_scale)

@@ -39,7 +39,7 @@ _COMMUNITY_AIM_LOAD = (
     (".ffn.up_proj.", ".mlp.up."),
     (".ffn.down_proj.", ".mlp.down."),
     (".rms_norm1.", ".input_layernorm."),
-    (".rms_norm2.", ".post_attention_layernorm."),
+    (".rms_norm2.", ".post_attn_layernorm."),
 )
 _PUBLISHER_AIM_LOAD = (
     (".attn.qkv.", ".self_attn.fused_qkv."),
@@ -48,7 +48,7 @@ _PUBLISHER_AIM_LOAD = (
     (".mlp.fc3.", ".mlp.up."),
     (".mlp.fc2.", ".mlp.down."),
     (".norm_1.", ".input_layernorm."),
-    (".norm_2.", ".post_attention_layernorm."),
+    (".norm_2.", ".post_attn_layernorm."),
 )
 _LEGACY_VISION_LOAD = (
     (".mlp.up.", ".mlp.fc1."),
@@ -78,12 +78,12 @@ class _AIMBlock(nn.Module):
         )
         self.mlp = GatedMLP(width, config["intermediate_size"], bias=config.get("mlp_bias", bias), linear=nn.Linear)
         self.input_layernorm = LlamaRMSNorm(width, eps)
-        self.post_attention_layernorm = LlamaRMSNorm(width, eps)
+        self.post_attn_layernorm = LlamaRMSNorm(width, eps)
         self.activate = ACT2FN[config["hidden_act"]]
 
     def forward(self, tokens):
         tokens = tokens + self.self_attn(self.input_layernorm(tokens))
-        return tokens + self.mlp(self.post_attention_layernorm(tokens), self.activate)
+        return tokens + self.mlp(self.post_attn_layernorm(tokens), self.activate)
 
 
 class _AIMEncoder(nn.Module):

@@ -845,7 +845,7 @@ class KimiDecoderLayer(nn.Module):
         else:
             self.mlp = KimiMLP(config)
         self.input_layernorm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
         # Attention residual
         self.use_attn_residuals = config.attn_res_block_size is not None
@@ -903,7 +903,7 @@ class KimiDecoderLayer(nn.Module):
 
         # Fully Connected
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
 
@@ -967,7 +967,7 @@ class KimiDecoderLayer(nn.Module):
             self.mlp_res_norm,
         ).view(batch_size, seq_len, hidden_size)
 
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
 
         if prefix_sum is None:

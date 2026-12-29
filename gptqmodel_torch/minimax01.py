@@ -85,7 +85,7 @@ class _MiniMax01Layer(_Layer):
             if self.lightning else attention(h, rotations, mask, cache)
         )
         x = (h if self.postnorm else x) * self.attn_alpha + update * self.attn_beta
-        h = self.post_attention_layernorm(x)
+        h = self.post_attn_layernorm(x)
         update = self.mlp(h)
         if self.shared_experts is not None:
             coefficient = F.linear(h.float(), self.coefficient.weight.float()).sigmoid().to(h.dtype)

@@ -247,7 +247,7 @@ class DiffusionGemmaQModel(BaseQModel):
                 "v:0:in=x:nosrc",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
             "post_feedforward_layernorm_1": ("post_feedforward_layernorm_1:!",),

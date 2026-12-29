@@ -33,7 +33,7 @@ def _local_state_from_reference(reference):
         "transformer.h.0.mlp.c_fc.": "transformer.h.0.mlp.up.",
         "transformer.h.0.mlp.c_proj.": "transformer.h.0.mlp.down.",
         "transformer.h.0.ln_1.": "transformer.h.0.input_layernorm.",
-        "transformer.h.0.ln_2.": "transformer.h.0.post_attention_layernorm.",
+        "transformer.h.0.ln_2.": "transformer.h.0.post_attn_layernorm.",
     }
     state = {}
     for name, tensor in reference.state_dict().items():

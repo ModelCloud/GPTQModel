@@ -19,7 +19,7 @@ class XLMDecoderQModel(BaseQModel):
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "ffns": ("up:0:nosrc", "down:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
         },
     ]
     awq_folds = (AWQFoldDeclaration("self_attn.v", "self_attn.out"),)

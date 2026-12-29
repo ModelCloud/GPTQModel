@@ -53,7 +53,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
         for block in wrapper.simple_layer_modules(config, wrapper.quantize_config)
         for name in block
     }
-    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.kv_a_layernorm", "mlp.router"}
+    expected = {"input_layernorm", "post_attn_layernorm", "self_attn.kv_a_layernorm", "mlp.router"}
     if q_rank is not None:
         expected.add("self_attn.q_a_layernorm")
     owners = set()
@@ -115,7 +115,7 @@ def test_independent_registry_case_and_fusion_exclusion():
          "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],

@@ -99,7 +99,7 @@ def test_pangu_release_schema():
             .replace(".attn.v_proj.", ".self_attn.v.")
             .replace(".attn.c_proj.", ".self_attn.out.")
             .replace(".ln_1.", ".input_layernorm.")
-            .replace(".ln_2.", ".post_attention_layernorm.")
+            .replace(".ln_2.", ".post_attn_layernorm.")
             .replace(".mlp.c_fc.", ".mlp.up.")
             .replace(".mlp.c_proj.", ".mlp.down.")
             .replace(".wte.", ".token_embedding.")

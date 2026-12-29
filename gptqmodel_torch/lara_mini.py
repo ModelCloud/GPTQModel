@@ -45,7 +45,7 @@ class _LaraLayer(nn.Module):
             self.self_attn = _LaraAttention(config, index, heads, kv_heads, head_dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _Olmo2Norm(width, eps)
-        self.post_attention_layernorm = _Olmo2Norm(width, eps)
+        self.post_attn_layernorm = _Olmo2Norm(width, eps)
         self.mlp = _LaraExperts(config, group)
 
     def forward(self, hidden, rotations, mask, recurrent_mask, cache):
@@ -57,7 +57,7 @@ class _LaraLayer(nn.Module):
             positions = rotations if self.kind == "sliding_attention" else None
             update = self.self_attn(normalized, positions, mask, cache)
         hidden = hidden + update
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 class StandaloneLaraMini(HybridDecoder):

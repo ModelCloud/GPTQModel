@@ -64,7 +64,7 @@ def test_public_surface_and_layer_layout():
     assert InstellaForCausalLM(tiny_config()).config._attn_implementation == "sdpa"
     layer = model.model.layers[0]
     assert type(layer).__name__ == "InstellaDecoderLayer"
-    assert not hasattr(layer, "input_layernorm") and not hasattr(layer, "post_attention_layernorm")
+    assert not hasattr(layer, "input_layernorm") and not hasattr(layer, "post_attn_layernorm")
     attn = layer.self_attn
     assert attn.q_norm.weight.shape == (32,) and attn.k_norm.weight.shape == (16,)
     assert attn.is_causal and attn.head_dim == 8 and attn.num_key_value_groups == 2

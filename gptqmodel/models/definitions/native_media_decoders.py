@@ -30,7 +30,7 @@ class GotOcr2QModel(_MediaDecoder):
     module_tree = ["model", "language_model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+        "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
         "mlp": ("gate:0", "up:0", "down:1"),
     }]
 
@@ -45,7 +45,7 @@ class Phi4MultimodalQModel(_MediaDecoder):
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!:norm",),
         "self_attn": ("fused_qkv:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+        "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
         "mlp": ("gate_up_proj:0", "down:1"),
     }]
 

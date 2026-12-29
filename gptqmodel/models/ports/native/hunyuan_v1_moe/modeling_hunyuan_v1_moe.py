@@ -89,7 +89,7 @@ class HunYuanMoEV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
         self.self_attn = HunYuanMoEV1Attention(config, layer_idx)
         self.mlp = HunYuanMoEV1Moe(config, layer_idx)
         self.input_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class HunYuanMoEV1ModelBase(NativeModelBase):

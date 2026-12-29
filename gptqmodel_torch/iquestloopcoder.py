@@ -193,7 +193,7 @@ class _IQuestLayer(nn.Module):
             config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         )
         self.self_attn = _IQuestAttention(config, index, heads, kv_heads, head_dim, group)
-        self.post_attention_layernorm = LlamaRMSNorm(
+        self.post_attn_layernorm = LlamaRMSNorm(
             config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         )
         self.mlp = _IQuestMLP(config, group)
@@ -223,7 +223,7 @@ class _IQuestLayer(nn.Module):
             replay_local_key_value=replay_local_key_value,
         )
         hidden = residual + attended
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 class StandaloneIQuestLoopCoder(_StandaloneDecoder):

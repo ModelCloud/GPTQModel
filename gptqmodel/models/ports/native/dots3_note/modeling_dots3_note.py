@@ -307,14 +307,14 @@ class Dots3NoteAudioLayer(mistral.MistralDecoderLayer):
         self.self_attn = Dots3NoteAudioAttention(config)
         self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
         self.mlp = Dots3NoteAudioMLP(config)
-        self.post_attention_layernorm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
+        self.post_attn_layernorm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
         self.resid_attn_dropout = nn.Dropout(config.dropout)
         self.resid_mlp_dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, attention_mask, **kwargs)
         hidden_states = hidden_states + self.resid_attn_dropout(attn)
-        return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 class Dots3NoteAudioAdapter(nn.Module):
@@ -462,7 +462,7 @@ class Dots3NoteVisionBlock(nn.Module):
         super().__init__()
         self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = Dots3NoteVisionAttention(config)
-        self.post_attention_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = (
             Dots3NoteVisionMoE(config.per_layer_config[idx])
             if config.mlp_layer_types[idx] == "sparse"
@@ -473,7 +473,7 @@ class Dots3NoteVisionBlock(nn.Module):
         x = hidden_states + self.self_attn(
             self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs
         )
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class Dots3NoteVisionMerger(nn.Module):

@@ -159,7 +159,7 @@ Every other definition is rejected. The `LlamaQModel` family audit:
 | `Qwen3_5TextQModel` | no | Qwen3.5 layout inherited through `Qwen3QModel` |
 | `QwenDriveQModel` | no | Qwen3.5 layout with a vision tower |
 | `ZDTaichu5QModel` | no | Qwen3.5 text layout |
-| `Olmo2QModel` | no | per-head `q_norm`/`k_norm`; `post_attention_layernorm` is a post-norm on attention output; extra `post_feedforward_layernorm` |
+| `Olmo2QModel` | no | per-head `q_norm`/`k_norm`; `post_attn_layernorm` is a post-norm on attention output; extra `post_feedforward_layernorm` |
 | `HunYuanDenseV1QModel` | no | per-head `query_layernorm`/`key_layernorm` |
 | `InstellaQModel` | no | Llama-shaped norm positions but not verified by a neutral-rotation test |
 | `GraniteSWAQModel` | no | attention-sink parameters and sliding-window layout; not verified |

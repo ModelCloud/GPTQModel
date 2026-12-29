@@ -83,7 +83,7 @@ class _Layer(nn.Module):
 
     def __init__(self, kind: str, num_experts: int):
         super().__init__()
-        self.post_attention_layernorm = nn.LayerNorm(WIDTH)
+        self.post_attn_layernorm = nn.LayerNorm(WIDTH)
         self.mlp = nn.Module()
         self.mlp.experts = nn.ModuleList([_Projection() for _ in range(num_experts)])
         if kind == "bailing":
@@ -209,7 +209,7 @@ def test_shared_expert_gate_up_group_searches_the_moe_root(kind):
     features = _features(layer, kind, num_experts, starved, shared_prefix)
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
-    groups = [node for node in nodes if node.get("prev_op") is layer.post_attention_layernorm]
+    groups = [node for node in nodes if node.get("prev_op") is layer.post_attn_layernorm]
     assert len(groups) == 1, [node.get("prev_op") for node in nodes]
 
     group = groups[0]
@@ -280,7 +280,7 @@ def test_shared_expert_gate_up_group_keeps_awq_for_covered_members(kind, monkeyp
 
     processor._quantize_layer(0, state)
 
-    norm_searches = [entry for entry in searched if entry["prev"] == "post_attention_layernorm"]
+    norm_searches = [entry for entry in searched if entry["prev"] == "post_attn_layernorm"]
     assert len(norm_searches) == 1, searched
     # Only the starved routed member is dropped from the search.
     assert norm_searches[0]["layers"] == sorted(expected_members - starved_names)

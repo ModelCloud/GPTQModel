@@ -190,14 +190,14 @@ class InklingDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = InklingAttention(config, layer_idx)
         self.mlp = InklingMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else InklingMoE(config)
         self.input_layernorm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_sconv = InklingShortConvolution(config.hidden_size, config.conv_kernel_size, layer_idx, 2)
         self.mlp_sconv = InklingShortConvolution(config.hidden_size, config.conv_kernel_size, layer_idx, 3)
 
     def forward(self, hidden_states, attention_mask=None, conv_mask=None, cache=None, **kwargs):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, conv_mask, cache, **kwargs)
         x = hidden_states + self.attn_sconv(update, cache, conv_mask)
-        return x + self.mlp_sconv(self.mlp(self.post_attention_layernorm(x)), cache, conv_mask)
+        return x + self.mlp_sconv(self.mlp(self.post_attn_layernorm(x)), cache, conv_mask)
 
 
 class InklingNormedEmbedding(nn.Embedding):

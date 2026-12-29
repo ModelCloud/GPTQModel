@@ -187,7 +187,7 @@ def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False)
         probs = scores.masked_fill(~allowed, -1e100).softmax(-1)
         y = (probs @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
         x = x + linear(y, state, p + "self_attn.out")
-        y = norm(x, p + "post_attention_layernorm")
+        y = norm(x, p + "post_attn_layernorm")
         if c.num_experts:
             flat = y.reshape(-1, c.hidden_size)
             router = linear(flat, state, p + "mlp.router")
@@ -203,7 +203,7 @@ def oracle(model, ids, mask=None, positions=None, past=None, return_cache=False)
                     terms[token] += top[token, slot] * mlp(flat[token], p + f"mlp.experts.{expert}")
             y = terms.reshape_as(y)
             if c.num_shared_experts:
-                y = y + mlp(norm(x, p + "post_attention_layernorm"), p + "mlp.shared_experts")
+                y = y + mlp(norm(x, p + "post_attn_layernorm"), p + "mlp.shared_experts")
         else:
             y = mlp(y, p + "mlp")
         x = x + y
@@ -594,12 +594,12 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
     for index in range(expected.config.num_hidden_layers):
         prefix = f"model.layers.{index}."
         # Scale search ran: both decoder norms absorbed their group's AWQ scale.
-        for norm in ("input_layernorm", "post_attention_layernorm"):
+        for norm in ("input_layernorm", "post_attn_layernorm"):
             assert not torch.equal(state[prefix + norm + ".weight"], original[prefix + norm + ".weight"].half())
         if moe:
             # The router reads the post-attention norm output; its input columns
             # carry the inverse scale, so the routing logits are unchanged.
-            norm = prefix + "post_attention_layernorm.weight"
+            norm = prefix + "post_attn_layernorm.weight"
             scale = original[norm].half().float() / state[norm].float()
             torch.testing.assert_close(
                 state[prefix + "mlp.router.weight"], original[prefix + "mlp.router.weight"] * scale,

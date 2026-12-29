@@ -21,10 +21,10 @@ def checkpoint_key_for_load(name):
     names = {
         "embed_tokens": "token_embedding", "layer_norm": "final_layernorm", "blocks": "layers",
         "self_attn_layer_norm": "input_layernorm", "encoder_attn_layer_norm": "cross_attn_layer_norm",
-        "final_layer_norm": "post_attention_layernorm", "encoder_attn": "cross_attn",
+        "final_layer_norm": "post_attn_layernorm", "encoder_attn": "cross_attn",
         "q_proj": "q", "k_proj": "k", "v_proj": "v", "out_proj": "out",
         "attn": "self_attn", "proj": "out", "qkv": "fused_qkv", "fc1": "up", "fc2": "down",
-        "norm1": "input_layernorm", "norm2": "post_attention_layernorm",
+        "norm1": "input_layernorm", "norm2": "post_attn_layernorm",
     }
     return ".".join(names.get(part, part) for part in name.split("."))
 
@@ -50,7 +50,7 @@ class NemotronParseQModel(BaseQModel):
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "cross_attn_layer_norm": ("cross_attn_layer_norm:!",),
         "cross_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "mlp": ("up:0", "down:1"),
     }]
 

@@ -56,7 +56,7 @@ class MiniCPM3DecoderLayer(granite.GraniteDecoderLayer):
         self.self_attn = MiniCPM3Attention(config, layer_idx)
         self.mlp = MiniCPM3MLP(config)
         self.input_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class MiniCPM3ModelBase(granite.GraniteModelBase):

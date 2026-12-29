@@ -19,7 +19,7 @@ _VISION_ATTN = pcre.compile(
 )
 _VISION_ATTN_MAP = {"qkv": "self_attn.fused_qkv", "proj": "self_attn.out"}
 _VISION_NORM = pcre.compile(r"(\.visual\.blocks\.\d+\.)(norm1|norm2)(?=\.|$)")
-_VISION_NORM_MAP = {"norm1": "input_layernorm", "norm2": "post_attention_layernorm"}
+_VISION_NORM_MAP = {"norm1": "input_layernorm", "norm2": "post_attn_layernorm"}
 
 
 def checkpoint_key_for_load(name: str) -> str:
@@ -37,6 +37,7 @@ def checkpoint_key_for_load(name: str) -> str:
         )
         return name
 
+    name = name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
     name = _EMBED_TOKENS.sub(r"\1token_embedding", name)
     name = _SHARED_EXPERT.sub(
         lambda match: match.group(1) + _SHARED_EXPERT_MAP[match.group(2)],

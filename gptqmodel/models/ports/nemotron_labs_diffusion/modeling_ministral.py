@@ -169,12 +169,12 @@ class Ministral3DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Ministral3Attention(config, layer_idx)
         self.mlp = Ministral3MLP(config)
         self.input_layernorm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attn
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class Ministral3ModelBase(TypedModelBase):

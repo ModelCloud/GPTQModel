@@ -51,7 +51,7 @@ class Raon1MiniQModel(BaseQModel):
                 "A_log:!",
                 "dt_bias:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp_raon_mhc": ("mlp_raon_mhc:!", "res:!"),
             "mlp": {
                 "": ("gate:0", "up:0", "down:1"),
@@ -70,7 +70,7 @@ class Raon1MiniQModel(BaseQModel):
         # Only the two decoder norms are fold sources. SiTU-GLU bounds `up`
         # with tanh, so `up -> down` is not neutral, and `out` reads
         # the gated o_norm (RDA) or gated attention context (MLA), not `v`.
-        sources = ("input_layernorm", "post_attention_layernorm")
+        sources = ("input_layernorm", "post_attn_layernorm")
         return [fold for fold in super().awq_fold_declarations(layer) if fold.source in sources]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):

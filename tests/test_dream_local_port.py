@@ -238,7 +238,7 @@ def oracle(model, ids, mask=None, positions=None, past=None):
         probabilities = torch.nan_to_num(scores.float().softmax(-1).to(q.dtype), nan=0.0)
         attention = (probabilities @ v).transpose(1, 2).reshape_as(hidden)
         x = x + F.linear(attention, state[prefix + "self_attn.out.weight"])
-        hidden = norm(x, state[prefix + "post_attention_layernorm.weight"])
+        hidden = norm(x, state[prefix + "post_attn_layernorm.weight"])
         gate = F.silu(F.linear(hidden, state[prefix + "mlp.gate.weight"]))
         up = F.linear(hidden, state[prefix + "mlp.up.weight"])
         x = x + F.linear(gate * up, state[prefix + "mlp.down.weight"])

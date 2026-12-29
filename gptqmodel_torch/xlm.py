@@ -23,7 +23,7 @@ _LAYER_TARGET = {
     "attentions": "self_attn",
     "ffns": "ffns",
     "layer_norm1": "input_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attn_layernorm",
 }
 
 
@@ -53,11 +53,11 @@ class _Layer(nn.Module):
         self.self_attn = _Attention(config, layer, group)
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.ffns = _FeedForward(config, group, activation)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=epsilon)
 
     def forward(self, hidden, valid, allowed, cache):
         hidden = self.input_layernorm(hidden + self.self_attn(hidden, allowed, cache))
-        return self.post_attention_layernorm(hidden + self.ffns(hidden)) * valid
+        return self.post_attn_layernorm(hidden + self.ffns(hidden)) * valid
 
 
 class _MaskProbeCache:

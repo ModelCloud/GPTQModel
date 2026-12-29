@@ -48,7 +48,7 @@ class Dots3NoteQModel(BaseQModel):
                 "q_b_proj:1:in=q_a", "kv_b_proj:1:in=kv_a", "indexer.wq_b:1",
                 "out:2",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {"#": ("gate:0:in=x", "up:0:in=x", "down:1")},

@@ -219,7 +219,7 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = XverseAttention(config, layer_idx)
         self.mlp = XverseMoEMLP(config) if config.experts else XverseMLP(config)
         self.input_layernorm = XverseRMSNorm(config)
-        self.post_attention_layernorm = XverseRMSNorm(config)
+        self.post_attn_layernorm = XverseRMSNorm(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, **kwargs):
@@ -228,7 +228,7 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
             cache=cache, **kwargs,
         )
         hidden_states = hidden_states + attended
-        mlp = self.mlp(self.post_attention_layernorm(hidden_states))
+        mlp = self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states + (mlp[0] if isinstance(mlp, tuple) else mlp)
 
 

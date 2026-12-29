@@ -24,7 +24,7 @@ class MiniCPMDecoderLayer(LlamaDecoderLayer):
     def forward(self, hidden_states, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + attn * self.gain
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.gain
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states)) * self.gain
 
 
 class MiniCPMModel(LlamaModel):

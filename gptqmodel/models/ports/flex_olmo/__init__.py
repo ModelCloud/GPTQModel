@@ -38,7 +38,7 @@ class FlexOlmoDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = Olmo2Attention(config, layer_idx)
         self.mlp = OlmoeSparseMoeBlock(config)
-        self.post_attention_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 

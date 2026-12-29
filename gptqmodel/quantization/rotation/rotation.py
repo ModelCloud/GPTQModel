@@ -189,7 +189,7 @@ def _default_rotation_plan() -> ModulePlan:
         {
             "input_layernorm": ("input_layernorm:!:norm",),
             "self_attn": ("q_proj:0:q", "k_proj:0:k", "v_proj:0:v", "o_proj:1:o"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp": ("gate_proj:0:gate", "up_proj:0:up", "down_proj:1:down"),
         },
     ])

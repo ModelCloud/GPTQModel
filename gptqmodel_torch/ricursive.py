@@ -83,7 +83,7 @@ class _RippleLayer(_Layer):
 
     def forward(self, x, rotations, mask, cache, *, value_residual=None):
         attended = self.self_attn(self.input_layernorm(x), rotations, mask, cache, value_residual=value_residual)
-        x = x + self.post_attention_layernorm(attended)
+        x = x + self.post_attn_layernorm(attended)
         return x + self.post_feedforward_layernorm(self.feedforward(self.pre_feedforward_layernorm(x)))
 
     def feedforward(self, x):
