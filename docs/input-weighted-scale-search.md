@@ -116,14 +116,33 @@ automatic search stops at 4 bits.
 Weighting matters beyond the search itself: at 4 bits with groups of 32, the unweighted
 search gave a KLD of 0.0940, between "off" (0.1080) and "weighted" (0.0865).
 
-This is one small model with one calibration set. Larger models, other architectures
+The same model on an NVIDIA H200, with 32 other C4 texts and 24,546 scored positions,
+gave similar gains:
+
+| Weights | Group | KLD, search off | KLD, weighted search | Change | PPL, off | PPL, weighted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPTQ 3-bit | 32 | 0.4650 | 0.3182 | -32% | 38.33 | 32.36 |
+| GPTQ 4-bit | 128 | 0.1577 | 0.1212 | -23% | 28.87 | 28.26 |
+
+This is one small model with two calibration sets. Larger models, other architectures
 and task scores have not been measured.
 
 ## Cost
 
 - **Time.** Quantizing this model at 4 bits took 250 s instead of 176 s with groups of
   128, and 246 s instead of 150 s with groups of 32. Other jobs shared the machine.
-- **CUDA.** At up to 4 bits, each group evaluates up to 80 more candidates. This has not been timed.
+- **CUDA, whole run.** On the H200, quantizing this model took 31 s instead of 29 s at 4 bits
+  with groups of 128, and 111 s instead of 107 s at 3 bits with groups of 32. Capture and
+  replay take most of that time. Another job shared the GPU, and one 4-bit run took 59 s.
+- **CUDA, one layer.** The solve alone slows down more, most of all with large groups and
+  many rows. Medians of seven alternating runs:
+
+  | Columns x rows | Bits | Group | Search off | Weighted search | Ratio |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | 4096 x 4096 | 4 | 32 | 0.398 s | 0.481 s | 1.2x |
+  | 4096 x 4096 | 4 | 128 | 0.030 s | 0.084 s | 2.8x |
+  | 4096 x 12288 | 4 | 128 | 0.051 s | 0.205 s | 4.0x |
+
 - **Apple.** The fused Metal paths for GPTQ, GPTAQ and FOEM fit min/max scales only.
   The automatic search therefore uses the slower general path at up to 4 bits.
   `mse=0` restores the fused paths.

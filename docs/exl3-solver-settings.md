@@ -59,7 +59,7 @@ solver = BestOf(
 3. It is scored by its output error on the held-out batches, without damping.
 4. The winner is solved again on all batches and installed. Ties keep the earlier one.
 
-The log reports each candidate's score and the damping used.
+The log has one line per module with the chosen setting and each candidate's error.
 
 **Before**
 
@@ -100,8 +100,27 @@ flowchart LR
   not candidates, because they change the file size.
 - A better score for a module does not prove a better model. Evaluate the saved model.
 
+## Measured on a GPU
+
+Qwen3-0.6B at 3 bits on an NVIDIA H200, with 32 C4 calibration texts and 24,546 scored
+positions. Each result was saved and loaded again before scoring. The original
+perplexity (PPL) is 25.95. Another job shared the GPU, so times are approximate.
+
+| Setting | KLD | PPL | Quantize time |
+| --- | ---: | ---: | ---: |
+| Default (damping 0.025) | 0.1831 | 30.15 | 52 s |
+| Damping 0.01 | 0.1917 | 30.74 | 51 s |
+| Damping 0.1 | 0.1807 | 29.98 | 63 s |
+| Scale range 0.2 to 1.6 | 0.1792 | 29.40 | 65 s |
+| `BestOf` over the three dampings | 0.1734 | 29.60 | 185 s |
+
+`BestOf` chose damping 0.1 for 156 of the 196 modules, 0.025 for 33 and 0.01 for 7. Its
+KLD was 5% below the default and 4% below the best single damping. This is one small
+model with few calibration texts, where more damping tends to help; the defaults are
+unchanged.
+
 ## Tests
 
 `tests/test_exl3_solver_settings.py` covers the settings, saving and loading, the
-split, scoring and selection on CPU with a stand-in for the trellis solve. A real
-EXL3 solve needs a GPU and has not been run with non-default settings.
+split, scoring and selection on CPU with a stand-in for the trellis solve. The real
+solve is covered by the GPU runs above, not by an automated test.

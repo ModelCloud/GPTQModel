@@ -2494,6 +2494,15 @@ class EXL3Processor(SharedInputCaptureProcessor):
         winner, scores = choose_exl3_solver(
             best_of, weight=weight, total=hessian, held_out=held_out_hessian, solve=solve
         )
+        # The per-module table cuts its last column at normal terminal widths.
+        errors = ", ".join(
+            f"damping={candidate.damping:g} seed={candidate.seed}: {score:.6g}"
+            for candidate, score in zip(best_of.candidates, scores)
+        )
+        log.info(
+            f"EXL3: `{module.full_name}` `BestOf` chose damping={winner.damping:g} "
+            f"seed={winner.seed}; held-out errors: {errors}"
+        )
         return winner, {
             "scores": [
                 {**candidate.to_dict(), "held_out_error": score}

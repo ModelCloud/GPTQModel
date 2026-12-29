@@ -275,7 +275,9 @@ def test_processor_solves_each_module_with_its_held_out_winner(monkeypatch, shar
         solved.append(quant_args["sigma_reg"])
         return _reference_solve(weight, H_data["H"], quant_args["sigma_reg"]), 0.0, {}
 
+    messages = []
     monkeypatch.setattr(processor_module, "quantize_exl3", fake_quantize)
+    monkeypatch.setattr(processor_module.log, "info", messages.append)
     for name, module in modules.items():
         capture = processor.tasks[name]["capture"]
         weight = module.module.weight.detach().T.contiguous()
@@ -296,6 +298,8 @@ def test_processor_solves_each_module_with_its_held_out_winner(monkeypatch, shar
         assert winner == GRID.candidates[expected.index(min(expected))]
         assert [row["held_out_error"] for row in report["scores"]] == pytest.approx(expected, rel=1e-2)
         assert report["held_out_rows"] == len(held_out)
+        assert f"`{module.full_name}` `BestOf` chose damping={winner.damping:g} " in messages[-1]
+        assert all(f"damping={item.damping:g} seed=787: " in messages[-1] for item in GRID.candidates)
         assert torch.equal(weight, before), "a trial solve changed the weight the final solve reads"
     assert solved == [item.damping for item in GRID.candidates] * len(modules)
 
