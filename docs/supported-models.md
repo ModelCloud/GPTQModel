@@ -189,6 +189,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
@@ -1022,6 +1023,28 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### DeiT Tiny Distilled
+
+[DeiT Tiny Distilled Patch16 224](https://huggingface.co/facebook/deit-tiny-distilled-patch16-224/tree/488ad407f8f6bcfc79829ece3507658c46d15563)
+returns separate class and distillation scores. Its ImageNet prediction
+averages both heads. Pass `convert_bin=True` on the first load so DataShoal
+can convert the published PyTorch ZIP checkpoint into local safetensors.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/deit-tiny-distilled-patch16-224", convert_bin=True, device="cpu")
+pixels = model.processor(Image.open("photo.jpg").convert("RGB"))
+outputs = model(**pixels)
+print(outputs.logits.argmax(-1).item())
+```
+
+For GPTQ or plain AWQ, calibrate with one processor output per image. Use
+group size 64 for the 192-wide encoder. Both methods pack 72 attention and
+MLP projections. The embeddings, norms and both classifiers stay dense.
+Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
 
 ### ViT image classification
 
