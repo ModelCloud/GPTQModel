@@ -3073,6 +3073,122 @@ to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
 measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
 not run.
 
+## GSQ staged-training and fused-relaxation scratch
+
+Staged GSQ trains a decoder block by replaying captured microbatches through
+the attention and MLP stages. The fused scalar relaxation is the autograd
+function behind those training steps. Two transient buffers dominated the
+peak: `_GSQCudaRelaxation.backward` materialized a full `[rows, columns]` FP32
+`scale_terms` plane before the group-scale reduction, and
+`LazyLlamaStageBatches.__getitem__` collated every microbatch of an optimizer
+batch at once and kept their padded hidden states, attention masks, positions
+and rotary embeddings resident until the batch finished training.
+
+### Fused relaxation scale reduction
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full scale_terms plane"]
+        B0["cutlass_gsq_backward<br/>one thread per element"] --> S0["scale_terms[rows, columns]<br/>FP32"]
+        S0 --> R0["cutlass_gsq_scale_reduce<br/>reads scale_terms"]
+        R0 --> G0["grad_scales[rows, groups]"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: direct group reduction"]
+        B1["cutlass_gsq_backward<br/>writes grad_logits only"] --> L1["grad_logits"]
+        G1["grad_output + expected"] --> R1["cutlass_gsq_scale_reduce<br/>computes grad_output * expected in warp order"]
+        R1 --> G2["grad_scales[rows, groups]"]
+    end
+```
+
+`cutlass_gsq_scale_reduce` now reads `grad_output` and `expected` directly
+instead of a materialized `terms` buffer. The FP32 product and warp-order
+reduction are the same operations the old backward kernel and reduce kernel
+performed, so `grad_scales` is bitwise unchanged; the full
+`[rows, columns]` FP32 plane (`4 * rows * columns` bytes) is no longer
+allocated. The saved FP32 probability and expected tensors remain because the
+eager/fused precision contract and the existing autograd save contract require
+them.
+
+### Lazy staged microbatch materialization
+
+```mermaid
+flowchart TD
+    A["LazyLlamaStageBatches[optimizer_batch]"] --> B["collate every microbatch"]
+    B --> C["list of materialized microbatches<br/>hidden + kwargs + mask"]
+    C --> D["train one microbatch"]
+    C -. "all earlier and later microbatches stay live" .-> M["N microbatches resident"]
+```
+
+```mermaid
+flowchart TD
+    A2["LazyLlamaStageBatches[optimizer_batch]"] --> B2["list of _LazyLlamaMicrobatch proxies<br/>documents + count only"]
+    B2 --> C2["train_stage_update consumes one proxy"]
+    C2 --> D2["proxy iteration calls collate_llama_documents"]
+    D2 --> E2["one materialized microbatch<br/>forward + backward"]
+    E2 --> F2["release before the next microbatch"]
+```
+
+`_LazyLlamaMicrobatch` stores only the captured document references, device and
+implicit-causal flag; iterating it materializes one padded microbatch. It
+retains no tensor references after iteration, so a consumed microbatch is freed
+before the next one is built. Boundary batches (partial trailing batch, single
+document, empty document list) and the element-count weighting match eager
+staging.
+
+### Measured effect
+
+Measured with synchronized repeated runs on GPU 4, NVIDIA GeForce RTX 4090
+(SM 89), torch 2.15.0+cu132, BF16 logits and group size 64 unless noted. Peak
+is the delta of `torch.cuda.max_memory_allocated()` around one call; latency
+is the median of 10 synchronized forward+backward runs for the fused path and
+5 synchronized staging passes for the batch path. The fused harness multiplies
+the output by an FP32 upstream tensor and reduces it; the staging harness
+consumes 8 documents of 2048 tokens x 2048 width in an optimizer batch of 8
+with microbatch size 2.
+
+| Path | Before | After | Change |
+| --- | --- | --- | --- |
+| Fused 4096x4096, peak | 737.0 MiB | 673.0 MiB | -64.0 MiB |
+| Fused 4096x4096, latency | 1.370 ms | 1.344 ms | within noise |
+| Fused 2048x2048, peak | 184.1 MiB | 168.1 MiB | -16.0 MiB |
+| Fused 2048x2048, latency | 0.338 ms | 0.339 ms | within noise |
+| Fused 2048x2048 FP32, peak | 224.1 MiB | 208.1 MiB | -16.0 MiB |
+| Fused 2048x2048 FP32, latency | 0.415 ms | 0.421 ms | within noise |
+| Staged batching 8x2048x2048, device peak | 66.3 MiB | 16.7 MiB | -49.6 MiB (4.0x) |
+| Staged batching 8x2048x2048, latency | 9.72 ms | 8.56 ms | within noise |
+
+At paper scale (64 documents of 4096 tokens, width 4096, BF16), the old
+staging held all 32 microbatches of an optimizer batch (~2 GiB of padded hidden
+states) while the new path holds one microbatch (~64 MiB). The fused relaxation
+removes one full FP32 plane per projection; at 4096x4096 that is 64 MiB per
+projection.
+
+The host CPU is shared with other jobs, so its wall-clock staging latency was
+dominated by host load rather than this change (repeated runs ranged from
+18.6 to 515 ms before and from 3.9 to 494 ms after). Both arms perform the same
+collate work per microbatch; only the lifetime of each materialized microbatch
+changes. The synchronized GPU medians above are the timing gate.
+
+The regression is
+[tests/test_gsq_memory_lifecycle.py](../tests/test_gsq_memory_lifecycle.py).
+On the unmodified base `9af52cb0e`, the three peak/lifetime tests fail with the
+old peaks (737 MiB fused, 66 MiB staged) and a retained consumed microbatch;
+the FP64 oracle and edge-geometry tests pass on both trees.
+
+Contracts:
+
+- The fused backward allocates no `[rows, columns]` FP32 scale-term plane; the
+  scale reduction reads `grad_output` and `expected` in the same FP32 product
+  and warp order as before.
+- A lazy staged batch materializes one microbatch on demand and retains no
+  materialized tensor after its consumer releases it.
+- Empty relaxation geometry still returns to the eager path, and an empty
+  document list has zero staged batches.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
