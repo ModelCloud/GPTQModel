@@ -438,6 +438,8 @@ class GPTVQLinear(WeightOnlyQuantLinear):
             index_bits=self.index_bits,
         )
         bias = getattr(self, "bias", None)
+        if bias is not None and bias.dtype != torch.float32:
+            raise ValueError(f"GPTVQLinear `{self.name}`: bias must be float32, got {bias.dtype}.")
         if bias is not None and not bool(torch.isfinite(bias).all()):
             raise ValueError(f"GPTVQLinear `{getattr(self, 'name', '')}`: bias must be finite.")
         self._packed_validated = True

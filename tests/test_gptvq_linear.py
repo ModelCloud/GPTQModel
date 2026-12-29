@@ -526,3 +526,13 @@ def test_pack_rejects_non_finite_or_inexact_bias_without_mutating_buffers():
 
     for name, tensor in module.state_dict().items():
         assert torch.equal(tensor, before[name]), name
+
+
+@pytest.mark.parametrize("dtype", [torch.int32, torch.float64])
+def test_first_forward_rejects_noncanonical_assigned_bias(dtype):
+    module = _packed_module(out_features=8)[0]
+    state = module.state_dict()
+    state["bias"] = state["bias"].to(dtype)
+    module.load_state_dict(state, assign=True)
+    with pytest.raises(ValueError, match="bias must be float32"):
+        module(torch.ones(1, 256))
