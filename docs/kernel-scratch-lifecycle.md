@@ -3610,8 +3610,133 @@ kernel case sees the trailing work store overwrite the quantized column.
 
 Limitations: the CPU eager block still uses one rows x block contiguous copy
 for cache locality; the fused kernel alias is validated on SM89 (RTX 4090) and
-not on ROCm or other architectures; GPTAQ and FOEM retain their own block
-implementations outside this change. The peak budget test covers CUDA only.
+not on ROCm or other architectures. GPTAQ and FOEM use the bounded block
+scratch described in the next section. The peak budget test covers CUDA only.
+
+## GPTAQ and FOEM quantization block scratch
+
+GPTAQ and FOEM share GPTQ's per-column solver, but their native-correction
+terms used to hold several full-projection buffers at once.  Both allocated a
+separate ``rows x columns`` FP32 output ``Q`` beside the working ``W``; every
+block cloned ``W1``, zero-filled ``Q1`` and ``Err1``, and allocated
+``W1_pre``; FOEM's default ``beta`` also kept a second full FP32 raw-weight
+copy.  The corrected trailing propagation then evaluated two or three full
+``rows x remaining_columns`` products before subtracting them into ``W``.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-copy block pass"]
+        W0["working W FP32"] --> Q0["Q = zeros_like(W)<br/>full rows x columns"]
+        W0 --> W10["W1 = clone(block)<br/>rows x block"]
+        W10 --> Q10["Q1 = zeros_like(W1)"]
+        W10 --> E10["Err1 = zeros_like(W1)"]
+        W10 --> P10["W1_pre = empty_like(W1)"]
+        RAW0["FOEM beta != 0"] --> R0["W_raw = full FP32 clone"]
+        E10 --> PROP0["Err1 @ Hinv - W1_pre @ P1<br/>two full trailing products"]
+        PROP0 --> W0
+        W0 --> PERM0["W[:, perm] and Q[:, invperm]<br/>full copy per ordering"]
+    end
+```
+
+Both solvers now reuse bounded block scratch and write the quantized columns
+back into the working weight once per block.  Propagation keeps one full
+trailing product buffer plus one reusable product buffer, so it evaluates the
+same rounded products and subtractions as the old expression while releasing
+the third full-width temporary.  The uncorrected path keeps one product
+buffer.  FOEM stores its raw plane in the module dtype when the source is
+FP16 or BF16, so every live value round-trips exactly while the plane is half
+the FP32 size.
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: bounded block scratch and in-place output"]
+        W1["working W FP32"] --> WS["reused work_scratch<br/>rows x block"]
+        WS --> QS["reused quant_scratch<br/>rows x block"]
+        WS --> ES["reused errors_scratch"]
+        WS --> PS["reused pre_scratch"]
+        QS --> WB["processed columns copied back to W"]
+        ES --> DELTA["delta = Err @ Hinv"]
+        PS --> PROD["product = W1_pre @ P<br/>reused buffer"]
+        DELTA --> ACC["delta -= product"]
+        PROD --> ACC
+        ACC --> W1["W -= delta"]
+        RAW1["FOEM beta != 0"] --> R1["W_raw in module dtype<br/>FP16 or BF16"]
+        W1 --> PERM1["bounded permutation scratch"]
+    end
+```
+
+The CPU fallback contract is unchanged: an accelerator allocation failure
+moves ``W``, ``H``, ``dXXT``, the ordering permutations and static groups to
+the host before retrying the inverse.  Every state transition and permutation
+is bit-identical to the previous full-buffer path; only the lifetime of the
+scratch changes.
+
+| Tensor or product | Before | After |
+| --- | --- | --- |
+| Quantized output `Q` | Full `rows x columns` FP32 `zeros_like(W)` | Processed columns overwrite `W` through one bounded `quant_scratch` block |
+| Per-block work `W1` | New contiguous clone every block | One reused contiguous `rows x block` buffer |
+| Per-block errors `Err1` | New `zeros_like(W1)` every block | One reused `rows x block` buffer |
+| Correction pre-update `W1_pre` | New `empty_like(W1)` every block | One reused `rows x block` buffer when corrections exist |
+| FOEM raw weight `W_raw` | Full `rows x columns` FP32 clone | Full plane in module FP16/BF16 dtype; FP32 only for FP32 or `module_copy` |
+| Trailing propagation | Up to three simultaneous full trailing products | One reusable product buffer beside the delta buffer; one buffer when uncorrected |
+| Pre/post column ordering | Full `W[:, perm]` or `Q[:, invperm]` copy | In-place chunked gather through bounded `_permutation_scratch` |
+
+Measured on an NVIDIA RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, CUDA 13.0, Torch
+2.16.0.dev20261102) with FP16 weights, 4-bit group 128, `mse=0`, 10 fresh tasks
+per arm and two warmups. Peak is `max_memory_allocated - baseline` after the
+Hessian and native-delta inputs are resident; latency is the median
+`quantize(blocksize=128)` wall time. The host was shared, and per-run samples
+varied by up to 25%; the paired values below come from the same repeated run
+set.
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPTAQ, 14336 x 4096, natural order | 1134.44 MiB | **701.56 MiB** | -432.88 MiB (-38.2%) | 529.0 ms | 526.9 ms | -0.4% |
+| FOEM, 14336 x 4096, natural order | 1365.44 MiB | **817.06 MiB** | -548.38 MiB (-40.2%) | 641.5 ms | 679.5 ms | +5.9% |
+| GPTAQ, 14336 x 4096, `desc_act` | 1134.50 MiB | **701.63 MiB** | -432.87 MiB (-38.2%) | 539.7 ms | 546.4 ms | +1.2% |
+| FOEM, 14336 x 4096, `desc_act` | 1365.50 MiB | **817.13 MiB** | -548.37 MiB (-40.2%) | 680.4 ms | 653.7 ms | -3.9% |
+| GPTAQ, 4096 x 4096, natural order | 330.13 MiB | **264.12 MiB** | -66.01 MiB (-20.0%) | 508.6 ms | 527.0 ms | +3.6% |
+| FOEM, 4096 x 4096, natural order | 394.13 MiB | **296.12 MiB** | -98.01 MiB (-24.9%) | 625.6 ms | 616.1 ms | -1.5% |
+
+The latency deltas are within the observed shared-host noise; an alternating
+same-host A/B on the 14336-wide cases showed no consistent regression. On CPU
+(8 Torch threads, 2048 x 1024 FP16, three fresh processes), the RSS delta fell
+from 65.28 to 50.26 MiB for GPTAQ and from 70.00 to 58.19 MiB for FOEM; median
+latency was 190.9 vs 184.4 ms and 236.3 vs 234.0 ms.
+
+```bash
+# GPU peak and latency, repeated on base and this branch:
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=<tree> /opt/venvs/cu130t/bin/python \
+  /tmp/bench_gptaq_foem.py --kind gptaq --rows 14336 --cols 4096 \
+  --dtype float16 --ordering none --warmup 2 --repeat 10
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=<tree> /opt/venvs/cu130t/bin/python \
+  /tmp/bench_gptaq_foem.py --kind foem --rows 4096 --cols 4096 \
+  --dtype float16 --ordering none --warmup 2 --repeat 10
+
+# CPU RSS delta and latency:
+PYTHONPATH=<tree> /opt/venvs/cu130t/bin/python \
+  /tmp/bench_cpu_gptaq.py --kind gptaq --rows 2048 --cols 1024 --threads 8
+```
+
+The regression tests are
+[tests/test_gptaq_foem_block_memory.py](../tests/test_gptaq_foem_block_memory.py).
+They pin the absence of a full W-shaped zero fill across FP32/FP16/BF16,
+ragged/odd shapes, static/dynamic groups and all three column orderings; a
+CUDA peak budget across the same dtype and ordering matrix; and a sequential
+FP64 oracle for both GPTAQ and FOEM. On unmodified base `9b473d5e6`, 42 of the
+44 new tests fail at their intended assertions: 30 allocation-contract cases
+see the W-shaped `zeros_like`, and 12 peak cases exceed the per-dtype budget
+(for example 84.13 MiB for GPTAQ and 102.13 MiB for FOEM against 72.00 MiB at
+4.5x; FP32 FOEM is 102.09 MiB against 84.00 MiB at 5.25x); the two
+FP64-oracle cases pass on both trees.
+
+Limitations: a corrected propagation keeps two full
+`rows x remaining_columns` buffers to preserve the original rounding order;
+the uncorrected path keeps one. FP32 FOEM modules keep a full FP32 raw-weight
+plane, while FP16/BF16 modules halve it. The Hessian and `dXXT` ordering gather
+still allocates one replacement matrix, and the Hessian inverse workspace is
+unchanged. The peak and latency measurements cover SM 8.9 (RTX 4090) only;
+ROCm and other GPU families were not timed.
 
 ## GSQ staged-training and fused-relaxation scratch
 
