@@ -8,6 +8,9 @@
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
+    "pp_ocrv5_server_rec": "PPOCRV5ServerRecQModel",
+    "pp_ocrv6_small_rec": "PPOCRV6SmallRecQModel",
+    "pp_ocrv6_tiny_rec": "PPOCRV6TinyRecQModel",
     "blip-2": "Blip2QModel",
     "instructblip": "InstructBlipQModel",
     "instructblipvideo": "InstructBlipVideoQModel",
@@ -256,6 +259,7 @@
     "minicpmv": "MiniCPMVQModel",
     "minicpm_ocr": "MiniCPMOcrQModel",
     "minicpmv4_6": "MiniCPMV4_6QModel",
+    "minicpmv4_7": "MiniCPMV4_7QModel",
     "minimax": "MiniMaxQModel",
     "minimax_m2": "MiniMaxM2GPTQ",
     "minimax_m3_vl": "MiniMaxM3VLGPTQ",
@@ -297,6 +301,7 @@
     "paligemma": "PaliGemmaQModel",
     "pix2struct": "Pix2StructQModel",
     "donut": "DonutQModel",
+    "nemotron_asr_streaming": "NemotronAsrStreamingQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
     "parakeet_tdt": "ParakeetTDTQModel",
@@ -1243,6 +1248,34 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "PPOCRV5ServerRecQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PPOCRV6SmallRecQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PPOCRV6TinyRecQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["projection"]
       ]
     },
     "DonutQModel/gptq": {
@@ -3763,6 +3796,20 @@
         ["mlp.down"]
       ]
     },
+    "MiniCPMV4_7QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
+        ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
+        ["linear_attn.out_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "MiniMaxQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -5173,6 +5220,26 @@
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "NemotronAsrStreamingQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["conv_layernorm:!"],
+        ["conv:!"],
+        ["conv.up_conv:!", "conv.depth_conv:!", "conv.norm:!", "conv.down_conv:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "ParakeetCTCQModel/gptq": {

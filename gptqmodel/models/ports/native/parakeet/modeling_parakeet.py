@@ -93,10 +93,10 @@ class ParakeetEncoderRelPositionalEncoding(nn.Module):
             persistent=False,
         )
 
-    def forward(self, hidden_states):
-        length = hidden_states.size(1)
+    def forward(self, hidden_states, cached_frames=0, compute_dtype=None):
+        length = hidden_states.size(1) + cached_frames
         indices = torch.arange(length - 1, -length, -1, device=hidden_states.device)
-        angles = indices[:, None] * self.inv_freq[None]
+        angles = indices[:, None] * self.inv_freq.to(device=hidden_states.device, dtype=compute_dtype)[None]
         return (
             torch.stack((angles.sin(), angles.cos()), -1)
             .flatten(-2)
@@ -119,10 +119,11 @@ class ParakeetEncoderFeedForward(nn.Module):
 
 
 class ParakeetEncoderAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
         self.is_causal = False
+        self.layer_idx = layer_idx
         heads = config.attention_heads
         width = config.hidden_size
         self.head_dim = width // heads
@@ -134,19 +135,23 @@ class ParakeetEncoderAttention(nn.Module):
         self.out = nn.Linear(width, width, bias=config.attention_bias)
         self.relative_k_proj = nn.Linear(width, width, bias=False)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, **kwargs):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         q = heads(self.q(hidden_states))
         k = heads(self.k(hidden_states))
         v = heads(self.v(hidden_states))
+        if cache is not None and self.layer_idx is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         position = heads(self.relative_k_proj(position_embeddings))
         rel = (q + self.bias_v[:, None]) @ position.transpose(-2, -1)
         length = hidden_states.size(1)
-        shifts = torch.arange(length, device=q.device)
-        indices = length - 1 - shifts[:, None] + shifts[None, :]
-        rel = rel.gather(-1, indices.expand(*rel.shape[:-2], length, length))
+        key_length = k.size(-2)
+        q_positions = torch.arange(length, device=q.device)
+        k_positions = torch.arange(key_length, device=q.device)
+        indices = length - 1 - q_positions[:, None] + k_positions[None, :]
+        rel = rel.gather(-1, indices.expand(*rel.shape[:-2], length, key_length))
         scale = self.head_dim**-0.5
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         if backend is not None:
@@ -380,10 +385,11 @@ class ParakeetRNNTJointNetwork(nn.Module):
 
 class ParakeetForRNNT(ParakeetModelBase, ParakeetRNNTGenerationMixin):
     config_class = ParakeetRNNTConfig
+    encoder_class = ParakeetEncoder
 
     def __init__(self, config):
         super().__init__(config)
-        self.encoder = ParakeetEncoder(config.encoder_config)
+        self.encoder = self.encoder_class(config.encoder_config)
         width = config.decoder_hidden_size
         self.encoder_projector = nn.Linear(config.encoder_config.hidden_size, width)
         self.decoder = ParakeetRNNTDecoder(config)

@@ -473,6 +473,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig": [
         "minicpmv"
     ],
+    "gptqmodel.models.ports.minicpmv4_7.configuration.MiniCPMV4_7Config": [
+        "minicpmv4_7"
+    ],
     "gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config": [
         "minimax"
     ],
@@ -661,6 +664,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
+        "nemotron_asr_streaming"
+    ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
         "parakeet_ctc"
     ],
@@ -753,6 +759,15 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig": [
+        "pp_ocrv5_server_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6SmallRecConfig": [
+        "pp_ocrv6_small_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6TinyRecConfig": [
+        "pp_ocrv6_tiny_rec"
     ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"

@@ -1,0 +1,7 @@
+PP-OCRv6 recognition native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+Published checkpoint references
+
+- PaddlePaddle/PP-OCRv6_small_rec_safetensors at fe049fb103f57443fe8840c54ed06b702f3c1de5
+- PaddlePaddle/PP-OCRv6_tiny_rec_safetensors at 6f2d2d51b4b4226d7a2329a02f416f4994106f3a
+- Transformers 5.26.0 PP-LCNetV4 and PP-OCRv6, used as an external numerical oracle

@@ -141,6 +141,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
+| [MiniCPM-V 4.7 1B](#minicpm-v-47-1b) | `minicpmv4_7` |
 | [MiniCPM-OCR 1.0](#minicpm-ocr-10) | `minicpm_ocr` |
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
@@ -186,6 +187,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
+| [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
+| [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
@@ -242,6 +245,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
+| [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -830,6 +834,54 @@ pack the 168 Qwen2 decoder projections. Calibration accepts processor rows with
 `input_ids`, `attention_mask` and `pixel_values`. The vision tower, projector,
 and tied embedding and output weight stay dense.
 
+### MiniCPM-V 4.7 1B
+
+The `minicpmv4_7` port covers text, image, and video understanding with the
+[dense OpenBMB 1B checkpoint](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B/tree/ad9bf379feb71204c888b22923d63322452407f9).
+The processor uses Tokenicer for chat templates, tokenization, and decoding.
+Image thumbnails, detail slices, and video frames receive spatial canvas
+positions for the Qwen3.5 decoder. For 4× merging, pass `downsample_mode="4x"`
+to both the processor and generation. The release defaults to 16× merging.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("openbmb/MiniCPM-V-4.7-1B", device="cuda:0", attn=SDPAttn())
+with Image.open("photo.png") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Describe the image in one sentence."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+        return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), do_sample=False, max_new_tokens=64)
+text = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+GPTQ and plain AWQ pack the 150 eligible decoder projections. Calibration
+accepts conversations or processor rows with token ids, modality labels, and
+packed visual tensors. The vision tower, spatial mergers, separate input and
+output weights, and DeltaNet recurrence controls stay dense. The 35B MoE
+checkpoint requires a separate model plan.
+
+```mermaid
+flowchart LR
+    A["MiniCPMV4_7Processor"] --> B["Token ids, modality labels and patch grids"]
+    A --> C["Packed pixels"]
+    B --> D["get_rope_index places thumbnails, slices and frames"]
+    D --> E["Qwen3.5 decoder prefill"]
+    D -->|"Grid and token count disagree"| G["ValueError"]
+    C --> F["MiniCPM-V vision tower and merger"]
+    F --> E
+    E --> H["Cache holds each row's rotary offset"]
+    H --> I["Subsequent text tokens"]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class G error
+```
+
 ### MiniCPM-OCR 1.0
 
 Load the [published OpenBMB MiniCPM-OCR checkpoint](https://huggingface.co/openbmb/MiniCPM-OCR-1.0/tree/883ca368d17335b9ce5aa6fef4d000ef0684fcaa)
@@ -953,6 +1005,52 @@ Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
 AWQ with the Torch backend and `group_size=-1` pack the four attention and
 feed-forward projections in each SVTR layer. The PP-LCNetV3 feature extractor,
 bridge convolutions and character classifier retain dense weights.
+
+### PP-OCRv5 server recognition
+
+Load PaddlePaddle's server recognition model to read cropped text lines. It
+uses HGNetV2 visual features and the same SVTR neck and Tokenicer CTC character
+decoder as the mobile variant.
+[PP-OCRv5 server recognition checkpoint](https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_safetensors/tree/542979d7cc3791732bb12af35313a6840952d79f)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_server_rec_safetensors", device="cpu")
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image, return_tensors="pt")
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Use processor `pixel_values` for calibration. Four-bit GPTQ and plain AWQ with
+the Torch backend and `group_size=-1` pack four projections per SVTR layer. The
+HGNetV2 backbone, bridge convolutions and CTC character classifier stay dense.
+Saved models include the processor's character dictionary for offline reload.
+
+### PP-OCRv6 small and tiny recognition
+
+Load either released safetensors checkpoint to transcribe cropped text lines.
+The native processor prepares BGR pixels and uses Tokenicer for greedy CTC
+decoding. It returns text with mean per-character confidence.
+[PP-OCRv6 small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_safetensors/tree/fe049fb103f57443fe8840c54ed06b702f3c1de5) · [PP-OCRv6 tiny](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_safetensors/tree/6f2d2d51b4b4226d7a2329a02f416f4994106f3a)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv6_small_rec_safetensors", device="cpu", attn=SDPAttn())
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image)
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
+AWQ with the Torch backend and `group_size=-1` pack eight SVTR projections
+on small, and the 160-to-80 hidden projection on tiny. Tiny has no attention
+and uses the default attention setting. Both PP-LCNetV4 backbones, the
+convolutional necks and the CTC classifiers retain dense weights. Tiny's
+quantized projection is about 1.2% of its parameters.
 
 ### TrOCR line OCR
 
@@ -2261,6 +2359,34 @@ with `tokenizer.tokenizer.get_lang_id("fr")`.
 GPTQ and plain AWQ pack ten linears per decoder block. The encoder and
 shared embeddings stay in floating point. Use paired source and target
 calibration rows as for T5.
+
+
+### NVIDIA Nemotron ASR Streaming
+
+The [English 0.6B release](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
+takes 16 kHz mono speech. GPTQ and AWQ pack the acoustic encoder's attention
+and feed-forward projections. The subsampler, relative-key projections,
+convolutions, LSTM predictor, and joint network stay dense. Calibrate with
+batches from the processor. Transcripts are optional.
+
+```python
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("nvidia/nemotron-speech-streaming-en-0.6b", attn=SDPAttn())
+batch = model.processor(waveform, sampling_rate=16000, return_tensors="pt").to(model.model.device)
+result = model.generate(**batch)
+texts = model.processor.batch_decode(result.sequences, skip_special_tokens=True)
+```
+
+For streaming, supply an iterator of mel tensors with shape
+`[batch, mel_frames, 128]` and pass the matching `num_lookahead_tokens` to
+`model.generate`. The released lookaheads are 13, 6, 1, and 0 encoder frames.
+The first chunk requires `1 + 8 * lookahead` mel frames. Later chunks require
+`8 * (lookahead + 1)` mel frames each. Pad the final chunk to the same size.
+The processor exposes the chunk sizes in both frames and samples. Use a
+centered first chunk and overlap subsequent raw audio windows by
+`n_fft - hop_length` samples. Generation processes each chunk as the iterator
+supplies it. The acoustic K/V and convolution states retain bounded context.
 
 ### Voxtral Realtime
 

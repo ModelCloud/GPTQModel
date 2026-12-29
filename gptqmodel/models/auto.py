@@ -244,6 +244,7 @@ from .definitions.minicpm_o import MiniCPMOQModel  # noqa: E402
 from .definitions.minicpmv import MiniCPMVQModel  # noqa: E402
 from .definitions.minicpm_ocr import MiniCPMOcrQModel  # noqa: E402
 from .definitions.minicpmv_4_6 import MiniCPMV4_6QModel  # noqa: E402
+from .definitions.minicpmv_4_7 import MiniCPMV4_7QModel  # noqa: E402
 from .definitions.minimax_m2 import MiniMaxM2GPTQ, MiniMaxQModel  # noqa: E402
 from .definitions.minimax_m3_vl import MiniMaxM3VLGPTQ  # noqa: E402
 from .definitions.ministral3 import Ministral3GPTQ  # noqa: E402
@@ -270,6 +271,7 @@ from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
+from .definitions.nemotron_asr_streaming import NemotronAsrStreamingQModel  # noqa: E402
 from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
 from .definitions.olmo3 import Olmo3QModel  # noqa: E402
@@ -398,6 +400,8 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
+from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
+from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
@@ -534,6 +538,9 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
+    "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
+    "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
+    "pp_ocrv6_tiny_rec": PPOCRV6TinyRecQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
     "instructblipvideo": InstructBlipVideoQModel,
@@ -759,6 +766,7 @@ MODEL_MAP = {
     "minicpmv": MiniCPMVQModel,
     "minicpm_ocr": MiniCPMOcrQModel,
     "minicpmv4_6": MiniCPMV4_6QModel,
+    "minicpmv4_7": MiniCPMV4_7QModel,
     "minimax": MiniMaxQModel,
     "minimax_m2": MiniMaxM2GPTQ,
     "minimax_m3_vl": MiniMaxM3VLGPTQ,
@@ -881,6 +889,7 @@ MODEL_MAP = {
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,
     "qwen3_asr": Qwen3ASRQModel,
+    "nemotron_asr_streaming": NemotronAsrStreamingQModel,
     "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,
     "bailing_moe": BailingMoeQModel,

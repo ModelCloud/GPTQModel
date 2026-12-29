@@ -1369,6 +1369,16 @@
       }
     }
   },
+  "granite4_vision": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/granite4_vision/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-39", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_docling": {
     "default": {
       "layers": {
@@ -2632,6 +2642,16 @@
       }
     }
   },
+  "minicpmv4_7": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/minicpmv4_7/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "minimax": {
     "default": {
       "layers": {
@@ -3283,6 +3303,15 @@
       }
     }
   },
+  "nemotron_asr_streaming": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "parakeet_ctc": {
     "default": {
       "layers": {
@@ -3455,6 +3484,34 @@
       "layers": {
         "encoder.layers": [
         {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv5_server_rec": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_ocrv5_server_rec/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_small_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_tiny_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0", "groups": []}
         ]
       }
     }
