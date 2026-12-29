@@ -1309,6 +1309,36 @@ def test_ordered_converter_sorts_again_only_after_rename(monkeypatch):
     assert values([Rename()]) == [0, 10, 2]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_ordered_converter_releases_consumed_inputs(reverse):
+    import weakref
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    refs = {}
+
+    class Lazy(dict):
+        def __getitem__(self, key):
+            value = torch.tensor(int(key))
+            refs[key] = weakref.ref(value)
+            return value
+
+    class Rename:
+        def rename_source_key(self, key):
+            return str(3 - int(key)), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = Lazy.fromkeys(["1", "2"])
+    entries = _checkpoint_load_entries(state, [Rename()] if reverse else [], [Converter()], None, {}, {"expert"})
+    first, second = ("2", "1") if reverse else ("1", "2")
+    assert next(entries)[0] == first
+    assert next(entries)[0] == second
+    assert refs[first]() is None
+
+
 def test_ordered_converter_preserves_entries_with_colliding_renames():
     from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
 
