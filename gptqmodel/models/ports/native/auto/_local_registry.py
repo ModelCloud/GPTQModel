@@ -267,6 +267,7 @@ CONFIG = vendored.CONFIG | _entries({
     "vit": "vit.configuration.ViTConfig",
     "segformer": "segformer.configuration.SegformerConfig",
     "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
+    "dpt": "dpt.configuration.DPTConfig",
     "vit_msn": "vit_msn.configuration.ViTMSNConfig",
     "dinov2": "dinov2.configuration.Dinov2Config",
     "dinov2_with_registers": "dinov2.configuration.Dinov2WithRegistersConfig",
@@ -490,6 +491,7 @@ SEMANTIC_SEGMENTATION = _entries({
 
 DEPTH_ESTIMATION = _entries({
     "depth_anything": "depth_anything.modeling.DepthAnythingForDepthEstimation",
+    "dpt": "dpt.modeling.DPTForDepthEstimation",
 })
 TEXT_RECOGNITION = _entries({
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",
@@ -534,6 +536,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "vit": "vit.processing.ViTProcessor",
     "segformer": "segformer.processing.SegformerProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
+    "dpt": "depth_anything.processing.DepthAnythingProcessor",
     "vit_msn": "vit.processing.ViTProcessor",
     "dinov2": "dinov2.processing.Dinov2Processor",
     "dinov2_with_registers": "dinov2.processing.Dinov2Processor",
@@ -612,6 +615,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "vit",
     "segformer",
     "depth_anything",
+    "dpt",
     "vit_msn",
     "dinov2",
     "dinov2_with_registers",
@@ -673,6 +677,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "vit": "vit.processing.ViTImageProcessor",
     "segformer": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
+    "dpt": "depth_anything.processing.DepthAnythingImageProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "vit_msn": "vit.processing.ViTImageProcessor",
     "dinov2": "dinov2.processing.Dinov2ImageProcessor",

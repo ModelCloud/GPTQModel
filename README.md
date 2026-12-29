@@ -57,7 +57,7 @@
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) |
   | Image classification | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
-  | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) |
+  | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large) |
   | Object detection | [YOLOS Tiny](docs/supported-models.md#yolos-tiny), [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
   | [Speech recognition and translation](docs/speech-calibration.md) | Audio Flamingo 3, NVIDIA Canary 1B v2, Cohere Transcribe 2 and Nano, Fun-ASR-Nano, Granite Speech and Speech Plus, Kyutai Speech-to-Text, Moonshine and Moonshine Streaming, Nemotron ASR Streaming, Parakeet (CTC, RNN-T and TDT), Qwen3 ASR, SeamlessM4T v1 and v2, Speech2Text, SpeechT5 ASR, VibeVoice ASR, Voxtral Realtime, full Whisper audio-to-text |
@@ -609,6 +609,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [ViT Base](docs/supported-models.md#vit-image-classification) | `vit` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
+| [DPT Large](docs/supported-models.md#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](docs/supported-models.md#swin-tiny) | `swin` |
 | [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny) | `swinv2` |

@@ -121,6 +121,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "vit": {"default": _released("vit/config.json")},
     "segformer": {"default": _released("segformer/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
+    "dpt": {"default": _released("dpt/config.json")},
     "vit_msn": {"default": _released("vit_msn/config.json")},
     "dinov2": {"default": _released("dinov2/config.json")},
     "dinov2_with_registers": {"default": _released("dinov2_with_registers/config.json")},

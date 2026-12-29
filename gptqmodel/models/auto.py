@@ -414,6 +414,7 @@ from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
+from .definitions.dpt import DPTQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
@@ -567,6 +568,7 @@ MODEL_MAP = {
     "vit_msn": ViTMSNQModel,
     "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
+    "dpt": DPTQModel,
     "dinov2": Dinov2QModel,
     "dinov2_with_registers": Dinov2WithRegistersQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
