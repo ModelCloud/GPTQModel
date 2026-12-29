@@ -559,6 +559,8 @@ def test_module_post_init_rejects_invalid_state():
     module.cdquant_scales[0, 0] = float("nan")
     with pytest.raises(ValueError, match="non-finite"):
         module.post_init()
+    with pytest.raises(ValueError, match="non-finite"):
+        module.dequantize_weight()
     module.cdquant_scales[0, 0] = 0.0
     with pytest.raises(ValueError, match="strictly positive"):
         module.post_init()

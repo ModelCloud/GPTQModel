@@ -258,6 +258,7 @@ class ReCastLinear(WeightOnlyQuantLinear):
             )
         self.recast_mode = resolved_mode
         self.ternary = self.recast_mode == "ternary"
+        self._packed_validated = False
         if register_buffers:
             self._allocate_buffers(bias=bias)
         elif not bias:
@@ -371,28 +372,35 @@ class ReCastLinear(WeightOnlyQuantLinear):
                 raise ValueError(
                     f"ReCastLinear `{getattr(self, 'name', '')}`: bias values cannot be stored exactly as float32."
                 )
+        stored_scales = recast_result.scales.to(dtype=torch.float16)
+        if recast_result.scales.dtype != torch.float16:
+            valid = torch.isfinite(stored_scales) & (stored_scales != 0)
+            if not bool(valid.all()):
+                raise ValueError(f"ReCastLinear `{self.name}`: scales must be finite and non-zero in float16.")
+        zeros = recast_result.zeros
         if not hasattr(self, "recast_codes"):
             self._allocate_buffers(bias=bias is not None)
+        if self.recast_mode == "asymmetric" and getattr(self, "recast_zeros", None) is None:
+            raise ValueError(f"ReCastLinear `{self.name}`: missing recast_zeros buffer.")
+        self._packed_validated = False
         device = self.recast_codes.device
         self.recast_codes.data.copy_(recast_result.codes.to(device=device))
-        self.recast_scales.data.copy_(recast_result.scales.to(device=device))
+        self.recast_scales.data.copy_(stored_scales.to(device=device))
         if self.recast_mode == "asymmetric":
-            zeros = recast_result.zeros
-            if zeros is None:
-                raise ValueError(
-                    f"ReCastLinear `{getattr(self, 'name', '')}`: asymmetric mode requires zero points."
-                )
-            if not hasattr(self, "recast_zeros") or self.recast_zeros is None:
-                raise ValueError(
-                    f"ReCastLinear `{getattr(self, 'name', '')}`: missing recast_zeros buffer."
-                )
             self.recast_zeros.data.copy_(zeros.to(device=device))
         if stored_bias is not None:
             self.bias.data.copy_(stored_bias.to(device=device))
+        self._packed_validated = True
         self.clear_weight_cache()
 
     # ------------------------------------------------------------------ validation
+    def _load_from_state_dict(self, *args, **kwargs):
+        # Direct state-dict loading can bypass post_init, including assign=True.
+        self._packed_validated = False
+        super()._load_from_state_dict(*args, **kwargs)
+
     def _validate_loaded_state(self) -> None:
+        self._packed_validated = False
         if self.checkpoint_payload_is_meta():
             return
         validate_recast_tensors(
@@ -406,10 +414,13 @@ class ReCastLinear(WeightOnlyQuantLinear):
             bits=self.bits,
             mode=self.recast_mode,
             out_features=self.out_features,
+            strict_scale_dtype=True,
         )
         bias = getattr(self, "bias", None)
         if bias is not None and not bool(torch.isfinite(bias).all()):
             raise ValueError(f"ReCastLinear `{getattr(self, 'name', '')}`: bias must be finite.")
+
+        self._packed_validated = True
 
     def validate_decode_range(self) -> None:
         self._validate_loaded_state()
@@ -448,6 +459,7 @@ class ReCastLinear(WeightOnlyQuantLinear):
             mode=self.recast_mode,
             dtype=torch.float32,
             out_features=stop - start,
+            validate=False,
         )
 
     # ------------------------------------------------------------------ forward
@@ -461,10 +473,25 @@ class ReCastLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__}({getattr(self, 'name', '')}) expected input width "
                 f"{self.in_features}, got {x.shape[-1]}."
             )
+        if not self._packed_validated:
+            self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features).to(torch.float32)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        chunks = []
+        if self.out_features <= rows_per_tile:
+            with fp32_epilogue_context(x.device.type):
+                weight = self._decoded_rows(0, self.out_features)
+                out = torch.nn.functional.linear(flat, weight)
+                if self.bias is not None:
+                    out = out + self.bias
+                del weight
+            del flat
+            return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        # Stage each wide tile directly into the visible output instead of
+        # retaining every tile for a second full-size concatenation.
+        out = torch.empty(
+            (rows, self.out_features), dtype=dtype, device=x.device
+        )
         with fp32_epilogue_context(x.device.type):
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
@@ -472,15 +499,10 @@ class ReCastLinear(WeightOnlyQuantLinear):
                 y = torch.nn.functional.linear(flat, weight)
                 if self.bias is not None:
                     y = y + self.bias[start:stop]
-                chunks.append(y)
-                del weight
+                out[:, start:stop].copy_(y)
+                del weight, y
         del flat
-        if len(chunks) == 1:
-            out = chunks[0]
-        else:
-            out = torch.cat(chunks, dim=-1)
-        del chunks
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (
