@@ -382,6 +382,14 @@ def _max_singular(
     eps = torch.finfo(dtype).eps
 
     if min(rows, cols) <= exact_limit or rows * cols <= exact_limit * exact_limit:
+        # Some CPU LAPACK builds abort in DLASCL on rank-deficient
+        # matrices with repeated rows. A run of n copies of r contributes
+        # n * r.T @ r to the Gram matrix, so one sqrt(n) * r preserves
+        # the singular values of interest and their right subspace.
+        if device.type == "cpu" and rows > 1:
+            distinct, counts = torch.unique_consecutive(matrix, dim=0, return_counts=True)
+            if distinct.size(0) < rows:
+                matrix = distinct * counts.to(dtype).sqrt().unsqueeze(1)
         _, singular, vh = torch.linalg.svd(matrix, full_matrices=False)
         sigma_max = singular[0]
         if float(sigma_max) == 0.0:

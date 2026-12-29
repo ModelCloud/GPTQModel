@@ -4,21 +4,27 @@ SPDX-License-Identifier: Apache-2.0 -->
 # GPTQ INT4 weights with FP8 or NVFP4 activations on GB10
 
 Both policies keep the saved GPTQ checkpoint in the ordinary INT32-packed
-`qweight`, `qzeros`, `scales`, and `g_idx` layout. `post_init()` reads those
-tensors once and builds nonpersistent GPU operands. The weight cache is never
-serialized. Selected Llama decoder layers carry encoded activations and their
+`qweight`, `qzeros`, `scales`, and `g_idx` layout.
+
+[W4AFP8](https://github.com/ModelCloud/GPTQModel/wiki/W4AFP8) validates the
+packed layout in `post_init()` and expands centered INT4 codes into E4M3
+operands on each forward pass. Budget temporary memory for that expansion.
+[W4A-NVFP4](https://github.com/ModelCloud/GPTQModel/wiki/W4A-NVFP4) builds
+two packed weight planes in `post_init()` and retains them across forwards.
+These derived operands are absent from the saved checkpoint.
+
+Selected Llama decoder layers carry encoded activations and their
 scales across decoder boundaries and into every selected GEMM. Operators that
 do not consume FP8/FP4 operands perform their arithmetic in wider precision,
 then pack once at the next GEMM or decoder boundary. The embedding, unselected
 decoder layers, and `lm_head` remain in the model dtype.
 
-Device and model-dtype conversions preserve the hardware weight-cache formats
-and bytes without rebuilding them. Repacking or loading native weight tensors
-invalidates every derived cache; call `post_init()` before using the new
-weights. Re-exporting a loaded W4A8 or NVFP4 checkpoint preserves the source
+Device and model-dtype conversions preserve the cached NVFP4 operand bytes.
+After repacking or loading new native weights, call `post_init()` to validate
+the layout and rebuild any derived operands. Re-exporting a loaded W4A8 or NVFP4 checkpoint preserves the source
 tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 
-| Policy | Input rounding | One-time weight operand | Group arithmetic |
+| Policy | Input rounding | Weight operand | Group arithmetic |
 | --- | --- | --- | --- |
 | `w4afp8` | E4M3, one dynamic scale per token | Exact E4M3 representation of each centered INT4 code | Apply each original GPTQ group scale to its FP8 MMA partial result |
 | `w4a_nvfp4` | E2M1, least-squares-refined E4M3 scale per 16 values, calibrated global scale | Two exact E2M1 planes satisfying `centered_code = low + 4 × high` | Add the two native FP4 partial results per group, then apply the original GPTQ scale |
@@ -37,7 +43,7 @@ scale with an E4M3 hardware scale. The `w4afp8` policy follows the per-token
 FP8 recipe; it is not an MXFP8 block scale format. Neither policy changes the
 checkpoint's weight codebook.
 
-For each NVFP4 activation block, the packer starts with two hardware-valid
+For each NVFP4 activation block, the default [least-squares recipe](https://github.com/ModelCloud/GPTQModel/wiki/NVFP4-Activation-Scale-Search) starts with two hardware-valid
 candidates. M=6 maps the block maximum to E2M1 value 6 and provides finer
 levels near zero. M=4 maps it to value 4 and provides a different set of
 middle and upper-range thresholds, while value 6 remains available as

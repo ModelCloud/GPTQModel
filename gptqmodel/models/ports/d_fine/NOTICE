@@ -1,0 +1,6 @@
+GPT-QModel independently implements D-FINE for inference and encoder quantization.
+
+Behavior references:
+- Peng et al., D-FINE: Redefine Regression Task in DETRs as Fine-grained Distribution Refinement, https://arxiv.org/abs/2410.13842
+- https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/d_fine
+- https://huggingface.co/ustc-community/dfine-nano-coco/tree/066438d3d8f0da137a37b38fdf3368fd4afceced

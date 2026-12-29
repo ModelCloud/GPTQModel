@@ -209,7 +209,8 @@ def eager_gqa(
     if normalize_sink_weights:
         sink_scores = sinks.view(1, -1, 1, 1).expand(*scores.shape[:-1], 1)
         scores = torch.cat((scores, sink_scores), dim=-1)
-    weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
+    softmax_dtype = torch.float64 if scores.dtype == torch.float64 else torch.float32
+    weights = F.softmax(scores, dim=-1, dtype=softmax_dtype).to(query.dtype)
     if normalize_sink_weights:
         weights = weights[..., :-1]
     weights = F.dropout(weights, p=dropout, training=training)
@@ -305,7 +306,8 @@ def tiled_eager_gqa(
                 scores = scores + mask
             else:
                 scores = scores + tile_mask
-        tile_weights = torch.nn.functional.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
+        softmax_dtype = torch.float64 if scores.dtype == torch.float64 else torch.float32
+        tile_weights = torch.nn.functional.softmax(scores, dim=-1, dtype=softmax_dtype).to(query.dtype)
         if dropout > 0.0:
             tile_weights = torch.nn.functional.dropout(tile_weights, p=dropout, training=training)
         if weights is not None:

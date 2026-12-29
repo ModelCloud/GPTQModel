@@ -128,6 +128,10 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "depth_anything": {
+      "definition": "DepthAnythingQModel",
+      "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
+    },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
@@ -1903,6 +1907,10 @@
       "definition": "GrinMoeQModel",
       "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
+    "grounding-dino": {
+      "definition": "GroundingDinoQModel",
+      "reason": "The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification."
+    },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
@@ -2690,6 +2698,10 @@
     "video_llama_3": {
       "definition": "VideoLlama3QModel",
       "reason": "Projection fusion has not been qualified for the VideoLLaMA3 decoder."
+    },
+    "hyperclovax_vision_v2": {
+      "definition": "HyperCLOVAXVisionV2QModel",
+      "reason": "HyperCLOVAX text decoder with projected Qwen2.5-VL image and video features. Projection fusion has not been qualified."
     },
     "video_llava": {
       "definition": "VideoLlavaQModel",
@@ -3504,6 +3516,14 @@
     "unispeech-sat": {
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
+    },
+    "rt_detr_v2": {
+      "definition": "RTDetrV2QModel",
+      "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "d_fine": {
+      "definition": "DFineQModel",
+      "reason": "D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile."
     },
     "data2vec-audio": {
       "definition": "Data2VecAudioCTCQModel",
@@ -5586,6 +5606,10 @@
       "definition": "AriaTextQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "audioflamingo3": {
+      "definition": "AudioFlamingo3QModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder. Fusion has not been qualified."
+    },
     "axk1": {
       "definition": "AXK1QModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5854,6 +5878,10 @@
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "musicflamingo": {
+      "definition": "MusicFlamingoQModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified."
+    },
     "musicgen": {
       "definition": "MusicgenCompositeQModel",
       "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
@@ -5997,6 +6025,10 @@
     "fsmt": {
       "definition": "FSMTQModel",
       "reason": "FSMT uses split post-norm decoder projections and has no fusion qualification."
+    },
+    "vits": {
+      "definition": "VitsQModel",
+      "reason": "VITS retains separate relative key and value terms and uses unfused encoder attention."
     },
     "m2m_100": {
       "definition": "M2M100QModel",

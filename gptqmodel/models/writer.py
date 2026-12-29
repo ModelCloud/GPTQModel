@@ -640,6 +640,7 @@ def _gptq_explicit_quantized_modules(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
         METHOD.TESSERAQ,
     ):
@@ -732,6 +733,7 @@ def _gptq_block_name_to_quantize(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
         METHOD.TESSERAQ,
     ):
@@ -1016,6 +1018,8 @@ def _stamp_save_meta(quantize_config) -> None:
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
     method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    if method == METHOD.QESC:
+        method = METHOD.GPTQ
     return method, resolve_quant_format(quantize_config.format, method)
 
 
@@ -3332,7 +3336,7 @@ def ModelWriter(cls):
 
             _defuse_export_shell(type(self), model)
             _canonicalize_external_checkpoint_filters(self, model, qcfg, self.checkpoint_file_name)
-            if qcfg.method == METHOD.GPTQ:
+            if qcfg.method in (METHOD.GPTQ, METHOD.QESC):
                 _canonicalize_checkpoint_dynamic(self, model, qcfg, self.checkpoint_file_name)
             modules = _select_export_shell_modules(
                 self, model, qcfg, config, checkpoint_dir=src,

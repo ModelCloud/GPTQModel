@@ -12,8 +12,10 @@ pages below document specific features, compatibility boundaries, and implementa
 | Install and run a model | [Installation and quickstart](https://github.com/ModelCloud/GPTQModel/wiki/Installation-and-Quickstart) · [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference) |
 | Quantize a model | [The `Quantize` API](quantize-api.md) |
 | Calibrate speech recognition models | [Sample rates, packing targets and decoding](speech-calibration.md) |
+| Check a mixed-precision rule | [Module names, matching and an offline test](module-targets.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
+| Schedule generation requests | [Continuous decoding and prefix reuse](continuous-decoding.md) · [Standalone conversion](../README.md#standalone-4-bit-conversion-and-inference) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
 | Recover quality and fine-tune | [EoRA](eora/README.md) · [PEFT](peft.md) · [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) |
 | Evaluate and deploy | [Evaluation](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation) · [Serving](https://github.com/ModelCloud/GPTQModel/wiki/Serving) |
@@ -120,6 +122,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)

@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import transformers.conversion_mapping as framework_conversion
 import transformers.core_model_loading as framework_core
@@ -58,9 +59,11 @@ _OWNED_HELPERS = (
     "dot_natural_key",
 )
 
-# Molmo3's package port uses canonical vocabulary names, so its conversion
-# table intentionally diverges from Transformers' legacy spellings.
-_CANONICAL_VOCABULARY_MAPPINGS = frozenset({"molmo3", "Molmo3VisionModel", "Molmo3TextModel"})
+# These entries are supplied by native ports rather than the 5.26 table.
+_NATIVE_ONLY = {"iquest_q1", "step3p5", "Step3p7ForConditionalGeneration", "step5", "step5_vl"}
+# Mistral Large 4 handles its text and vision keys together. PaddleOCR-VL
+# registers on port import. Step-3.7 maps its nested vision tower at the root.
+_FRAMEWORK_ONLY = {"mistral_large4", "mistral_large4_text", "paddleocr_vl", "step3p5_vision"}
 
 
 def test_checkpoint_seam_owns_conversion_operations():
@@ -87,7 +90,8 @@ def test_checkpoint_seam_owns_conversion_mapping():
 def test_owned_conversion_mapping_matches_framework_table():
     owned = conversion_mapping._build_checkpoint_conversion_mapping()
     framework = framework_conversion._build_checkpoint_conversion_mapping()
-    assert set(owned) == set(framework)
+    assert owned.keys() - framework.keys() == _NATIVE_ONLY
+    assert framework.keys() - owned.keys() == _FRAMEWORK_ONLY
 
     def signature(transform):
         return (
@@ -97,10 +101,54 @@ def test_owned_conversion_mapping_matches_framework_table():
             [type(op).__name__ for op in getattr(transform, "operations", ())],
         )
 
-    for model_type, transforms in owned.items():
-        if model_type in _CANONICAL_VOCABULARY_MAPPINGS:
-            continue
-        assert [signature(t) for t in transforms] == [signature(t) for t in framework[model_type]], model_type
+    # Compare complete ordered signatures for every shared entry. Require
+    # exactly the known differences, so additions and stale exceptions fail.
+    differences = {
+        name for name in owned.keys() & framework.keys()
+        if list(map(signature, owned[name])) != list(map(signature, framework[name]))
+    }
+    assert differences == {
+        "Molmo3TextModel", "Molmo3VisionModel", "molmo3", "deepseek_v4", "step3p7", "unlimited_ocr",
+    }
+
+
+def test_native_conversion_targets_use_runtime_module_names():
+    table = conversion_mapping._build_checkpoint_conversion_mapping()
+    cases = [
+        ("iquest_q1", "model.layers.1.self_attn.q_proj.weight", "model.layers.1.self_attn.q.weight"),
+        ("step3p5", "model.layers.44.mlp.down_proj.weight", "model.layers.44.mlp.down.weight"),
+        # The prediction layers are outside the decoder backbone.
+        ("step3p5", "model.layers.45.mlp.down_proj.weight", "model.layers.45.mlp.down_proj.weight"),
+        ("step3p7", "vision_model.conv1.weight", "model.vision_model.patch_embedding.weight"),
+        ("step5", "model.layers.2.self_attn.o_proj.weight", "model.layers.2.self_attn.out.weight"),
+        ("step5_vl", "vision_model.conv1.weight", "vision_model.patch_embedding.weight"),
+        ("deepseek_v4", "model.embed.weight", "model.token_embedding.weight"),
+        ("deepseek_v4", "layers.3.ffn.shared_experts.w1.weight", "layers.3.mlp.shared_experts.gate.weight"),
+        ("unlimited_ocr", "model.embed_tokens.weight", "model.language_model.token_embedding.weight"),
+        ("molmo3", "connector.image_projector.w1.weight", "multi_modal_projector.image_projector.gate.weight"),
+        ("Molmo3VisionModel", "transformer.resblocks.1.attention.wq.weight", "layers.1.self_attn.q.weight"),
+        ("Molmo3TextModel", "layers.1.q_norm.weight", "layers.1.self_attn.q_norm.weight"),
+    ]
+    assert table["Step3p7ForConditionalGeneration"] == table["step3p7"]
+    for name, source, expected in cases:
+        rules = [rule for rule in table[name] if isinstance(rule, checkpoint.WeightRenaming)]
+        assert checkpoint.apply_renamings(source, rules) == expected, (name, source)
+
+
+def test_port_owned_checkpoint_routes():
+    from gptqmodel.models.ports.mistral_large4.checkpoint import checkpoint_mapping
+    from gptqmodel.models.ports.paddleocr_vl.checkpoint import checkpoint_key_for_load
+
+    rules = checkpoint_mapping()
+    assert checkpoint.apply_renamings("vision_encoder.patch_conv.weight", rules) == (
+        "model.vision_tower.patch_embedding.weight"
+    )
+    assert checkpoint.apply_renamings("layers.1.attention.wq.weight", rules) == (
+        "model.language_model.layers.1.self_attn.q.weight"
+    )
+    source = "model.language_model.embed_tokens.weight"
+    assert checkpoint_key_for_load(source) == "model.token_embedding.weight"
+    assert checkpoint.get_checkpoint_conversion_mapping("paddleocr_vl")
 
 
 def test_checkpoint_seam_owns_transform_classes_and_engine():
@@ -818,3 +866,167 @@ def test_checkpoint_entries_sort_names_before_reading_values():
     assert reads == ["layers.2.weight"]
     assert list(entries) == [("layers.10.weight", "layers.10.weight", None, 10)]
     assert reads == ["layers.2.weight", "layers.10.weight"]
+
+
+def test_natural_sort_reuses_parts_without_changing_order():
+    cache = {}
+    names = ["layers.02.expert10.w", "layers.2.expert2.w", "layers.2.expert10.w", "layers.10.expert2.w"]
+    keys = [checkpoint.dot_natural_key(name, cache=cache) for name in names]
+    assert keys == [checkpoint.dot_natural_key(name) for name in names]
+    assert keys[0][0] is keys[1][0]
+    assert keys[0][2] is keys[2][2]
+    assert sorted(range(len(keys)), key=keys.__getitem__) == [1, 0, 2, 3]
+
+
+def test_natural_sort_bounds_unique_parts():
+    cache = {}
+    for i in range(5000):
+        assert checkpoint.dot_natural_key(str(i), cache=cache) == [(0, i)]
+    assert len(cache) <= 4096
+
+
+def test_ordered_converter_sorts_again_only_after_rename(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(key, **kwargs):
+        calls.append(key)
+        return natural_key(key, **kwargs)
+
+    class Converter:
+        def rename_source_key(self, key):
+            return ("packed", "expert") if key.startswith("expert.") else (key, None)
+
+    class Rename:
+        def rename_source_key(self, key):
+            return ("expert.11" if key == "expert.2" else key), None
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {"expert.10": 10, "expert.2": 2, "other": 0}
+
+    def values(renamings):
+        entries = engine._checkpoint_load_entries(state, renamings, [Converter()], None, {}, {"expert"})
+        return [entry[-1] for entry in entries]
+
+    assert values([]) == [0, 2, 10]
+    assert len(calls) == len(state)
+    assert values([Rename()]) == [0, 10, 2]
+
+
+def test_ordered_converter_preserves_entries_with_colliding_renames():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Rename:
+        def rename_source_key(self, key):
+            return ("expert.2" if key == "expert.10" else key), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {"expert.10": 10, "expert.3": 3, "expert.2": 2}
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert list(entries) == [
+        ("expert.2", "packed", "expert", 2),
+        ("expert.10", "packed", "expert", 10),
+        ("expert.3", "packed", "expert", 3),
+    ]
+
+
+@pytest.mark.parametrize("old,new", [
+    ("", "model.layers.2."),
+    ("model.layers.2.", ""),
+    ("model.", "decoder.core."),
+    ("model.", "other."),
+])
+def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, old, new):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    class Prefix:
+        def rename_source_key(self, key):
+            return new + key.removeprefix(old), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(key, **kwargs):
+        calls.append(key)
+        return natural_key(key, **kwargs)
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    state = {old + key: value for key, value in state.items()}
+    entries = engine._checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [2, 3, 10]
+    assert len(calls) == len(state)
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["add", "remove"])
+def test_ordered_converter_sorts_different_prefixes(remove):
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Prefix:
+        def rename_source_key(self, key):
+            if remove:
+                return key.partition(".")[2], None
+            return ("z." if key == "expert.2" else "a.") + key, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    if remove:
+        state = {"a.expert.10": 10, "z.expert.2": 2, "z.expert.3": 3}
+    entries = _checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
+    expected = [2, 3, 10] if remove else [3, 10, 2]
+    assert [row[-1] for row in entries] == expected
+
+
+def test_common_prefix_replacement_rejects_changed_expert_rows():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Rename:
+        def rename_source_key(self, key):
+            return key.replace("model.", "decoder.").replace(".10.", ".1."), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {f"model.expert.{i}.weight": i for i in (2, 3, 10)}
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [10, 2, 3]
+
+
+def test_uniform_prefix_releases_renamed_keys_before_collection_ends():
+    import weakref
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Name(str):
+        pass
+
+    class Rename:
+        def rename_source_key(self, key):
+            name = Name("decoder." + key)
+            refs.append(weakref.ref(name))
+            return name, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return ("packed", "expert") if "expert" in key else (key, None)
+
+    refs = []
+    state = {f"expert.{i}": i for i in range(20)}
+    state["other"] = 20
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert next(entries)[-1] == 20
+    assert all(ref() is None for ref in refs[:-1])
+    assert [row[-1] for row in entries] == list(range(20))

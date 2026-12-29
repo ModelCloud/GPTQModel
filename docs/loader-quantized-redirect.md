@@ -189,6 +189,8 @@ overrides. Converter inputs retain their original keys.
 
 The loader sorts checkpoint names in natural order before fetching values.
 This avoids allocating a temporary pair for every name and tensor handle.
+During the sort, up to 4,096 distinct path components share parsed sort keys.
+The cache is released when sorting finishes, before tensor loading begins.
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.
@@ -197,7 +199,8 @@ renames run once.
 flowchart LR
     A[Checkpoint] -->|Before| B[Sort name and tensor pairs]
     A -->|Now| C[Sort names only]
-    C --> D[Fetch each value in order]
+    C --> F[Reuse parsed path components during sorting]
+    F --> D[Fetch each value in order]
     D --> E[Reuse mapping for canonical keys]
 ```
 
@@ -207,6 +210,24 @@ flowchart LR
     A -->|Now| C[Resolve direct renames once]
     C --> D[Plan storage from tensor metadata]
     D --> E[Load tensors]
+```
+
+Ordered converters keep the initial order when names stay unchanged or
+when every input adds, removes, or replaces the same complete path prefix.
+For example, replacing `model.` with `decoder.core.` preserves the order
+of expert rows if the remaining paths match exactly. Otherwise the loader
+sorts in place before assigning rows and shards. Equal names retain their
+input order. The loader stores the prefix change once and
+keeps only names that diverge from it. If sorting is needed, it reconstructs
+the other names without running the renaming rules again.
+
+```mermaid
+flowchart LR
+    A[Prefix replaced] -->|Before| B[Retain every renamed path]
+    A -->|Now| F[Keep prefix change and exceptions]
+    F --> C{Uniform replacement and unchanged suffixes?}
+    C -->|No| D[Sort in place]
+    C -->|Yes| E[Keep initial order]
 ```
 
 #### Reusing dtype rules

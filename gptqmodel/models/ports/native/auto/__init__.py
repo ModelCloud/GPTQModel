@@ -209,8 +209,9 @@ MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_local.CAUSAL_LM, "causal LM")
 _CLASS_INDEX = {}
 for _table in (
     _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
-    _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
+    _local.MULTIMODAL_LM, _local.PRETRAINING, _local.TEXT_TO_WAVEFORM, _local.PROCESSOR,
     _local.TOKEN_CLASSIFICATION, _local.TEXT_RECOGNITION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION,
+    _local.DEPTH_ESTIMATION,
     _local.SPEECH_SEQ2SEQ,
     _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
@@ -467,6 +468,10 @@ class NativeForAudioTokenization(_NativeModel):
     _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
 
 
+class NativeForDepthEstimation(_NativeModel):
+    _table, _kind = _local.DEPTH_ESTIMATION, "depth estimation model"
+
+
 class NativeForTextRecognition(_NativeModel):
     _table, _kind = _local.TEXT_RECOGNITION, "text recognition model"
 
@@ -506,7 +511,7 @@ class NativeForPreTraining(_NativeModel):
 
 
 class NativeForTextToWaveform(_NativeModel):
-    _table, _kind = _registry.TEXT_TO_WAVEFORM, "text-to-waveform model"
+    _table, _kind = _local.TEXT_TO_WAVEFORM, "text-to-waveform model"
 
 
 _GENERIC_TOKENIZER_NAMES = frozenset({"TokenizersBackend", "PythonBackend", "PreTrainedTokenizerFast", "MistralCommonBackend"})
@@ -969,6 +974,7 @@ __all__ = [
     "NativeConfig",
     "NativeForAudioTokenization",
     "NativeForCTC",
+    "NativeForDepthEstimation",
     "NativeForTextRecognition",
     "NativeForCausalLM",
     "NativeForDecision",

@@ -1,0 +1,5 @@
+RT-DETRv2 independently implements the released basic ResNet-vd layout and
+iterative box refinement. The hybrid feature pyramid reuses GPT-QModel's
+D-FINE primitives and native deformable bilinear sampling. Behavior was
+verified with Transformers 5.26.0 models/rt_detr_v2 and the published PekingU
+rtdetr_v2_r18vd revision 5650961749fa93567c0d46fc7f43ea4f9e914107.

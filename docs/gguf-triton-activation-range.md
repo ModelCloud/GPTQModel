@@ -14,9 +14,14 @@ BF16 fragments and contributes to the FP32 accumulator before the BF16
 output store. BF16 with bias uses the FP32 IEEE dot to preserve small
 differences under cancellation. FP16 retains its direct dot route.
 
-For a biased output, a single finalizer adds canonical FP32 bias to the wide
-accumulator and stores the requested output dtype. The prior separate
-addition and cast created an extra output-sized FP32 allocation.
+Biased dispatch depends on the format and regime. Q5_K, Q4_K BF16/FP32 and
+Q1_0 BF16 prefill (`rows >= 128`) add canonical FP32 bias in the matmul store
+and write the public dtype directly; only non-finite entries are recomputed in
+FP64. Q6_K, Q4_K FP16 and the remaining Q1_0 regimes keep the two-stage FP32
+epilogue. For FP32 inputs there, the epilogue adds bias into the existing
+output tensor instead of allocating a second FP32 plane. Two-stage BF16 keeps
+the original FP32 activation copy because converting inside every matmul
+output tile measured slower.
 
 ```mermaid
 flowchart TD
@@ -28,7 +33,7 @@ flowchart TD
     C -- No --> T["Native FP16 or BF16 dot"]
     W --> D{"Bias present?"}
     T --> D
-    D -- Yes --> G["Add canonical bias in FP32 and store output dtype"]
+    D -- Yes --> G["Fused bias store or two-stage FP32 epilogue"]
     D -- No --> H["Use dot result in output dtype"]
     G --> I["Adapter and reshape"]
     H --> I
@@ -36,9 +41,11 @@ flowchart TD
 
 On an RTX 4090, a Q4_K FP32 input alternating 1.0002 and -1 across 4096
 columns produced zero through row normalization and 0.051239 through the
-FP32 dot. The FP64 packed-weight oracle gave 0.051227. The biased FP16
-finalizer reduced the peak transient allocation from 4,194,304 to 3,145,728
-bytes with 128 rows and K=N=4096.
+FP32 dot. The FP64 packed-weight oracle gave 0.051227. Historically, the
+biased FP16 finalizer reduced the peak transient allocation from 4,194,304
+to 3,145,728 bytes with 128 rows and K=N=4096; current scratch lifetimes and
+measurements are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#gguf-triton-biased-forward-scratch).
 
 ## Historical range measurements
 

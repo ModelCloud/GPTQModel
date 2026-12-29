@@ -28,8 +28,10 @@ from gptqmodel.models.ports.native.auto import NativeTokenizer
 from gptqmodel.models.ports.runtime import StaticCache, TokenizersBackend
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import (
     Step3p7Config,
+    Step3p7TextConfig,
 )
 from gptqmodel.models.ports.step3p7.modeling_step3p7 import (
+    Step3p7Attention,
     Step3p7ForConditionalGeneration,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -1199,3 +1201,49 @@ print("STEP3P7_WITHOUT_TRANSFORMERS_OK")
         f"exit={completed.returncode}\nstdout:\n{completed.stdout[-2000:]}\n"
         f"stderr:\n{completed.stderr[-2000:]}"
     )
+
+
+@pytest.mark.parametrize("layer_idx", [0, 1])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("pre_attn_scalar", [None, 16])
+def test_step3p7_attention_honors_query_pre_attn_scalar(layer_idx, dtype, pre_attn_scalar):
+    from transformers import Step3p7TextConfig as ReferenceTextConfig
+    from transformers.models.step3p7.modeling_step3p7 import Step3p7Attention as ReferenceAttention
+
+    raw = json.loads((FIXTURES / "config.json").read_text())["text_config"]
+    if pre_attn_scalar is None:
+        raw.pop("query_pre_attn_scalar", None)
+    else:
+        raw["query_pre_attn_scalar"] = pre_attn_scalar
+    reference_config = ReferenceTextConfig(**raw)
+    local_config = Step3p7TextConfig.from_dict(raw)
+    layer_config = reference_config.per_layer_config[layer_idx]
+    layer_config._attn_implementation = "eager"
+    local_config._attn_implementation = "eager"
+    reference = ReferenceAttention(layer_config, layer_idx).eval().to(dtype)
+    local = Step3p7Attention(local_config, layer_idx).eval().to(dtype)
+    generator = torch.Generator().manual_seed(123)
+    with torch.no_grad():
+        for reference_name, local_name in (
+            ("q_proj", "q"),
+            ("k_proj", "k"),
+            ("v_proj", "v"),
+            ("o_proj", "out"),
+            ("q_norm", "q_norm"),
+            ("k_norm", "k_norm"),
+            ("g_proj", "gate"),
+        ):
+            source = getattr(reference, reference_name)
+            target = getattr(local, local_name)
+            if target is not None and target.weight.shape == source.weight.shape:
+                target.weight.copy_(source.weight)
+    hidden = torch.randn(2, 7, 32, generator=generator, dtype=dtype)
+    cos = torch.randn(2, 7, 8, generator=generator, dtype=dtype)
+    sin = torch.randn(2, 7, 8, generator=generator, dtype=dtype)
+    with torch.inference_mode():
+        expected_output, expected_weights = reference(hidden, (cos, sin), attention_mask=None)
+        actual_output, actual_weights = local(hidden, (cos, sin), attention_mask=None)
+    assert local.scaling == reference.scaling
+    tolerance = {torch.float32: 1e-6, torch.float16: 2e-4, torch.bfloat16: 2e-3}[dtype]
+    torch.testing.assert_close(actual_output, expected_output, atol=tolerance, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=tolerance, rtol=0)

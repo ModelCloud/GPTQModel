@@ -16,6 +16,24 @@ Package import, quantization, checkpoint reload and generation use the package
 runtime even when Transformers is installed. Serialized configurations target
 the 5.26.0 format independently of installed packages.
 
+### Checkpoint key conversion
+
+When a checkpoint reports missing or unexpected weights, trace one released key
+to the corresponding parameter in the native model. Start with the built-in
+rules in `gptqmodel_torch/runtime/conversion_mapping.py`. A family can also
+supply rules in `gptqmodel/models/ports/<family>/checkpoint.py`. For example,
+Mistral Large 4 maps `vision_encoder.patch_conv.weight` to
+`model.vision_tower.patch_embedding.weight` in its own loader. PaddleOCR-VL
+registers mappings when its modeling module loads.
+
+Run `python -m pytest -q tests/test_runtime_checkpoint.py` with the test
+dependencies installed. The parity test compares the built-in tables before
+runtime registrations. It checks which entries belong to each table and
+compares the ordered conversion rules for shared entries. If a native module
+uses a different parameter name, verify the target against the model, add a
+released-key example and run the family's checkpoint loading tests before
+updating the expected differences.
+
 ### Inbound GPTQ and AWQ integrations
 
 Transformers, Optimum and PEFT initiate integration calls. The public

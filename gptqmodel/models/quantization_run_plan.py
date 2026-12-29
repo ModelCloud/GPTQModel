@@ -24,6 +24,7 @@ class ProcessorStep(str, Enum):
     NATIVE = "native"
     PREPROCESSOR = "preprocessor"
     GPTQ = "gptq"
+    QESC = "qesc"
     G2PTQ = "g2ptq"
     QQQ = "qqq"
     TWLA = "twla"
@@ -57,6 +58,7 @@ _CALIBRATED_PRIMARY = {
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
+    METHOD.QESC: ProcessorStep.QESC,
     METHOD.TSGO: ProcessorStep.GPTQ,
     METHOD.TESSERAQ: ProcessorStep.TESSERAQ,
     METHOD.QQQ: ProcessorStep.QQQ,
@@ -80,6 +82,7 @@ _CALIBRATED_PRIMARY = {
 # `looper.loop_processor`, so preflight and the adapter cannot disagree.
 _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.GPTQ: "primary",
+    ProcessorStep.QESC: "primary",
     ProcessorStep.G2PTQ: "primary",
     ProcessorStep.QQQ: "primary",
     ProcessorStep.TWLA: "primary",
@@ -100,6 +103,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.NATIVE: ("native_processor", "NativeProcessor"),
     ProcessorStep.PREPROCESSOR: ("module_preprocessor", "ModulePreProcessor"),
     ProcessorStep.GPTQ: ("gptq_processor", "GPTQProcessor"),
+    ProcessorStep.QESC: ("qesc_processor", "QESCProcessor"),
     ProcessorStep.G2PTQ: ("g2ptq_processor", "G2PTQProcessor"),
     ProcessorStep.QQQ: ("qqq_processor", "QQQProcessor"),
     ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
@@ -259,7 +263,7 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
-        if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND, METHOD.TESSERAQ):
+        if self.method in (METHOD.OSTQUANT, METHOD.QESC, METHOD.TSGO, METHOD.VQROUND, METHOD.TESSERAQ):
             # These methods need quantization state beyond the layer checkpoint.
             return False
         roles = tuple(

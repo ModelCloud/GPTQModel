@@ -7,6 +7,7 @@
     "pp_chart2table": "PPChart2TableQModel",
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
+    "depth_anything": "DepthAnythingQModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
     "pp_ocrv5_server_rec": "PPOCRV5ServerRecQModel",
     "pp_ocrv6_small_rec": "PPOCRV6SmallRecQModel",
@@ -50,6 +51,7 @@
     "inkling2_text": "Inkling2TextQModel",
     "inkling2_loop_text": "Inkling2LoopTextQModel",
     "hyperclovax": "HyperCLOVAXQModel",
+    "hyperclovax_vision_v2": "HyperCLOVAXVisionV2QModel",
     "git": "GitQModel",
     "dots3_note_text": "Dots3NoteTextQModel",
     "doge": "DogeQModel",
@@ -67,7 +69,10 @@
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
     "led": "LEDQModel",
+    "rt_detr_v2": "RTDetrV2QModel",
+    "d_fine": "DFineQModel",
     "fsmt": "FSMTQModel",
+    "vits": "VitsQModel",
     "m2m_100": "M2M100QModel",
     "trocr": "TrOCRQModel",
     "trocr_vision": "TrOCRVisionQModel",
@@ -304,6 +309,7 @@
     "paligemma": "PaliGemmaQModel",
     "pix2struct": "Pix2StructQModel",
     "donut": "DonutQModel",
+    "grounding-dino": "GroundingDinoQModel",
     "nemotron_asr_streaming": "NemotronAsrStreamingQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
@@ -392,6 +398,8 @@
     "unlimited-ocr": "UnlimitedOCRQModel",
     "voxtral": "VoxtralGPTQ",
     "vibevoice_asr": "VibeVoiceAsrQModel",
+    "audioflamingo3": "AudioFlamingo3QModel",
+    "musicflamingo": "MusicFlamingoQModel",
     "voxtral_realtime": "VoxtralRealtimeQModel",
     "xing4_0": "Xing4_0QModel",
     "xverse": "XverseQModel",
@@ -996,6 +1004,19 @@
         ["post_norm2:!"]
       ]
     },
+    "HyperCLOVAXVisionV2QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["post_norm1:!"],
+        ["post_norm2:!"]
+      ]
+    },
     "Inkling2LoopTextQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -1155,6 +1176,30 @@
         ["mixer.out_proj"]
       ]
     },
+    "RTDetrV2QModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "DFineQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "FSMTQModel/gptq": {
       "layers": ["model.decoder.layers"],
       "blocks": [
@@ -1258,6 +1303,19 @@
         ["mlp.down"]
       ]
     },
+    "DepthAnythingQModel/gptq": {
+      "layers": ["backbone.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attention_scale:!"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
+      ]
+    },
     "PPOCRV5MobileRecQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
@@ -1310,6 +1368,17 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "GroundingDinoQModel/gptq": {
+      "layers": ["model.text_backbone.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
       ]
     },
     "MBartQModel/gptq": {
@@ -1856,6 +1925,16 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "VitsQModel/gptq": {
+      "layers": ["text_encoder.encoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative:!"],
+        ["self_attn.out"],
+        ["self_attn_layer_norm:!"],
+        ["mlp.up:!", "mlp.down:!"],
+        ["final_layernorm:!"]
       ]
     },
     "M2M100QModel/gptq": {
@@ -4064,6 +4143,28 @@
     },
     "Qwen2_5_OmniGPTQ/gptq": {
       "layers": ["thinker.model.layers", "thinker.model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "AudioFlamingo3QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MusicFlamingoQModel/gptq": {
+      "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

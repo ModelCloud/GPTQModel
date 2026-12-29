@@ -84,6 +84,8 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     # packed layout.
     if method == METHOD.OSTQUANT:
         return METHOD.GPTQ
+    if method == METHOD.QESC:
+        return METHOD.GPTQ
     if method == METHOD.TSGO:
         return METHOD.GPTQ
     if method == METHOD.TESSERAQ:
