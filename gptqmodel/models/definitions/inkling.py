@@ -140,5 +140,11 @@ class InklingMMQModel(BaseQModel):
         )
         return additional_inputs
 
+    def capture_layer_type_replay_kwargs(
+        self, args, kwargs, batch_device, layer_input_kwargs
+    ):
+        # Inkling uses hybrid_sliding/full patterns rebuilt in prepare_layer_replay_kwargs.
+        return layer_input_kwargs
+
 
 __all__ = ["InklingMMQModel"]

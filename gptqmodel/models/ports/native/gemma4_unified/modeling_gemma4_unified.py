@@ -23,7 +23,6 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_masks_for_generate,
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -229,11 +228,9 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
             position_ids = (torch.arange(states.shape[1], device=states.device) + offset).unsqueeze(0)
         masks = attention_mask
         if not isinstance(masks, dict):
-            builders = {"full_attention": create_causal_mask, "sliding_attention": create_sliding_window_causal_mask}
-            masks = {
-                kind: builders[kind](self.config, states, attention_mask, cache, position_ids)
-                for kind in set(self.config.layer_types)
-            }
+            masks = resolve_gemma4_attention_masks(
+                self.config, states, attention_mask, cache, position_ids
+            )
         positions = {kind: self.rotary_emb(states, position_ids, kind) for kind in masks}
         shared = kwargs.pop("shared_kv_states", None)
         if shared is None:
@@ -464,7 +461,7 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
         masks = attention_mask
         if not isinstance(masks, dict):
-            masks = _multimodal_masks(
+            masks = resolve_gemma4_attention_masks(
                 self.config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids
             )
         text = self.language_model(
@@ -489,26 +486,95 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
         )
 
 
-def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids=None, **kwargs):
-    groups = None
-    if config.text_config.use_bidirectional_attention == "vision" and mm_token_type_ids is not None:
-        vision = (mm_token_type_ids == 1) | (mm_token_type_ids == 2)
-        starts = vision & ~nn.functional.pad(vision[:, :-1], (1, 0))
-        groups = (starts.long().cumsum(-1) - 1).masked_fill(~vision, -1)
-        if config.model_type == "gemma4":
-            # Regular Gemma 4 permits future vision tokens only in local layers;
-            # past tokens, including other tokens in that image, obey the window.
-            size = groups.size(-1)
-            def local_group(batch, head, query, key):
-                q = groups[batch, query.clamp_max(size - 1)]
-                k = groups[batch, key.clamp_max(size - 1)]
-                return (query < size) & (key < size) & (q >= 0) & (q == k) & (query - key < config.text_config.sliding_window)
+def _gemma4_vision_groups(mm_token_type_ids: torch.Tensor) -> torch.Tensor:
+    vision = (mm_token_type_ids == 1) | (mm_token_type_ids == 2)
+    starts = vision & ~nn.functional.pad(vision[:, :-1], (1, 0))
+    return (starts.long().cumsum(-1) - 1).masked_fill(~vision, -1)
 
-            args = (config.text_config, inputs_embeds, attention_mask, cache, position_ids)
-            return {"full_attention": create_causal_mask(*args),
-                    "sliding_attention": create_sliding_window_causal_mask(*args, or_mask_function=local_group)}
-    return create_masks_for_generate(
-        config.text_config, inputs_embeds, attention_mask, cache, position_ids, block_sequence_ids=groups
+
+def resolve_gemma4_attention_masks(
+    config,
+    inputs_embeds,
+    attention_mask,
+    cache=None,
+    position_ids=None,
+    mm_token_type_ids=None,
+    *,
+    layer_types=None,
+):
+    text_config = (
+        config.get_text_config()
+        if hasattr(config, "get_text_config")
+        else getattr(config, "text_config", config)
+    )
+    if text_config is None:
+        text_config = config
+    policy = getattr(text_config, "use_bidirectional_attention", None)
+    if policy not in (None, False, "vision", "all"):
+        raise ValueError(f"Unsupported Gemma 4 use_bidirectional_attention policy: {policy!r}")
+
+    is_regular_gemma4 = (
+        getattr(config, "model_type", None) == "gemma4"
+        or getattr(text_config, "model_type", None) == "gemma4_text"
+    )
+    declared = layer_types if layer_types is not None else getattr(text_config, "layer_types", None)
+    patterns = tuple(dict.fromkeys(declared)) if declared else ("full_attention", "sliding_attention")
+
+    groups = None
+    if policy == "vision" and mm_token_type_ids is not None:
+        groups = _gemma4_vision_groups(mm_token_type_ids.to(device=inputs_embeds.device))
+
+    masks = {}
+    if groups is not None and is_regular_gemma4:
+        # Regular Gemma 4 permits future vision tokens only in local layers;
+        # past tokens, including other tokens in that image, obey the window.
+        size = groups.size(-1)
+        sliding_window = text_config.sliding_window
+
+        def local_group(batch, head, query, key):
+            q = groups[batch, query.clamp_max(size - 1)]
+            k = groups[batch, key.clamp_max(size - 1)]
+            return (query < size) & (key < size) & (q >= 0) & (q == k) & (query - key < sliding_window)
+
+        for kind in patterns:
+            if kind == "full_attention":
+                masks[kind] = create_causal_mask(text_config, inputs_embeds, attention_mask, cache, position_ids)
+            elif kind == "sliding_attention":
+                masks[kind] = create_sliding_window_causal_mask(
+                    text_config,
+                    inputs_embeds,
+                    attention_mask,
+                    cache,
+                    position_ids,
+                    or_mask_function=local_group,
+                )
+        return masks
+
+    for kind in patterns:
+        if kind == "full_attention":
+            masks[kind] = create_causal_mask(
+                text_config,
+                inputs_embeds,
+                attention_mask,
+                cache,
+                position_ids,
+                block_sequence_ids=groups,
+            )
+        elif kind == "sliding_attention":
+            masks[kind] = create_sliding_window_causal_mask(
+                text_config,
+                inputs_embeds,
+                attention_mask,
+                cache,
+                position_ids,
+                block_sequence_ids=groups,
+            )
+    return masks
+
+
+def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids=None, **kwargs):
+    return resolve_gemma4_attention_masks(
+        config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids
     )
 
 
@@ -600,4 +666,5 @@ __all__ = [
     "Gemma4UnifiedForCausalLM",
     "Gemma4UnifiedModel",
     "Gemma4UnifiedForConditionalGeneration",
+    "resolve_gemma4_attention_masks",
 ]

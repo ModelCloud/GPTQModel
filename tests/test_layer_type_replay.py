@@ -862,3 +862,244 @@ def test_cohere_compass_full_attention_replay_keeps_none_position_embeddings():
         target_device=torch.device("cpu"),
     )
     assert additional_inputs["position_embeddings"] is None
+
+
+@pytest.mark.parametrize("unified", [False, True], ids=["gemma4", "gemma4_unified"])
+def test_gemma4_batch_feature_replay_shares_patterns_and_handles_explicit_implicit_transitions(unified):
+    from gptqmodel.models.ports.runtime import BatchFeature
+
+    if unified:
+        from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import (
+            Gemma4UnifiedConfig as Config,
+        )
+        from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import (
+            Gemma4UnifiedForConditionalGeneration as Model,
+        )
+        qmodel_cls = Gemma4UnifiedForConditionalGenerationGPTQ
+    else:
+        from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import Gemma4Config as Config
+        from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import (
+            Gemma4ForConditionalGeneration as Model,
+        )
+        qmodel_cls = Gemma4ForConditionalGenerationGPTQ
+
+    text_config = {
+        "vocab_size": 32,
+        "hidden_size": 16,
+        "intermediate_size": 32,
+        "num_hidden_layers": 3,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 8,
+        "max_position_embeddings": 64,
+        "sliding_window": 4,
+        "layer_types": ["full_attention", "sliding_attention", "full_attention"],
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "use_bidirectional_attention": "vision",
+    }
+    if not unified:
+        text_config["hidden_size_per_layer_input"] = 0
+    config = Config(text_config=text_config, vision_config=None, audio_config=None)
+    config._attn_implementation = "sdpa"
+    model = Model(config).eval()
+    qmodel = object.__new__(qmodel_cls)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+
+    hidden = torch.zeros(1, SEQ, 16)
+    pos = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+    batch = BatchFeature(
+        {
+            "input_ids": torch.arange(3, 3 + SEQ).unsqueeze(0),
+            "attention_mask": torch.ones(1, SEQ, dtype=torch.long),
+        }
+    )
+    qmodel.begin_input_capture_example(batch, torch.device("cpu"))
+    try:
+        layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden, "position_ids": pos},
+            batch_device=torch.device("cpu"),
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    assert layer_type_kwargs is not None
+    assert set(layer_type_kwargs["by_type"]) == {"full_attention", "sliding_attention"}
+    assert layer_type_kwargs["by_type"]["full_attention"]["attention_mask"] is None
+    assert torch.is_tensor(layer_type_kwargs["by_type"]["sliding_attention"]["attention_mask"])
+
+    layers = model.model.language_model.layers
+    # Drop captured mask (matching support_batch_quantize=False) and verify transitions:
+    # full (None) -> sliding (explicit tensor) -> full (None).
+    state = {"attention_mask": None, "position_ids": pos, "use_cache": False}
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=layers[0],
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=state,
+        target_device=torch.device("cpu"),
+    )
+    assert state["attention_mask"] is None
+
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=layers[1],
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=state,
+        target_device=torch.device("cpu"),
+    )
+    assert torch.is_tensor(state["attention_mask"])
+
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=layers[2],
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=state,
+        target_device=torch.device("cpu"),
+    )
+    assert state["attention_mask"] is None
+
+
+def test_unsupported_replay_mask_preserves_base_type_and_fails_on_other_pattern():
+    from gptqmodel.models.base import _LAYER_TYPE_MASK_UNSUPPORTED
+
+    class _UnknownPatternQModel(Gemma3QModel):
+        def _build_layer_type_attention_mask(
+            self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+        ):
+            if layer_type == "custom_attention":
+                return _LAYER_TYPE_MASK_UNSUPPORTED
+            return super()._build_layer_type_attention_mask(
+                text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+            )
+
+    model, _ = _gemma3_text()
+    model.config.layer_types = ["custom_attention", "full_attention"]
+    qmodel = object.__new__(_UnknownPatternQModel)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+    hidden = torch.zeros(1, SEQ, model.config.hidden_size)
+    pos = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+
+    qmodel.begin_input_capture_example({"attention_mask": None}, torch.device("cpu"))
+    try:
+        layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden, "position_ids": pos},
+            batch_device=torch.device("cpu"),
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    assert layer_type_kwargs["by_type"]["custom_attention"].get("attention_mask_unsupported") is True
+    assert "attention_mask" not in layer_type_kwargs["by_type"]["custom_attention"]
+
+    native_mask = torch.ones(1, 1, SEQ, SEQ, dtype=torch.bool)
+    base_inputs = {"attention_mask": native_mask}
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=types.SimpleNamespace(layer_type="custom_attention"),
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=base_inputs,
+        target_device=torch.device("cpu"),
+    )
+    assert base_inputs["attention_mask"] is native_mask
+
+    other_kwargs = {
+        "base_type": "full_attention",
+        "layer_types": ("full_attention", "custom_attention"),
+        "by_type": {"custom_attention": {"attention_mask_unsupported": True}},
+    }
+    with pytest.raises(ValueError, match="port-specific mask builder"):
+        qmodel._apply_layer_type_replay_kwargs(
+            layer=types.SimpleNamespace(layer_type="custom_attention"),
+            layer_type_kwargs=other_kwargs,
+            additional_inputs={"attention_mask": native_mask},
+            target_device=torch.device("cpu"),
+        )
+
+
+def test_generic_builder_marks_vision_policy_with_mm_token_type_ids_unsupported():
+    model, qmodel_cls = _gemma3_text()
+    object.__setattr__(model.config, "use_bidirectional_attention", "vision")
+    qmodel = object.__new__(qmodel_cls)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+    hidden = torch.zeros(1, SEQ, model.config.hidden_size)
+    pos = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+    mm_types = torch.zeros(1, SEQ, dtype=torch.long)
+    mm_types[0, 1:4] = 1
+
+    qmodel.begin_input_capture_example(
+        {"attention_mask": torch.ones(1, SEQ, dtype=torch.long), "mm_token_type_ids": mm_types},
+        torch.device("cpu"),
+    )
+    try:
+        layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden, "position_ids": pos},
+            batch_device=torch.device("cpu"),
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    assert layer_type_kwargs["by_type"]["sliding_attention"]["attention_mask_unsupported"] is True
+    assert layer_type_kwargs["by_type"]["full_attention"]["attention_mask_unsupported"] is True
+    with pytest.raises(ValueError, match="port-specific mask builder"):
+        qmodel._apply_layer_type_replay_kwargs(
+            layer=model.model.layers[1],
+            layer_type_kwargs=layer_type_kwargs,
+            additional_inputs={"attention_mask": None},
+            target_device=torch.device("cpu"),
+        )
+
+
+def test_layer_type_replay_caches_masks_on_batch_device_and_transfers_active_entry(monkeypatch):
+    from gptqmodel.models import base as base_mod
+
+    model, qmodel_cls = _gemma3_text()
+    qmodel = object.__new__(qmodel_cls)
+    nn.Module.__init__(qmodel)
+    qmodel.model = model
+    hidden = torch.zeros(1, SEQ, model.config.hidden_size)
+    pos = torch.arange(SEQ, dtype=torch.long).unsqueeze(0)
+    batch_device = torch.device("cpu")
+    target_device = torch.device("cpu")
+
+    moved_calls = []
+    real_move_to = base_mod.move_to
+
+    def tracking_move_to(value, device=None):
+        moved_calls.append((value, device))
+        return real_move_to(value, device=device)
+
+    monkeypatch.setattr(base_mod, "move_to", tracking_move_to)
+
+    qmodel.begin_input_capture_example({"attention_mask": None}, batch_device)
+    try:
+        layer_type_kwargs = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden, "position_ids": pos},
+            batch_device=batch_device,
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    # Check cached masks stay on batch_device.
+    for entry in layer_type_kwargs["by_type"].values():
+        mask = entry.get("attention_mask")
+        if torch.is_tensor(mask):
+            assert mask.device == batch_device
+
+    moved_calls.clear()
+    sliding_mask = layer_type_kwargs["by_type"]["sliding_attention"]["attention_mask"]
+    full_mask = layer_type_kwargs["by_type"]["full_attention"]["attention_mask"]
+    state = {"attention_mask": None}
+    qmodel._apply_layer_type_replay_kwargs(
+        layer=model.model.layers[0],
+        layer_type_kwargs=layer_type_kwargs,
+        additional_inputs=state,
+        target_device=target_device,
+    )
+    moved_masks = [value for value, _ in moved_calls if torch.is_tensor(value)]
+    assert any(mask is sliding_mask for mask in moved_masks)
+    assert all(mask is not full_mask for mask in moved_masks)
