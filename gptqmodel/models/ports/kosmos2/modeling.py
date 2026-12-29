@@ -50,6 +50,8 @@ class Kosmos2MLP(nn.Module):
 
 
 class Kosmos2TextLayer(GradientCheckpointingLayer):
+    attn_cls = BartAttn
+
     @staticmethod
     def context_layer_norm_eps(config):
         return config.layer_norm_eps
@@ -58,7 +60,7 @@ class Kosmos2TextLayer(GradientCheckpointingLayer):
         super().__init__()
         width, eps = config.hidden_size, config.layer_norm_eps
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = BartAttn(
+        self.self_attn = self.attn_cls(
             width, config.attention_heads, config.attention_dropout, is_causal=True, is_decoder=True,
             config=config, layer_idx=index, context_layer_norm_eps=self.context_layer_norm_eps(config),
         )
@@ -142,13 +144,15 @@ class Kosmos2TextModel(TypedModelBase):
 
 
 class Kosmos2ImageProjection(nn.Module):
+    attn_cls = BartAttn
+
     def __init__(self, config):
         super().__init__()
         text, vision = config.text_config, config.vision_config
         width = text.hidden_size
         self.input_projection = nn.Linear(vision.hidden_size, width)
         self.query_embeddings = nn.Parameter(torch.empty(config.latent_query_num, width))
-        self.cross_attn = BartAttn(width, text.attention_heads, text.attention_dropout, config=text)
+        self.cross_attn = self.attn_cls(width, text.attention_heads, text.attention_dropout, config=text)
 
     def forward(self, features):
         projected = self.input_projection(features)

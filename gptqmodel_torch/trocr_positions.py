@@ -26,7 +26,9 @@ class TokenPositions(nn.Module):
 
     def _encode(self, indices):
         half = self.width // 2
-        freqs = torch.arange(half, device=indices.device, dtype=torch.float32)
-        phases = indices.unsqueeze(-1) * (-math.log(10000) * freqs / (half - 1)).exp()
-        result = torch.cat([phases.sin(), phases.cos()], -1)
+        frequencies = torch.exp(
+            torch.arange(half, device=indices.device, dtype=torch.int64).float() * (-math.log(10000) / (half - 1))
+        )
+        phases = indices.float().unsqueeze(-1) * frequencies.unsqueeze(0)
+        result = torch.cat([torch.sin(phases), torch.cos(phases)], -1)
         return nn.functional.pad(result, (0, self.width % 2))

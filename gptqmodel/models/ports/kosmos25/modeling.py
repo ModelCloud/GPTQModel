@@ -15,7 +15,7 @@ from ..kosmos2.modeling import (
     Kosmos2TextModel,
 )
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttn
+from ..native.bart.modeling_bart import BartAttn, PreScaledBartAttn
 from ..pix2struct.modeling import Pix2StructVisionEncoder, Pix2StructVisionLayer
 from ..runtime import BaseModelOutputWithPooling, OutputRecorder, can_return_tuple
 from ..t5.modeling import T5Attn
@@ -38,9 +38,15 @@ class Kosmos25VisionEncoder(Pix2StructVisionEncoder):
 
 
 class Kosmos25TextLayer(Kosmos2TextLayer):
+    attn_cls = PreScaledBartAttn
+
     @staticmethod
     def context_layer_norm_eps(config):
         return None
+
+
+class Kosmos25ImageProjection(Kosmos2ImageProjection):
+    attn_cls = PreScaledBartAttn
 
 
 class Kosmos25TextModel(Kosmos2TextModel):
@@ -62,13 +68,13 @@ class Kosmos25TextModel(Kosmos2TextModel):
         return super()._image_conditioning(hidden, image_embeds, image_embeds_position_mask)
 
     def _embedding_output(self, hidden, positions, image_embeds_position_mask):
-        embedded = super()._embedding_output(hidden, positions, image_embeds_position_mask)
+        positions = positions.to(hidden)
         if image_embeds_position_mask is None:
             segments = hidden.new_zeros(hidden.shape[:2], dtype=torch.long)
         else:
             segments = image_embeds_position_mask.ne(0).to(device=hidden.device, dtype=torch.long)
             segments = F.pad(segments, (0, hidden.size(1) - segments.size(1)))
-        return embedded + self.segment_embedding(segments)
+        return hidden * self.embedding_scale + (positions + self.segment_embedding(segments).to(positions))
 
 
 class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
@@ -80,7 +86,7 @@ class Kosmos25ForConditionalGeneration(Kosmos2ForConditionalGeneration):
         config.vision_config._attn_implementation = config._attn_implementation
         config.text_config._attn_implementation = config._attn_implementation
         self.vision_model = Kosmos25VisionEncoder(config.vision_config)
-        self.image_to_text_projection = Kosmos2ImageProjection(config)
+        self.image_to_text_projection = Kosmos25ImageProjection(config)
         self.text_model = Kosmos25TextModel(config.text_config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()

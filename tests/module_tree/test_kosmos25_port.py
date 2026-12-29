@@ -92,6 +92,102 @@ def test_processor_vision_segment_embeddings_and_cached_decode_match_reference()
     assert torch.equal(native.generate(**single, max_new_tokens=3), native.generate(**single, max_new_tokens=3, use_cache=False))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_text_attention_pre_scales_queries(dtype):
+    hf = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.kosmos2_5.modeling_kosmos2_5 import Kosmos2_5TextAttention
+
+    from gptqmodel.models.ports.kosmos25.configuration import Kosmos25TextConfig
+    from gptqmodel.models.ports.kosmos25.modeling import Kosmos25TextLayer
+
+    local_config = Kosmos25TextConfig(
+        embed_dim=32, attention_heads=4, layers=1, ffn_dim=64, vocab_size=26, attn_implementation="eager",
+    )
+    local = Kosmos25TextLayer(local_config, 0).self_attn.eval()
+    reference_config = hf.Kosmos2_5TextConfig(
+        embed_dim=32, attention_heads=4, layers=1, ffn_dim=64, vocab_size=26,
+    )
+    reference_config._attn_implementation = "eager"
+    reference = Kosmos2_5TextAttention(
+        reference_config, 32, 4, 0.0, is_decoder=True, is_causal=True, layer_idx=0,
+    ).eval()
+
+    torch.manual_seed(7)
+    for parameter in local.parameters():
+        parameter.normal_(0, 0.2)
+    reference.load_state_dict({
+        "q_proj.weight": local.q.weight.clone(),
+        "q_proj.bias": local.q.bias.clone(),
+        "k_proj.weight": local.k.weight.clone(),
+        "k_proj.bias": local.k.bias.clone(),
+        "v_proj.weight": local.v.weight.clone(),
+        "v_proj.bias": local.v.bias.clone(),
+        "out_proj.weight": local.out.weight.clone(),
+        "out_proj.bias": local.out.bias.clone(),
+    }, strict=True)
+
+    local = local.to(dtype)
+    reference = reference.to(dtype)
+    hidden = torch.randn(2, 13, 32, dtype=dtype)
+    mask = torch.triu(torch.full((13, 13), -1e4, dtype=dtype), diagonal=1)[None, None]
+    local_output, local_weights = local(hidden, attention_mask=mask)
+    reference_output, reference_weights = reference(hidden, attention_mask=mask)
+    torch.testing.assert_close(local_output, reference_output, atol=0, rtol=0)
+    torch.testing.assert_close(local_weights, reference_weights, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_half_precision_matches_reference(dtype):
+    hf = pytest.importorskip("transformers", minversion="5.26.0")
+    native_processor = Kosmos25ImageProcessor(patch_size={"height": 2, "width": 2}, max_patches=24)
+    external_processor = hf.Kosmos2_5ImageProcessor(patch_size={"height": 2, "width": 2}, max_patches=24)
+    actual_patches = native_processor(images(), return_tensors="pt").flattened_patches
+    reference_patches = external_processor(images(), return_tensors="pt").flattened_patches
+
+    config = hf.Kosmos2_5Config(**settings())
+    config._attn_implementation = "eager"
+    with torch.random.fork_rng():
+        torch.manual_seed(470)
+        reference = hf.Kosmos2_5ForConditionalGeneration(config).eval()
+        for parameter in reference.vision_model.parameters():
+            if parameter.ndim > 1:
+                parameter.normal_(std=0.12)
+        reference.text_model.model.segment_emb.weight.copy_(torch.linspace(-0.3, 0.2, 64).reshape(2, 32))
+    native = Kosmos25ForConditionalGeneration(Kosmos25Config(**settings())).eval()
+    native.load_state_dict(
+        {checkpoint_key(name): tensor for name, tensor in reference.state_dict().items()},
+        strict=True,
+    )
+    reference = reference.to(dtype)
+    native = native.to(dtype)
+
+    tokens = torch.tensor([[0, 4, 0, 0, 0, 5, 6, 15], [1, 0, 4, 0, 0, 0, 5, 7]])
+    slots = torch.tensor([[0, -1, 1, 1, 1, -1, 0, 0], [0, 0, -1, 1, 1, 1, -1, 0]])
+    shared = {"input_ids": tokens, "attention_mask": tokens.ne(1).long(), "image_embeds_position_mask": slots}
+    native_out = native(
+        **shared, flattened_patches=actual_patches.to(dtype), use_cache=False,
+        output_hidden_states=True, output_attentions=True,
+    )
+    reference_out = reference(
+        **shared, flattened_patches=reference_patches.to(dtype), use_cache=False,
+        output_hidden_states=True, output_attentions=True,
+    )
+    tolerance = 1e-4 if dtype == torch.float16 else 1e-3
+    torch.testing.assert_close(native_out.logits, reference_out.logits, atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(native_out.hidden_states, reference_out.hidden_states, atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(native_out.attentions, reference_out.attentions, atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(
+        native_out.image_outputs.last_hidden_state, reference_out.image_outputs.last_hidden_state,
+        atol=tolerance, rtol=tolerance,
+    )
+    torch.testing.assert_close(
+        native_out.image_outputs.pooler_output, reference_out.image_outputs.pooler_output,
+        atol=tolerance, rtol=tolerance,
+    )
+
+
 @pytest.fixture
 def checkpoint(tmp_path):
     root = tmp_path / "dense"
