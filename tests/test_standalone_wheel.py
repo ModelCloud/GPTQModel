@@ -23,7 +23,7 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         assert metadata["Name"] == "gptqmodel-torch"
         assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel_torch/version.py"))["__version__"]
         expected_base_names = {
-            "torch", "datashoal", "packaging", "pypcre", "logbar", "tqdm",
+            "torch", "datashoal", "packaging", "pypcre", "logbar",
             "tokenicer",
         }
         lines = (repo / "requirements.txt").read_text(encoding="utf-8").splitlines()
@@ -32,6 +32,7 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
             if line.strip() and not line.lstrip().startswith("#"):
                 requirement = Requirement(line)
                 main_requirements[canonicalize_name(requirement.name)] = requirement
+        assert "tqdm" not in main_requirements
         expected_extras = {
             'timm>=1.0.22; extra == "gemma3n"', 'timm>=1.0.22; extra == "fastvlm"',
             'sacremoses>=0.2; extra == "moses"', 'rjieba; extra == "roformer"',

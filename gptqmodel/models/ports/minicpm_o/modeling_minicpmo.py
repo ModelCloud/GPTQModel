@@ -35,9 +35,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import torch.nn.utils.parametrize as P
+from logbar import tqdm
 from torch import nn
 from torch.nn.utils.parametrizations import weight_norm
-from tqdm import tqdm
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -4179,11 +4179,7 @@ class MiniCPMTTS(TypedModelBase):
         condition_length = inputs_embeds.shape[1]
         pbar: Optional[tqdm] = None
         if show_tqdm:
-            pbar = tqdm(
-                total=max_new_token,
-                desc="code",
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}(max) [{elapsed}, {rate_fmt}{postfix}]",
-            )
+            pbar = tqdm(total=max_new_token, desc="code")
 
         if streaming:
             raise NotImplementedError("this kind of streaming is not supported yet")
@@ -4389,11 +4385,7 @@ class MiniCPMTTS(TypedModelBase):
         condition_length = inputs_embeds.shape[1]
         pbar: Optional[tqdm] = None
         if show_tqdm:
-            pbar = tqdm(
-                total=max_new_token,
-                desc="code",
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}(max) [{elapsed}, {rate_fmt}{postfix}]",
-            )
+            pbar = tqdm(total=max_new_token, desc="code")
 
         new_tokens = torch.zeros(
             inputs_embeds.shape[0],

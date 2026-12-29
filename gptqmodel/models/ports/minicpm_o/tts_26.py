@@ -24,10 +24,10 @@ from typing import List, Literal, Optional, Union
 
 import numpy as np
 import torch
+from logbar import tqdm
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
-from tqdm import tqdm
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
