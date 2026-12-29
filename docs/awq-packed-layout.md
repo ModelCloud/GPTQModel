@@ -69,6 +69,12 @@ The Marlin zero-point path is the same decision, then `marlin_zero_points`
 applies the Marlin permutation. Skipping the 8-bit undo leaves the natural
 column order that `marlin_zero_points` expects.
 
+`unpack_reorder_pack` requests INT32 codes with the reverse extraction offsets
+already folded into the shift table. The unpacked codes therefore arrive in
+natural column order without a separate `reverse_awq_order` column gather or
+post-unpack mask plane, and `pack_exllama` shifts one INT32 lane at a time.
+See [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).
+
 ## Before and after
 
 | Reader | Old behaviour | New behaviour |
@@ -158,3 +164,13 @@ flowchart LR
     C --> D["OR into the output words"]
     D --> E["Return the same packed layout"]
 ```
+
+Each iteration copies one strided lane into a reusable owned INT32 buffer,
+masks and shifts it in place, and ORs it into the output words before reusing
+the buffer for the next lane. The generic
+2..8-bit `_pack_contiguous` stream reads full 32-code blocks through an
+`as_strided` view and copies one word-sized INT32 field per packed word, plus
+a bounded 32-column tail for a partial block. `quantize_awq_weight` passes its
+float code view directly to `pack_awq`, so packing casts only the fields or
+lanes it writes rather than a full INT32 code plane. See
+[AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).

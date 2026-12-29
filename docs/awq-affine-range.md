@@ -60,6 +60,13 @@ flowchart LR
     D --> E
 ```
 
+When the group index is irregular and the weight is 2-D, `awq_affine_codes`
+tiles the output rows: each tile gathers its divisor columns and converts its
+zero points into an owned tile before rounding and clamping into the output.
+The regular integer-group path stays a broadcast over grouped rows, and scalar
+or small shapes keep the single-expression fallback. The bounded scratch is
+documented in [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).
+
 ## Standalone finite-grid validation
 
 The standalone packer reuses the source extrema for both fitting and validation.
@@ -103,3 +110,13 @@ flowchart TD
     G --> H
     P -- No --> H
 ```
+
+Both `_awq_round_affine_codes` and `_awq_bound_affine_codes` bound their
+scratch by row tiles on large grids. The FP32 direct path writes the
+FP64-rounded quotient into the FP32 result slice without a second FP32 tile;
+FP16 and BF16 results receive one FP32 tile at a time. `_awq_bound_affine_codes`
+clones the input once and updates each tile in place, while
+`_awq_bound_affine_codes_inplace` applies the same mask updates to freshly
+owned dense-repair codes without allocating a second code plane. FP64 sources,
+small grids, scalar shapes and sparse indexed repair keep their existing
+paths. See [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).
