@@ -858,6 +858,16 @@
       }
     }
   },
+  "pvt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pvt/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "pvt_v2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/pvt_v2/config.json"},

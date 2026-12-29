@@ -184,6 +184,10 @@
       "definition": "DPTQModel",
       "reason": "DPT uses bidirectional ViT attention. Projection fusion remains unqualified."
     },
+    "pvt": {
+      "definition": "PvtQModel",
+      "reason": "The final PVT stage has no qualified fusion profile."
+    },
     "pvt_v2": {
       "definition": "PvtV2QModel",
       "reason": "The final PVTv2 stage has no qualified fusion profile."

@@ -55,7 +55,7 @@
   | Masked image reconstruction | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) |
   | Image features | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [DINOv3 ViT Small](docs/supported-models.md#dinov3-vit-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification) |
-  | Image classification | [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
+  | Image classification | [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large) |
   | Object detection | [YOLOS Tiny](docs/supported-models.md#yolos-tiny), [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
@@ -613,6 +613,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViViT B/16x2](docs/supported-models.md#vivit-video-classification) | `vivit` |
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [ViT Base](docs/supported-models.md#vit-image-classification) | `vit` |
+| [PVT Tiny](docs/supported-models.md#pvt-tiny) | `pvt` |
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
 | [DPT Large](docs/supported-models.md#dpt-large) | `dpt` |
