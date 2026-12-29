@@ -4121,6 +4121,7 @@ class MODALITY(str, Enum):
     MASKED_IMAGE_MODELING = "masked_image_modeling"
     SEMANTIC_SEGMENTATION = "semantic_segmentation"
     IMAGE_TO_DEPTH = "image_to_depth"
+    IMAGE_MATTING = "image_matting"
     IMAGE_TO_TEXT = "image_to_text"
     VIDEO_TO_TEXT = "video_to_text"
     # TEXT_TO_IMAGE = "text_to_image"

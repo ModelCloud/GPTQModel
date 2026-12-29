@@ -13,6 +13,7 @@
     "convnext": "ConvNextQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
+    "vitmatte": "VitMatteQModel",
     "mobilevit": "MobileViTQModel",
     "levit": "LevitQModel",
     "cvt": "CvtQModel",
@@ -1451,6 +1452,17 @@
       ]
     },
     "HieraQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "VitMatteQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
