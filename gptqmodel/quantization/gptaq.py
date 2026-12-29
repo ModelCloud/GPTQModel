@@ -767,8 +767,7 @@ class GPTAQ(NativeHessianGPTQ):
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1
-            Losses1.div_(2)
-            loss_total.add_(Losses1.sum(dtype=loss_total.dtype))
+            self._accumulate_block_loss(loss_total, Losses1)
 
             if P1 is None and P2 is None:
                 W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
