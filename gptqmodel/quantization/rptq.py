@@ -37,6 +37,45 @@ from .rptq_codec import (
 
 log = setup_logger()
 
+_RPTQ_CHUNK_VALUES = 1 << 19
+
+
+def _permute_weight_rows(
+    weight: torch.Tensor,
+    perm: torch.Tensor,
+    work_dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    source = weight.detach()
+    source_perm = perm.to(device=source.device, dtype=torch.int64)
+    out = torch.empty((rows, columns), dtype=work_dtype, device=device)
+    rows_per_chunk = max(1, min(rows, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        out[start:stop] = source[start:stop, source_perm].to(device=device, dtype=work_dtype)
+    return out
+
+
+def _permute_square_rows(
+    matrix: torch.Tensor,
+    perm: torch.Tensor,
+    work_dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    columns = int(matrix.shape[0])
+    source = matrix.detach()
+    source_perm = perm.to(device=source.device, dtype=torch.int64)
+    out = torch.empty((columns, columns), dtype=work_dtype, device=device)
+    rows_per_chunk = max(1, min(columns, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, columns, rows_per_chunk):
+        stop = min(start + rows_per_chunk, columns)
+        chunk = source.index_select(0, source_perm[start:stop])
+        chunk = chunk.index_select(1, source_perm)
+        out[start:stop] = chunk.to(device=device, dtype=work_dtype)
+    return out
+
+
 @dataclass(frozen=True)
 class ClusterPlan:
     """Canonical channel permutation and non-empty cluster boundaries."""
@@ -135,9 +174,7 @@ def cluster_channels(
     if isinstance(clusters, bool) or not isinstance(clusters, int) or clusters <= 0:
         raise ValueError(f"RPTQ clusters must be a positive integer, got {clusters!r}.")
     if clusters > width:
-        raise ValueError(
-            f"RPTQ clusters ({clusters}) cannot exceed in_features ({width})."
-        )
+        raise ValueError(f"RPTQ clusters ({clusters}) cannot exceed in_features ({width}).")
     if isinstance(iters, bool) or not isinstance(iters, int) or iters <= 0:
         raise ValueError(f"RPTQ cluster iterations must be a positive integer, got {iters!r}.")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
@@ -156,9 +193,7 @@ def cluster_channels(
     if all_equal:
         base, extra = divmod(width, clusters)
         sizes = [base + (1 if index < extra else 0) for index in range(clusters)]
-        labels = torch.cat(
-            [torch.full((size,), index, dtype=torch.int64) for index, size in enumerate(sizes)]
-        )
+        labels = torch.cat([torch.full((size,), index, dtype=torch.int64) for index, size in enumerate(sizes)])
         perm = torch.arange(width, dtype=torch.int64)
         bounds = torch.tensor([0, *torch.cumsum(torch.tensor(sizes), 0).tolist()], dtype=torch.int64)
         return ClusterPlan(perm=perm, bounds=bounds, iterations=0)
@@ -174,9 +209,7 @@ def cluster_channels(
         total = nearest.sum()
         if bool(total > 0):
             weights = nearest / total
-            chosen_index = int(
-                torch.multinomial(weights, 1, generator=generator).item()
-            )
+            chosen_index = int(torch.multinomial(weights, 1, generator=generator).item())
         else:
             remaining = [index for index in range(width) if index not in chosen]
             if not remaining:
@@ -211,9 +244,7 @@ def cluster_channels(
             mapping[label] = len(mapping)
         canonical[index] = mapping[label]
     if len(mapping) != clusters:
-        raise ValueError(
-            f"RPTQ clustering produced {len(mapping)} non-empty clusters, expected {clusters}."
-        )
+        raise ValueError(f"RPTQ clustering produced {len(mapping)} non-empty clusters, expected {clusters}.")
     perm = torch.argsort(canonical, stable=True)
     counts = torch.bincount(canonical, minlength=clusters)
     if bool((counts <= 0).any()):
@@ -225,9 +256,7 @@ def cluster_channels(
 
 def _cluster_column_map(bounds: torch.Tensor, clusters: int, device: torch.device) -> torch.Tensor:
     sizes = (bounds[1:] - bounds[:-1]).to(device=device, dtype=torch.int64)
-    return torch.repeat_interleave(
-        torch.arange(clusters, dtype=torch.int64, device=device), sizes
-    )
+    return torch.repeat_interleave(torch.arange(clusters, dtype=torch.int64, device=device), sizes)
 
 
 def _fit_cluster_grid(
@@ -257,9 +286,7 @@ def _fit_cluster_grids(
         start = int(bounds[cluster])
         stop = int(bounds[cluster + 1])
         cluster_dead = dead_columns[start:stop] if dead_columns is not None else None
-        scale, zero = _fit_cluster_grid(
-            weight_perm[:, start:stop], bits, cluster_dead
-        )
+        scale, zero = _fit_cluster_grid(weight_perm[:, start:stop], bits, cluster_dead)
         scales[:, cluster] = scale
         zeros[:, cluster] = zero
     return scales, zeros
@@ -289,9 +316,7 @@ def _fit_activation_grids(
         stop = int(bounds[cluster + 1])
         low = permuted_min[start:stop].amin()
         high = permuted_max[start:stop].amax()
-        scale, zero = fit_affine_params(
-            low.reshape(1), high.reshape(1), activation_bits, activation=True
-        )
+        scale, zero = fit_affine_params(low.reshape(1), high.reshape(1), activation_bits, activation=True)
         act_scales[cluster] = scale[0]
         act_zeros[cluster] = zero[0]
     return act_scales, act_zeros
@@ -341,8 +366,10 @@ def _quantize_gptq_columns(
 
     rows, columns = weight_perm.shape
     clusters = int(bounds.numel() - 1)
-    work_weight = weight_perm.clone()
-    work_hessian = hessian_perm.clone()
+    # The solver owns its permuted weight and Hessian buffers; solve_rptq_weight
+    # hands over freshly allocated copies and discards them after the solve.
+    work_weight = weight_perm
+    work_hessian = hessian_perm
     factor, used_damp = recover_damped_hessian_factor(
         work_hessian,
         damp_percent=float(damping),
@@ -362,21 +389,15 @@ def _quantize_gptq_columns(
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
     codes = torch.zeros((rows, columns), dtype=torch.int32, device=work_weight.device)
-    scales = torch.empty(
-        (rows, clusters), dtype=torch.float16, device=work_weight.device
-    )
-    zeros = torch.empty(
-        (rows, clusters), dtype=torch.int16, device=work_weight.device
-    )
+    scales = torch.empty((rows, clusters), dtype=torch.float16, device=work_weight.device)
+    zeros = torch.empty((rows, clusters), dtype=torch.int16, device=work_weight.device)
     bounds_list = [int(value) for value in bounds.tolist()]
     blocksize = max(1, int(blocksize))
     for cluster in range(clusters):
         start = bounds_list[cluster]
         stop = bounds_list[cluster + 1]
         cluster_dead = dead_columns[start:stop] if dead_columns is not None else None
-        scale, zero = _fit_cluster_grid(
-            work_weight[:, start:stop], bits, cluster_dead
-        )
+        scale, zero = _fit_cluster_grid(work_weight[:, start:stop], bits, cluster_dead)
         scales[:, cluster] = scale
         zeros[:, cluster] = zero
         scale_col = scale.to(device=work_weight.device, dtype=work_weight.dtype)
@@ -390,9 +411,7 @@ def _quantize_gptq_columns(
             for local in range(count):
                 column = block_start + local
                 w = block_weight[:, local]
-                q_codes = (torch.round(w / scale_col) + zero_col).clamp(
-                    min=code_lo, max=code_hi
-                ).to(torch.int32)
+                q_codes = (torch.round(w / scale_col) + zero_col).clamp(min=code_lo, max=code_hi).to(torch.int32)
                 codes[:, column] = q_codes
                 q_value = scale_col * (q_codes.to(work_weight.dtype) - zero_col)
                 error = w - q_value
@@ -400,17 +419,18 @@ def _quantize_gptq_columns(
                 delta = error / diagonal
                 block_error[:, local] = delta
                 if local + 1 < count:
-                    block_weight[:, local + 1 :] -= (
-                        delta.unsqueeze(1) * block_factor[local, local + 1 :]
-                    )
+                    block_weight[:, local + 1 :] -= delta.unsqueeze(1) * block_factor[local, local + 1 :]
             if block_stop < columns:
-                work_weight[:, block_stop:] -= block_error @ factor[
-                    block_start:block_stop, block_stop:
-                ]
-    return codes, scales, zeros, {
-        "damp": float(used_damp),
-        "hessian_mode": "full",
-    }
+                work_weight[:, block_stop:] -= block_error @ factor[block_start:block_stop, block_stop:]
+    return (
+        codes,
+        scales,
+        zeros,
+        {
+            "damp": float(used_damp),
+            "hessian_mode": "full",
+        },
+    )
 
 
 def _quantize_gptq_clusters(
@@ -430,12 +450,8 @@ def _quantize_gptq_clusters(
     rows, columns = weight_perm.shape
     clusters = int(bounds.numel() - 1)
     codes = torch.zeros((rows, columns), dtype=torch.int32, device=weight_perm.device)
-    scales = torch.empty(
-        (rows, clusters), dtype=torch.float16, device=weight_perm.device
-    )
-    zeros = torch.empty(
-        (rows, clusters), dtype=torch.int16, device=weight_perm.device
-    )
+    scales = torch.empty((rows, clusters), dtype=torch.float16, device=weight_perm.device)
+    zeros = torch.empty((rows, clusters), dtype=torch.int16, device=weight_perm.device)
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
     used_damps = []
@@ -474,26 +490,25 @@ def _quantize_gptq_clusters(
             block_factor = factor[block_start:block_stop, block_start:block_stop]
             for local in range(count):
                 w = block_weight[:, local]
-                q_codes = (torch.round(w / scale_col) + zero_col).clamp(
-                    min=code_lo, max=code_hi
-                ).to(torch.int32)
+                q_codes = (torch.round(w / scale_col) + zero_col).clamp(min=code_lo, max=code_hi).to(torch.int32)
                 codes[:, start + block_start + local] = q_codes
                 q_value = scale_col * (q_codes.to(sub_weight.dtype) - zero_col)
                 error = w - q_value
                 delta = error / block_factor[local, local]
                 block_error[:, local] = delta
                 if local + 1 < count:
-                    block_weight[:, local + 1 :] -= (
-                        delta.unsqueeze(1) * block_factor[local, local + 1 :]
-                    )
+                    block_weight[:, local + 1 :] -= delta.unsqueeze(1) * block_factor[local, local + 1 :]
             if block_stop < width:
-                sub_weight[:, block_stop:] -= block_error @ factor[
-                    block_start:block_stop, block_stop:
-                ]
-    return codes, scales, zeros, {
-        "damp": float(max(used_damps)) if used_damps else 0.0,
-        "hessian_mode": "block",
-    }
+                sub_weight[:, block_stop:] -= block_error @ factor[block_start:block_stop, block_stop:]
+    return (
+        codes,
+        scales,
+        zeros,
+        {
+            "damp": float(max(used_damps)) if used_damps else 0.0,
+            "hessian_mode": "block",
+        },
+    )
 
 
 def solve_rptq_weight(
@@ -530,9 +545,7 @@ def solve_rptq_weight(
         or not isinstance(activation_bits, int)
         or activation_bits not in SUPPORTED_ACTIVATION_BITS
     ):
-        raise ValueError(
-            f"RPTQ activation_bits must be one of {SUPPORTED_ACTIVATION_BITS}, got {activation_bits!r}."
-        )
+        raise ValueError(f"RPTQ activation_bits must be one of {SUPPORTED_ACTIVATION_BITS}, got {activation_bits!r}.")
     if not isinstance(activation_dynamic, bool):
         raise TypeError(
             "RPTQ activation_dynamic must be a bool, got "
@@ -546,9 +559,7 @@ def solve_rptq_weight(
         raise ValueError("RPTQ weight contains non-finite values.")
     width = _validate_channel_stats(channel_min, channel_max)
     if width != columns:
-        raise ValueError(
-            f"RPTQ channel statistics width {width} does not match weight columns {columns}."
-        )
+        raise ValueError(f"RPTQ channel statistics width {width} does not match weight columns {columns}.")
     if isinstance(damping, bool) or not isinstance(damping, (int, float)):
         raise ValueError("RPTQ damping must be a finite non-negative number.")
     if not math.isfinite(float(damping)) or damping < 0 or damping >= 1:
@@ -571,15 +582,13 @@ def solve_rptq_weight(
     perm = plan.perm.to(device=device, dtype=torch.int64)
 
     work_dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    weight_perm = weight.detach().to(device=device, dtype=work_dtype)[:, perm]
+    weight_perm = _permute_weight_rows(weight, perm, work_dtype, device)
     bounds = plan.bounds
     if hessian is not None:
         if not isinstance(hessian, torch.Tensor) or hessian.ndim != 2:
             raise ValueError("RPTQ Hessian must be a two-dimensional torch tensor.")
         if tuple(hessian.shape) != (columns, columns):
-            raise ValueError(
-                f"RPTQ Hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
-            )
+            raise ValueError(f"RPTQ Hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}.")
         if not bool(torch.isfinite(hessian).all()):
             raise ValueError("RPTQ Hessian contains non-finite values.")
     if solver == "gptq":
@@ -587,8 +596,7 @@ def solve_rptq_weight(
             raise ValueError("RPTQ GPTQ solver requires a calibration Hessian.")
     dead_columns = None
     if solver == "gptq":
-        hessian_perm = hessian.detach().to(device=device, dtype=work_dtype)[perm][:, perm]
-        hessian_perm = hessian_perm.clone()
+        hessian_perm = _permute_square_rows(hessian, perm, work_dtype, device)
         # Zero dead columns before fitting each cluster's affine grid so the
         # grid can represent the zeroed weight exactly.
         dead_count = 0
@@ -599,10 +607,8 @@ def solve_rptq_weight(
                 dead_count = int(dead_diag.sum().item())
                 dead_columns = dead_diag
                 diagonal.masked_fill_(dead_diag, 1.0)
-                weight_perm = weight_perm.clone()
                 weight_perm.masked_fill_(dead_diag.unsqueeze(0), 0.0)
         else:
-            weight_perm = weight_perm.clone()
             dead_mask = torch.zeros(columns, dtype=torch.bool, device=device)
             for cluster in range(clusters):
                 start = int(bounds[cluster])
@@ -613,9 +619,7 @@ def solve_rptq_weight(
                 if bool(dead.any()):
                     dead_count += int(dead.sum().item())
                     dead_mask[start:stop] = dead
-                    hessian_perm[indices, indices] = torch.where(
-                        dead, torch.ones_like(diag), diag
-                    )
+                    hessian_perm[indices, indices] = torch.where(dead, torch.ones_like(diag), diag)
                     weight_perm[:, start:stop].masked_fill_(dead.unsqueeze(0), 0.0)
             dead_columns = dead_mask
 
@@ -636,9 +640,7 @@ def solve_rptq_weight(
         "activation_dynamic": activation_dynamic,
     }
     if solver == "rtn":
-        scales, zeros = _fit_cluster_grids(
-            weight_perm, bounds, bits, dead_columns=dead_columns
-        )
+        scales, zeros = _fit_cluster_grids(weight_perm, bounds, bits, dead_columns=dead_columns)
         codes_perm = _quantize_rtn(weight_perm, bounds, scales, zeros, bits)
         stats["damp"] = 0.0
         stats["dead_columns"] = 0
@@ -671,29 +673,48 @@ def solve_rptq_weight(
         stats.update(extra)
         stats["dead_columns"] = dead_count
 
-    cluster_of_column = _cluster_column_map(bounds, clusters, device)
-    scale_cols = scales.to(device=device, dtype=work_dtype)[:, cluster_of_column]
-    zero_cols = zeros.to(device=device, dtype=work_dtype)[:, cluster_of_column]
-    decoded_perm = scale_cols * (codes_perm.to(work_dtype) - zero_cols)
-    decoded_original = torch.empty_like(decoded_perm)
-    decoded_original[:, perm] = decoded_perm
-    quantized_weight = decoded_original.to(dtype=weight.dtype)
+    del weight_perm
+    if solver == "gptq":
+        del hessian_perm
 
-    packed = pack_codes(codes_perm, bits).to(device="cpu")
+    cluster_of_column = _cluster_column_map(bounds, clusters, device)
+    quantized_weight = torch.empty((rows, columns), dtype=weight.dtype, device=device)
+    rows_per_chunk = max(1, _RPTQ_CHUNK_VALUES // max(1, columns))
+    cols_per_chunk = max(1, _RPTQ_CHUNK_VALUES // max(1, columns))
+    sum_squared = torch.zeros((), dtype=torch.float64, device=device)
+    projection_sum = torch.zeros((), dtype=torch.float64, device=device)
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        scale_cols = scales[start:stop].to(device=device, dtype=work_dtype)[:, cluster_of_column]
+        zero_cols = zeros[start:stop].to(device=device, dtype=work_dtype)[:, cluster_of_column]
+        decoded_perm = scale_cols * (codes_perm[start:stop].to(work_dtype) - zero_cols)
+        decoded_original = torch.empty((stop - start, columns), dtype=work_dtype, device=device)
+        decoded_original[:, perm] = decoded_perm
+        quantized_weight[start:stop] = decoded_original.to(dtype=weight.dtype)
+        error = decoded_original.to(torch.float64) - weight[start:stop].to(device=device, dtype=torch.float64)
+        sum_squared = sum_squared + error.square().sum()
+        if hessian is not None:
+            for col_start in range(0, columns, cols_per_chunk):
+                col_stop = min(col_start + cols_per_chunk, columns)
+                h_chunk = hessian[:, col_start:col_stop].to(device=device, dtype=torch.float64)
+                projection_sum = projection_sum + ((error @ h_chunk) * error[:, col_start:col_stop]).sum()
+    del decoded_perm, decoded_original, error, scale_cols, zero_cols
+    if hessian is not None:
+        del h_chunk
+    stats["weight_mse"] = float(sum_squared.item()) / float(rows * columns)
+    if hessian is not None:
+        stats["projection"] = float(projection_sum.item())
+
+    packed_gpu = pack_codes(codes_perm, bits)
+    del codes_perm
+    packed = packed_gpu.to(device="cpu")
+    del packed_gpu
     scales_cpu = scales.to(device="cpu")
     zeros_cpu = zeros.to(device="cpu")
     perm_cpu = plan.perm.to(torch.int32)
     bounds_cpu = bounds.to(torch.int32)
     act_scales_cpu = act_scales.to(device="cpu")
     act_zeros_cpu = act_zeros.to(device="cpu")
-
-    error = decoded_original.to(torch.float64) - weight.to(device=device, dtype=torch.float64)
-    stats["weight_mse"] = float(error.square().mean().item())
-    if hessian is not None:
-        h_orig = hessian.to(device=device, dtype=torch.float64)
-        stats["projection"] = float(
-            torch.einsum("oi,ij,oj->", error, h_orig, error).item()
-        )
     stats["payload_bytes"] = payload_bytes(
         rows,
         columns,
@@ -736,16 +757,21 @@ def unpack_weight_codes(result: RPTQQuantResult) -> torch.Tensor:
 def decode_result_weight(result: RPTQQuantResult, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """Decode an RPTQ result into original input-column order."""
 
-    signed = unpack_weight_codes(result)
-    cluster_of_column = _cluster_column_map(
-        result.bounds, result.clusters, signed.device
-    )
-    scale_cols = result.scales.to(signed.device, torch.float32)[:, cluster_of_column]
-    zero_cols = result.zeros.to(signed.device, torch.float32)[:, cluster_of_column]
-    decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
-    original = torch.empty_like(decoded_perm)
-    original[:, result.perm.to(torch.int64)] = decoded_perm
-    return original.to(dtype)
+    rows = int(result.out_features)
+    columns = int(result.in_features)
+    device = result.codes.device
+    cluster_of_column = _cluster_column_map(result.bounds, result.clusters, device)
+    perm = result.perm.to(device=device, dtype=torch.int64)
+    original = torch.empty((rows, columns), dtype=dtype, device=device)
+    rows_per_chunk = max(1, min(rows, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        signed = unpack_codes(result.codes[start:stop], stop - start, columns, result.bits)
+        scale_cols = result.scales[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
+        zero_cols = result.zeros[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
+        decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
+        original[start:stop, perm] = decoded_perm.to(dtype)
+    return original
 
 
 class RPTQ:
@@ -839,9 +865,7 @@ class RPTQ:
         if inp.dim() == 0:
             raise ValueError("RPTQ.add_batch expects an input with at least one dimension.")
         if inp.shape[-1] != self.columns:
-            raise ValueError(
-                f"RPTQ.add_batch expected {self.columns} input features, got {inp.shape[-1]}."
-            )
+            raise ValueError(f"RPTQ.add_batch expected {self.columns} input features, got {inp.shape[-1]}.")
         rows = inp.reshape(-1, self.columns)
         if rows.numel() == 0:
             return
@@ -856,8 +880,7 @@ class RPTQ:
             weights = row_weights.reshape(-1).to(device=device, dtype=torch.float32)
             if weights.numel() != rows.shape[0]:
                 raise ValueError(
-                    f"RPTQ.add_batch row_weights has {weights.numel()} entries, "
-                    f"expected {rows.shape[0]}."
+                    f"RPTQ.add_batch row_weights has {weights.numel()} entries, expected {rows.shape[0]}."
                 )
             if not bool(torch.isfinite(weights).all()) or bool((weights < 0).any()):
                 raise ValueError("RPTQ.add_batch row_weights must be finite and non-negative.")
@@ -873,15 +896,11 @@ class RPTQ:
                 self._channel_max = torch.maximum(self._channel_max, current_max)
             partial = self._device_hessian_partials.get(device)
             if partial is None:
-                partial = torch.zeros(
-                    (self.columns, self.columns), dtype=torch.float32, device=device
-                )
+                partial = torch.zeros((self.columns, self.columns), dtype=torch.float32, device=device)
                 self._device_hessian_partials[device] = partial
             with native_correction_precision(device):
                 partial.addmm_(inp_t, inp_t.t(), beta=1.0, alpha=1.0)
-            self._device_sample_counts[device] = (
-                self._device_sample_counts.get(device, 0) + rows.shape[0]
-            )
+            self._device_sample_counts[device] = self._device_sample_counts.get(device, 0) + rows.shape[0]
             self.nsamples += rows.shape[0]
 
     def _raw_hessian(self, target: torch.device) -> torch.Tensor:
@@ -890,9 +909,7 @@ class RPTQ:
         if self.H2 is not None:
             merged = safe_move_to(self.H2, target, dtype=torch.float32, copy=True)
         else:
-            merged = torch.zeros(
-                (self.columns, self.columns), dtype=torch.float32, device=target
-            )
+            merged = torch.zeros((self.columns, self.columns), dtype=torch.float32, device=target)
         for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
             partial = self._device_hessian_partials[device]
             merged.add_(safe_move_to(partial, target, dtype=torch.float32))
@@ -924,9 +941,7 @@ class RPTQ:
         return dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
 
     def _use_fallback(self) -> bool:
-        return should_use_fallback(
-            self.fallback, float(self.nsamples), self.expected_nsamples
-        )
+        return should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples)
 
     @torch.no_grad()
     def quantize(self) -> tuple[RPTQQuantResult, float, float]:
@@ -945,9 +960,7 @@ class RPTQ:
             )
         if self._channel_min is None or self._channel_max is None:
             if not fallback_requested:
-                raise ValueError(
-                    f"RPTQ: `{self.name}` is missing calibration channel ranges."
-                )
+                raise ValueError(f"RPTQ: `{self.name}` is missing calibration channel ranges.")
             # Without calibration rows, cluster from the weight column ranges
             # so the fallback stays finite and deterministic.
             channel_min = weight.amin(dim=0)

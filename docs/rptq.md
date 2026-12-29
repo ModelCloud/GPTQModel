@@ -117,6 +117,19 @@ and training are unsupported. Checkpoints are GPT-QModel-only; load them with
 `GPTQModel.load`. Dense export is refused because the packed payload is the
 authoritative layout.
 
+## Scratch lifecycle
+
+Packed codec packing/unpacking, `RPTQLinear` weight-tile decode and the
+`solve_rptq_weight` solver stage their full-width temporaries in bounded row
+chunks rather than materializing whole-projection INT64, FP32 or FP64 planes.
+The forward path gathers activation columns before casting to FP32 and applies
+dynamic activation fake-quantization in place on its owned FP32 plane. The
+solver owns one permuted weight and Hessian buffer, reuses them for the GPTQ
+loop, and accumulates the FP64 MSE and projection statistics in bounded chunks.
+No dense or expanded weight cache is retained. See
+[RPTQ scratch lifecycle](kernel-scratch-lifecycle.md#rptq-scratch-lifecycle)
+for the before/after flow, measured peaks and the scratch contract.
+
 ## Kernel contract
 
 | Field | Portable Torch backend |
@@ -128,6 +141,6 @@ authoritative layout.
 | Numerics | FP32 weight decode and reduction; FP32 bias epilogue under disabled autocast. Output dtype equals input dtype (FP16, BF16 or FP32). Torch reduction order may vary by shape. |
 | Determinism | Clustering and codes are deterministic for identical calibration inputs; reduction order follows the backend. |
 | Arch coverage | CPU, CUDA and ROCm through PyTorch operations; no native kernel. |
-| Resources | Decoded weight tiles target at most 1,048,576 values. No persistent dense weight copy is kept. |
+| Resources | Decoded weight tiles target at most 1,048,576 values, decoded rows in 1M-value chunks (one chunk per forward tile), codec row chunks at 1M values, and solver staging at 524,288 values. No persistent dense weight copy is kept. |
 | Runtime | Eager operations on the current stream; graph capture and training are not supported. |
 | Selectability | Use `backend="rptq_torch"` to force the portable path. |

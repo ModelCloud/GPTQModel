@@ -28,6 +28,15 @@ ZERO_BUDGET = 10000.0
 ZERO_MIN = -32768
 ZERO_MAX = 32767
 
+# Bound each temporary codec plane to one bounded row tile. The packed output
+# and returned code tensor are sized by the caller, but the intermediate
+# INT64/byte planes never need to cover more than this many elements at once.
+_CODEC_CHUNK_VALUES = 1 << 20
+
+
+def _row_chunk(rows: int, columns: int) -> int:
+    return max(1, min(rows, _CODEC_CHUNK_VALUES // max(1, columns)))
+
 
 def _validate_bits(bits, *, activation=False) -> int:
     supported = SUPPORTED_ACTIVATION_BITS if activation else SUPPORTED_BITS
@@ -55,9 +64,7 @@ def _cluster_sizes(in_features: int, clusters: int) -> list[int]:
     in_features = _validate_positive_int(in_features, "in_features")
     clusters = _validate_positive_int(clusters, "clusters")
     if clusters > in_features:
-        raise ValueError(
-            f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features})."
-        )
+        raise ValueError(f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features}).")
     base, extra = divmod(in_features, clusters)
     return [base + (1 if index < extra else 0) for index in range(clusters)]
 
@@ -92,9 +99,7 @@ def payload_bytes(
     in_features = _validate_positive_int(in_features, "in_features")
     clusters = _validate_positive_int(clusters, "clusters")
     if clusters > in_features:
-        raise ValueError(
-            f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features})."
-        )
+        raise ValueError(f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features}).")
     bits = _validate_bits(bits)
     _validate_bits(activation_bits, activation=True)
     total = out_features * packed_bytes(in_features, bits)
@@ -179,9 +184,7 @@ def fit_affine_params(
     # so leave a 0.1% margin for the zero-point budget.
     offset_scale = value_midpoint.abs() / (ZERO_BUDGET * 0.999)
     safe_scale = torch.clamp(low_w.abs(), min=SCALE_FLOOR) / code_midpoint
-    raw_scale = torch.where(
-        constant, safe_scale, torch.maximum(span_scale, offset_scale)
-    )
+    raw_scale = torch.where(constant, safe_scale, torch.maximum(span_scale, offset_scale))
     if not bool(torch.isfinite(raw_scale).all()) or bool((raw_scale <= 0).any()):
         raise ValueError("RPTQ affine scale is non-finite or non-positive.")
     raw_scale = torch.clamp(raw_scale, min=SCALE_FLOOR, max=SCALE_CEIL)
@@ -250,9 +253,7 @@ def fit_affine_params_with_zero(
     zero_f = code_lo - torch.round(low_w / scale)
     code_hi = float((1 << (bits - 1)) - 1)
     if bool((zero_f < code_lo).any()) or bool((zero_f > code_hi).any()):
-        raise ValueError(
-            "RPTQ zero-representing affine grid produced a zero point outside the code range."
-        )
+        raise ValueError("RPTQ zero-representing affine grid produced a zero point outside the code range.")
     if bool((zero_f < ZERO_MIN).any()) or bool((zero_f > ZERO_MAX).any()):
         raise ValueError("RPTQ affine zero point exceeds the INT16 range.")
     return scale16.contiguous(), zero_f.to(torch.int16).contiguous()
@@ -273,11 +274,7 @@ def quantize_affine(
         raise TypeError("RPTQ values must be a floating tensor.")
     if not bool(torch.isfinite(values).all()):
         raise ValueError("RPTQ values must be finite.")
-    work_dtype = (
-        torch.float64
-        if values.dtype == torch.float64 or scale.dtype == torch.float64
-        else torch.float32
-    )
+    work_dtype = torch.float64 if values.dtype == torch.float64 or scale.dtype == torch.float64 else torch.float32
     work = values.to(work_dtype)
     scale_f = scale.to(device=values.device, dtype=work_dtype)
     zero_f = zero.to(device=values.device, dtype=work_dtype)
@@ -343,25 +340,54 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     bits = _validate_bits(bits)
     rows, columns = _validate_codes(codes, bits)
     nbytes = packed_bytes(columns, bits)
+    packed = torch.empty((rows, nbytes), dtype=torch.uint8, device=codes.device)
+    rows_per_chunk = _row_chunk(rows, columns)
+    if bits == 8:
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            packed[start:stop] = (codes[start:stop].to(torch.int32) + 128).to(torch.uint8)
+        return packed
+    if bits == 4:
+        padded_columns = columns + (columns & 1)
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            unsigned = codes[start:stop].to(torch.int32) + 8
+            if padded_columns != columns:
+                padded = torch.zeros(
+                    (stop - start, padded_columns),
+                    dtype=torch.int32,
+                    device=codes.device,
+                )
+                padded[:, :columns] = unsigned
+            else:
+                padded = unsigned
+            packed[start:stop] = (padded[:, 0::2] | (padded[:, 1::2] << 4)).to(torch.uint8)
+        return packed
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(columns, bits)
     offset = 1 << (bits - 1)
-    unsigned = (codes.to(torch.int64) + offset).to(torch.int64)
     padded_columns = chunks * codes_per_chunk
-    if padded_columns != columns:
-        padded = torch.zeros(
-            (rows, padded_columns), dtype=torch.int64, device=codes.device
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        chunk_rows = stop - start
+        unsigned = codes[start:stop].to(torch.int64) + offset
+        if padded_columns != columns:
+            padded = torch.zeros((chunk_rows, padded_columns), dtype=torch.int64, device=codes.device)
+            padded[:, :columns] = unsigned
+        else:
+            padded = unsigned
+        blocks = padded.view(chunk_rows, chunks, codes_per_chunk)
+        values = torch.zeros((chunk_rows, chunks), dtype=torch.int64, device=codes.device)
+        for index in range(codes_per_chunk):
+            values = values | (blocks[:, :, index] << (index * bits))
+        out = torch.empty(
+            (chunk_rows, chunks, bytes_per_chunk),
+            dtype=torch.uint8,
+            device=codes.device,
         )
-        padded[:, :columns] = unsigned
-    else:
-        padded = unsigned
-    blocks = padded.view(rows, chunks, codes_per_chunk)
-    values = torch.zeros((rows, chunks), dtype=torch.int64, device=codes.device)
-    for index in range(codes_per_chunk):
-        values = values | (blocks[:, :, index] << (index * bits))
-    out = torch.empty((rows, chunks, bytes_per_chunk), dtype=torch.uint8, device=codes.device)
-    for byte_index in range(bytes_per_chunk):
-        out[:, :, byte_index] = ((values >> (8 * byte_index)) & 0xFF).to(torch.uint8)
-    return out.view(rows, full_bytes)[:, :nbytes].contiguous()
+        for byte_index in range(bytes_per_chunk):
+            out[:, :, byte_index] = ((values >> (8 * byte_index)) & 0xFF).to(torch.uint8)
+        packed[start:stop] = out.view(chunk_rows, full_bytes)[:, :nbytes]
+    return packed
 
 
 def _validate_padding(packed: torch.Tensor, columns: int, bits: int) -> None:
@@ -389,29 +415,53 @@ def unpack_codes(
         raise ValueError("RPTQ packed codes must have dtype torch.uint8.")
     expected = packed_bytes(in_features, bits)
     if packed.ndim != 2 or tuple(packed.shape) != (out_features, expected):
-        raise ValueError(
-            f"RPTQ packed codes must have shape {(out_features, expected)}, got {tuple(packed.shape)}."
-        )
+        raise ValueError(f"RPTQ packed codes must have shape {(out_features, expected)}, got {tuple(packed.shape)}.")
     if check_padding:
         _validate_padding(packed, in_features, bits)
+    signed_out = torch.empty((out_features, in_features), dtype=torch.int32, device=packed.device)
+    rows_per_chunk = _row_chunk(out_features, in_features)
+    if bits == 8:
+        for start in range(0, out_features, rows_per_chunk):
+            stop = min(start + rows_per_chunk, out_features)
+            signed_out[start:stop] = packed[start:stop].to(torch.int32) - 128
+        return signed_out
+    if bits == 4:
+        pairs = in_features // 2
+        odd = in_features & 1
+        for start in range(0, out_features, rows_per_chunk):
+            stop = min(start + rows_per_chunk, out_features)
+            chunk = packed[start:stop]
+            if pairs:
+                signed_out[start:stop, 0 : 2 * pairs : 2] = (chunk[:, :pairs] & 0x0F).to(torch.int32) - 8
+                signed_out[start:stop, 1 : 2 * pairs : 2] = (chunk[:, :pairs] >> 4).to(torch.int32) - 8
+            if odd:
+                signed_out[start:stop, -1] = (chunk[:, pairs] & 0x0F).to(torch.int32) - 8
+        return signed_out
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(in_features, bits)
-    padded = torch.zeros(
-        (out_features, full_bytes), dtype=torch.uint8, device=packed.device
-    )
-    padded[:, :expected] = packed
-    blocks = padded.view(out_features, chunks, bytes_per_chunk)
-    values = torch.zeros((out_features, chunks), dtype=torch.int64, device=packed.device)
-    for byte_index in range(bytes_per_chunk):
-        values = values | (blocks[:, :, byte_index].to(torch.int64) << (8 * byte_index))
     padded_columns = chunks * codes_per_chunk
-    unsigned = torch.zeros(
-        (out_features, padded_columns), dtype=torch.int64, device=packed.device
-    )
     mask = (1 << bits) - 1
-    for index in range(codes_per_chunk):
-        unsigned[:, index::codes_per_chunk] = (values >> (index * bits)) & mask
-    signed = unsigned[:, :in_features] - (1 << (bits - 1))
-    return signed.to(torch.int32)
+    offset = 1 << (bits - 1)
+    for start in range(0, out_features, rows_per_chunk):
+        stop = min(start + rows_per_chunk, out_features)
+        chunk_rows = stop - start
+        if expected == full_bytes:
+            padded = packed[start:stop]
+        else:
+            padded = torch.zeros((chunk_rows, full_bytes), dtype=torch.uint8, device=packed.device)
+            padded[:, :expected] = packed[start:stop]
+        blocks = padded.view(chunk_rows, chunks, bytes_per_chunk)
+        values = torch.zeros((chunk_rows, chunks), dtype=torch.int64, device=packed.device)
+        for byte_index in range(bytes_per_chunk):
+            values = values | (blocks[:, :, byte_index].to(torch.int64) << (8 * byte_index))
+        unsigned = torch.zeros(
+            (chunk_rows, padded_columns),
+            dtype=torch.int64,
+            device=packed.device,
+        )
+        for index in range(codes_per_chunk):
+            unsigned[:, index::codes_per_chunk] = (values >> (index * bits)) & mask
+        signed_out[start:stop] = unsigned[:, :in_features] - offset
+    return signed_out
 
 
 def validate_rptq_tensors(
@@ -438,9 +488,7 @@ def validate_rptq_tensors(
     out_features = _validate_positive_int(out_features, "out_features")
     clusters = _validate_positive_int(clusters, "clusters")
     if clusters > in_features:
-        raise ValueError(
-            f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features})."
-        )
+        raise ValueError(f"RPTQ clusters ({clusters}) cannot exceed in_features ({in_features}).")
     tensors = {
         "codes": codes,
         "scales": scales,
@@ -456,33 +504,25 @@ def validate_rptq_tensors(
     devices = {tensor.device for tensor in tensors.values()}
     if len(devices) != 1:
         raise ValueError(
-            "RPTQ persistent tensors must all be on the same device, got "
-            f"{sorted(str(device) for device in devices)}."
+            f"RPTQ persistent tensors must all be on the same device, got {sorted(str(device) for device in devices)}."
         )
     expected_codes = (out_features, packed_bytes(in_features, bits))
     if tuple(codes.shape) != expected_codes or codes.dtype != torch.uint8:
-        raise ValueError(
-            f"RPTQ codes must be uint8 {expected_codes}, got {codes.dtype} {tuple(codes.shape)}."
-        )
+        raise ValueError(f"RPTQ codes must be uint8 {expected_codes}, got {codes.dtype} {tuple(codes.shape)}.")
     if check_padding:
         _validate_padding(codes, in_features, bits)
     if tuple(scales.shape) != (out_features, clusters) or scales.dtype != torch.float16:
         raise ValueError(
-            f"RPTQ scales must be float16 {(out_features, clusters)}, "
-            f"got {scales.dtype} {tuple(scales.shape)}."
+            f"RPTQ scales must be float16 {(out_features, clusters)}, got {scales.dtype} {tuple(scales.shape)}."
         )
     if tuple(zeros.shape) != (out_features, clusters) or zeros.dtype != torch.int16:
         raise ValueError(
-            "RPTQ zeros must be int16 "
-            f"{(out_features, clusters)}, got {zeros.dtype} {tuple(zeros.shape)}."
+            f"RPTQ zeros must be int16 {(out_features, clusters)}, got {zeros.dtype} {tuple(zeros.shape)}."
         )
     if not bool(torch.isfinite(scales).all()) or bool((scales <= 0).any()):
         raise ValueError("RPTQ weight scales must be finite and positive.")
     if tuple(perm.shape) != (in_features,) or perm.dtype not in (torch.int32, torch.int64):
-        raise ValueError(
-            "RPTQ perm must be int32/int64 "
-            f"({in_features},), got {perm.dtype} {tuple(perm.shape)}."
-        )
+        raise ValueError(f"RPTQ perm must be int32/int64 ({in_features},), got {perm.dtype} {tuple(perm.shape)}.")
     if bool((perm < 0).any()) or bool((perm >= in_features).any()):
         raise ValueError("RPTQ permutation indices are out of range.")
     sorted_perm = torch.sort(perm.to(torch.int64), stable=True).values
@@ -490,8 +530,7 @@ def validate_rptq_tensors(
         raise ValueError("RPTQ permutation is not a bijection.")
     if tuple(bounds.shape) != (clusters + 1,) or bounds.dtype not in (torch.int32, torch.int64):
         raise ValueError(
-            "RPTQ bounds must be int32/int64 "
-            f"({clusters + 1},), got {bounds.dtype} {tuple(bounds.shape)}."
+            f"RPTQ bounds must be int32/int64 ({clusters + 1},), got {bounds.dtype} {tuple(bounds.shape)}."
         )
     if int(bounds[0]) != 0 or int(bounds[-1]) != in_features:
         raise ValueError("RPTQ bounds must start at 0 and end at in_features.")
@@ -499,14 +538,12 @@ def validate_rptq_tensors(
         raise ValueError("RPTQ bounds must be strictly increasing.")
     if tuple(act_scales.shape) != (clusters,) or act_scales.dtype != torch.float16:
         raise ValueError(
-                f"RPTQ activation scales must be float16 ({clusters},), "
-                f"got {act_scales.dtype} {tuple(act_scales.shape)}."
-            )
+            f"RPTQ activation scales must be float16 ({clusters},), got {act_scales.dtype} {tuple(act_scales.shape)}."
+        )
     if tuple(act_zeros.shape) != (clusters,) or act_zeros.dtype != torch.int16:
         raise ValueError(
-                f"RPTQ activation zeros must be int16 ({clusters},), "
-                f"got {act_zeros.dtype} {tuple(act_zeros.shape)}."
-            )
+            f"RPTQ activation zeros must be int16 ({clusters},), got {act_zeros.dtype} {tuple(act_zeros.shape)}."
+        )
     if not bool(torch.isfinite(act_scales).all()) or bool((act_scales <= 0).any()):
         raise ValueError("RPTQ activation scales must be finite and positive.")
 
@@ -541,56 +578,39 @@ def decode_weight(
         activation_bits=16,
     )
     work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
-    signed = unpack_codes(codes, out_features, in_features, bits)
     sizes = (bounds[1:] - bounds[:-1]).to(torch.int64)
-    cluster_of_column = torch.repeat_interleave(
-        torch.arange(clusters, dtype=torch.int64, device=codes.device), sizes
-    )
-    scale_cols = scales.to(device=codes.device, dtype=work_dtype)[:, cluster_of_column]
-    zero_cols = zeros.to(device=codes.device, dtype=work_dtype)[:, cluster_of_column]
-    decoded_perm = scale_cols * (signed.to(work_dtype) - zero_cols)
-    original = torch.empty_like(decoded_perm)
-    original[:, perm.to(torch.int64)] = decoded_perm
-    return original.to(dtype)
+    cluster_of_column = torch.repeat_interleave(torch.arange(clusters, dtype=torch.int64, device=codes.device), sizes)
+    perm_long = perm.to(torch.int64)
+    original = torch.empty((out_features, in_features), dtype=dtype, device=codes.device)
+    rows_per_chunk = _row_chunk(out_features, in_features)
+    for start in range(0, out_features, rows_per_chunk):
+        stop = min(start + rows_per_chunk, out_features)
+        signed = unpack_codes(codes[start:stop], stop - start, in_features, bits)
+        scale_cols = scales[start:stop].to(device=codes.device, dtype=work_dtype)[:, cluster_of_column]
+        zero_cols = zeros[start:stop].to(device=codes.device, dtype=work_dtype)[:, cluster_of_column]
+        decoded_perm = scale_cols * (signed.to(work_dtype) - zero_cols)
+        original[start:stop, perm_long] = decoded_perm
+    return original
 
 
-def quantize_dequantize_activations_dynamic(
-    values: torch.Tensor,
-    bounds: torch.Tensor,
-    bits: int,
-) -> torch.Tensor:
-    """Fake-quantize activations with per-row, per-cluster dynamic grids.
-
-    Each row derives an FP32 grid from its channel range in each cluster.
-    The constant-row guard keeps the scale positive.
-    """
-
-    bits = _validate_bits(bits, activation=True)
-    if not isinstance(values, torch.Tensor) or not values.is_floating_point():
-        raise TypeError("RPTQ activations must be a floating torch tensor.")
-    if values.ndim != 2:
-        raise ValueError(
-            f"RPTQ activations must be 2-D [rows, in_features], got {tuple(values.shape)}."
-        )
-    if bits == 16:
-        return values
+def _dynamic_activation_bounds(bounds: torch.Tensor, columns: int) -> list[int]:
     if not isinstance(bounds, torch.Tensor) or bounds.ndim != 1 or bounds.numel() < 2:
         raise ValueError("RPTQ cluster bounds must be a 1-D tensor with at least two entries.")
-    rows, columns = values.shape
     bounds_list = [int(value) for value in bounds.tolist()]
     if bounds_list[0] != 0 or bounds_list[-1] != columns:
         raise ValueError("RPTQ cluster bounds must start at 0 and end at in_features.")
-    if any(
-        bounds_list[index] >= bounds_list[index + 1]
-        for index in range(len(bounds_list) - 1)
-    ):
+    if any(bounds_list[index] >= bounds_list[index + 1] for index in range(len(bounds_list) - 1)):
         raise ValueError("RPTQ cluster bounds must be strictly increasing.")
-    work = values.to(torch.float32)
-    if not bool(torch.isfinite(work).all()):
-        raise ValueError("RPTQ activations must be finite.")
-    out = torch.empty_like(work)
+    return bounds_list
+
+
+def _dynamic_activation_inplace(
+    work: torch.Tensor,
+    bounds_list: list[int],
+    bits: int,
+    limit: float,
+) -> torch.Tensor:
     midpoint = float(1 << (bits - 1))
-    limit = torch.finfo(values.dtype).max
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
     for cluster in range(len(bounds_list) - 1):
@@ -608,14 +628,64 @@ def quantize_dequantize_activations_dynamic(
         midpoint_value = half_low + half_high
         offset_scale = midpoint_value.abs() / (ZERO_BUDGET * 0.999)
         safe_scale = torch.clamp(low.abs(), min=SCALE_FLOOR) / midpoint
-        raw_scale = torch.where(
-            constant, safe_scale, torch.maximum(span_scale, offset_scale)
-        )
+        raw_scale = torch.where(constant, safe_scale, torch.maximum(span_scale, offset_scale))
         scale = raw_scale.clamp_min(SCALE_FLOOR)
         zero = -torch.round(midpoint_value / scale)
         codes = (torch.round(segment / scale) + zero).clamp(min=code_lo, max=code_hi)
-        out[:, start:stop] = scale * (codes - zero)
-    return out.clamp_(min=-limit, max=limit).to(dtype=values.dtype)
+        work[:, start:stop] = scale * (codes - zero)
+    return work.clamp_(min=-limit, max=limit)
+
+
+def _quantize_dequantize_activations_dynamic_fp32_inplace(
+    values: torch.Tensor,
+    bounds: torch.Tensor,
+    bits: int,
+) -> torch.Tensor:
+    """Mutating FP32 fast path for an owned activation tensor.
+
+    The linear forward already owns its gathered FP32 activation plane, so it
+    can reuse that plane instead of allocating a second full output copy.
+    """
+
+    bits = _validate_bits(bits, activation=True)
+    if not isinstance(values, torch.Tensor) or not values.is_floating_point():
+        raise TypeError("RPTQ activations must be a floating torch tensor.")
+    if values.ndim != 2:
+        raise ValueError(f"RPTQ activations must be 2-D [rows, in_features], got {tuple(values.shape)}.")
+    if bits == 16:
+        return values
+    bounds_list = _dynamic_activation_bounds(bounds, values.shape[1])
+    work = values.to(torch.float32)
+    if not bool(torch.isfinite(work).all()):
+        raise ValueError("RPTQ activations must be finite.")
+    out = _dynamic_activation_inplace(work, bounds_list, bits, torch.finfo(torch.float32).max)
+    return out.to(dtype=values.dtype)
+
+
+def quantize_dequantize_activations_dynamic(
+    values: torch.Tensor,
+    bounds: torch.Tensor,
+    bits: int,
+) -> torch.Tensor:
+    """Fake-quantize activations with per-row, per-cluster dynamic grids.
+
+    Each row derives an FP32 grid from its channel range in each cluster.
+    The constant-row guard keeps the scale positive.
+    """
+
+    bits = _validate_bits(bits, activation=True)
+    if not isinstance(values, torch.Tensor) or not values.is_floating_point():
+        raise TypeError("RPTQ activations must be a floating torch tensor.")
+    if values.ndim != 2:
+        raise ValueError(f"RPTQ activations must be 2-D [rows, in_features], got {tuple(values.shape)}.")
+    if bits == 16:
+        return values
+    bounds_list = _dynamic_activation_bounds(bounds, values.shape[1])
+    work = values.to(torch.float32, copy=True)
+    if not bool(torch.isfinite(work).all()):
+        raise ValueError("RPTQ activations must be finite.")
+    out = _dynamic_activation_inplace(work, bounds_list, bits, torch.finfo(values.dtype).max)
+    return out.to(dtype=values.dtype)
 
 
 def quantize_dequantize_activations(
@@ -634,9 +704,7 @@ def quantize_dequantize_activations(
         raise TypeError("RPTQ activations must be a floating torch tensor.")
     widths = values.shape[-1]
     if int(bounds[-1]) != widths:
-        raise ValueError(
-                f"RPTQ activation width {widths} does not match bounds end {int(bounds[-1])}."
-            )
+        raise ValueError(f"RPTQ activation width {widths} does not match bounds end {int(bounds[-1])}.")
     out = torch.empty_like(values)
     for index in range(len(bounds) - 1):
         start = int(bounds[index])
