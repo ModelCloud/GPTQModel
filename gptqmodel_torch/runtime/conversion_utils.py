@@ -62,6 +62,9 @@ def _parse_component(part):
 class _ComponentCache(dict):
     """Parse only cache misses, bounding retained names per sort."""
 
+    def natural_key(self, name: str) -> list:
+        return [self[part] for part in name.split(".")]
+
     def __missing__(self, part):
         parsed = (0, int(part)) if part.isdecimal() else _parse_text_component(part)
         if len(self) < 4096:
@@ -72,7 +75,7 @@ class _ComponentCache(dict):
 def dot_natural_key(name: str, *, cache: dict | None = None) -> list:
     """Sort state-dict names by dot-separated parts and numeric suffixes."""
     if isinstance(cache, _ComponentCache):
-        return [cache[part] for part in name.split(".")]
+        return cache.natural_key(name)
     if cache is None:
         return [_parse_component(part) for part in name.split(".")]
     parts = []

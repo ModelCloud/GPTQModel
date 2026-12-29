@@ -1624,9 +1624,10 @@ def test_naturally_ordered_direct_load_skips_sort(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
     def unexpected(*args, **kwargs):
-        pytest.fail("Already ordered keys do not require sorting")
+        pytest.fail("Unexpected sorting or generic key dispatch")
 
     monkeypatch.setattr(engine, "sorted", unexpected, raising=False)
+    monkeypatch.setattr(engine, "dot_natural_key", unexpected)
     state = {"layer.2": 1, "layer.02": 2, "layer.10": 3}
     rows = engine._checkpoint_load_entries(state, (), (), None, state, set())
     assert [row[-1] for row in rows] == [1, 2, 3]
@@ -1673,16 +1674,16 @@ def test_long_local_checkpoint_tail_skips_verified_prefix(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
     calls = []
-    natural_key = engine.dot_natural_key
+    natural_key = engine._ComponentCache.natural_key
 
-    def track(name, **kwargs):
+    def track(self, name):
         calls.append(name)
-        return natural_key(name, **kwargs)
+        return natural_key(self, name)
 
-    monkeypatch.setattr(engine, "dot_natural_key", track)
+    monkeypatch.setattr(engine._ComponentCache, "natural_key", track)
     state = {f"layer.{i}": i for i in (*range(1000), *reversed(range(1000, 1100)))}
     state["layer.0999"] = -1
-    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=natural_key)
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
     assert calls.count("layer.0") == 1
 
 
