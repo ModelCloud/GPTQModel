@@ -968,6 +968,16 @@
       }
     }
   },
+  "vjepa2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vjepa2/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "dinov2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/dinov2/config.json"},

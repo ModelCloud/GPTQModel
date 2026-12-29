@@ -26,6 +26,7 @@
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "vit_msn": "ViTMSNQModel",
+    "vjepa2": "VJEPA2QModel",
     "pvt": "PvtQModel",
     "pvt_v2": "PvtV2QModel",
     "glpn": "GLPNQModel",
@@ -1538,6 +1539,17 @@
       ]
     },
     "ViTMSNQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "VJEPA2QModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

@@ -193,6 +193,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
+| [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base](#beit-base) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
@@ -1087,6 +1088,25 @@ pack the 12 attention and feed-forward projections in the final stage at
 4 bits with group size 64. The continuous position bias networks, learned
 attention scales, earlier stages, patch merging, norms and classifier stay dense.
 This port supports the native training window size and eager attention.
+
+### V-JEPA 2 video features
+
+[V-JEPA 2 ViT-L/16](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/tree/b3c1679b7c34d3255ef3547f27c7b226aefab26f)
+encodes sampled RGB clips. Use an even number of frames. Each token
+represents two frames and a 16 × 16 patch at 256 × 256 resolution.
+A 64-frame clip produces 8,192 tokens of width 1,024.
+
+Load with `model = GPTQModel.load("facebook/vjepa2-vitl-fpc64-256", device="cpu")`
+and prepare `inputs = model.processor(videos=frames, return_tensors="pt")`.
+Use `model(**inputs, skip_predictor=True).last_hidden_state` for features.
+The default forward also computes `predictor_output.last_hidden_state`.
+To select visible and predicted positions, supply `context_mask` and
+`target_mask` as lists containing one index tensor each, with a row per clip.
+
+For calibration pass one processor output dictionary per clip. GPTQ
+and plain AWQ target the 144 attention and MLP projections in the 24
+encoder blocks. The tubelet projection, layer norms and 12-block
+predictor remain dense.
 
 ### ViT-MSN Small
 

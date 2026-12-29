@@ -805,6 +805,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
     "gptqmodel.models.ports.dpt.configuration.DPTConfig": ["dpt"],
     "gptqmodel.models.ports.vit_msn.configuration.ViTMSNConfig": ["vit_msn"],
+    "gptqmodel.models.ports.vjepa2.configuration.VJEPA2Config": ["vjepa2"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig": ["dinov2_with_registers"],
     "gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig": ["dinov3_vit"],

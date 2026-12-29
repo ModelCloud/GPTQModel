@@ -228,6 +228,10 @@
       "definition": "ViTMSNQModel",
       "reason": "ViT-MSN encoder projection fusion awaits qualification."
     },
+    "vjepa2": {
+      "definition": "VJEPA2QModel",
+      "reason": "V-JEPA 2 encoder projection fusion awaits qualification."
+    },
     "dinov2": {
       "definition": "Dinov2QModel",
       "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
