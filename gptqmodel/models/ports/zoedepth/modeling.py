@@ -9,7 +9,7 @@ from ..beit.modeling import BeitEmbeddings, BeitEncoder, BeitLayer
 from ..depth_anything.modeling import (
     DepthAnythingOutput,
     DepthNeck,
-    DinoV2Attention,
+    DinoV2Attn,
     DinoV2ModelBase,
     RelativeDepthHead,
 )
@@ -19,7 +19,7 @@ from .checkpoint import normalize_checkpoint_state
 from .configuration import ZoeDepthConfig
 
 
-class ZoeAttention(DinoV2Attention):
+class ZoeAttn(DinoV2Attn):
     def __init__(self, config, *, qkv_bias):
         super().__init__(config, qkv_bias=qkv_bias)
         self.k.register_parameter("bias", None)
@@ -42,7 +42,7 @@ class ZoeAttention(DinoV2Attention):
 
 
 class ZoeLayer(BeitLayer):
-    attention_class = ZoeAttention
+    attn_class = ZoeAttn
 
     def forward(self, hidden_states, grid=None, **kwargs):
         return super().forward(hidden_states, grid)
@@ -179,7 +179,7 @@ class ZoeDepthForDepthEstimation(DinoV2ModelBase):
         super()._init_weights(module)
         if isinstance(module, BeitEmbeddings):
             init.trunc_normal_(module.class_embedding, std=self.config.initializer_range)
-        elif isinstance(module, ZoeAttention):
+        elif isinstance(module, ZoeAttn):
             init.zeros_(module.relative_position_bias)
 
     def get_input_embeddings(self):
