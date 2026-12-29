@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **447 registered model types**: **75 qualified** and **372 not
+accounts for all **448 registered model types**: **75 qualified** and **373 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -202,6 +202,7 @@ layout alone does not authorize it.
 | `bamba` | `BambaQModel` | Definition does not opt this model type into projection fusion. |
 | `bart` | `BartQModel` | Definition does not opt this model type into projection fusion. |
 | `beam` | `BeamQModel` | Definition does not opt this model type into projection fusion. |
+| `beit` | `BeitQModel` | Beit uses bidirectional attention. Projection fusion remains unqualified. |
 | `bert` | `BertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `bert-generation` | `BertGenerationQModel` | Definition does not opt this model type into projection fusion. |
 | `big_bird` | `BigBirdDecoderQModel` | Definition does not opt this model type into projection fusion. |

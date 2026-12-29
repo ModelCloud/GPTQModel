@@ -191,6 +191,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
+| [BEiT Base](#beit-base) | `beit` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
@@ -1069,6 +1070,22 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### BEiT Base
+
+[Microsoft BEiT Base Patch16 224](https://huggingface.co/microsoft/beit-base-patch16-224/tree/f02e8f77db4703e3fbd3766e3375a4619c5a4863)
+classifies 224 × 224 RGB images by averaging the 196 patch tokens before
+normalization. The classifier uses one relative position bias table per
+encoder block and requires the checkpoint's original patch grid.
+
+Load with `model = GPTQModel.load("microsoft/beit-base-patch16-224", device="cpu")`.
+For a PIL image, use `inputs = model.processor(image.convert("RGB"))` and
+read the top label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
+
+For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
+Both methods pack the four attention and two MLP projections in all 12
+blocks. Patch projection, relative position tables, residual scales,
+normalization and the classifier stay dense.
 
 ### DeiT Tiny Distilled
 

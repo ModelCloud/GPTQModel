@@ -407,6 +407,7 @@ from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
+from .definitions.beit import BeitQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
@@ -561,6 +562,7 @@ MODEL_MAP = {
     "audio-spectrogram-transformer": ASTQModel,
     "swinv2": Swinv2QModel,
     "swin": SwinQModel,
+    "beit": BeitQModel,
     "deit": DeiTQModel,
     "videomae": VideoMAEQModel,
     "vit_mae": ViTMAEQModel,

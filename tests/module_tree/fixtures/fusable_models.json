@@ -140,6 +140,10 @@
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
     },
+    "beit": {
+      "definition": "BeitQModel",
+      "reason": "Beit uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "deit": {
       "definition": "DeiTQModel",
       "reason": "DeiT uses bidirectional attention. Projection fusion remains unqualified."

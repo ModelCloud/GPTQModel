@@ -748,6 +748,16 @@
       }
     }
   },
+  "beit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/beit/config.json"},
+      "layers": {
+        "beit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "deit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/deit/config.json"},
