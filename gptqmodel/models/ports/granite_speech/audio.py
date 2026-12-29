@@ -31,6 +31,7 @@ class BlockAttention(nn.Module):
         self.heads = config.heads
         self.block_size = config.context_size
         self.relative_limit = config.max_pos_emb
+        self.scale = self.head_dim ** -0.5
         projected = self.head_dim * self.heads
         self.norm = nn.LayerNorm(dim)
         self.q = nn.Linear(dim, projected, bias=False)
@@ -38,27 +39,35 @@ class BlockAttention(nn.Module):
         self.out = nn.Linear(projected, dim)
         self.relative_embedding = nn.Embedding(2 * self.relative_limit + 1, self.head_dim)
         self.dropout = nn.Dropout(config.dropout)
+        if self.block_size <= 0 or self.block_size > self.relative_limit:
+            raise ValueError("Context size is either less than 0 or exceeds the max_pos_emb")
 
     def forward(self, hidden):
         batch, length, dim = hidden.shape
         block = self.block_size
         blocks = (length + block - 1) // block
+        remainder = length % block
         padded = F.pad(self.norm(hidden), (0, 0, 0, blocks * block - length))
         padded = padded.reshape(batch, blocks, block, dim)
 
-        def heads(state):
-            return state.reshape(batch, blocks, block, self.heads, self.head_dim).transpose(2, 3)
-
-        q = heads(self.q(padded))
-        k, v = map(heads, self.kv(padded).chunk(2, dim=-1))
+        flat_blocks = batch * blocks
+        q = self.q(padded).reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
+        k, v = self.kv(padded).chunk(2, dim=-1)
+        k = k.reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
+        v = v.reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
         indices = torch.arange(block, device=hidden.device)
         offsets = indices[:, None] - indices
-        relative = self.relative_embedding(offsets.clamp(-self.relative_limit, self.relative_limit) + self.relative_limit)
-        scores = q @ k.transpose(-2, -1) + torch.einsum("bnhtd,tsd->bnhts", q, relative)
-        positions = torch.arange(blocks * block, device=hidden.device).reshape(1, blocks, 1, 1, block)
-        scores = (scores * self.head_dim ** -0.5).masked_fill(positions >= length, -torch.inf)
-        attended = scores.softmax(-1) @ v
-        values = attended.transpose(2, 3).reshape(batch, blocks * block, -1)[:, :length]
+        distances = offsets.clamp(-self.block_size, self.block_size) + self.relative_limit
+        relative = self.relative_embedding(distances)
+        bias = torch.einsum("bhcd,csd->bhcs", q, relative) * self.scale
+        if remainder:
+            mask = torch.ones(block, block, dtype=torch.bool, device=hidden.device)
+            mask[:remainder, :remainder] = False
+            mask_value = -torch.finfo(bias.dtype).max
+            bias[blocks - 1 :: blocks].masked_fill_(mask, mask_value)
+        with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+            attended = F.scaled_dot_product_attention(q, k, v, attn_mask=bias, scale=self.scale)
+        values = attended.transpose(1, 2).reshape(batch, blocks * block, -1)[:, :length]
         return self.dropout(self.out(values))
 
 
