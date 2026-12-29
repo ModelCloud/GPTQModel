@@ -393,6 +393,21 @@ flowchart LR
     D --> E
 ```
 
+#### Converter output names
+
+The first output key found in the destination name sets the prefix and suffix
+for all sibling outputs. If that key is already the full destination name,
+the loader copies the output dictionary without rebuilding the names. The
+tensor values stay shared. If no key matches, the names stay unchanged.
+
+```mermaid
+flowchart LR
+    A[First matching key] -->|Before| B[Split destination and rebuild names]
+    A -->|Now| C{Exact match?}
+    C -->|Yes| D[Copy output dictionary]
+    C -->|No| B
+```
+
 #### Resolving checkpoint destinations
 
 The loader follows the current child modules on each assignment, so replacing
