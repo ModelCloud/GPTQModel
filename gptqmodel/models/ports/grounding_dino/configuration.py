@@ -28,7 +28,12 @@ class GroundingDinoVisionConfig(DonutVisionConfig):
 
 class GroundingDinoConfig(ModelingConfig):
     model_type = "grounding-dino"
-    attribute_map = {"hidden_size": "d_model", "initializer_range": "init_std"}
+    attribute_map = {
+        "hidden_size": "d_model", "initializer_range": "init_std",
+        "encoder_layers_hidden": "encoder_layers", "decoder_layers_hidden": "decoder_layers",
+        "encoder_intermediate_size": "encoder_ffn_dim", "decoder_intermediate_size": "decoder_ffn_dim",
+        "encoder_sampling_points": "encoder_n_points", "decoder_sampling_points": "decoder_n_points",
+    }
     sub_configs_defaults = {
         "backbone_config": SubConfigSpec(GroundingDinoVisionConfig),
         "text_config": SubConfigSpec(BertConfig, init_kwargs={"is_decoder": False, "use_cache": False}),

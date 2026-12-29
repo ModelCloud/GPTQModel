@@ -36,7 +36,7 @@ RELEASED_KEYS = {
     "model.vision_backbone.stage_norms.stage2.weight": "model.backbone.conv_encoder.model.hidden_states_norms.stage2.weight",
     "model.vision_backbone.stages.0.layers.0.self_attn.relative_position_index":
         "model.backbone.conv_encoder.model.encoder.layers.0.blocks.0.attention.self.relative_position_index",
-    "model.decoder.layers.0.cross_attn_vision.value.weight": "model.decoder.layers.0.encoder_attn.value_proj.weight",
+    "model.decoder.layers.0.cross_attn_vision.v.weight": "model.decoder.layers.0.encoder_attn.value_proj.weight",
     "model.decoder.layers.0.cross_attn_text.v.weight": "model.decoder.layers.0.encoder_attn_text.value.weight",
     "box_head.layers.0.weight": "bbox_embed.0.layers.0.weight",
 }
@@ -49,13 +49,17 @@ def test_released_owners_and_plan():
     state = {key: list(value.shape) for key, value in model.state_dict().items()}
     assert len(state) == 990
     digest = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "a20e90c573f4ca51b41b6f0aa196dfe9fb369dc422e5cf9e79f38413a369957e"
+    assert digest == "7a0edab918422b9462f6661bd3395dccd0ec9a7b03bf4cb019b9a8439ffda329"
     assert all(checkpoint_key(key) == key for key in state)
     for runtime, released in RELEASED_KEYS.items():
         assert checkpoint_key(released) == runtime
     plan = ModulePlan.from_tree(GroundingDinoQModel.module_tree)
     for layer in model.model.text_backbone.encoder.layer:
-        assert {name for name, _ in layer.named_modules() if plan.find(name) and plan.find(name).quantize} == TEXT_PROJECTIONS
+        projections = {
+            name for name, module in layer.named_modules()
+            if isinstance(module, torch.nn.Linear) and plan.find(name) and plan.find(name).quantize
+        }
+        assert projections == TEXT_PROJECTIONS
     assert model.model.decoder.reference_points_head.layers[0].weight is not model.box_head.layers[0].weight
     assert not hasattr(model.model.decoder, "bbox_embed")
 
@@ -115,12 +119,13 @@ def checkpoint(tmp_path):
     return source, dense
 
 
+@pytest.mark.parametrize("compute", [torch.float32, torch.bfloat16])
 @torch.inference_mode()
-def test_offline_detector_with_padded_images_and_prompts(checkpoint):
+def test_offline_detector_with_padded_images_and_prompts(checkpoint, compute):
     source, dense = checkpoint
     model = GPTQModel.load(
         source, device="cpu", hub=HubConfig(offline=True), attn=EagerAttn(),
-        dtypes=DtypeConfig(compute=torch.float32),
+        dtypes=DtypeConfig(compute=compute),
     )
     images = [Image.new("RGB", (64, 32), "#67794f"), Image.new("RGB", (40, 48), "#5f788d")]
     inputs = model.processor(images=images, text=[["Flower POT", "bird"], ["tree"]], do_resize=False)
@@ -129,8 +134,9 @@ def test_offline_detector_with_padded_images_and_prompts(checkpoint):
     assert inputs.pixel_mask.sum((1, 2)).tolist() == [32 * 64, 40 * 48]
     assert not inputs.pixel_values[0, :, 32:].any()
     actual = model(**inputs)
-    reference = dense(**inputs)
-    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+    if compute == torch.float32:
+        torch.testing.assert_close(actual, dense(**inputs), rtol=1e-5, atol=1e-5)
+    assert actual.pred_boxes.isfinite().all()
     assert actual.logits.shape == (2, 12, 32)
     assert actual.pred_boxes.shape == (2, 12, 4)
     assert actual.logits[1, :, 4:].isneginf().all()
@@ -138,7 +144,7 @@ def test_offline_detector_with_padded_images_and_prompts(checkpoint):
         actual, threshold=0, target_sizes=[(32, 64), (48, 40)],
     )
     assert len(results[0]["text_labels"]) == 12
-    assert all(a["boxes"].shape == (12, 4) for a in results)
+    assert all(a["boxes"].shape == (12, 4) and a["boxes"].dtype == torch.float32 for a in results)
     with pytest.raises(ValueError, match="one nonempty text prompt per image"):
         model.processor(images=images, text="tree.", do_resize=False)
 

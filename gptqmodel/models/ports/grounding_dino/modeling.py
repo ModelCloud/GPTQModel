@@ -164,13 +164,13 @@ class _DeformableAttention(nn.Module):
         self.depth = width // heads
         self.levels = config.feature_levels
         self.points = points
-        self.value = nn.Linear(width, width)
+        self.v = nn.Linear(width, width)
         self.out = nn.Linear(width, width)
         self.offset_projection = nn.Linear(width, heads * self.levels * points * 2)
         self.weight_projection = nn.Linear(width, heads * self.levels * points)
 
     def forward(self, queries, memory, visible, anchors, shapes):
-        values = self.value(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.heads, self.depth))
+        values = self.v(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.heads, self.depth))
         offsets = self.offset_projection(queries).unflatten(-1, (self.heads, self.levels, self.points, 2))
         weights = self.weight_projection(queries).unflatten(-1, (self.heads, self.levels * self.points))
         weights = weights.softmax(-1).unflatten(-1, (self.levels, self.points))
@@ -211,16 +211,16 @@ class _BoxMLP(nn.Module):
 class _BidirectionalAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, intermediate = config.hidden_size, config.encoder_ffn_dim // 2
+        width, intermediate = config.hidden_size, config.encoder_intermediate_size // 2
         self.heads = config.encoder_attention_heads // 2
         self.depth = intermediate // self.heads
         self.scale = self.depth ** -0.5
-        self.vision_proj = nn.Linear(width, intermediate)
-        self.text_proj = nn.Linear(width, intermediate)
-        self.values_vision_proj = nn.Linear(width, intermediate)
-        self.values_text_proj = nn.Linear(width, intermediate)
-        self.out_vision_proj = nn.Linear(intermediate, width)
-        self.out_text_proj = nn.Linear(intermediate, width)
+        self.q_vision = nn.Linear(width, intermediate)
+        self.k_text = nn.Linear(width, intermediate)
+        self.v_vision = nn.Linear(width, intermediate)
+        self.v_text = nn.Linear(width, intermediate)
+        self.out_vision = nn.Linear(intermediate, width)
+        self.out_text = nn.Linear(intermediate, width)
         self.dropout = nn.Dropout(config.fusion_dropout)
 
     def _heads(self, projections):
@@ -231,33 +231,33 @@ class _BidirectionalAttention(nn.Module):
         return (self.dropout(weights) @ self._heads(values)).transpose(1, 2).flatten(-2)
 
     def forward(self, vision, text, vision_mask, text_mask):
-        query = self._heads(self.vision_proj(vision) * self.scale)
-        key = self._heads(self.text_proj(text))
+        query = self._heads(self.q_vision(vision) * self.scale)
+        key = self._heads(self.k_text(text))
         joint = query @ key.transpose(-1, -2)
         vision_logits = (joint - joint.amax()).clamp(-50_000, 50_000)
         text_logits = vision_logits.transpose(-1, -2)
         text_logits = (text_logits - text_logits.amax(-1, keepdim=True)).clamp(-50_000, 50_000)
-        mixed_vision = self._mix(vision_logits, self.values_text_proj(text), text_mask)
-        mixed_text = self._mix(text_logits, self.values_vision_proj(vision), vision_mask)
-        return self.out_vision_proj(mixed_vision), self.out_text_proj(mixed_text)
+        mixed_vision = self._mix(vision_logits, self.v_text(text), text_mask)
+        mixed_text = self._mix(text_logits, self.v_vision(vision), vision_mask)
+        return self.out_vision(mixed_vision), self.out_text(mixed_text)
 
 
 class _Fusion(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.layer_norm_vision = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.layer_norm_text = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.attn = _BidirectionalAttention(config)
-        self.vision_param = nn.Parameter(torch.full((width,), 1e-4))
-        self.text_param = nn.Parameter(torch.full((width,), 1e-4))
+        self.vision_input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.text_input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.cross_attn = _BidirectionalAttention(config)
+        self.vision_scale = nn.Parameter(torch.full((width,), 1e-4))
+        self.text_scale = nn.Parameter(torch.full((width,), 1e-4))
         self.drop_path = DropPath(config.fusion_droppath)
 
     def forward(self, vision, text, vision_mask, text_mask):
-        vision = self.layer_norm_vision(vision)
-        text = self.layer_norm_text(text)
-        image_delta, text_delta = self.attn(vision, text, vision_mask, text_mask)
-        return vision + self.drop_path(self.vision_param * image_delta), text + self.drop_path(self.text_param * text_delta)
+        vision = self.vision_input_layernorm(vision)
+        text = self.text_input_layernorm(text)
+        image_delta, text_delta = self.cross_attn(vision, text, vision_mask, text_mask)
+        return vision + self.drop_path(self.vision_scale * image_delta), text + self.drop_path(self.text_scale * text_delta)
 
 
 class _TextEnhancer(nn.Module):
@@ -265,31 +265,31 @@ class _TextEnhancer(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.self_attn = _Attention(width, config.encoder_attention_heads // 2, config.text_enhancer_dropout)
-        self.layer_norm_before = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.layer_norm_after = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.mlp = _FeedForward(width, config.encoder_ffn_dim // 2, config.activation_function, config.text_enhancer_dropout)
+        self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.mlp = _FeedForward(width, config.encoder_intermediate_size // 2, config.activation_function, config.text_enhancer_dropout)
         self.dropout = nn.Dropout(config.text_enhancer_dropout)
 
     def forward(self, hidden, position, phrase_mask):
         positioned = hidden + position
-        hidden = self.layer_norm_before(hidden + self.dropout(self.self_attn(positioned, positioned, hidden, phrase_mask)))
-        return self.layer_norm_after(hidden + self.dropout(self.mlp(hidden)))
+        hidden = self.post_self_attn_layernorm(hidden + self.dropout(self.self_attn(positioned, positioned, hidden, phrase_mask)))
+        return self.post_feedforward_layernorm(hidden + self.dropout(self.mlp(hidden)))
 
 
 class _VisionEnhancer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = _DeformableAttention(config, config.encoder_attention_heads, config.encoder_n_points)
-        self.self_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.final_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.mlp = _FeedForward(width, config.encoder_ffn_dim, config.activation_function, config.activation_dropout)
+        self.self_attn = _DeformableAttention(config, config.encoder_attention_heads, config.encoder_sampling_points)
+        self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.mlp = _FeedForward(width, config.encoder_intermediate_size, config.activation_function, config.activation_dropout)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden, position, visible, anchors, shapes):
         delta = self.self_attn(hidden + position, hidden, visible, anchors, shapes)
-        hidden = self.self_attn_layer_norm(hidden + self.dropout(delta))
-        return self.final_layer_norm(hidden + self.dropout(self.mlp(hidden)))
+        hidden = self.post_self_attn_layernorm(hidden + self.dropout(delta))
+        return self.post_feedforward_layernorm(hidden + self.dropout(self.mlp(hidden)))
 
 
 class _EncoderLayer(nn.Module):
@@ -309,7 +309,7 @@ class _EncoderLayer(nn.Module):
 class _Encoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layers = nn.ModuleList(_EncoderLayer(config) for _ in range(config.encoder_layers))
+        self.layers = nn.ModuleList(_EncoderLayer(config) for _ in range(config.encoder_layers_hidden))
 
     def forward(self, vision, text, vision_mask, text_mask, image_pos, text_pos, phrase_mask, centers, ratios, shapes):
         anchors = centers[:, :, None] * ratios[:, None]
@@ -324,31 +324,31 @@ class _DecoderLayer(nn.Module):
         width, heads = config.hidden_size, config.decoder_attention_heads
         self.self_attn = _Attention(width, heads, config.attention_dropout)
         self.cross_attn_text = _Attention(width, heads, config.attention_dropout)
-        self.cross_attn_vision = _DeformableAttention(config, heads, config.decoder_n_points)
-        self.self_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.encoder_attn_text_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.encoder_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.final_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.mlp = _FeedForward(width, config.decoder_ffn_dim, config.activation_function, config.activation_dropout)
+        self.cross_attn_vision = _DeformableAttention(config, heads, config.decoder_sampling_points)
+        self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_cross_attn_text_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_cross_attn_vision_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.mlp = _FeedForward(width, config.decoder_intermediate_size, config.activation_function, config.activation_dropout)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden, position, vision, text, vision_mask, text_mask, anchors, shapes):
         positioned = hidden + position
-        hidden = self.self_attn_layer_norm(hidden + self.dropout(self.self_attn(positioned, positioned, hidden)))
+        hidden = self.post_self_attn_layernorm(hidden + self.dropout(self.self_attn(positioned, positioned, hidden)))
         text_delta = self.cross_attn_text(hidden + position, text, text, text_mask[:, None, None, :])
-        hidden = self.encoder_attn_text_layer_norm(hidden + self.dropout(text_delta))
+        hidden = self.post_cross_attn_text_layernorm(hidden + self.dropout(text_delta))
         vision_delta = self.cross_attn_vision(hidden + position, vision, vision_mask, anchors, shapes)
-        hidden = self.encoder_attn_layer_norm(hidden + self.dropout(vision_delta))
-        return self.final_layer_norm(hidden + self.dropout(self.mlp(hidden)))
+        hidden = self.post_cross_attn_vision_layernorm(hidden + self.dropout(vision_delta))
+        return self.post_feedforward_layernorm(hidden + self.dropout(self.mlp(hidden)))
 
 
 class _Decoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.width = config.hidden_size
-        self.layers = nn.ModuleList(_DecoderLayer(config) for _ in range(config.decoder_layers))
-        self.layer_norm = nn.LayerNorm(self.width, eps=config.layer_norm_eps)
-        self.reference_points_head = _BoxMLP(self.width, 2 * self.width, self.width, depth=2)
+        self.layers = nn.ModuleList(_DecoderLayer(config) for _ in range(config.decoder_layers_hidden))
+        self.output_layernorm = nn.LayerNorm(self.width, eps=config.layer_norm_eps)
+        self.query_position_mlp = _BoxMLP(self.width, 2 * self.width, self.width, depth=2)
 
     def forward(self, hidden, boxes, vision, text, vision_mask, text_mask, ratios, shapes, box_head):
         scales = torch.cat((ratios, ratios), dim=-1)[:, None]
@@ -357,12 +357,12 @@ class _Decoder(nn.Module):
             x, y, w, h = anchors[:, :, 0].unbind(-1)
             coords = torch.stack((y, x, w, h), dim=-1) * (2 * pi)
             embedding = _sinusoid(coords, self.width // 2).flatten(-2).to(hidden.dtype)
-            position = self.reference_points_head(embedding)
+            position = self.query_position_mlp(embedding)
             hidden = layer(hidden, position, vision, text, vision_mask, text_mask, anchors, shapes)
             prior = torch.special.logit(boxes, eps=1e-5)
             if index + 1 < len(self.layers):
                 boxes = (prior + box_head(hidden)).sigmoid().detach()
-        hidden = self.layer_norm(hidden)
+        hidden = self.output_layernorm(hidden)
         return hidden, (prior + box_head(hidden)).sigmoid()
 
 
@@ -387,22 +387,24 @@ class _Detector(nn.Module):
         for index in range(config.feature_levels - len(channels)):
             source = channels[-1] if index == 0 else width
             projections.append(nn.Sequential(nn.Conv2d(source, width, 3, stride=2, padding=1), nn.GroupNorm(32, width)))
-        self.input_proj_vision = nn.ModuleList(projections)
-        self.level_embed = nn.Parameter(torch.zeros(config.feature_levels, width))
+        self.vision_projections = nn.ModuleList(projections)
+        self.level_embedding = nn.Parameter(torch.zeros(config.feature_levels, width))
         self.encoder = _Encoder(config)
         self.decoder = _Decoder(config)
-        self.query_position_embeddings = nn.Embedding(config.queries, width)
-        self.enc_output = nn.Linear(width, width)
-        self.enc_output_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.encoder_output_bbox_embed = _BoxMLP(width, width, 4, depth=3)
+        self.query_embedding = nn.Embedding(config.queries, width)
+        self.proposal_projection = nn.Linear(width, width)
+        self.proposal_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.proposal_box_head = _BoxMLP(width, width, 4, depth=3)
 
     def _images(self, pixels, mask):
         backbone = self.vision_backbone(pixels)
         features, positions, visible, ratios, centers, proposals, shapes = [], [], [], [], [], [], []
+        # The first extra level downsamples the final raw Swin stage.
+        backbone_inputs = (*backbone, backbone[-1])
         source = backbone[-1]
-        for level, projection in enumerate(self.input_proj_vision):
-            if level <= len(backbone):
-                source = backbone[min(level, len(backbone) - 1)]
+        for level, projection in enumerate(self.vision_projections):
+            if level < len(backbone_inputs):
+                source = backbone_inputs[level]
             source = projection(source)
             height, width = source.shape[-2:]
             level_mask = F.interpolate(mask[:, None].float(), size=(height, width))[:, 0].bool()
@@ -413,7 +415,7 @@ class _Detector(nn.Module):
             reference = grid[None] / geometry.to(source.dtype)
             spatial_position = _image_positions(level_mask, self.width, self.config.positional_embedding_temperature)
             features.append(source.flatten(2).transpose(1, 2))
-            positions.append(spatial_position.to(source.dtype) + self.level_embed[level])
+            positions.append(spatial_position.to(source.dtype) + self.level_embedding[level])
             visible.append(level_mask.flatten(1))
             ratios.append(level_size.to(source.dtype) / source.new_tensor((width, height)))
             centers.append(reference)
@@ -435,16 +437,17 @@ class _Detector(nn.Module):
                                     centers, ratios, shapes)
 
         valid_proposals = ((proposals > 0.01) & (proposals < 0.99)).all(-1) & visible
-        encoded = self.enc_output_norm(self.enc_output(vision.masked_fill(~valid_proposals[..., None], 0)))
+        encoded = self.proposal_layernorm(self.proposal_projection(vision.masked_fill(~valid_proposals[..., None], 0)))
         scores = _contrastive_scores(encoded, text, text_mask, limit).amax(-1)
         proposal_coords = torch.log(proposals / (1 - proposals)).masked_fill(~valid_proposals[..., None], torch.inf)
-        proposal_coords = proposal_coords + self.encoder_output_bbox_embed(encoded)
+        proposal_coords = proposal_coords + self.proposal_box_head(encoded)
         count = self.config.queries
         if scores.size(1) < count:
             raise ValueError(f"Grounding DINO requires at least {count} spatial proposals; increase the image size")
         indices = scores.topk(count, dim=1).indices
         boxes = proposal_coords.gather(1, indices[..., None].expand(-1, -1, 4)).detach().sigmoid()
-        queries = self.query_position_embeddings.weight[None].expand(pixels.size(0), -1, -1)
+        query_ids = torch.arange(count, device=indices.device)
+        queries = self.query_embedding(query_ids).to(text.dtype)[None].expand(pixels.size(0), -1, -1)
         hidden, boxes = self.decoder(queries, boxes, vision, text, visible, text_mask, ratios, shapes, box_head)
         return GroundingDinoOutput(
             logits=_contrastive_scores(hidden, text, text_mask, limit), pred_boxes=boxes, input_ids=ids,
@@ -467,10 +470,10 @@ class GroundingDinoForObjectDetection(TypedModelBase):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, _Fusion):
-            init.constant_(module.vision_param, 1e-4)
-            init.constant_(module.text_param, 1e-4)
+            init.constant_(module.vision_scale, 1e-4)
+            init.constant_(module.text_scale, 1e-4)
         if isinstance(module, _Detector):
-            init.normal_(module.level_embed)
+            init.normal_(module.level_embedding)
 
     def get_input_embeddings(self):
         return self.model.text_backbone.embeddings.token_embedding

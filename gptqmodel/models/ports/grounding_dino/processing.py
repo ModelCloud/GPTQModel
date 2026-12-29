@@ -100,7 +100,10 @@ class GroundingDinoProcessor(ProcessorMixin):
             raise ValueError("Grounding DINO postprocessing requires input_ids for each image")
         probabilities = outputs.logits.sigmoid()
         scores = probabilities.amax(-1)
-        centers, sizes = outputs.pred_boxes.split(2, dim=-1)
+        coordinates = outputs.pred_boxes
+        if coordinates.dtype in (torch.float16, torch.bfloat16):
+            coordinates = coordinates.float()
+        centers, sizes = coordinates.split(2, dim=-1)
         boxes = torch.cat((centers - sizes / 2, centers + sizes / 2), dim=-1)
         if target_sizes is not None:
             target_sizes = torch.as_tensor(target_sizes, dtype=boxes.dtype, device=boxes.device)
