@@ -60,3 +60,48 @@ def test_encoder_decoder_checkpoint_rejected(family, tmp_path):
     config.save_pretrained(tmp_path)
     with pytest.raises(ValueError, match="standalone"):
         owner.loader.load_config(tmp_path)
+
+
+@pytest.mark.parametrize("family", ("bigbird_pegasus", "blenderbot", "mbart", "pegasus", "mvp"))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+@pytest.mark.parametrize("cross", [False, True])
+def test_decoder_attention_scaling_order_matches_reference(family, dtype, cross):
+    spec = {
+        "d_model": 32,
+        "decoder_layers": 2,
+        "decoder_attention_heads": 4,
+        "encoder_attention_heads": 4,
+        "vocab_size": 64,
+        "decoder_ffn_dim": 64,
+        "decoder_start_token_id": 2,
+        "pad_token_id": 1,
+        "max_position_embeddings": 32,
+        "attn_implementation": "eager",
+    }
+    source = AutoConfig.for_model(family, **spec)
+    torch.manual_seed(22)
+    ref = AutoModelForCausalLM.from_config(source).to(dtype=dtype).eval()
+    config = getattr(seq_decoders, type(source).__name__)(**spec)
+    actual = getattr(seq_decoders, type(ref).__name__)(config).to(dtype=dtype).eval()
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    actual.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in ref.state_dict().items()},
+        strict=True,
+    )
+    ids = torch.tensor([[1, 3, 4, 6, 8, 5, 2, 7], [7, 6, 2, 9, 3, 4, 5, 8]])
+    extra = (
+        {
+            "encoder_hidden_states": torch.randn(2, 4, 32, dtype=dtype),
+            "encoder_attention_mask": torch.tensor([[0, 1, 1, 1], [1, 1, 1, 1]]),
+        }
+        if cross
+        else {}
+    )
+    with torch.no_grad():
+        a = ref(ids, use_cache=False, **extra).logits
+        b = actual(ids, use_cache=False, **extra).logits
+        if dtype in (torch.float16, torch.bfloat16):
+            torch.testing.assert_close(b, a, atol=0, rtol=0)
+        else:
+            torch.testing.assert_close(b, a, atol=1e-6, rtol=1e-5)

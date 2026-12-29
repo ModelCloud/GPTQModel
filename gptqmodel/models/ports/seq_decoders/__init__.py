@@ -25,7 +25,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.loss import aligned_cross_entropy
-from ..xglm import XGLMDecoderLayer
+from ..xglm import XGLMAttention, XGLMDecoderLayer
 from .configuration import (
     BigBirdPegasusConfig,
     BlenderbotConfig,
@@ -87,9 +87,13 @@ class _Decoder(BartModelBase):
         for idx in range(config.layers_hidden):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
-                                         bias=config.use_bias)
+                                         bias=config.use_bias, attention_class=BartAttention)
             else:
-                layer = BartDecoderLayer(config, idx)
+                layer = BartDecoderLayer(
+                    config,
+                    idx,
+                    attention_class=XGLMAttention if kind == "mvp" else BartAttention,
+                )
             cross_width = config.cross_attention_hidden_size
             if cross_width is not None and cross_width != width:
                 layer.cross_attn.k = nn.Linear(cross_width, width)

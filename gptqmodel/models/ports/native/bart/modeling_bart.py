@@ -126,15 +126,15 @@ class BartAttention(nn.Module):
 
 
 class BartEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, layer_idx=None, *, decoder=False):
+    def __init__(self, config, layer_idx=None, *, decoder=False, attention_class=BartAttention):
         super().__init__()
         width = config.d_model
         heads = config.decoder_attention_heads if decoder else config.encoder_attention_heads
-        self.self_attn = BartAttention(width, heads, config.attention_dropout, is_decoder=decoder,
-                                       is_causal=decoder, config=config, layer_idx=layer_idx)
+        self.self_attn = attention_class(width, heads, config.attention_dropout, is_decoder=decoder,
+                                         is_causal=decoder, config=config, layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if decoder:
-            self.cross_attn = BartAttention(width, heads, config.attention_dropout, is_decoder=True,
+            self.cross_attn = attention_class(width, heads, config.attention_dropout, is_decoder=True,
                                               config=config, layer_idx=layer_idx)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
@@ -163,8 +163,8 @@ class BartEncoderLayer(GradientCheckpointingLayer):
 
 
 class BartDecoderLayer(BartEncoderLayer):
-    def __init__(self, config, layer_idx=None):
-        super().__init__(config, layer_idx, decoder=True)
+    def __init__(self, config, layer_idx=None, *, attention_class=BartAttention):
+        super().__init__(config, layer_idx, decoder=True, attention_class=attention_class)
 
     def forward(self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 cache=None, use_cache=True, **kwargs):
