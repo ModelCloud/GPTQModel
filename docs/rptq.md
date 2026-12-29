@@ -141,6 +141,6 @@ for the before/after flow, measured peaks and the scratch contract.
 | Numerics | FP32 weight decode and reduction; FP32 bias epilogue under disabled autocast. Output dtype equals input dtype (FP16, BF16 or FP32). Torch reduction order may vary by shape. |
 | Determinism | Clustering and codes are deterministic for identical calibration inputs; reduction order follows the backend. |
 | Arch coverage | CPU, CUDA and ROCm through PyTorch operations; no native kernel. |
-| Resources | Decoded weight tiles target at most 1,048,576 values, decoded rows in 524,288-value chunks, codec row chunks at 1M values, and solver staging at 524,288 values. No persistent dense weight copy is kept. |
+| Resources | Decoded weight tiles target at most 1,048,576 values, decoded rows in 1M-value chunks (one chunk per forward tile), codec row chunks at 1M values, and solver staging at 524,288 values. No persistent dense weight copy is kept. |
 | Runtime | Eager operations on the current stream; graph capture and training are not supported. |
 | Selectability | Use `backend="rptq_torch"` to force the portable path. |

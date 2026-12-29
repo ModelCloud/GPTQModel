@@ -35,7 +35,7 @@ from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 
 
-_DECODE_CHUNK_VALUES = 1 << 19
+_DECODE_CHUNK_VALUES = 1 << 20
 
 
 class RPTQLinear(WeightOnlyQuantLinear):
@@ -190,16 +190,10 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 f"{cls} only supports activation_bits `{SUPPORTED_ACTIVATION_BITS}`: "
                 f"actual activation_bits = `{activation_bits}`"
             )
-        if clusters is not None and (
-            isinstance(clusters, bool) or not isinstance(clusters, int) or clusters <= 0
-        ):
-            return False, ValueError(
-                f"{cls}: `clusters` must be a positive integer, got {clusters!r}."
-            )
+        if clusters is not None and (isinstance(clusters, bool) or not isinstance(clusters, int) or clusters <= 0):
+            return False, ValueError(f"{cls}: `clusters` must be a positive integer, got {clusters!r}.")
         if clusters is not None and in_features is not None and clusters > in_features:
-            return False, ValueError(
-                f"{cls}: `clusters` ({clusters}) cannot exceed in_features ({in_features})."
-            )
+            return False, ValueError(f"{cls}: `clusters` ({clusters}) cannot exceed in_features ({in_features}).")
         return True, None
 
     def __init__(
@@ -315,9 +309,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 torch.zeros(self.clusters, dtype=torch.int16, device=device),
             )
             if bias:
-                self.register_buffer(
-                    "bias", torch.zeros(rows, dtype=torch.float32, device=device)
-                )
+                self.register_buffer("bias", torch.zeros(rows, dtype=torch.float32, device=device))
             else:
                 self.bias = None
 
@@ -329,13 +321,10 @@ class RPTQLinear(WeightOnlyQuantLinear):
 
         del kwargs
         if rptq_result is None:
-            raise ValueError(
-                "RPTQLinear.pack requires an `rptq_result` from the RPTQ quantizer."
-            )
+            raise ValueError("RPTQLinear.pack requires an `rptq_result` from the RPTQ quantizer.")
         if int(rptq_result.bits) != int(self.bits):
             raise ValueError(
-                f"RPTQLinear `{self.name}`: built for {self.bits}-bit codes but the "
-                f"result is {rptq_result.bits}-bit."
+                f"RPTQLinear `{self.name}`: built for {self.bits}-bit codes but the result is {rptq_result.bits}-bit."
             )
         if int(rptq_result.activation_bits) != int(self.activation_bits):
             raise ValueError(
@@ -349,19 +338,14 @@ class RPTQLinear(WeightOnlyQuantLinear):
             )
         if int(rptq_result.in_features) != self.in_features:
             raise ValueError(
-                f"RPTQLinear `{self.name}`: in_features {self.in_features} != "
-                f"result {rptq_result.in_features}."
+                f"RPTQLinear `{self.name}`: in_features {self.in_features} != result {rptq_result.in_features}."
             )
         if int(rptq_result.out_features) != self.out_features:
             raise ValueError(
-                f"RPTQLinear `{self.name}`: out_features {self.out_features} != "
-                f"result {rptq_result.out_features}."
+                f"RPTQLinear `{self.name}`: out_features {self.out_features} != result {rptq_result.out_features}."
             )
         if int(rptq_result.clusters) != self.clusters:
-            raise ValueError(
-                f"RPTQLinear `{self.name}`: clusters {self.clusters} != "
-                f"result {rptq_result.clusters}."
-            )
+            raise ValueError(f"RPTQLinear `{self.name}`: clusters {self.clusters} != result {rptq_result.clusters}.")
         validate_rptq_tensors(
             rptq_result.codes,
             rptq_result.scales,
@@ -380,21 +364,15 @@ class RPTQLinear(WeightOnlyQuantLinear):
         stored_bias = None
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries."
-                )
+                raise ValueError(f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries.")
             if hasattr(self, "rptq_codes") and self.bias is None:
-                raise ValueError(
-                    f"RPTQLinear `{self.name}`: received a bias but was built without one."
-                )
+                raise ValueError(f"RPTQLinear `{self.name}`: received a bias but was built without one.")
             source = bias.detach().to(dtype=torch.float64)
             stored_bias = source.to(dtype=torch.float32)
             if not bool(torch.isfinite(stored_bias).all()):
                 raise ValueError(f"RPTQLinear `{self.name}`: bias must be finite.")
             if not torch.equal(stored_bias.to(torch.float64), source):
-                raise ValueError(
-                    f"RPTQLinear `{self.name}`: bias values cannot be stored exactly as float32."
-                )
+                raise ValueError(f"RPTQLinear `{self.name}`: bias values cannot be stored exactly as float32.")
         if not hasattr(self, "rptq_codes"):
             self._allocate_buffers(bias=bias is not None)
         self._packed_validated = False
@@ -436,13 +414,9 @@ class RPTQLinear(WeightOnlyQuantLinear):
         bias = getattr(self, "bias", None)
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries."
-                )
+                raise ValueError(f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries.")
             if bias.dtype != torch.float32:
-                raise ValueError(
-                    f"RPTQLinear `{self.name}`: bias must be float32, got {bias.dtype}."
-                )
+                raise ValueError(f"RPTQLinear `{self.name}`: bias must be float32, got {bias.dtype}.")
             if not bool(torch.isfinite(bias).all()):
                 raise ValueError(f"RPTQLinear `{self.name}`: bias must be finite.")
         self._packed_validated = True
@@ -451,12 +425,8 @@ class RPTQLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
 
     def _cluster_columns(self, device: torch.device) -> torch.Tensor:
-        sizes = (self.rptq_bounds[1:] - self.rptq_bounds[:-1]).to(
-            device=device, dtype=torch.int64
-        )
-        return torch.repeat_interleave(
-            torch.arange(self.clusters, dtype=torch.int64, device=device), sizes
-        )
+        sizes = (self.rptq_bounds[1:] - self.rptq_bounds[:-1]).to(device=device, dtype=torch.int64)
+        return torch.repeat_interleave(torch.arange(self.clusters, dtype=torch.int64, device=device), sizes)
 
     def _decoded_rows(
         self,
@@ -467,12 +437,8 @@ class RPTQLinear(WeightOnlyQuantLinear):
         dtype: torch.dtype = torch.float32,
     ) -> torch.Tensor:
         rows = stop - start
-        decoded = torch.empty(
-            (rows, self.in_features), dtype=dtype, device=self.rptq_codes.device
-        )
-        rows_per_chunk = max(
-            1, min(rows, _DECODE_CHUNK_VALUES // max(1, self.in_features))
-        )
+        decoded = torch.empty((rows, self.in_features), dtype=dtype, device=self.rptq_codes.device)
+        rows_per_chunk = max(1, min(rows, _DECODE_CHUNK_VALUES // max(1, self.in_features)))
         for offset in range(0, rows, rows_per_chunk):
             chunk_stop = min(offset + rows_per_chunk, rows)
             chunk_rows = chunk_stop - offset
@@ -482,12 +448,8 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 self.in_features,
                 self.bits,
             )
-            scales = self.rptq_scales[start + offset : start + chunk_stop].to(
-                device=signed.device, dtype=dtype
-            )
-            zeros = self.rptq_zeros[start + offset : start + chunk_stop].to(
-                device=signed.device, dtype=dtype
-            )
+            scales = self.rptq_scales[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
+            zeros = self.rptq_zeros[start + offset : start + chunk_stop].to(device=signed.device, dtype=dtype)
             scale_cols = scales[:, cluster_columns]
             zero_cols = zeros[:, cluster_columns]
             decoded_chunk = decoded[offset:chunk_stop]
@@ -504,17 +466,11 @@ class RPTQLinear(WeightOnlyQuantLinear):
         device = self.rptq_codes.device
         cluster_columns = self._cluster_columns(device)
         perm = self.rptq_perm.to(device=device, dtype=torch.int64)
-        original = torch.empty(
-            (self.out_features, self.in_features), dtype=dtype, device=device
-        )
-        rows_per_chunk = max(
-            1, _DECODE_CHUNK_VALUES // max(1, self.in_features)
-        )
+        original = torch.empty((self.out_features, self.in_features), dtype=dtype, device=device)
+        rows_per_chunk = max(1, _DECODE_CHUNK_VALUES // max(1, self.in_features))
         for start in range(0, self.out_features, rows_per_chunk):
             stop = min(start + rows_per_chunk, self.out_features)
-            decoded = self._decoded_rows(
-                start, stop, cluster_columns, dtype=torch.float64
-            )
+            decoded = self._decoded_rows(start, stop, cluster_columns, dtype=torch.float64)
             original[start:stop, perm] = decoded.to(dtype)
         return original
 
@@ -548,8 +504,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
         rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
-                f"{type(self).__name__}({self.name}) expected input width "
-                f"{self.in_features}, got {x.shape[-1]}."
+                f"{type(self).__name__}({self.name}) expected input width {self.in_features}, got {x.shape[-1]}."
             )
         if not self._packed_validated:
             self._validate_loaded_state()

@@ -5180,7 +5180,7 @@ flowchart LR
 | --- | --- | --- |
 | Packed codec | Full rows x columns INT64 unsigned and padded planes, plus `.contiguous()` output copy | Bounded row chunk with direct fill of the preallocated `uint8` output |
 | Unpack codec | Full rows x columns INT64 values and unsigned planes | Bounded row chunk; 4-bit and 8-bit use direct byte/nibble operations |
-| `RPTQLinear` decode | Full-tile `unpack_codes`, full scale/zero column planes, full activation output copy | 524,288-value row chunks; decode into the returned tile, activation gathered before cast and fake-quantized in place |
+| `RPTQLinear` decode | Full-tile `unpack_codes`, full scale/zero column planes, full activation output copy | 1M-value row chunks (one per existing 1M-value forward tile); decode into the returned tile, activation gathered before cast and fake-quantized in place |
 | Explicit dequantize/decode helpers | Full FP64/FP32 decoded planes and full permutation copy | Bounded row chunks written directly into the requested output dtype |
 | Solver permutation | Hessian row copy, column copy, then clone; full weight copy and solver clone | One chunked permutation into an owned weight and Hessian buffer |
 | Solver decode and score | Full decoded FP32/FP64 planes, full FP64 error and Hessian planes | Row-chunk decode and error; column-chunk FP64 Hessian slice; bounded accumulation of MSE and projection |
@@ -5192,38 +5192,40 @@ shared host CPU (AMD Eng Sample 100-000001458-01). GPU 1 was idle (`4 MiB`
 used) before and after the runs; the host was shared with other workers
 (`load average` about 61-103 on 320 threads). GPU peak is
 `torch.cuda.max_memory_allocated()` delta around one call after a warmup;
-latency is the median of five synchronized calls after two warmups (three
-calls after one warmup for solver cases). CPU peak is the
-`torch.profiler` event-tree live-byte peak around one call; CPU latency used
-`torch.set_num_threads(4)`, interop thread 1, three rounds of five timed calls
-after two warmups (three calls after one warmup for solver cases), reported as
-the median of the round medians.
+codec and solver latency is the median of five synchronized calls after two
+warmups (three calls after one warmup for solver cases). Forward latency uses
+five rounds of ten synchronized calls after two warmups, reported as the median
+of the round medians. CPU peak is the `torch.profiler` event-tree live-byte peak
+around one call; CPU latency used `torch.set_num_threads(4)`, interop thread 1,
+three rounds of five timed calls after two warmups (three calls after one
+warmup for solver cases), reported as the median of the round medians.
 
 | Case | Device | Before peak | After peak | Peak change | Before median | After median | Latency change |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `pack_codes` `2048 x 4096`, 4-bit | RTX 4090 | 164.00 MiB | **24.00 MiB** | -140.00 MiB (-85.4%) | 0.785 ms | 0.278 ms | -64.6% |
 | `unpack_codes` `2048 x 4096`, 4-bit | RTX 4090 | 196.00 MiB | **36.00 MiB** | -160.00 MiB (-81.6%) | 0.884 ms | 0.340 ms | -61.5% |
-| `RPTQLinear` `4096 x 4096`, act 16, M=1 | RTX 4090 | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 2.332 ms | 3.006 ms | +28.9% |
-| `RPTQLinear` `4096 x 4096`, act 16, M=128 | RTX 4090 | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 2.355 ms | 3.075 ms | +30.6% |
-| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=1 | RTX 4090 | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 6.129 ms | 6.757 ms | +10.2% |
-| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=128 | RTX 4090 | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 6.145 ms | 6.798 ms | +10.6% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=1 | RTX 4090 | 24.59 MiB | **16.16 MiB** | -8.43 MiB (-34.3%) | 2.251 ms | 1.698 ms | -24.6% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=128 | RTX 4090 | 28.44 MiB | **20.00 MiB** | -8.44 MiB (-29.7%) | 2.307 ms | 1.756 ms | -23.9% |
+| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=1 | RTX 4090 | 24.59 MiB | **16.16 MiB** | -8.43 MiB (-34.3%) | 6.112 ms | 5.500 ms | -10.0% |
+| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=128 | RTX 4090 | 28.44 MiB | **20.00 MiB** | -8.44 MiB (-29.7%) | 6.186 ms | 5.561 ms | -10.1% |
 | Solver RTN `1024 x 1024` | RTX 4090 | 48.14 MiB | **32.14 MiB** | -16.00 MiB (-33.2%) | 16.8 ms | 16.7 ms | -0.6% |
 | Solver GPTQ `1024 x 1024` | RTX 4090 | **68.27 MiB** | **40.14 MiB** | -28.13 MiB (-41.2%) | 86.3 ms | 95.8 ms | +11.0% |
 | `pack_codes` `2048 x 4096`, 4-bit | CPU, 4 threads | 164.00 MiB | **24.00 MiB** | -140.00 MiB (-85.4%) | 84.792 ms | 11.702 ms | -86.2% |
 | `unpack_codes` `2048 x 4096`, 4-bit | CPU, 4 threads | 196.00 MiB | **36.00 MiB** | -160.00 MiB (-81.6%) | 92.039 ms | 5.017 ms | -94.5% |
-| `RPTQLinear` `4096 x 4096`, act 16, M=1 | CPU, 4 threads | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 122.471 ms | 43.826 ms | -64.2% |
-| `RPTQLinear` `4096 x 4096`, act 16, M=128 | CPU, 4 threads | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 126.352 ms | 85.996 ms | -31.9% |
-| `RPTQLinear`, act 4 dynamic, M=1 | CPU, 4 threads | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 94.044 ms | 45.931 ms | -51.2% |
-| `RPTQLinear`, act 4 dynamic, M=128 | CPU, 4 threads | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 134.426 ms | 69.061 ms | -48.6% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=1 | CPU, 4 threads | 24.59 MiB | **16.16 MiB** | -8.43 MiB (-34.3%) | 110.712 ms | 72.041 ms | -34.9% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=128 | CPU, 4 threads | 28.44 MiB | **20.00 MiB** | -8.44 MiB (-29.7%) | 137.584 ms | 118.360 ms | -14.0% |
+| `RPTQLinear`, act 4 dynamic, M=1 | CPU, 4 threads | 24.59 MiB | **16.16 MiB** | -8.43 MiB (-34.3%) | 145.728 ms | 64.496 ms | -55.7% |
+| `RPTQLinear`, act 4 dynamic, M=128 | CPU, 4 threads | 28.44 MiB | **20.00 MiB** | -8.44 MiB (-29.7%) | 119.069 ms | 89.664 ms | -24.7% |
 | Solver RTN `1024 x 1024` | CPU, 4 threads | 48.65 MiB | **32.14 MiB** | -16.51 MiB (-33.9%) | 24.2 ms | 20.211 ms | -16.5% |
 | Solver GPTQ `1024 x 1024` | CPU, 4 threads | **60.65 MiB** | **40.14 MiB** | -20.51 MiB (-33.8%) | 132.843 ms | 120.41 ms | -9.3% |
 
-The CUDA forward latency increase is the cost of splitting the 1M-value tile
-decode into two 524,288-value chunks and issuing the associated bounded row
-operations; it buys a 10.47 MiB lower peak on both activation modes. The
-codec speedup and CPU forward speedup more than offset it on the measured
-shapes. The solver stats remain within a strict 1e-9 relative oracle tolerance;
-the chunked FP64 reduction can differ in the last rounding digit (for example
+Forward tiles keep the existing 1M-value budget and are decoded as one
+1M-value row chunk, so the earlier 524,288-value split regression is gone:
+forward latency improves on both CPU and CUDA while the peak still falls by
+8.43–8.44 MiB (29.7–34.3%) on every forward case. The 524,288-value staging
+chunk applies to the solver's row/column staging, not to `RPTQLinear` forward.
+The solver stats remain within a strict 1e-9 relative oracle tolerance; the
+chunked FP64 reduction can differ in the last rounding digit (for example
 `4795.778806373339` before and `4795.778806373342` after in the parity probe).
 
 ```bash
@@ -5259,7 +5261,7 @@ the solver against an independent FP64 MSE/projection oracle.
 | Numerics | Weight codes, packed bytes, scales, zeros, permutation, bounds and `quantized_weight` stay bitwise identical; decode and forward parity holds against independent references; solver FP64 statistics remain within 1e-9 relative oracle tolerance |
 | Determinism | Clustering, code ordering and per-row/per-cluster arithmetic unchanged; no new sorts, top-k, atomics or device-dependent ordering |
 | Arch coverage | CPU and NVIDIA RTX 4090 (`sm_89`) run; ROCm and other CUDA architectures were not rerun here |
-| Resources | Codec row chunk target 1M values; linear decode chunk target 524,288 values; solver staging chunk target 524,288 values; preallocated output tensors only; no retained dense or expanded cache |
+| Resources | Codec row chunk target 1M values; linear decode chunk target 1M values (one chunk per forward tile); solver staging chunk target 524,288 values; preallocated output tensors only; no retained dense or expanded cache |
 | Runtime contract | Eager operations on the current stream; `SUPPORTS_GRAPH_CAPTURE = False`, `SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER` and forward dtype lock unchanged |
 | Selectability | No new environment switch, config field, backend or public API; existing `backend="rptq_torch"` still selects the portable path |
 
