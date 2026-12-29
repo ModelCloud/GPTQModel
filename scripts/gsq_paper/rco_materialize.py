@@ -91,7 +91,7 @@ def main():
     payload = json.loads(Path(args.assignment).read_text())
     print(f"target={payload['target_bits']} widths={payload['width_counts']}", flush=True)
 
-    from gptqmodel import SDPAttn, GPTQModel
+    from gptqmodel import GPTQModel, SDPAttn
     from gptqmodel.looper.gsq_training_model import (
         finalize_llama_gsq_wrapper,
     )

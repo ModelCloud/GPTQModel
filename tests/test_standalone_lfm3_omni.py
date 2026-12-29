@@ -70,7 +70,7 @@ def _worker(root, device, mode):
         sampler = model.sample_audio_frame
         reference_codes = None
     else:
-        from gptqmodel import BACKEND, SDPAttn, GPTQModel
+        from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
         model = GPTQModel.load(
             str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=SDPAttn(),

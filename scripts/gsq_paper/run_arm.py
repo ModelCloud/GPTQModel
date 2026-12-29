@@ -32,17 +32,16 @@ from pathlib import Path
 import torch
 
 
-
 # Direct script execution must use this checkout, including isolated worktrees.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
-from gptqmodel import BACKEND, SDPAttn, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,
 )
 from gptqmodel.quantization import FORMAT, GPTQConfig, GSQTrainingConfig
+from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 from gptqmodel.utils.torch import (
     resolve_torch_device,
     torch_empty_cache,

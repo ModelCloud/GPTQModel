@@ -16,7 +16,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch import nn
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.ports.plamo3 import (

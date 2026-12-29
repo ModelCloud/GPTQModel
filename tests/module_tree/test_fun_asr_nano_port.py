@@ -12,7 +12,7 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key

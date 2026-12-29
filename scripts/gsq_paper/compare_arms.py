@@ -22,9 +22,8 @@ from pathlib import Path
 
 import torch
 
+from gptqmodel import BACKEND, GPTQModel, SDPAttn
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
-
-from gptqmodel import BACKEND, SDPAttn, GPTQModel
 from gptqmodel.utils.torch import resolve_torch_device, torch_empty_cache
 
 

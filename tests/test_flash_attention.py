@@ -15,7 +15,8 @@ import pytest  # noqa: E402
 from models.model_test import ModelTest, is_flash_attn_2_available  # noqa: E402
 
 from gptqmodel import (
-    Flash2Attn, GPTQModel,  # noqa: E402
+    Flash2Attn,  # noqa: E402
+    GPTQModel,
     Tokenizer,  # noqa: E402
 )
 

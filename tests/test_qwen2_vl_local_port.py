@@ -15,7 +15,7 @@ from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig as
 from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig as OracleQwen2VLTextConfig
 from transformers.models.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor as OracleQwen2VLProcessor
 
-from gptqmodel import CalibrationConfig, AttnConfig, EagerAttn, GPTQModel
+from gptqmodel import AttnConfig, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports import qwen2_vl
 from gptqmodel.models.ports.native.auto import NativeForCausalLM, NativeForImageTextToText, NativeModel

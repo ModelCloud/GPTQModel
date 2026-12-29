@@ -28,7 +28,7 @@ from gsq_paper_data import (
     split_documents,
 )
 
-from gptqmodel import SDPAttn, GPTQModel
+from gptqmodel import GPTQModel, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,

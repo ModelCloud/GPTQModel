@@ -650,7 +650,7 @@ def test_native_eager_gqa_defect_and_owned_rejection():
 def test_native_global_local_image_cache_greedy_beam_and_media_retry(tmp_path, size, expected_images, dtype):
     from PIL import Image
 
-    from gptqmodel import BACKEND, SDPAttn, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
     source_fixture(tmp_path, released_vocab=True)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH,

@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.granite_speech5 import GraniteSpeech5CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech5.checkpoint import normalize_checkpoint

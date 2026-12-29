@@ -507,7 +507,7 @@ def test_loss_matches_shifted_cross_entropy():
 
 @pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
 def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
-    from gptqmodel import BACKEND, CalibrationConfig, AttnConfig, GPTQModel
+    from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 

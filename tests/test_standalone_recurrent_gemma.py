@@ -70,7 +70,7 @@ def _check(x, y):
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
 def test_recurrent_gemma_matches_native_packed_prefill(packed, device):
-    from gptqmodel import BACKEND, SDPAttn, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
     oracle = GPTQModel.load(
         str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),

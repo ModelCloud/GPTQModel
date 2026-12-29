@@ -23,7 +23,6 @@ import torch
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 
 
-
 DEFAULT_BATCH_SIZE = 4
 DEFAULT_BATCH_TOKENS = 2048
 
@@ -187,7 +186,7 @@ def main():
         if not arm.exists():
             raise SystemExit(f'Width database arm is missing: {arm}')
 
-    from gptqmodel import SDPAttn, GPTQModel
+    from gptqmodel import GPTQModel, SDPAttn
     from gptqmodel.quantization import FORMAT, GPTQConfig
     from gptqmodel.quantization.rco import (
         InterpolatedLlamaLayers,

@@ -116,7 +116,16 @@ try:
 except BaseException:
     pass
 
-from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, EagerAttn, Flash2Attn, GPTQModel, ShardConfig, SinkTokenPolicy  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    DEBUG_ON,
+    CalibrationConfig,
+    EagerAttn,
+    Flash2Attn,
+    GPTQModel,
+    ShardConfig,
+    SinkTokenPolicy,
+)
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
 from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402

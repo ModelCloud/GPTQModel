@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, decoders, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.omniasr import OmniASRCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.omniasr import OmniASRCTCConfig, OmniASRForCTC

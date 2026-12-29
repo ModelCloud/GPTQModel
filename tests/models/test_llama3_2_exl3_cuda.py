@@ -179,7 +179,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     from datashoal import ArrowIPC
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
-    from gptqmodel import BACKEND, CalibrationConfig, SDPAttn, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, SDPAttn
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from gptqmodel.quantization.config import EXL3Config
