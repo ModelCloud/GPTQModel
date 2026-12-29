@@ -147,18 +147,11 @@ def _parent(path: str) -> str:
     return path.rsplit(".", 1)[0] if "." in path else ""
 
 
-def _weight_2d(module: Optional[nn.Module]) -> Optional[torch.Tensor]:
+def _input_width(module: nn.Module) -> Optional[int]:
     weight = getattr(module, "weight", None)
-    if isinstance(weight, torch.Tensor) and weight.ndim == 2 and not is_transformers_conv1d(module):
-        return weight
-    return None
-
-
-def _reads(module: Optional[nn.Module], width: int) -> bool:
-    """Whether ``module`` applies a 2-D ``[out, in]`` weight to a ``width``-wide input."""
-
-    weight = _weight_2d(module)
-    return weight is not None and int(weight.shape[1]) == width
+    if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        return None
+    return int(weight.shape[0 if is_transformers_conv1d(module) else 1])
 
 
 def _norm_width(module: nn.Module) -> Optional[int]:
@@ -177,7 +170,7 @@ def _block_entries(plan: ModulePlan, modules: Dict[str, nn.Module], block: Seque
         if module is None:
             continue
         spec = plan.find(path)
-        quantized = ":" not in raw and spec is not None and spec.quantize and _weight_2d(module) is not None
+        quantized = ":" not in raw and spec is not None and spec.quantize and _input_width(module) is not None
         entries.append((path, spec, quantized))
     return entries
 
@@ -197,7 +190,7 @@ def _find_norm(history, modules, block_paths, *, moe_gate_up: bool):
     """
 
     run = []
-    widths = {int(_weight_2d(modules[path]).shape[1]) for path in block_paths}
+    widths = {_input_width(modules[path]) for path in block_paths}
     for entries in reversed(history):
         if any(quantized for _, _, quantized in entries):
             if moe_gate_up:
@@ -268,7 +261,8 @@ def canonical_awq_folds(
     """
 
     modules = dict(layer.named_modules())
-    declared = [fold for fold in declared if fold.source in modules]
+    explicit_folds = [fold for fold in declared if fold.source in modules]
+    declared = explicit_folds
     for fold in declared:
         missing = [path for path in fold.targets + fold.consumers if path not in modules]
         if missing:
@@ -276,6 +270,7 @@ def canonical_awq_folds(
     gqa_shape_gate = set(gqa_shape_gate or ())
     layer_entries = [entry for block in blocks for entry in _block_entries(plan, modules, block)]
     norm_by_tag: Dict[str, Tuple[str, int]] = {}
+    blocked_sources: Dict[str, str] = {}
     history = []
     folds: List[AWQFoldDeclaration] = []
     for block in blocks:
@@ -293,13 +288,13 @@ def canonical_awq_folds(
                 source, width = norm
                 if len(tags) == 1:
                     norm_by_tag[next(iter(tags))] = norm
-                targets = tuple(path for path in members if _reads(modules[path], width))
+                targets = tuple(path for path in members if _input_width(modules[path]) == width)
                 consumers = [
                     path
                     for path, spec, quantized in [e for block_entries in history for e in block_entries if e[0] in run] + entries
                     if not quantized
                     and (spec is None or not ({"noconsumer", "postnorm"} & set(spec.flags)))
-                    and _reads(modules[path], width)
+                    and _input_width(modules[path]) == width
                 ]
                 for root in plan.moe_roots():
                     owner = modules.get(root.template)
@@ -319,9 +314,16 @@ def canonical_awq_folds(
                     ]
                     for child_path, child in readers:
                         child_spec = plan.find(child_path)
-                        if (child_spec is None or not child_spec.quantize) and child_path not in consumers and _reads(child, width):
+                        if (child_spec is None or not child_spec.quantize) and child_path not in consumers and _input_width(child) == width:
                             consumers.append(child_path)
-                if targets:
+                transposed_reader = next(
+                    (path for path in (*targets, *consumers) if is_transformers_conv1d(modules[path])), None
+                )
+                if transposed_reader is not None:
+                    # A fold would change the shared norm for every branch, including
+                    # ones discovered in other blocks with the same input tag.
+                    blocked_sources.setdefault(source, transposed_reader)
+                elif targets:
                     folds.append(AWQFoldDeclaration(source, targets, tuple(consumers)))
         folds.extend(_linear_edges(entries, layer_entries, modules, gqa_shape_gate))
         placed = [fold for fold in declared if fold.targets[0] in members]
@@ -330,7 +332,11 @@ def canonical_awq_folds(
         history.append(entries)
     if declared:
         raise ValueError(f"awq_folds {[fold.source for fold in declared]}: first target is not a quantized block member")
-    return merge_by_source(folds)
+    for fold in explicit_folds:
+        if fold.source in blocked_sources:
+            reader = blocked_sources[fold.source]
+            raise ValueError(f"awq_folds `{fold.source}`: reader `{reader}` has an [in, out] weight")
+    return merge_by_source([fold for fold in folds if fold.source not in blocked_sources])
 
 
 def merge_by_source(folds: Sequence[AWQFoldDeclaration]) -> List[AWQFoldDeclaration]:

@@ -55,11 +55,11 @@ def gain_width(module) -> Optional[int]:
 
 
 def weight_reads(module, width: int) -> bool:
-    """Whether ``module`` owns a 2-D ``nn.Parameter`` weight with ``width`` input
-    columns (a router's ``[experts, hidden]`` applied as a linear map)."""
+    """Whether ``module`` owns a 2-D parameter with ``width`` input channels."""
 
     weight = getattr(module, "weight", None)
-    return isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[1] == width
+    input_axis = 0 if is_transformers_conv1d(module) else 1
+    return isinstance(weight, nn.Parameter) and weight.ndim == 2 and weight.shape[input_axis] == width
 
 
 def reads_width(module, width: int) -> bool:
@@ -207,7 +207,9 @@ def declared_fold(layer, plan, fold, index: int, claimed) -> Verdict:
             reason = "consumer is the fold source"
         elif previous is not None:
             reason = f"consumer is already claimed by source `{previous}`"
-        elif is_transformers_conv1d(consumer) or not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        elif is_transformers_conv1d(consumer):
+            reason = f"consumer {type(consumer).__name__} has no [out, in] weight"
+        elif not isinstance(weight, torch.Tensor) or weight.ndim != 2:
             reason = "consumer has no 2-D weight to compensate"
         elif int(weight.shape[1]) != width:
             reason = f"consumer input width {int(weight.shape[1])} does not match source width {width}"
@@ -284,6 +286,8 @@ def check_replay(
         return fallback(f"AWQ: scaling group does not resolve on the live layer: {exc}")
     if not targets or not isinstance(inp, torch.Tensor) or inp.ndim < 2 or inp.numel() == 0:
         return fallback(f"AWQ: source `{source_name}` requires targets and nonempty replay features.")
+    if is_transformers_conv1d(source):
+        return fallback(f"AWQ: source `{source_name}` has an [in, out] weight and cannot absorb a scale.")
     width = inp.shape[-1]
     seen = {id(target) for target in layers}
     extra = []
@@ -293,6 +297,8 @@ def check_replay(
             extra.append((get_op_name(layer, target), target))
     weights = set()
     for name, target in targets + extra + readers:
+        if is_transformers_conv1d(target):
+            return fallback(f"AWQ: reader `{name}` has an [in, out] weight and cannot absorb a scale.")
         weight = getattr(target, "weight", None)
         if not isinstance(weight, torch.Tensor) or weight.ndim != 2 or weight.shape[1] != width:
             return fallback(f"AWQ: target `{name}` does not accept the {width}-channel source input.")

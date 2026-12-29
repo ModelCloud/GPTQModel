@@ -931,7 +931,7 @@ def create_quant_module(
     elif isinstance(submodule, _ConvNd):
         in_features = submodule.in_channels
         out_features = submodule.out_channels
-    elif isinstance(submodule, Conv1D) or is_transformers_conv1d(submodule):
+    elif is_transformers_conv1d(submodule):
         in_features = submodule.weight.shape[0]
         out_features = submodule.weight.shape[1]
     elif isinstance(submodule, BaseQuantLinear):

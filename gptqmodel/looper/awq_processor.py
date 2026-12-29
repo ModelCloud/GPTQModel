@@ -1015,6 +1015,15 @@ _AWQ_PORTABLE_KERNEL_BY_FORMAT = {
 }
 
 
+def _awq_module_features(module: nn.Module) -> Tuple[int, int]:
+    if is_transformers_conv1d(module):
+        return int(module.weight.shape[0]), int(module.weight.shape[1])
+    return (
+        int(getattr(module, "in_features", 0) or 0),
+        int(getattr(module, "out_features", 0) or 0),
+    )
+
+
 def _kernel_shape_supported(
     kernel, in_features: int, out_features: int, group_size: Optional[int] = None
 ) -> bool:
@@ -7357,8 +7366,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         was calibrated. Report the module and the ways out up front instead.
         """
 
-        in_features = int(getattr(module, "in_features", 0) or 0)
-        out_features = int(getattr(module, "out_features", 0) or 0)
+        in_features, out_features = _awq_module_features(module.module)
         if in_features <= 0 or out_features <= 0:
             return
         kernel = self._resolve_qlinear_kernel(
@@ -7568,14 +7576,15 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             assert pack_wq.device == CPU
         resolved_cfg = get_resolved_module_config(module)
         packed_source = self.gptq_model.model.get_submodule(module.full_name)
+        in_features, out_features = _awq_module_features(packed_source)
         # Resolve against the real module geometry so a kernel that cannot pack
         # this width falls back here instead of raising inside
         # `create_quant_module` after every layer was calibrated (#4567).
         quant_linear_cls = self._resolve_qlinear_kernel(
             module.full_name,
             resolved_cfg=resolved_cfg,
-            in_features=int(getattr(packed_source, "in_features", 0) or 0) or None,
-            out_features=int(getattr(packed_source, "out_features", 0) or 0) or None,
+            in_features=in_features or None,
+            out_features=out_features or None,
         )
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
