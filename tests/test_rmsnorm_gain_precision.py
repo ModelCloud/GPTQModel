@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Mamba-family RMSNorm gain rounding parity against Transformers 5.26."""
+"""RMSNorm gain rounding parity against Transformers 5.26."""
 
 import pytest
 import torch
 
+from gptqmodel.models.ports.native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridRMSNormGated
 from gptqmodel.models.ports.native.granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridRMSNormGated
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
     NemotronHRMSNorm,
@@ -19,6 +20,7 @@ DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 def _reference():
     pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.bailing_hybrid.modeling_bailing_hybrid import BailingHybridRMSNormGated
     from transformers.models.falcon_h1.modeling_falcon_h1 import FalconH1RMSNormGated
     from transformers.models.granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridRMSNormGated
     from transformers.models.mamba2.modeling_mamba2 import Mamba2RMSNormGated
@@ -26,6 +28,7 @@ def _reference():
     from transformers.models.zamba2.modeling_zamba2 import Zamba2RMSNormGated
 
     return {
+        "bailing_hybrid_gated": BailingHybridRMSNormGated,
         "falcon_h1_gated": FalconH1RMSNormGated,
         "granite_hybrid_gated": GraniteMoeHybridRMSNormGated,
         "mamba2_gated": Mamba2RMSNormGated,
@@ -64,6 +67,20 @@ def test_gated_norm_matches_reference(family, reference_key, local_class, dtype)
     gate = torch.randn(2, 5, 16).to(dtype)
     reference = reference_class(16, 8, 1e-6).to(dtype)
     local = local_class(16, 8, 1e-6).to(dtype)
+    with torch.no_grad():
+        reference.weight.normal_(1, 0.2)
+        local.weight.copy_(reference.weight)
+        torch.testing.assert_close(local(hidden, gate), reference(hidden, gate), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_bailing_hybrid_gated_norm_matches_reference(dtype):
+    reference_class = _reference()["bailing_hybrid_gated"]
+    torch.manual_seed(14)
+    hidden = (torch.randn(2, 5, 16) * 2).to(dtype)
+    gate = torch.randn(2, 5, 16).to(dtype)
+    reference = reference_class(16, 1e-6).to(dtype)
+    local = BailingHybridRMSNormGated(16, 1e-6).to(dtype)
     with torch.no_grad():
         reference.weight.normal_(1, 0.2)
         local.weight.copy_(reference.weight)

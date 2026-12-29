@@ -46,8 +46,14 @@ class BailingHybridForgetGate(nn.Module):
 
 class BailingHybridRMSNormGated(BailingHybridRMSNorm):
     def forward(self, hidden_states, gate=None):
-        normalized = super().forward(hidden_states)
-        return normalized if gate is None else normalized * gate.sigmoid()
+        input_dtype = hidden_states.dtype
+        hidden_states = hidden_states.float()
+        variance = hidden_states.pow(2).mean(-1, keepdim=True)
+        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+        hidden_states = self.weight.float() * hidden_states
+        if gate is not None:
+            hidden_states = hidden_states * gate.float().sigmoid()
+        return hidden_states.to(input_dtype)
 
 
 def chunk_kda(q, k, v, log_decay, beta, state):
