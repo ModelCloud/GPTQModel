@@ -35,6 +35,7 @@ reference inventories, not a promise that every combination works on every devic
 | [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
 | [RPTQ](rptq.md)            | ✅          | x | x | x | x             |
 | [KronQ](kronq.md)          | ✅          | x | x | x | x             |
+| [OWQ](owq.md)              | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
@@ -188,6 +189,7 @@ which can mix precisions inside a merged module.
 | `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RPTQ` (`rptq`) | `FORMAT.RPTQ` (`rptq`) | `BACKEND.RPTQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.KRONQ` (`kronq`) | `FORMAT.KRONQ` (`kronq`) | `BACKEND.KRONQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.OWQ` (`owq`) | `FORMAT.OWQ` (`owq`) | `BACKEND.OWQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

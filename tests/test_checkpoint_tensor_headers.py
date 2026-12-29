@@ -20,10 +20,12 @@ from gptqmodel.utils.model import (
 
 
 # The suffix table `_prepare_variable_quant_buffers` hard-coded before the
-# declarations, keyed by the `QUANT_TYPE` it required of the owning module.
+# declarations, keyed by the `QUANT_TYPE` it required of the owning module,
+# plus the declared OWQ weak-column payload whose width is per-module.
 _REMOVED_SUFFIX_TABLE = {
     "bitsandbytes": ("weight_quant_state",),
     "nf12": ("nf12_escapes", "nf12_exp_base"),
+    "owq": ("owq_weak_weight", "owq_weak_indices"),
     "squeezellm": ("squeezellm_cols", "squeezellm_vals"),
 }
 

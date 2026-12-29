@@ -521,6 +521,7 @@ from .quantization import (
     NVFP4Config,
     OmniQuantConfig,
     OstQuantConfig,
+    OWQConfig,
     ParoConfig,
     QEPConfig,
     QescConfig,

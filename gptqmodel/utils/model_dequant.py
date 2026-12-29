@@ -73,6 +73,7 @@ _UNDECODABLE_METHODS = frozenset(
         "llvq",
         "fitq",
         "cdquant",
+        "owq",
         "rptq",
         "kronq",
         "squeezellm",

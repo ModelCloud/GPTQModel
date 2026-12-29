@@ -52,6 +52,7 @@ from .gptvq_codec import GPTVQ_LAYOUT_VERSION
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
+from .owq_codec import OWQ_BITS, OWQ_LAYOUT_VERSION
 from .recast_codec import (
     RECAST_LAYOUT_VERSION,
     recast_mode_for,
@@ -222,6 +223,8 @@ class FORMAT(str, Enum):
     CDQUANT = "cdquant"
     # KronQ bidirectional incoherence + GPTAQ drift layout (kronq-v1).
     KRONQ = "kronq"
+    # OWQ outlier-aware mixed precision layout (owq-v1).
+    OWQ = "owq"
     # SqueezeLLM non-uniform per-row codebooks with sparse residuals
     # (layout squeezellm-v1).
     SQUEEZELLM = "squeezellm"
@@ -312,6 +315,8 @@ class METHOD(str, Enum):
     CDQUANT = "cdquant"
     # KronQ: bidirectional incoherence processing with drift feedback.
     KRONQ = "kronq"
+    # OWQ: outlier-aware mixed precision with high-precision weak columns.
+    OWQ = "owq"
     # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
@@ -429,6 +434,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.CDQUANT: (2, 3, 4),
     # KronQ stores packed 2/4-bit affine codes with FP16 grid and multipliers.
     METHOD.KRONQ: (2, 4),
+    # OWQ stores 3/4-bit row grids plus high-precision weak columns.
+    METHOD.OWQ: (3, 4),
     # SqueezeLLM stores 3/4-bit per-row codebook indices.
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
@@ -4022,6 +4029,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.KRONQ: {
         FORMAT.KRONQ,
     },
+    METHOD.OWQ: {
+        FORMAT.OWQ,
+    },
     METHOD.SQUEEZELLM: {
         FORMAT.SQUEEZELLM,
     },
@@ -4122,6 +4132,10 @@ CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.KRONQ,
 )
+OWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.OWQ,
+)
+
 SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.SQUEEZELLM,
 )
@@ -4199,6 +4213,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
+    FORMAT.OWQ: METHOD.OWQ,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.RPTQ: METHOD.RPTQ,
@@ -6114,6 +6129,14 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         return
     for field_name in ("bits", "sym", "group_size", "damp_percent", "static_groups"):
         setattr(config, field_name, resolved_cfg.get(field_name, getattr(config, field_name)))
+    if hasattr(config, "weak_columns") and resolved_cfg.get("weak_columns", None) is not None:
+        config.weak_columns = resolved_cfg.get("weak_columns")
+        if hasattr(config, "target_bpw"):
+            config.target_bpw = None
+    if hasattr(config, "target_bpw") and resolved_cfg.get("target_bpw", None) is not None:
+        config.target_bpw = float(resolved_cfg.get("target_bpw"))
+        if hasattr(config, "weak_columns"):
+            config.weak_columns = None
     config.mse = _normalize_mse(resolved_cfg.get("mse", None), base=config.mse)
     # GPTQ reads `damp_auto_increment` from the per-module config while it
     # rebuilds the Hessian, but this helper never copied it, so the rule was
@@ -7051,7 +7074,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7082,6 +7105,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.TESSERAQ,
         METHOD.TSGO,
         METHOD.RECAST,
+        METHOD.OWQ,
         METHOD.GPTVQ,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
@@ -7771,6 +7795,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.LLVQ,
         METHOD.CDQUANT,
         METHOD.KRONQ,
+        METHOD.OWQ,
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
         METHOD.GPTVQ,
@@ -14620,6 +14645,240 @@ class CDQuantConfig(GPTQConfig):
         return {"kernel": resolve_kernel_config(self)}
 
 
+OWQ_VALID_BITS: Tuple[int, ...] = tuple(OWQ_BITS)
+
+
+@dataclass
+class OWQConfig(GPTQConfig):
+    """Configuration for OWQ mixed-precision weak-column quantization.
+
+    OWQ keeps a small set of activation-sensitive input columns at high
+    precision and quantizes the remaining columns with an asymmetric row-wise
+    affine grid.  The checkpoint layout ``owq-v1`` stores packed low-bit codes,
+    per-row scales/zero points, compensated weak columns, and their indices.
+    """
+
+    method: METHOD = field(default=METHOD.OWQ)
+    format: FORMAT = field(default=FORMAT.OWQ)
+    bits: int = field(default=3, metadata={"choices": list(OWQ_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    weak_columns: Optional[int] = field(default=None)
+    target_bpw: Optional[float] = field(default=None)
+    selection_steps: int = field(default=40)
+    search_steps: int = field(default=100)
+    layout_version: str = field(default=OWQ_LAYOUT_VERSION)
+
+    _METHOD = METHOD.OWQ
+    _EXPORT_FORMATS = OWQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = OWQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "weak_columns",
+        "target_bpw",
+        "selection_steps",
+        "search_steps",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"OWQConfig: `bits` must be one of {list(OWQ_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in OWQ_VALID_BITS:
+            raise ValueError(
+                f"OWQConfig: `bits` must be one of {list(OWQ_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("OWQConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("OWQConfig: OWQ uses asymmetric grids; `sym` must be False.")
+        if isinstance(self.group_size, bool) or self.group_size != -1:
+            raise ValueError("OWQConfig: only ungrouped (`group_size=-1`) OWQ is supported.")
+        if self.layout_version != OWQ_LAYOUT_VERSION:
+            raise ValueError(
+                f"OWQConfig: `layout_version` must be {OWQ_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+
+        if self.weak_columns is None and self.target_bpw is None:
+            # A default config keeps the method usable while still requiring
+            # one explicit selection once either field is set.
+            self.weak_columns = 4
+        if self.weak_columns is not None:
+            if (
+                isinstance(self.weak_columns, bool)
+                or not isinstance(self.weak_columns, int)
+                or self.weak_columns < 0
+            ):
+                raise ValueError(
+                    "OWQConfig: `weak_columns` must be a non-negative integer or None."
+                )
+        if self.target_bpw is not None:
+            if (
+                isinstance(self.target_bpw, bool)
+                or not isinstance(self.target_bpw, (int, float))
+                or not math.isfinite(float(self.target_bpw))
+            ):
+                raise ValueError("OWQConfig: `target_bpw` must be a finite number or None.")
+            self.target_bpw = float(self.target_bpw)
+            if not (self.bits < self.target_bpw <= 16.0):
+                raise ValueError(
+                    f"OWQConfig: `target_bpw` must satisfy {self.bits} < target_bpw <= 16, "
+                    f"got {self.target_bpw!r}."
+                )
+        if (self.weak_columns is None) == (self.target_bpw is None):
+            raise ValueError(
+                "OWQConfig: specify exactly one of `weak_columns` or `target_bpw`."
+            )
+
+        for name in ("selection_steps", "search_steps"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(
+                    f"OWQConfig: `{name}` must be a positive integer, got {value!r}."
+                )
+
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "OWQConfig: unsupported option(s) for OWQ: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("OWQConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "OWQConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return OWQ_VALID_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "OWQConfig: "
+                f"`{field}` must be one of {list(OWQ_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in OWQ_VALID_BITS:
+            raise ValueError(
+                "OWQConfig: "
+                f"`{field}` must be one of {list(OWQ_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        allowed = {"bits", "weak_columns", "target_bpw", "fallback"}
+        unsupported = sorted(key for key in layer_dict if key not in allowed)
+        if unsupported:
+            raise ValueError(
+                f"OWQConfig: dynamic overrides for layer {layer_name!r} do not support "
+                f"{unsupported}; allowed keys are {sorted(allowed)}."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+        weak = layer_dict.get("weak_columns")
+        target = layer_dict.get("target_bpw")
+        if weak is not None:
+            if isinstance(weak, bool) or not isinstance(weak, int) or weak < 0:
+                raise ValueError(
+                    f"OWQConfig: dynamic['{layer_name}'].weak_columns must be a "
+                    "non-negative integer or None."
+                )
+        if target is not None:
+            if (
+                isinstance(target, bool)
+                or not isinstance(target, (int, float))
+                or not math.isfinite(float(target))
+            ):
+                raise ValueError(
+                    f"OWQConfig: dynamic['{layer_name}'].target_bpw must be finite."
+                )
+            target = float(target)
+            layer_dict["target_bpw"] = target
+        elif weak is None:
+            target = self.target_bpw
+        if target is not None:
+            bits = layer_dict.get("bits", self.bits)
+            if not (bits < target <= 16.0):
+                raise ValueError(
+                    f"OWQConfig: dynamic['{layer_name}'].target_bpw must satisfy "
+                    f"{bits} < target_bpw <= 16, got {target!r}."
+                )
+        if weak is not None and target is not None:
+            raise ValueError(
+                f"OWQConfig: dynamic['{layer_name}'] cannot set both `weak_columns` "
+                "and `target_bpw`."
+            )
+        if weak is not None and layer_dict.get("target_bpw") is None:
+            # An explicit per-layer weak-column count overrides the global
+            # target-budget mode for this layer.
+            layer_dict["target_bpw"] = None
+        elif target is not None and layer_dict.get("weak_columns") is None:
+            layer_dict["weak_columns"] = None
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+        }
+        if self.weak_columns is not None:
+            kwargs["weak_columns"] = self.weak_columns
+        return kwargs
+
+
 RPTQ_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(RPTQ_SUPPORTED_ACTIVATION_BITS)
 RPTQ_SOLVERS: Tuple[str, ...] = ("gptq", "rtn")
 RPTQ_HESSIAN_MODES: Tuple[str, ...] = ("full", "block")
@@ -17453,6 +17712,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
     (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
+    (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
@@ -17568,7 +17828,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

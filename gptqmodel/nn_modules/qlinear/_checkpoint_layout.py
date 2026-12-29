@@ -646,6 +646,39 @@ def cptc_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def owq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the OWQ mixed-precision weak-column module."""
+
+    from ...quantization.owq_codec import packed_words
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    options = module_config.get("options") or {}
+    weak_columns = options.get(
+        "weak_columns", module_config.get("weak_columns", 0)
+    )
+    weak_columns = 0 if weak_columns is None else int(weak_columns)
+    storage_dtypes = (torch.float16, torch.bfloat16, torch.float32)
+    rules = {
+        "owq_qweight": TensorRule.fixed(
+            (out_features, packed_words(in_features, bits)),
+            (torch.int32,),
+        ),
+        "owq_scales": TensorRule.fixed((out_features,), storage_dtypes),
+        "owq_zeros": TensorRule.fixed(
+            ((out_features + 1) // 2,), (torch.uint8,)
+        ),
+        "owq_weak_weight": TensorRule.fixed(
+            (out_features, weak_columns), storage_dtypes
+        ),
+        "owq_weak_indices": TensorRule.fixed((weak_columns,), (torch.int32,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), storage_dtypes)
+    return rules
+
+
 __all__ = [
     "CPTC_BIAS_DTYPES",
     "DimensionRule",
@@ -660,6 +693,7 @@ __all__ = [
     "macaq_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
+    "owq_tensor_rules",
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",
