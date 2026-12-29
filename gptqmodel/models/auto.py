@@ -409,6 +409,7 @@ from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
+from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
@@ -591,6 +592,7 @@ MODEL_MAP = {
     "convnext": ConvNextQModel,
     "superglue": SuperGlueQModel,
     "lightglue": LightGlueQModel,
+    "swiftformer": SwiftFormerQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "vitmatte": VitMatteQModel,

@@ -122,6 +122,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "convnext": {"default": _released("convnext/config.json")},
     "superglue": {"default": _released("superglue/config.json")},
     "lightglue": {"default": _released("lightglue/config.json")},
+    "swiftformer": {"default": _released("swiftformer/config.json")},
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
