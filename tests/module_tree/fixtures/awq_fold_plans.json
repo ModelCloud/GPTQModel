@@ -738,6 +738,16 @@
       }
     }
   },
+  "mobilevit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/mobilevit/config.json"},
+      "layers": {
+        "stages.4.encoder.layers": [
+        {"layers": "0-2", "groups": []}
+        ]
+      }
+    }
+  },
   "swin": {
     "default": {
       "spec": {"fixture": "fixtures/ports/swin/config.json"},

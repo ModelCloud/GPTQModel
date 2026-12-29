@@ -136,6 +136,10 @@
       "definition": "Swinv2QModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
     },
+    "mobilevit": {
+      "definition": "MobileViTQModel",
+      "reason": "MobileViT patch attention has no qualified fusion profile."
+    },
     "swin": {
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
