@@ -98,7 +98,7 @@ class DRQCapture:
             else:
                 offset = self._batch_offsets.get(batch_index, 0)
                 start = (batch_index << 32) + offset
-            indices = torch.arange(start, start + count, dtype=torch.int64)
+            indices = torch.arange(start, start + count, device="cpu", dtype=torch.int64)
             priorities = _row_priority(indices, self.seed)
             if self.rows is not None:
                 new_rows = torch.cat((self.rows, new_rows), dim=0)
@@ -152,11 +152,11 @@ def _split_rows(
     capacity = search_size + 2 * check_size
     if count > capacity:
         generator = torch.Generator(device="cpu").manual_seed(int(seed))
-        order = torch.randperm(count, generator=generator)[:capacity].to(rows.device)
+        order = torch.randperm(count, generator=generator, device="cpu")[:capacity].to(rows.device)
         rows = rows.index_select(0, order)
         count = capacity
     generator = torch.Generator(device="cpu").manual_seed(int(seed))
-    order = torch.randperm(count, generator=generator).to(rows.device)
+    order = torch.randperm(count, generator=generator, device="cpu").to(rows.device)
     rows = rows.index_select(0, order)
     # Keep the sparse-data quarter split when it fits the search budget.
     # Give the checks more rows if needed to respect that budget.
@@ -407,7 +407,7 @@ def _max_singular(
         if float(row_norm) > 0.0:
             starts.append(row / row_norm)
     generator = torch.Generator(device="cpu").manual_seed(0x445251)
-    random_start = torch.randn(cols, generator=generator, dtype=torch.float32)
+    random_start = torch.randn(cols, generator=generator, device="cpu", dtype=torch.float32)
     random_start = random_start.to(device=device, dtype=dtype)
     random_norm = random_start.norm()
     if float(random_norm) > 0.0:

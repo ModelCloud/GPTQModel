@@ -1483,3 +1483,22 @@ def test_refine_drq_cpu_cuda_parity():
         float(gpu.diagnostics["final_j"]),
         float(cpu.diagnostics["final_j"]),
     )
+
+
+@pytest.mark.parametrize("default_device", ["meta"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_drq_sampling_ignores_default_device(default_device):
+    rows = torch.arange(48, dtype=torch.float64, device="cpu").reshape(12, 4)
+
+    def sample():
+        capture = drq.DRQCapture(4, capacity=10)
+        capture.add(rows)
+        selected = capture.finalize()
+        subsets = drq._split_rows(selected, search_size=4, check_size=2, seed=42)
+        return selected, *subsets, *drq._max_singular(selected, exact_limit=1)
+
+    with torch.device("cpu"):
+        expected = sample()
+    with torch.device(default_device):
+        actual = sample()
+    for result, reference in zip(actual, expected, strict=True):
+        torch.testing.assert_close(result, reference, atol=0, rtol=0)
