@@ -63,6 +63,8 @@ class BailingConfig(ModelingConfig):
         self.use_qk_norm = not self.legacy_gqa if use_qk_norm is None else use_qk_norm
         self.partial_rotary_factor = (1.0 if self.legacy_gqa else 0.5) if partial_rotary_factor is None else partial_rotary_factor
         self.qk_head_dim = qk_nope_head_dim + qk_rope_head_dim
+        if kwargs.get("attn_implementation") is None:
+            kwargs["attn_implementation"] = "eager"
         super().__init__(
             pad_token_id=pad_token_id, eos_token_id=eos_token_id,
             tie_word_embeddings=tie_word_embeddings, **kwargs,

@@ -92,6 +92,27 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
         torch.testing.assert_close(again(ids, attention_mask=mask, use_cache=False).logits, full)
 
 
+def test_sdpa_is_opt_in_and_matches_eager():
+    model = BailingForCausalLM(tiny_config("dense")).eval()
+    assert model._supports_sdpa
+    assert model.config._attn_implementation == "eager"
+
+
+@pytest.mark.parametrize("layout", ["dense", "mla", "mla_dense_q", "hybrid", "legacy_gqa", "mla_alias"])
+def test_sdpa_backend_matches_eager(layout):
+    torch.manual_seed(731)
+    eager = BailingForCausalLM(tiny_config(layout, attn_implementation="eager")).eval()
+    sdpa = BailingForCausalLM(tiny_config(layout, attn_implementation="sdpa")).eval()
+    assert sdpa.config._attn_implementation == "sdpa"
+    sdpa.load_state_dict(eager.state_dict(), strict=True)
+    ids = torch.tensor([[3, 8, 5, 11, 13], [4, 9, 6, 10, 7]])
+    mask = torch.ones_like(ids)
+    with torch.no_grad():
+        expected = eager(ids, attention_mask=mask, use_cache=False).logits
+        actual = sdpa(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+
+
 @pytest.mark.parametrize("layout", ["dense", "mla", "hybrid", "mla_dense_q", "legacy_gqa", "mla_alias"])
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
