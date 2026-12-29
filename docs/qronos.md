@@ -112,10 +112,11 @@ The paired cross term moves to the finalized Hessian's device before dead
 columns are neutralized. After factorization the solver retains the first
 diagonal entry for the first-code solve and releases the full Hessian. It
 releases the cross term after the block pass. The first-column solve applies
-its tail update to independent output-row tiles in the working weight. This
-bounds temporary storage during the initial solve and avoids keeping a second
-full tail through the remaining blocks. The checkpoint uses the same packed
-tensor fields as GPTQ.
+its tail update to independent output-row tiles in the working weight; the
+standalone helpers keep full-width GEMMs but reuse two output-sized buffers.
+This bounds temporary storage during the initial solve and avoids keeping a
+second full tail through the remaining blocks. The checkpoint uses the same
+packed tensor fields as GPTQ.
 
 Qronos inherits GPTAQ's batch-normalized Hessian capture, so its reported
 average loss uses the same token-normalized conversion as GPTAQ before it is
@@ -163,11 +164,61 @@ flowchart TD
 | --- | --- | --- | --- |
 | Processor selection | `GPTQProcessor.preprocess` selected GPTQ or an existing solver; no Qronos branch | Selects `Qronos` when the resolved module config has `qronos` | `gptqmodel/looper/gptq_processor.py:425` |
 | Native capture | Native input consumers were GPTAQ/FOEM/QEP; Qronos had no consumer | Qronos requests paired native capture and stages it on its configured device | `gptqmodel/quantization/config.py:5265`, `gptqmodel/looper/native_processor.py:297` |
-| Hessian damping | GPTQ used a fixed `damp_percent` fraction of the mean diagonal | Qronos can replace it with `damp_alpha * sigma_1(H)` estimated by deterministic power iteration | `gptqmodel/quantization/qronos.py:286`, `gptqmodel/quantization/gptq.py:3483` |
+| Hessian damping | GPTQ used a fixed `damp_percent` fraction of the mean diagonal | Qronos can replace it with `damp_alpha * sigma_1(H)` estimated by deterministic power iteration | `gptqmodel/quantization/qronos.py:409`, `gptqmodel/quantization/gptq.py:3483` |
 | First column | GPTQ rounded the first working weight directly | Qronos computes the cross-Gram candidate and solves for the change to the source tail | `qronos._solve_first_column`, `GPTQ._quantize_impl` |
 | Fused and Metal block updates | Plain GPTQ could use the fused CUDA or Metal block kernel | Qronos uses the eager block loop so the first-column and tail update share one path | `gptqmodel/quantization/gptq.py:4338`, `gptqmodel/quantization/gptq.py:4356` |
 | Run plan and checkpoint | No Qronos run-plan or checkpoint guards | Weight-only/EXL3 and checkpoint resume reject Qronos explicitly | `gptqmodel/models/quantization_run_plan.py:164`, `gptqmodel/looper/gptq_checkpoint.py:350` |
 | Metadata | No `meta.qronos` field | Writer emits `meta.qronos`; config round-trips it | `gptqmodel/models/writer.py:967`, `gptqmodel/quantization/config.py:9770` |
+
+## Memory and scratch
+
+The first-column solve uses bounded validation tiles and reuses output-sized
+buffers instead of cloning the weight, casting the full Hessian, probing the
+inverse factor with a full `torch.tril` copy, and keeping four output-sized
+tail planes live. Full details and measurements live in [Qronos first-column
+scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch).
+
+```mermaid
+flowchart TD
+    A["qronos_first_column / qronos_solve"] --> B["_prepare_inputs"]
+    B --> C["weight.to(dtype).clone()<br/>full working copy"]
+    B --> D["torch.isfinite(all)<br/>full boolean masks"]
+    B --> E["torch.tril(factor, -1)<br/>full lower-triangle copy"]
+    C --> F["_correct_tail<br/>per row tile or full width"]
+    F --> G["tail = w - error * f0<br/>full output plane"]
+    F --> H["rhs = w @ delta.T<br/>full product plane"]
+    H --> I["rhs @ f.T then @ f<br/>two more full temporaries"]
+    G --> J["return tail or copy into working weight"]
+    I --> J
+```
+
+```mermaid
+flowchart TD
+    A["qronos_first_column / qronos_solve"] --> B["_prepare_inputs"]
+    B --> C["weight alias or one private copy"]
+    B --> D["1M-element finiteness tiles"]
+    B --> E["1M-row lower-triangle probe"]
+    C --> F["_correct_tail"]
+    F --> G["tail = w @ delta.T<br/>reuses output buffer"]
+    G --> H["tmp = tail @ f.T<br/>one scratch buffer"]
+    H --> I["tail = tmp @ f<br/>reuses output buffer"]
+    I --> J["tmp = w - error * f0"]
+    J --> K["tail.add_(tmp)"]
+    K --> L["qronos_solve releases tail<br/>before quantized output"]
+```
+
+| Case | CPU peak before -> after | CUDA peak before -> after |
+| --- | --- | --- |
+| `qronos_first_column`, 4096x1024 FP32, delta | 79.98 -> 32.02 MiB | 88.11 -> 40.14 MiB |
+| `qronos_first_column`, 4096x4096 FP32, delta | 319.98 -> 128.02 MiB | 328.11 -> 136.14 MiB |
+| `qronos_solve`, 16384x128 FP32, delta | 47.94 -> 24.06 MiB | 56.06 -> 32.19 MiB |
+| `estimate_spectral_norm`, 4096x4096 FP32, 30 iters | 16.00 -> 1.00 MiB | 112.00 -> 8.22 MiB |
+
+Results are bitwise identical to the previous full-plane path on CPU and CUDA.
+The regression lives in
+[tests/test_qronos_memory.py](../tests/test_qronos_memory.py). CUDA peaks
+include the ~8.1 MiB cuBLAS workspace; the shared-host measurement conditions
+and latency table are in the scratch lifecycle document.
 
 ## Failure contracts
 
