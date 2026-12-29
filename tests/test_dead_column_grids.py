@@ -236,6 +236,23 @@ def test_signround_quantizer_retains_dead_column_from_hessian():
     assert result[1].max().item() < 0.1
 
 
+def test_signround_keeps_live_columns_missing_from_reservoir():
+    weight, inputs = _fixture()
+    layer = nn.Linear(8, 4, bias=False)
+    layer.weight.data.copy_(_with_dead_weight(weight, _DEAD))
+    task = SignRound(
+        layer,
+        SignRoundConfig(bits=4, group_size=8, iters=2, calibration_rows=1, offload_to_disk=False),
+    )
+    inputs[0, 0] = 1.0
+    task.add_batch(inputs, None)
+
+    assert task._signround_rows[:, 0].count_nonzero().item() == 0
+    decoded, scale, *_ = task.quantize()
+    assert scale.min().item() > 1.0
+    torch.testing.assert_close(decoded[:, 0], layer.weight[:, 0], rtol=1e-3, atol=0)
+
+
 def test_tesseraq_build_grid_excludes_dead_columns():
     weight, inputs = _fixture()
     energy = inputs.square().sum(dim=0)
@@ -252,7 +269,8 @@ def test_tesseraq_build_grid_excludes_dead_columns():
     torch.testing.assert_close(bad.zero, live_only.zero, rtol=0, atol=0)
 
 
-def test_tesseraq_processor_dead_column_does_not_set_grid():
+@pytest.mark.parametrize("quant_out", [False, True])
+def test_tesseraq_processor_fits_grid_on_student_inputs(quant_out):
     weight, inputs = _fixture()
 
     def run(weight_value: float):
@@ -279,18 +297,23 @@ def test_tesseraq_processor_dead_column_does_not_set_grid():
                 batch_size=1,
                 seed=42,
                 optimize_scale=False,
+                quant_out=quant_out,
             ),
             calibration=None,
         )
         module = NamedModule(block.proj, "proj", "layers.0.proj", 0)
         processor.preprocess(module)
-        layer_inputs = [
+        clean_inputs = [
             [inputs[0].reshape(1, 1, 8)],
             [inputs[1].reshape(1, 1, 8)],
         ]
+        layer_inputs = [[batch[0].clone()] for batch in clean_inputs]
+        layer_inputs[0][0][..., 0] = 1.0
         with torch.inference_mode():
-            targets = [[block(*batch)] for batch in layer_inputs]
+            targets = [[block(*batch)] for batch in clean_inputs]
         processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+        processor.receive_clean_layer_inputs(layer_index=0, layer_inputs=clean_inputs)
+        processor.clean_group_layer_inputs(layer_index=0, layer_inputs=layer_inputs)
         processor.receive_layer_forward_context(
             layer_index=0,
             layer_inputs=layer_inputs,
@@ -301,6 +324,10 @@ def test_tesseraq_processor_dead_column_does_not_set_grid():
 
     bad = run(_DEAD)
     neutral = run(0.0)
+    if quant_out:
+        assert bad.scales.float().min().item() > 1.0
+        assert neutral.scales.float().max().item() < 0.1
+        return
     assert bad.scales.float().max().item() < 0.1
     torch.testing.assert_close(
         bad.scales.float(), neutral.scales.float(), rtol=0, atol=0

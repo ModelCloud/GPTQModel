@@ -286,8 +286,7 @@ def signround_train(
     if not bool(torch.isfinite(w).all() & torch.isfinite(x).all()):
         raise ValueError("SignRound requires finite weights and calibration rows.")
     if dead_columns is None:
-        energy = x.square().sum(dim=0)
-        dead = (energy <= 0) | ~torch.isfinite(energy)
+        dead = ~x.any(dim=0)
     else:
         dead = dead_columns.to(device=device, dtype=torch.bool)
         if dead.shape != (columns,):
@@ -486,12 +485,9 @@ class SignRound(GPTQ):
         # the SignRound solve itself only needs the reservoir.
         dead_columns = None
         try:
-            hessian_diagonal = self.finalize_hessian(target_device=device).diagonal().clone()
-            dead = (
-                (hessian_diagonal <= 0) | ~torch.isfinite(hessian_diagonal)
-            )[: self._original_columns]
-            if bool(dead.any()) and not bool(dead.all()):
-                dead_columns = dead
+            hessian_diagonal = self._captured_hessian_diagonal(device)
+            if hessian_diagonal is not None:
+                dead_columns = hessian_diagonal[: self._original_columns] == 0
         finally:
             self.release_hessian_state()
 

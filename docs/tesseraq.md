@@ -46,7 +46,7 @@ settings are stored under `meta`.
 | Stage | Standard GPTQ | TesseraQ |
 | --- | --- | --- |
 | Calibration | Capture projection inputs and accumulate Hessians. | Replay each pristine decoder block to obtain clean targets. |
-| Fit | Quantize projections with Hessian-based error feedback. | Train rounding variables and group scales against block outputs. |
+| Fit | Quantize projections with Hessian-based error feedback. | Capture live columns from the student stream, then train rounding variables and group scales against block outputs. |
 | Pack | Recover integer codes from replay weights and the affine grid. | Pass the final integer codes and stored FP16 scales to the packer. |
 
 ```mermaid
@@ -54,8 +54,11 @@ flowchart TD
     A["GPTQModel.quantize"] --> B{"Supported options?"}
     B -->|No| X["Reject before calibration replay"]
     B -->|Yes| C["Replay pristine block on clean inputs"]
-    C --> D["Fit FP32 block copy to clean targets"]
-    N["Use quantized prefix if quant_out is enabled"] --> D
+    B -->|Yes| N["Select the student prefix with quant_out"]
+    N --> P["Replay the dense FP32 copy to capture live columns"]
+    P --> Q["Fit grids, excluding dead columns in partially observed projections"]
+    Q --> D["Fit FP32 block copy to clean targets"]
+    C --> D
     D --> E["Harden codes and fold FP16 scales"]
     E --> F{"Replay weights fit source dtype?"}
     F -->|No| Y["Reject non-finite reconstruction"]
@@ -89,6 +92,8 @@ optimizer updates the remaining rounding variables and scale factors for
 With `quant_out=True`, later blocks train against the quantized prefix output
 while their target comes from the floating-point prefix; set it to `False` to
 train both streams from the same floating-point input.
+Grid initialization uses live columns observed on the selected student inputs.
+Projections with no observed signal use their original weight ranges.
 
 After the final round, the remaining variables harden and the learned scale
 factor is folded into one FP16 scale per group:

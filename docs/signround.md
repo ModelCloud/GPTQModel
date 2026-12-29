@@ -64,14 +64,16 @@ the solver exports the final update.
 | Stage | GPTQ | SignRound |
 | --- | --- | --- |
 | Capture | Accumulate the calibration Gram | Also keep a uniform reservoir of at most `calibration_rows` rows per projection |
-| Solve | Use the Gram for error feedback | Release the Gram and optimize against captured rows |
+| Solve | Use the Gram for error feedback | Reduce the Gram capture to its diagonal, release the capture buffers, and optimize against the reservoir |
 | Replay and save | Hand off source-dtype replay and a packing source | Use the same handoff and GPTQ checkpoint writer |
 
 ```mermaid
 flowchart TD
     Capture["SignRound.add_batch"] --> Solve["SignRound._quantize_impl"]
     Solve -->|Embedding, convolution or calibration fallback| GPTQ["GPTQ._quantize_impl"]
-    Solve -->|Calibrated linear| Train["signround_train"]
+    Solve -->|Calibrated linear| Mask["Reduce the full capture to an input-column mask"]
+    Mask --> Release["release_hessian_state"]
+    Release --> Train["signround_train"]
     Train -->|Accelerator allocation failure| Retry["Retry signround_train on CPU"]
     Train -->|Finite reconstruction| Handoff["GPTQ.finalize_replay_pack"]
     Retry -->|Finite reconstruction| Handoff
@@ -79,9 +81,11 @@ flowchart TD
     Handoff --> Pack["GPTQProcessor packs the projection"]
 ```
 
-Embeddings and convolutions use the existing GPTQ path. Tensor-parallel padding
-is excluded from the training objective, and accelerator allocation failures
-retry with the captured rows and weights on the CPU.
+Embeddings and convolutions use the existing GPTQ path. For calibrated linears,
+the full-capture mask keeps live columns eligible for the clipping grid even
+when the reservoir missed them. Tensor-parallel padding is excluded from the
+training objective. Accelerator allocation failures retry the training step
+with the captured rows, mask, and weights on the CPU.
 
 ## Bit widths, groups and checkpoint layout
 
