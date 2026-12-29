@@ -18,6 +18,7 @@ class LightGlueConfig(ModelingConfig):
     filter_threshold: float = 0.1
     initializer_range: float = 0.02
     hidden_act: str = "gelu"
+    attention_dropout: float = 0.0
     attention_bias: bool = True
 
     def __post_init__(self, **kwargs):

@@ -8,8 +8,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.attention import eager_gqa_forward
+
 from ..model_entry import TypedModelBase
-from ..runtime import can_return_tuple
+from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
 from ..superglue.modeling import Detector, MatchOutput
 from .checkpoint import normalize_checkpoint_state
 from .configuration import LightGlueConfig
@@ -21,20 +23,28 @@ class LightGlueOutput(MatchOutput):
 
 
 def rotate(x, phase):
-    even, odd = x.unflatten(-1, (32, 2)).unbind(-1)
+    dtype = x.dtype
+    values = x.float()
+    even, odd = values.unflatten(-1, (32, 2)).unbind(-1)
     perpendicular = torch.stack((-odd, even), dim=-1).flatten(-2)
-    return x * phase.cos() + perpendicular * phase.sin()
+    return (values * phase.cos() + perpendicular * phase.sin()).to(dtype)
 
 
 class LightGlueAttn(nn.Module):
-    def __init__(self):
+    def __init__(self, config=None):
         super().__init__()
+        self.config = config
+        self.implementation = "eager" if config is None else (config._attn_implementation or "eager")
+        self.num_key_value_groups = 1 if config is None else config.num_attention_heads // config.num_key_value_heads
+        self.scaling = 64**-0.5
+        self.attention_dropout = 0.0 if config is None else config.attention_dropout
+        self.is_causal = False
         self.q = nn.Linear(256, 256)
         self.k = nn.Linear(256, 256)
         self.v = nn.Linear(256, 256)
         self.out = nn.Linear(256, 256)
 
-    def forward(self, x, mask, phase=None):
+    def forward(self, x, mask, phase=None, **kwargs):
         def split(t):
             return t.unflatten(-1, (4, 64)).transpose(1, 2)
 
@@ -44,9 +54,15 @@ class LightGlueAttn(nn.Module):
         q, k, v = split(self.q(x)), split(self.k(source(x))), split(self.v(source(x)))
         if phase is not None:
             q, k = rotate(q, phase), rotate(k, phase)
-        scores = (q @ k.transpose(-1, -2)) / 8
-        scores = scores.masked_fill(~source(mask)[:, None, None, :], torch.finfo(scores.dtype).min)
-        return self.out((scores.softmax(-1) @ v).transpose(1, 2).flatten(2))
+        valid = source(mask)
+        additive = torch.zeros((q.size(0), 1, 1, valid.size(-1)), dtype=q.dtype, device=q.device)
+        additive = additive.masked_fill(~valid[:, None, None, :], torch.finfo(q.dtype).min)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.implementation, eager_gqa_forward)
+        context, _ = attend(
+            self, q, k, v, additive, scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0, **kwargs,
+        )
+        return self.out(context.flatten(2))
 
 
 class Update(nn.Module):
@@ -61,11 +77,11 @@ class Update(nn.Module):
 
 
 class MatchingLayer(nn.Module):
-    def __init__(self):
+    def __init__(self, config=None):
         super().__init__()
-        self.self_attn = LightGlueAttn()
+        self.self_attn = LightGlueAttn(config)
         self.mlp = Update()
-        self.cross_attn = LightGlueAttn()
+        self.cross_attn = LightGlueAttn(config)
         self.cross_mlp = Update()
 
     def forward(self, hidden_states, point_mask, phase, **kwargs):
@@ -99,6 +115,8 @@ class LightGlueForKeypointMatching(TypedModelBase):
     config_class = LightGlueConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
+    _supports_sdpa = True
+    _supports_attention_backend = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):
@@ -107,7 +125,7 @@ class LightGlueForKeypointMatching(TypedModelBase):
         self.positional_encoder = nn.Module()
         self.positional_encoder.projector = nn.Linear(2, 32, bias=False)
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(MatchingLayer() for _ in range(config.layers_hidden))
+        self.encoder.layers = nn.ModuleList(MatchingLayer(config) for _ in range(config.layers_hidden))
         self.match_assignment_layers = nn.ModuleList(Assignment() for _ in self.encoder.layers)
         self.token_confidence = nn.ModuleList(
             nn.ModuleDict({"token": nn.Linear(256, 1)}) for _ in range(config.layers_hidden - 1)
