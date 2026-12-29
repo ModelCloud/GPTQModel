@@ -504,6 +504,34 @@ def test_direct_weights_skip_rename_allocation(monkeypatch, synchronous):
     assert info.unexpected_keys == {"extra"}
 
 
+@pytest.mark.parametrize("plan", [False, True])
+@pytest.mark.parametrize("source", ["first", "model.first"])
+def test_unique_prefix_targets_skip_rename_allocation(monkeypatch, plan, source):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unique prefix targets need no rename mapping")
+
+    monkeypatch.setattr(engine, "WeightRenaming", unexpected)
+    model = _engine_model()
+    model.base_model_prefix = "model"
+    config = _engine_load_config([])
+    if plan:
+        config.dense_dtypes = object()
+        config.resolve_storage_dtypes = lambda model, tensors: {}
+    state = {source: torch.ones(2, 2)}
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    torch.testing.assert_close(model.first, state[source])
+
+
+def test_prefix_collision_keeps_first_natural_source():
+    model = _engine_model()
+    model.base_model_prefix = "model"
+    state = {"model.first": torch.zeros(2, 2), "first": torch.ones(2, 2)}
+    checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([]))
+    torch.testing.assert_close(model.first, state["first"])
+
+
 def test_single_device_load_resolves_root_once(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 

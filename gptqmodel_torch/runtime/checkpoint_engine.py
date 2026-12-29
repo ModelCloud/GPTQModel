@@ -858,13 +858,20 @@ def convert_and_load_state_dict_in_model(
 
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
     plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
-    if plan_dtypes and base_model_prefix and not (renamings or converters):
-        # Resolve names once without reading lazy tensors before planning.
+    direct = not (weight_mapping or has_disk) and hf_quantizer is None
+    if base_model_prefix and (direct or plan_dtypes) and not (renamings or converters):
+        # Resolve names before reading lazy tensors or choosing direct assignment.
         prefix = base_model_prefix + "."
         keys = list(_direct_checkpoint_keys(state_dict))
         targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
-        load_entries = ((key, target, None, state_dict[key]) for key, target in zip(keys, targets))
         replay = keys != targets
+        if direct and replay:
+            # A prefixed and an unprefixed name can refer to the same weight.
+            direct = len(set(targets)) == len(targets)
+        load_entries = (
+            (key, target, None, state_dict[key] if plan_dtypes or target in meta_model_state_dict else None)
+            for key, target in zip(keys, targets)
+        )
         del keys, targets
     else:
         load_entries = _checkpoint_load_entries(
@@ -882,8 +889,6 @@ def convert_and_load_state_dict_in_model(
             del entries
         else:
             storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
-    # Without key transforms, each checkpoint key owns a unique destination.
-    direct = not (weight_mapping or base_model_prefix or has_disk) and hf_quantizer is None
     missing = object()
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         empty_param = meta_model_state_dict.get(renamed_key, missing)
