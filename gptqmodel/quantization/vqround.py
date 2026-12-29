@@ -506,7 +506,7 @@ def hessian_residual_init(
     ``factor`` is the upper Cholesky factor of the damped inverse Hessian,
     ``U^T U = (H + lambda I)^-1``. Every column snapshots ``w`` before the
     error-feedback update and stores ``B = floor(w / s)`` and
-    ``R = clip(w / s - B - (w - q) / U[j, j], 0, 1)``.
+    ``R = clip(w / s - B - (w - q) / (U[j, j] * s), 0, 1)``.
     """
 
     if weight.dim() != 2:
@@ -551,9 +551,10 @@ def hessian_residual_init(
             quantized = scale * (code - zero)
             diagonal = upper[column, column]
             error = (current - quantized) / diagonal
+            residual_error = error / scale
             base[:, column] = floored
             residual[:, column] = torch.clamp(
-                quotient - floored - error, 0.0, 1.0
+                quotient - floored - residual_error, 0.0, 1.0
             )
             block[:, offset:] = (
                 block[:, offset:]

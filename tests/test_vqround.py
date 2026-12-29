@@ -76,7 +76,7 @@ def _ref_hessian_residual_init(weight, factor, scale, zero, maxq, lo=0, hi=None)
         q = s[:, 0] * (code - z[:, 0])
         err = (current - q) / f[column, column]
         base[:, column] = b
-        residual[:, column] = torch.clamp(u - b - err, 0.0, 1.0)
+        residual[:, column] = torch.clamp(u - b - err / s[:, 0], 0.0, 1.0)
         if column + 1 < columns:
             w[:, column + 1 :] -= err.unsqueeze(1) * f[column, column + 1 :].unsqueeze(0)
     return base, residual
@@ -608,6 +608,54 @@ def test_hessian_residual_init_block_boundaries_agree():
         assert torch.equal(base, base1)
     for residual in (res3, res9):
         torch.testing.assert_close(residual, res1, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("blocksize", [1, 4, 9])
+def test_hessian_residual_init_is_scale_invariant(device, blocksize):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    torch.manual_seed(53)
+    rows, columns = 4, 9
+    weight = torch.randn(rows, columns, dtype=torch.float64) * 0.8
+    x = torch.randn(17, columns, dtype=torch.float64)
+    hessian = x.t() @ x + 0.3 * torch.eye(columns, dtype=torch.float64)
+    factor = _upper_inverse_factor(hessian, 0.1).float().to(device)
+    scale = torch.tensor([0.25, 0.5, 0.75, 1.0], dtype=torch.float64)
+    zero = torch.tensor([2.0, 1.0, 3.0, 0.0], dtype=torch.float64)
+    factor_scale = 10.0
+
+    base1, res1 = hessian_residual_init(
+        weight.float().to(device),
+        factor,
+        [
+            VQRoundGrid(
+                start=0,
+                end=columns,
+                scale=scale.float().to(device),
+                zero=zero.float().to(device),
+                maxq=7,
+            )
+        ],
+        blocksize=blocksize,
+    )
+    base10, res10 = hessian_residual_init(
+        (weight * factor_scale).float().to(device),
+        factor,
+        [
+            VQRoundGrid(
+                start=0,
+                end=columns,
+                scale=(scale * factor_scale).float().to(device),
+                zero=zero.float().to(device),
+                maxq=7,
+            )
+        ],
+        blocksize=blocksize,
+    )
+    torch.testing.assert_close(base10, base1, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(res10, res1, rtol=1e-5, atol=1e-5)
 
 
 def test_rtn_residual_init_is_floor_and_clamped_fraction():
