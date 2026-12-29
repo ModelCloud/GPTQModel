@@ -31,7 +31,7 @@
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **Qronos** by Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab introduced the first-code and damped-tail rounding solver used by GPT-QModel's `gptqmodel/quantization/qronos.py`. The implementation is clean-room from the paper; no code was copied from the authors' BSD-3-Clause Brevitas implementation. [Paper](https://arxiv.org/abs/2505.11695v3) · [Reference implementation](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) · [Qronos guide](qronos.md)
-* **QESC / EAC-MoE** introduced expert-selection calibration for MoE quantization. GPT-QModel uses a frozen teacher in `gptqmodel/quantization/qesc.py` and uses ordinary GPTQ packing for expert weights. [Paper](https://arxiv.org/abs/2508.01625v1) · [QESC guide](qesc.md)
+* **QESC / EAC-MoE** by Yuanteng Chen, Yuantian Shao, Peisong Wang, and Jian Cheng introduced Quantization with Expert-Selection Calibration for MoE models. GPT-QModel independently implements the Top-K MSE objective in `gptqmodel/quantization/qesc.py` with a frozen teacher and uses standard GPTQ packing for experts. [Paper](https://arxiv.org/abs/2508.01625v1) · [ACL 2025](https://aclanthology.org/2025.acl-long.633/) · [QESC guide](qesc.md)
 * **DRQ** by Yanlong Zhao, Xiaoyuan Cheng, Huihang Liu, Baihua He, Xinyu Zhang, Harrison Bo Hua Zhu, Wenlong Chen, Li Zeng, and Zhuo Sun introduced distributionally robust integer-code refinement for low-bit LLM quantization. GPT-QModel implements the method from the paper in `gptqmodel/quantization/drq.py`; no author reference code was located, so the reference revision, license, and byte parity are UNKNOWN. [Paper](https://arxiv.org/abs/2610.11226v1) · [DRQ guide](drq.md)
 * **SignRound** by Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu introduced sign-based rounding and clipping optimization. GPT-QModel independently implements the solver in `gptqmodel/quantization/signround.py` for individual linear layers and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.05516v5) · [Reference implementation](https://github.com/intel/auto-round) · [SignRound guide](signround.md)
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
@@ -306,6 +306,17 @@
   booktitle={The Fourteenth International Conference on Learning Representations},
   year={2026},
   url={https://arxiv.org/abs/2505.11695v3}
+}
+
+# QESC / EAC-MoE
+@inproceedings{chen-etal-2025-eac,
+  title={{EAC-MoE}: Expert-Selection Aware Compressor for Mixture-of-Experts Large Language Models},
+  author={Chen, Yuanteng and Shao, Yuantian and Wang, Peisong and Cheng, Jian},
+  booktitle={Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)},
+  year={2025},
+  pages={12942--12963},
+  doi={10.18653/v1/2025.acl-long.633},
+  url={https://aclanthology.org/2025.acl-long.633/}
 }
 
 # DRQ

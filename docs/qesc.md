@@ -1,10 +1,14 @@
 # QESC router calibration
 
+[Documentation index](README.md) · [Project overview](../README.md)
+
 QESC adds router calibration for MoE models on top of the ordinary GPTQ expert
-solve. The method follows the EAC-MoE paper (`arXiv:2508.01625v1`, §4 and
-§6.1). This implementation is clean-room from the published description; no
-external implementation was copied, and no official reference implementation
-was identified.
+solve. GPT-QModel independently implements the method from sections 4 and 6.1
+of the paper. No official reference implementation was identified.
+
+Yuanteng Chen, Yuantian Shao, Peisong Wang, and Jian Cheng,
+*EAC-MoE: Expert-Selection Aware Compressor for Mixture-of-Experts Large Language Models*,
+[ACL 2025](https://aclanthology.org/2025.acl-long.633/) · [arXiv:2508.01625v1](https://arxiv.org/abs/2508.01625v1) · [BibTeX](citations.md).
 
 ## Configuration
 
