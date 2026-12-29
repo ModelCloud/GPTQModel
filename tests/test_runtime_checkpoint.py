@@ -1632,6 +1632,21 @@ def test_naturally_ordered_direct_load_skips_sort(monkeypatch):
     assert [row[-1] for row in rows] == [1, 2, 3]
 
 
+def test_checkpoint_full_sort_retains_compact_keys_and_preserves_ties(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def inspect_sort(names, *, key):
+        assert isinstance(key("layers.2"), tuple)
+        return sorted(names, key=key)
+
+    monkeypatch.setattr(engine, "sorted", inspect_sort, raising=False)
+    names = ["layers.10", "layers.02", "layers.2", "layers.1"]
+    assert engine._direct_checkpoint_keys(dict.fromkeys(names)) == [
+        "layers.1", "layers.02", "layers.2", "layers.10",
+    ]
+    assert isinstance(engine.dot_natural_key("layers.2"), list)
+
+
 def test_direct_load_handles_late_inversion():
     from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
 

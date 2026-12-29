@@ -460,6 +460,10 @@ keys before reading values. Ordered inputs need no full sort. The loader inserts
 a short unordered tail in stable order. For a longer tail within the final eighth,
 it sorts only the suffix that can change. Earlier inversions trigger a full sort.
 
+When order breaks, the loader uses tuples for comparison keys so a full sort
+retains less memory. Equal numeric parts such as `02` and `2` keep their input
+order. The public `dot_natural_key` helper continues to return a list.
+
 Transforms snapshot the ordered names before applying stateful rules. Smaller
 transformed loads use a single stable sort. Without transforms or a base prefix,
 the loader uses source names directly and plans dense dtypes from the original
@@ -467,13 +471,10 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Large transformed checkpoint] -->|Before| B[Sort all keys]
-    A -->|Now| C{Already ordered?}
-    C -->|Yes| D[Snapshot names]
-    C -->|No| E[Repair late tail or sort all keys]
-    E --> D
-    B --> F[Apply transforms in source order]
-    D --> F
+    A[Unordered names] -->|Before| B[Retain list keys]
+    A -->|Now| C[Retain tuple keys]
+    B --> D[Stable natural sort]
+    C --> D
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
