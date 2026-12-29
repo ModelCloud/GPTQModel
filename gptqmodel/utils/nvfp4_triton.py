@@ -54,6 +54,12 @@ except Exception:  # pragma: no cover
 NVFP4_GROUP = 16
 MXFP8_GROUP = 32
 
+#: Row-tile budget for the portable reference decoders below.  Both decoders
+#: return a full FP32 dense matrix, which is the unavoidable output, but their
+#: per-element scratch (int64 code planes, expanded scale planes and the
+#: interleaved nibble stack) does not need to cover the whole matrix at once.
+_DEQUANT_SCRATCH_BYTES = 16 * 1024 * 1024
+
 
 def scaled_wxa16_available(device=None) -> bool:
     """Whether the fused decode GEMM can run on ``device``.
@@ -447,25 +453,76 @@ def dequant_nvfp4(
 
     rows, half_k = packed.shape
     k = half_k * 2
-    codes = torch.stack([packed & 0xF, packed >> 4], dim=-1).reshape(rows, k).long()
-    magnitude = torch.tensor(
-        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], device=packed.device, dtype=torch.float32
-    )[codes & 7]
-    sign = torch.where((codes & 8) != 0, -1.0, 1.0)
+    scale = _as_global_scale(global_scale)
+    out = torch.empty((rows, k), dtype=torch.float32, device=packed.device)
+    if rows == 0 or k == 0:
+        return out
+    if k % NVFP4_GROUP:
+        raise ValueError(f"NVFP4: K must be a multiple of the {NVFP4_GROUP}-wide group.")
+
+    # One table lookup expands a packed byte into its two decoded columns,
+    # avoiding a full int64 code plane and a separate magnitude/sign product.
+    nibble_values = torch.tensor(
+        [
+            0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+            -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+        ],
+        device=packed.device,
+        dtype=torch.float32,
+    )
+    byte_index = torch.arange(256, device=packed.device)
+    byte_table = torch.stack(
+        [nibble_values[byte_index & 15], nibble_values[byte_index >> 4]],
+        dim=1,
+    )
     block = scales.to(torch.float32)[:rows, : k // NVFP4_GROUP]
-    value = magnitude * sign * block.repeat_interleave(NVFP4_GROUP, dim=1)
-    return value * _as_global_scale(global_scale)
+    chunk_rows = max(1, _DEQUANT_SCRATCH_BYTES // max(1, k * 4))
+    needs_grad = block.requires_grad
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        count = stop - start
+        indices = packed[start:stop].reshape(-1).to(torch.int32)
+        if needs_grad:
+            chunk = torch.index_select(byte_table, 0, indices).view(
+                count, k // NVFP4_GROUP, NVFP4_GROUP
+            )
+            chunk.mul_(block[start:stop, :, None])
+            chunk.mul_(scale)
+            out[start:stop].copy_(chunk.reshape(count, k))
+        else:
+            out_chunk = out[start:stop]
+            torch.index_select(byte_table, 0, indices, out=out_chunk.view(-1, 2))
+            out_chunk.view(count, k // NVFP4_GROUP, NVFP4_GROUP).mul_(
+                block[start:stop, :, None]
+            )
+            out_chunk.mul_(scale)
+    return out
 
 
 def dequant_mxfp8(weight: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
     """Torch reference decode of an OCP MXFP8 matrix, in float32."""
 
     rows, k = weight.shape
-    byte = scales.view(torch.uint8)[:rows, : k // MXFP8_GROUP].to(torch.float32)
-    factor = torch.where(
-        byte == 255.0, torch.full_like(byte, float("nan")), torch.exp2(byte - 127.0)
-    ).repeat_interleave(MXFP8_GROUP, dim=1)
-    return weight.to(torch.float32) * factor
+    out = torch.empty((rows, k), dtype=torch.float32, device=weight.device)
+    if rows == 0 or k == 0:
+        return out
+    if k % MXFP8_GROUP:
+        raise ValueError(f"MXFP8: K must be a multiple of the {MXFP8_GROUP}-wide group.")
+    byte = scales.view(torch.uint8)[:rows, : k // MXFP8_GROUP]
+    chunk_rows = max(1, _DEQUANT_SCRATCH_BYTES // max(1, k * 4))
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        count = stop - start
+        out_chunk = out[start:stop]
+        out_chunk.copy_(weight[start:stop])
+        byte_chunk = byte[start:stop].to(torch.float32)
+        factor = torch.where(
+            byte_chunk == 255.0,
+            torch.full_like(byte_chunk, float("nan")),
+            torch.exp2(byte_chunk - 127.0),
+        )
+        out_chunk.view(count, k // MXFP8_GROUP, MXFP8_GROUP).mul_(factor[:, :, None])
+    return out
 
 
 def nvfp4_w4a16_linear(
