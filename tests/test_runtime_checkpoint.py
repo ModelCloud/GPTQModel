@@ -1294,3 +1294,26 @@ def test_checkpoint_owner_preserves_invalid_path_diagnostics(path):
     with pytest.raises(AttributeError) as actual:
         _checkpoint_owner(model, path)
     assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("module", [checkpoint, framework_core])
+def test_checkpoint_fan_in_copies_converter_once_per_destination(monkeypatch, module):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    copies = []
+    original = engine.deepcopy
+    converter = module.WeightConverter(["left", "right"], "first", operations=[module.Concatenate(dim=0)])
+
+    def track(obj):
+        if obj is converter:
+            copies.append(obj)
+        return original(obj)
+
+    monkeypatch.setattr(engine, "deepcopy", track)
+    model = _engine_model()
+    state = {"left": torch.ones(1, 2), "right": torch.zeros(1, 2)}
+    for _ in range(2):
+        checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([converter]))
+        torch.testing.assert_close(model.first, torch.cat([state["left"], state["right"]]))
+        assert not converter.collected_tensors
+    assert len(copies) == 2

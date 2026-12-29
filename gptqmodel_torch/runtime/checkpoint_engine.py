@@ -857,11 +857,15 @@ def convert_and_load_state_dict_in_model(
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)
-            if source_pattern is not None:
-                new_converter = deepcopy(pattern_to_converter[source_pattern])
-                mapping = param_name_to_load.setdefault(renamed_key, new_converter)
-            else:
-                mapping = param_name_to_load.setdefault(renamed_key, WeightRenaming(original_key, renamed_key))
+            # Each destination collects all of its inputs in one load-local mapping.
+            mapping = param_name_to_load.get(renamed_key)
+            if mapping is None:
+                mapping = (
+                    deepcopy(pattern_to_converter[source_pattern])
+                    if source_pattern is not None else WeightRenaming(original_key, renamed_key)
+                )
+                param_name_to_load[renamed_key] = mapping
+            if source_pattern is None:
                 source_pattern = original_key
 
             needs_quantization = (

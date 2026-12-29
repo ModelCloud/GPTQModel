@@ -180,6 +180,21 @@ flowchart TD
     G --> H
 ```
 
+#### Combining checkpoint tensors
+
+When several source tensors form one destination, the first input creates
+a converter for that destination. Subsequent inputs reuse it in order.
+Each load starts with fresh converters.
+
+```mermaid
+flowchart LR
+    A[Source input] -->|Before| B[Copy converter for every input]
+    A -->|Now| C{Destination already seen?}
+    C -->|No| D[Create destination mapping]
+    C -->|Yes| E[Append to existing mapping]
+    D --> E
+```
+
 #### Resolving checkpoint destinations
 
 The loader follows the current child modules on each assignment, so replacing
