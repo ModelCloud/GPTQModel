@@ -1029,6 +1029,87 @@ The benchmark is reproducible with
 loop; it never materializes a dense weight.
 [Tests](../tests/kernels/test_fp4_nvfp4_scratch_memory.py)
 
+## NVFP4 and MXFP8 reference decoder scratch
+
+`dequant_nvfp4` and `dequant_mxfp8` in `nvfp4_triton.py` return a full FP32
+dense matrix by contract, so the output itself is unavoidable. Their old
+implementations also allocated full-matrix scratch beside that output:
+`dequant_nvfp4` built an int64 code plane with `torch.stack`, then separate
+magnitude, sign, repeated block-scale and product planes; `dequant_mxfp8`
+built a full FP32 weight cast, an expanded E8M0 factor plane and their
+product. Both decoders now fill the returned matrix one bounded row chunk at
+a time, with the scale factors applied in place inside each chunk.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-matrix intermediates beside the FP32 output"]
+        P0["packed bytes"] --> S0["torch.stack low/high nibbles"]
+        S0 --> C0["int64 code plane"]
+        C0 --> M0["FP32 magnitude and sign planes"]
+        SC0["E4M3 block scales"] --> B0["repeated block-scale plane"]
+        M0 --> V0["FP32 product plane"]
+        B0 --> V0
+        V0 --> G0["global-scale plane = returned output"]
+        W0["FP8 weight"] --> C1["full FP32 cast"]
+        E0["E8M0 scales"] --> F0["expanded FP32 factor plane"]
+        C1 --> M1["FP32 product = returned output"]
+        F0 --> M1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks written into the returned output"]
+        O1["allocate FP32 output"] --> L1{"rows remain?"}
+        L1 -- "yes" --> R1["next row chunk"]
+        R1 --> D1["byte lookup table writes interleaved pairs<br/>into output slice"]
+        D1 --> S1["in-place block-scale multiply"]
+        S1 --> G1["in-place global-scale multiply"]
+        G1 --> L1
+        L1 -- "no" --> DONE["return FP32 output"]
+        O2["allocate FP32 output"] --> L2{"rows remain?"}
+        L2 -- "yes" --> R2["next row chunk"]
+        R2 --> W2["copy FP8 codes to FP32 output slice"]
+        W2 --> F2["compute E8M0 factors for chunk"]
+        F2 --> M2["in-place per-32-column multiply"]
+        M2 --> L2
+        L2 -- "no" --> DONE2["return FP32 output"]
+    end
+```
+
+| Decoder | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| `dequant_nvfp4` | Int64 code plane, FP32 magnitude/sign planes, repeated block-scale plane and product plane all live beside the output | One 16 MiB row chunk of int32 byte indices plus in-place scale/global-scale multiplies on the output slice |
+| `dequant_mxfp8` | Full FP32 weight cast, expanded factor plane and product plane all live beside the output | One row chunk copied to FP32, one chunk-sized factor plane, in-place multiply |
+
+Both decoders keep the same FP32 multiply order, so the returned values stay
+bit-identical to the pre-change implementation, including signed zero, every
+E2M1 nibble, NaN block scales, and NaN E4M3 codes. The parity tests compare
+against an independent plain-Torch formula on CPU and CUDA and force one row
+per chunk to pin the chunk boundaries.
+
+Measured on an idle RTX 4090 (SM89, torch 2.15.0+cu132, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas and the alternating
+`scripts/bench_ab.py` protocol (A/A noise floor 3.0%):
+
+| Workload | Before peak | After peak | Before median | After median | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `dequant_nvfp4`, 4096 x 4096 | 452.0 MiB | 84.0 MiB | 1.907 ms | 0.214 ms | 8.93x faster |
+| `dequant_mxfp8`, 4096 x 4096 | 194.0 MiB | 66.6 MiB | 0.396 ms | 0.173 ms | 2.28x faster |
+| `dequant_nvfp4`, 2304 x 2304 | 143.0 MiB | 31.6 MiB | 0.340 ms | 0.109 ms | 3.13x faster |
+| `dequant_mxfp8`, 2304 x 2304 | 61.4 MiB | 22.4 MiB | 0.085 ms | 0.086 ms | within noise |
+
+On an RTX 5090 (SM 12.0) the same 4096 x 4096 cases peak at 84.0 MiB and
+66.6 MiB and move from 1.907 ms to 0.212 ms (NVFP4) and 0.397 ms to 0.175 ms
+(MXFP8).
+
+The returned FP32 matrix itself is 64 MiB at 4096 x 4096 and 21.1 MiB at
+2304 x 2304; the remaining peak is the bounded chunk index/factor scratch.
+The benchmark is reproducible with
+`python -m scripts.bench_nvfp4_dequant_scratch`. Neither decoder retains
+scratch after returning; the returned dense tensor is owned by the caller.
+[Tests](../tests/kernels/test_nvfp4_dequant_scratch_memory.py)
+
 ## W4A encoded activation stream scratch
 
 The W4A activation stream keeps the compute-precision residual on the carrier's
@@ -1634,6 +1715,9 @@ reproduction command are in
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.
+- The NVFP4/MXFP8 reference decoders fill their required FP32 output one bounded
+  row chunk at a time; their code, scale and factor planes are chunk-sized and
+  released before the call returns.
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
