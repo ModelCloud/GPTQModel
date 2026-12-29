@@ -14,6 +14,7 @@
     "videomae": "VideoMAEQModel",
     "vit": "ViTQModel",
     "vit_msn": "ViTMSNQModel",
+    "segformer": "SegformerQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "dinov2_with_registers": "Dinov2WithRegistersQModel",
@@ -1345,6 +1346,18 @@
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.position_bias.up:!", "self_attn.position_bias.down:!"],
         ["self_attn.out"],
         ["post_feedforward_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SegformerQModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.depthwise:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

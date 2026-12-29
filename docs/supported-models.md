@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [SegFormer B0](#segformer-b0) | `segformer` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
@@ -1138,6 +1139,33 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### SegFormer B0
+
+The native [ADE20K checkpoint](https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512/tree/489d5cd81a0b59fab9b7ea758d3548ebe99677da)
+predicts 150 semantic classes. The processor resizes RGB images to 512 × 512
+and interpolates logits to the requested height and width before selecting
+the class at each pixel.
+
+```python
+import torch
+from PIL import Image
+from gptqmodel import DtypeConfig, GPTQModel
+
+segmenter = GPTQModel.load(
+    "nvidia/segformer-b0-finetuned-ade-512-512", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+)
+image = Image.open("photo.jpg").convert("RGB")
+with torch.inference_mode():
+    result = segmenter(**segmenter.processor(image))
+mask, = segmenter.processor.post_process_semantic_segmentation(
+    result, target_sizes=[(image.height, image.width)],
+)
+```
+
+Use image processor batches for calibration. GPTQ and plain AWQ pack the
+12 attention and MLP projections in the final stage. The first three stages,
+patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
 
 ### Depth Anything V2 Small
 

@@ -264,6 +264,7 @@ CONFIG = vendored.CONFIG | _entries({
     "deit": "deit.configuration.DeiTConfig",
     "videomae": "videomae.configuration.VideoMAEConfig",
     "vit": "vit.configuration.ViTConfig",
+    "segformer": "segformer.configuration.SegformerConfig",
     "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "vit_msn": "vit_msn.configuration.ViTMSNConfig",
     "dinov2": "dinov2.configuration.Dinov2Config",
@@ -482,6 +483,10 @@ CTC = _entries({
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
+SEMANTIC_SEGMENTATION = _entries({
+    "segformer": "segformer.modeling.SegformerForSemanticSegmentation",
+})
+
 DEPTH_ESTIMATION = _entries({
     "depth_anything": "depth_anything.modeling.DepthAnythingForDepthEstimation",
 })
@@ -525,6 +530,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "deit": "deit.processing.DeiTProcessor",
     "videomae": "videomae.processing.VideoMAEProcessor",
     "vit": "vit.processing.ViTProcessor",
+    "segformer": "segformer.processing.SegformerProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "vit_msn": "vit.processing.ViTProcessor",
     "dinov2": "dinov2.processing.Dinov2Processor",
@@ -601,6 +607,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "deit",
     "videomae",
     "vit",
+    "segformer",
     "depth_anything",
     "vit_msn",
     "dinov2",
@@ -660,6 +667,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "deit": "deit.processing.DeiTImageProcessor",
     "videomae": "videomae.processing.VideoMAEImageProcessor",
     "vit": "vit.processing.ViTImageProcessor",
+    "segformer": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "vit_msn": "vit.processing.ViTImageProcessor",

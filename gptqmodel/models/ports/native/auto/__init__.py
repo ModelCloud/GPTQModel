@@ -211,6 +211,7 @@ for _table in (
     _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
     _local.MULTIMODAL_LM, _local.PRETRAINING, _local.TEXT_TO_WAVEFORM, _local.PROCESSOR,
     _local.TOKEN_CLASSIFICATION, _local.TEXT_RECOGNITION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION,
+    _local.SEMANTIC_SEGMENTATION,
     _local.DEPTH_ESTIMATION,
     _local.SPEECH_SEQ2SEQ,
     _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
@@ -466,6 +467,10 @@ class NativeForMultimodalLM(_NativeModel):
 
 class NativeForAudioTokenization(_NativeModel):
     _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
+
+
+class NativeForSemanticSegmentation(_NativeModel):
+    _table, _kind = _local.SEMANTIC_SEGMENTATION, "semantic segmentation model"
 
 
 class NativeForDepthEstimation(_NativeModel):
@@ -974,6 +979,7 @@ __all__ = [
     "NativeConfig",
     "NativeForAudioTokenization",
     "NativeForCTC",
+    "NativeForSemanticSegmentation",
     "NativeForDepthEstimation",
     "NativeForTextRecognition",
     "NativeForCausalLM",
