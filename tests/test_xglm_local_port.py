@@ -109,3 +109,49 @@ def test_causal_lm_outputs_match_reference():
 
     torch.testing.assert_close(actual.logits, expected.logits, atol=1e-6, rtol=1e-6)
     torch.testing.assert_close(actual.attentions[0], expected.attentions[0], atol=1e-6, rtol=1e-6)
+
+
+@torch.no_grad()
+def test_position_table_is_cached_and_grows_with_reference():
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    options = _attention_config()
+    options["max_position_embeddings"] = 8
+    torch.manual_seed(17)
+    reference = Oracle(OracleConfig(**options)).eval()
+    local = XGLMForCausalLM(XGLMConfig(**options)).eval()
+    local.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()},
+        strict=True,
+    )
+
+    assert "model.embed_positions.weights" not in local.state_dict()
+    positions = torch.arange(16).unsqueeze(0)
+    expected = reference.model.embed_positions(positions, 0)
+    actual = local.model.embed_positions(positions, 0)
+
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert local.model.embed_positions.weights.shape[0] == reference.model.embed_positions.weights.shape[0]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA sinusoidal rounding check")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_long_sequence_logits_match_reference_on_cuda(dtype):
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    options = _attention_config()
+    options["max_position_embeddings"] = 2048
+    torch.manual_seed(7)
+    reference = Oracle(OracleConfig(**options)).to(device="cuda", dtype=dtype).eval()
+    local = XGLMForCausalLM(XGLMConfig(**options)).to(device="cuda", dtype=dtype).eval()
+    local.load_state_dict(
+        {canonicalize_checkpoint_key(name): value for name, value in reference.state_dict().items()},
+        strict=True,
+    )
+
+    input_ids = torch.tensor([[1, 5, 7, 9, 11, 13, 2, 4] * 64], device="cuda")
+    actual = local(input_ids).logits
+    expected = reference(input_ids).logits
+
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
