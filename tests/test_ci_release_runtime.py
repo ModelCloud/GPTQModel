@@ -300,9 +300,15 @@ def test_unit_test_workflow_hands_the_plan_through_a_file():
     assert 'python - "$plan_file"' in run
     assert "TEST_PLAN=" not in run
     assert "test_plan=$(python" not in run
+    # The outputs come from the budgeted planner command, not an inline emitter.
+    assert 'ci_workflow.py github-outputs --plan "$plan_file" >> "$GITHUB_OUTPUT"' in run
+    assert "emit(" not in run
     for group in ("cpu", "torch", "model"):
         assert f"{group}-shards" in job["outputs"]
         assert f"{group}-shard-indexes" in job["outputs"]
+        assert f"{group}-matrix-defaults" in job["outputs"]
+    # Nothing reads the per-group file lists, and they cost ~100 KB of outputs.
+    assert not [name for name in job["outputs"] if name.endswith("-files")]
 
 
 def test_unit_test_jobs_expand_one_shard_per_matrix():
@@ -315,6 +321,124 @@ def test_unit_test_jobs_expand_one_shard_per_matrix():
         matrix_json = job["with"]["matrix_json"]
         assert f"needs.list-test-files.outputs.{group}-shards" in matrix_json
         assert "[matrix.shard]" in matrix_json
+        # Compact entries need their own group's shared fields.
+        assert f"needs.list-test-files.outputs.{group}-matrix-defaults" in job["with"]["matrix_defaults"]
+
+
+def test_reusable_workflow_restores_compact_matrix_fields_from_defaults():
+    module = _load_ci_workflow()
+    reusable = _yaml(WORKFLOWS / "unit_tests_reusable.yml")
+    text = (WORKFLOWS / "unit_tests_reusable.yml").read_text(encoding="utf-8")
+    inputs = reusable[True]["workflow_call"]["inputs"]
+    assert inputs["matrix_defaults"]["required"] is False
+    assert inputs["matrix_defaults"]["default"] == "{}"
+
+    env = reusable["jobs"]["test"]["env"]
+    for field in module.MATRIX_DEFAULT_FIELDS:
+        name = f"MATRIX_{field.upper()}"
+        assert env[name] == (
+            f"${{{{ matrix.{field} || fromJSON(inputs.matrix_defaults || '{{}}').{field} }}}}"
+        )
+        # Steps must read the restored value: a compact entry has no `matrix.<field>`.
+        assert f"${{{{ matrix.{field} }}}}" not in text
+        assert f"${{{{ env.{name} }}}}" in text
+
+    # The inline free-threaded matrix passes no defaults, so its entries must stay complete.
+    workflow = _yaml(WORKFLOWS / "unit_tests.yml")
+    free_threaded = workflow["jobs"]["free-threaded"]["with"]
+    assert "matrix_defaults" not in free_threaded
+    for entry in json.loads(free_threaded["matrix_json"]):
+        assert set(module.MATRIX_DEFAULT_FIELDS) <= set(entry), entry
+
+
+def _uncompacted_outputs_size(plan):
+    """What the inline emitter used to write: the file lists and full matrix entries."""
+
+    outputs = {
+        "cpu-files": plan["cpu_files"],
+        "torch-files": plan["torch_files"],
+        "model-files": plan["model_files"],
+        "m4-files": plan["mlx_files"],
+    }
+    for group in ("cpu", "torch", "model"):
+        outputs[f"{group}-shards"] = plan[f"{group}_matrix_shards"]
+        outputs[f"{group}-shard-indexes"] = list(range(len(plan[f"{group}_matrix_shards"])))
+    return sum(len(f"{name}={json.dumps(value)}\n".encode("utf-8")) for name, value in outputs.items())
+
+
+def test_unit_test_job_outputs_stay_within_the_github_budget():
+    plan, module = _default_unit_test_plan()
+    assert module.UNIT_TEST_OUTPUT_BUDGET * 2 <= module.GITHUB_JOB_OUTPUT_LIMIT
+
+    # The full-entry payload is what made GitHub fail `list-test-files` with
+    # "Job outputs exceed 1,048,576 bytes" and skip every matrix job.
+    assert _uncompacted_outputs_size(plan) > module.UNIT_TEST_OUTPUT_BUDGET
+
+    outputs = module.unit_test_github_outputs(plan)
+    assert module.github_outputs_size(outputs) <= module.UNIT_TEST_OUTPUT_BUDGET
+
+
+def test_compact_job_outputs_expand_to_the_planned_matrix():
+    plan, module = _default_unit_test_plan()
+    outputs = module.unit_test_github_outputs(plan)
+    assert all("\n" not in value for value in outputs.values())
+
+    for group in ("cpu", "torch", "model"):
+        shards = json.loads(outputs[f"{group}-shards"])
+        defaults = json.loads(outputs[f"{group}-matrix-defaults"])
+        assert json.loads(outputs[f"{group}-shard-indexes"]) == list(range(len(shards)))
+        expanded = [[module.expand_matrix_entry(entry, defaults) for entry in shard] for shard in shards]
+        assert expanded == plan[f"{group}_matrix_shards"], group
+        assert all(len(json.dumps(shard)) <= GITHUB_WORKFLOW_INPUT_LIMIT for shard in shards)
+
+
+def test_compact_matrix_keeps_overrides_and_rejects_unrestorable_entries():
+    module = _load_ci_workflow()
+
+    def entry(name, **overrides):
+        base = {
+            "test_script": name,
+            "test_group": "torch",
+            "alloc_gpu_count": "resolved",
+            "require_single_gpu": "false",
+            "include_model_test_mode": "false",
+        }
+        return {**base, **overrides}
+
+    shards = [[entry("test_a"), entry("test_b", alloc_gpu_count="2")], [entry("test_c")]]
+    defaults, compact = module.compact_matrix_shards("torch", shards)
+    assert compact == [[{"test_script": "test_a"}, {"test_script": "test_b", "alloc_gpu_count": "2"}],
+                       [{"test_script": "test_c"}]]
+    assert [[module.expand_matrix_entry(e, defaults) for e in shard] for shard in compact] == shards
+    assert module.compact_matrix_shards("cpu", []) == ({}, [])
+
+    # `||` treats '' as absent, so an empty override would silently revert.
+    with pytest.raises(ValueError, match="empty"):
+        module.compact_matrix_shards("torch", [[entry("test_a"), entry("test_b", require_single_gpu="")]])
+    incomplete = entry("test_b")
+    del incomplete["include_model_test_mode"]
+    with pytest.raises(ValueError, match="lacks"):
+        module.compact_matrix_shards("torch", [[entry("test_a"), incomplete]])
+
+
+def test_github_outputs_command_enforces_the_budget(tmp_path):
+    plan, _module = _default_unit_test_plan()
+    plan_path = tmp_path / "unit-test-plan.json"
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    command = [sys.executable, str(CI_WORKFLOW), "github-outputs", "--plan", str(plan_path)]
+    ok = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True)
+    names = [line.split("=", 1)[0] for line in ok.stdout.splitlines()]
+    assert names == [
+        f"{group}-{kind}"
+        for group in ("cpu", "torch", "model")
+        for kind in ("shards", "shard-indexes", "matrix-defaults")
+    ]
+
+    over = subprocess.run([*command, "--budget", "1000"], cwd=ROOT, capture_output=True, text=True)
+    assert over.returncode == 1
+    assert over.stdout == ""
+    assert "over the 1,000-byte budget" in over.stderr
 
 
 def test_matrix_shard_helper_preserves_order_and_rejects_loss():
@@ -524,7 +648,9 @@ def test_unit_workflow_passes_the_matrix_group_to_runtime_resolution():
     reusable = _yaml(WORKFLOWS / "unit_tests_reusable.yml")
     activate = next(step for step in reusable["jobs"]["test"]["steps"] if step.get("name") == "Activate test environment")
 
-    assert '"${{ matrix.test_group }}"' in activate["run"]
+    # Compact matrix entries carry no `test_group`; the job env restores it
+    # from the entry or the group's `matrix_defaults`.
+    assert '"${{ env.MATRIX_TEST_GROUP }}"' in activate["run"]
     assert '--test-group "$test_group"' in (CI / "scripts/ci_unit_activate_uv_env.sh").read_text(encoding="utf-8")
 
 
