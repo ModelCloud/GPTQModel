@@ -10,40 +10,57 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
-from gptqmodel.models.definitions.detr import DetrQModel
+from gptqmodel.models.definitions.detr import DetrQModel, TableTransformerQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
-from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection
+from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
 from gptqmodel.models.ports.detr.processing import DetrProcessor
 from gptqmodel.weight_loader import safe_open
 
 
 _RELEASE = Path(__file__).parents[1] / "fixtures/ports/detr"
+_TABLE = _RELEASE.parent / "table_transformer"
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
-def test_coco_checkpoint_inventory_and_encoder_plan():
-    config = DetrConfig.from_dict(json.loads((_RELEASE / "config.json").read_text()))
+@pytest.mark.parametrize(
+    ("release", "detector", "definition", "count", "digest"),
+    [
+        (
+            _RELEASE,
+            DetrForObjectDetection,
+            DetrQModel,
+            534,
+            "0258aede4486f1499768d4e2f6c03c42cc3c861d4de3f881374a7177b33687f8",
+        ),
+        (
+            _TABLE,
+            TableTransformerForObjectDetection,
+            TableTransformerQModel,
+            370,
+            "8ea60d6b1f2099fc71735880c0964aed636b655694ea40484730c26356a5f7e5",
+        ),
+    ],
+)
+def test_checkpoint_inventory_and_encoder_plan(release, detector, definition, count, digest):
+    config = detector.config_class.from_dict(json.loads((release / "config.json").read_text()))
     with torch.device("meta"):
-        native = DetrForObjectDetection(config)
+        native = detector(config)
     shapes = {k: list(t.shape) for k, t in native.state_dict().items()}
-    assert len(shapes) == 534
-    assert (
-        hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
-        == "0258aede4486f1499768d4e2f6c03c42cc3c861d4de3f881374a7177b33687f8"
-    )
-    plan = ModulePlan.from_tree(DetrQModel.module_tree)
+    assert len(shapes) == count
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(definition.module_tree)
     for layer in native.model.encoder.layers:
         owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
         assert {key for key in owners if plan.find(key).quantize} == _TARGETS
         assert all(plan.find(key).quantize or "!" in plan.find(key).flags for key in owners)
-        assert DetrQModel.awq_fold_declarations(None, layer) == []
+        assert definition.awq_fold_declarations(None, layer) == []
 
 
-def _model():
-    return DetrForObjectDetection(
-        DetrConfig(
+def _model(detector=DetrForObjectDetection):
+    return detector(
+        detector.config_class(
             num_labels=3,
             num_queries=5,
             hidden_size=32,
@@ -74,11 +91,14 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_encoder_quantization_and_reload(tmp_path, method):
+@pytest.mark.parametrize(
+    ("release", "detector"), [(_RELEASE, DetrForObjectDetection), (_TABLE, TableTransformerForObjectDetection)]
+)
+def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     root = tmp_path / "dense"
     root.mkdir()
-    shutil.copy(_RELEASE / "preprocessor_config.json", root)
-    dense = _model()
+    shutil.copy(release / "preprocessor_config.json", root)
+    dense = _model(detector)
     state = dense.state_dict()
     for key in (
         "model.backbone.conv_encoder.model.conv1.weight",
@@ -88,7 +108,10 @@ def test_encoder_quantization_and_reload(tmp_path, method):
         state[key] = state.pop(checkpoint_key(key))
     dense.save(root, state_dict=state)
     options = {
-        "attn": SDPAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)
+        "attn": SDPAttn(),
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "backend": BACKEND.TORCH,
+        "hub": HubConfig(offline=True),
     }
     config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
     model = GPTQModel.load(root, quant=config, **options)
@@ -104,6 +127,7 @@ def test_encoder_quantization_and_reload(tmp_path, method):
             torch.testing.assert_close(f.get_tensor(key), dense.state_dict()[key].bfloat16())
     loaded = GPTQModel.load(dst, device="cpu", **options)
     assert isinstance(loaded.processor, DetrProcessor)
+    assert type(loaded.model) is detector
     with torch.inference_mode():
         inputs = rows[0].to(dtype=torch.bfloat16)
         before, after = model(**inputs), loaded(**inputs)
@@ -138,3 +162,18 @@ def test_masked_features_cannot_affect_valid_encoder_tokens_or_object_queries(at
     assert not torch.equal(memory[:, 2::3], shifted[:, 2::3])
     torch.testing.assert_close(memory[valid.flatten(1)], shifted[valid.flatten(1)], atol=0, rtol=0)
     torch.testing.assert_close(result, after, atol=0, rtol=0)
+
+
+def test_table_detector_scalar_long_edge_and_pre_norm():
+    processor = DetrProcessor.load(_TABLE)
+    image = torch.zeros(3, 100, 80, dtype=torch.uint8)
+    assert processor(image).pixel_values.shape == (1, 3, 800, 640)
+    layer = _model(TableTransformerForObjectDetection).model.encoder.layers[0]
+    state = torch.randn(2, 6, 32)
+    positions = torch.randn_like(state)
+    with torch.no_grad():
+        normalized = layer.input_layernorm(state)
+        shifted = normalized + positions
+        residual = state + layer.self_attn(shifted, shifted, normalized)
+        expected = residual + layer.mlp(layer.pre_mlp_layernorm(residual))
+        torch.testing.assert_close(layer(state, position_embeddings=positions), expected)

@@ -3649,6 +3649,10 @@
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
     },
+    "table-transformer": {
+      "definition": "TableTransformerQModel",
+      "reason": "Table Transformer adds spatial positions to encoder query and key inputs and has no fusion qualification."
+    },
     "detr": {
       "definition": "DetrQModel",
       "reason": "DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."

@@ -190,6 +190,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "table-transformer": "detr.configuration.TableTransformerConfig",
     "detr": "detr.configuration.DetrConfig",
     "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
@@ -530,6 +531,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "table-transformer": "detr.processing.DetrProcessor",
     "detr": "detr.processing.DetrProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
@@ -650,6 +652,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
+    "table-transformer",
     "detr",
     "rt_detr",
     "rt_detr_v2",
@@ -767,6 +770,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "segformer": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "dpt": "depth_anything.processing.DepthAnythingImageProcessor",
+    "table-transformer": "detr.processing.DetrImageProcessor",
     "detr": "detr.processing.DetrImageProcessor",
     "zoedepth": "zoedepth.processing.ZoeDepthImageProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",

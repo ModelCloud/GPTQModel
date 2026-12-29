@@ -223,6 +223,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [Table Transformer](#table-transformer) | `table-transformer` |
 | [DETR ResNet-50](#detr-resnet-50) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -1651,6 +1652,26 @@ in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
 and iterative box-refinement decoder stay dense. Pass each processor output
 as a calibration row with `batch_size=1`. The port supports inference and
 image calibration for the released Nano layout.
+
+### Table Transformer
+
+For table detection on document pages, use the [object detection example](#rt-detrv2-r18)
+with [`microsoft/table-transformer-detection`](https://huggingface.co/microsoft/table-transformer-detection/tree/2357cbe2b5a5d1c03e54f32764f06058933b65ab).
+The processor limits the longer page edge to 800 pixels. Keep the pixel
+mask alongside image values when calibrating padded batches. The detector
+predicts boxes for upright and rotated tables.
+
+GPTQ and plain AWQ pack 36 encoder projections. The ResNet-18 backbone,
+object queries, decoder and two detection heads remain dense. Queries
+and keys include spatial positions, so this plan disables joint AWQ folding.
+
+```mermaid
+flowchart LR
+    A[Document page] --> B[ResNet-18]
+    B --> C[Pre-normalized encoder]
+    C --> D[15 object queries in the decoder]
+    D --> E[Table labels and boxes]
+```
 
 ### DETR ResNet-50
 

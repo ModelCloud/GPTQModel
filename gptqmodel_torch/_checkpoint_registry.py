@@ -437,6 +437,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.detr.configuration.TableTransformerConfig": [
+        "table-transformer"
+    ],
     "gptqmodel.models.ports.detr.configuration.DetrConfig": [
         "detr"
     ],
