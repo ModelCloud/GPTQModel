@@ -998,6 +998,16 @@
       }
     }
   },
+  "ijepa": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/ijepa/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "vit_msn": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vit_msn/config.json"},

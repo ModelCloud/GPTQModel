@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
+| [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
 | [BEiT Base](#beit-base) | `beit` |
@@ -1120,6 +1121,19 @@ Using FP16 compute and limiting AWQ to blocks 20–23 raised both to about
 `dynamic={r"-:^encoder[.]layers[.]([0-9]|1[0-9])[.]": {}}` in `AWQConfig`
 and pass `dtypes=DtypeConfig(compute=torch.float16)` at load time.
 Check downstream quality on representative clips.
+
+### I-JEPA ViT-H/14
+
+[The released feature encoder](https://huggingface.co/facebook/ijepa_vith14_1k/tree/f157467ea509bc356ff9f61fd3c0d840eec5e04e)
+returns 256 patch vectors of width 1280 for each 224 × 224 RGB image.
+Load it with `encoder = GPTQModel.load("facebook/ijepa_vith14_1k", device="cpu")`.
+Use `encoder(**encoder.processor(images=image)).last_hidden_state` for the
+full grid. The first token represents the top-left patch. There is no class token.
+
+Pass a list of processor outputs containing `pixel_values` for calibration.
+GPTQ and plain AWQ quantize all 192 attention and feed-forward projections
+across the 32 encoder layers. Patch and position embeddings and normalization
+layers remain dense.
 
 ### ViT-MSN Small
 

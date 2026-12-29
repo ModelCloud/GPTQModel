@@ -240,6 +240,10 @@
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
     },
+    "ijepa": {
+      "definition": "IJepaQModel",
+      "reason": "I-JEPA encoder projection fusion awaits qualification."
+    },
     "vit_msn": {
       "definition": "ViTMSNQModel",
       "reason": "ViT-MSN encoder projection fusion awaits qualification."

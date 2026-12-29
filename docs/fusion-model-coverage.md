@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **468 registered model types**: **75 qualified** and **393 not
+accounts for all **469 registered model types**: **75 qualified** and **394 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -329,6 +329,7 @@ layout alone does not authorize it.
 | `idefics` | `IdeficsQModel` | IDEFICS decoder fusion with periodic image-conditioned gates remains unqualified. |
 | `idefics2` | `Idefics2QModel` | Projection fusion has not been qualified for the Idefics2 decoder. |
 | `idefics3` | `Idefics3QModel` | Projection fusion has not been qualified for the Idefics3 decoder. |
+| `ijepa` | `IJepaQModel` | I-JEPA encoder projection fusion awaits qualification. |
 | `inkling2` | `Inkling2QModel` | Definition does not opt this model type into projection fusion. |
 | `inkling2_loop` | `Inkling2LoopQModel` | Package-owned looped hybrid-attention decoder. QKV and gate/up fusion remain unqualified. |
 | `inkling2_loop_text` | `Inkling2LoopTextQModel` | Definition does not opt this model type into projection fusion. |

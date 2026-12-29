@@ -13,6 +13,6 @@ def normalize_checkpoint_state(state):
     for name, tensor in state.items():
         owner = checkpoint_key(name)
         if owner in normalized:
-            raise ValueError(f"Multiple ViT-MSN tensors resolve to {owner!r}")
+            raise ValueError(f"Multiple image encoder tensors resolve to {owner!r}")
         normalized[owner] = tensor
     return normalized
