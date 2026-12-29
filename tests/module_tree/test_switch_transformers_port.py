@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -35,6 +36,12 @@ def test_released_switch_module_plan():
     config = SwitchTransformersConfig.from_dict(json.loads(RELEASE.read_text()))
     with torch.device("meta"):
         model = SwitchTransformersForConditionalGeneration(config)
+    # The released ZIP contains 440 entries, including two token embedding
+    # aliases. Its canonical inventory includes every routed expert and head.
+    owners = {key: list(value.shape) for key, value in model.state_dict().items()}
+    digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert len(owners) == 438
+    assert digest == "f080dd5fad5cc6300544548e56e778f3cdb1719dac65f2303f9b8b0224323cd7"
     for stack in (model.encoder, model.decoder):
         assert [i for i, layer in enumerate(stack.layers) if isinstance(layer.mlp, SwitchSparseMLP)] == list(
             range(1, 12, 2)
