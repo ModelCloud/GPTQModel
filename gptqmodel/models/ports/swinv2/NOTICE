@@ -1,0 +1,2 @@
+Native SwinV2 image classification with scaled cosine attention.
+Configuration and weight layout from microsoft/swinv2-tiny-patch4-window8-256 at 40213dad8563a5a916d434a1291443c0fa6358f0.

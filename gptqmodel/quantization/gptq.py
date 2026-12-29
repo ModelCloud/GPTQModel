@@ -1849,7 +1849,11 @@ class GPTQ:
 
         # A cross-device clone is a peer copy; on an asymmetric ROCm link the
         # direct path segfaults, so go through the direction-aware helper.
-        clone = safe_move_to(self.module.weight.data, device, copy=copy)
+        # Widen in the same transfer so a half-precision source does not hold
+        # a full module-dtype copy beside the FP32 working weight.
+        clone = safe_move_to(
+            self.module.weight.data, device, dtype=torch.float32, copy=copy
+        )
 
         if isinstance(self.module, nn.Embedding):
             clone = clone.t()
@@ -1869,9 +1873,8 @@ class GPTQ:
             clone = torch.cat((clone, pad), dim=1)
 
         # Fused block updates require contiguous columns; a Conv1D/embedding
-        # transpose (or a preserved-stride dtype cast) leaves the clone
-        # non-contiguous and the kernel rejects it.
-        return clone.float().contiguous()
+        # transpose leaves the clone non-contiguous and the kernel rejects it.
+        return clone.contiguous()
 
     @staticmethod
     def truncate_last_dim(tensor: torch.Tensor, length: int) -> torch.Tensor:
@@ -4509,9 +4512,15 @@ class GPTQ:
         if not weight_from_module and W.device.type == "cuda":
             block_input_host = W.to(device="cpu")
         block_retry = False
+        loss_scratch = None
+        loss_total = None
+        errors_scratch = None
         while True:
             if block_retry:
                 cpu_device = torch.device("cpu")
+                loss_scratch = None
+                loss_total = None
+                errors_scratch = None
                 del W
                 if weight_from_module:
                     # Replay the pre-pass preparation on the host: clone,
@@ -4552,6 +4561,7 @@ class GPTQ:
                 # it is read.
                 loss_scratch = None
                 loss_total = None
+                errors_scratch = None
                 if Hinv is not None:
                     loss_scratch = torch.empty(
                         (W.shape[0], min(blocksize, self.columns)),
@@ -4559,7 +4569,6 @@ class GPTQ:
                         device=W.device,
                     )
                     loss_total = self._loss_accumulator(W.device)
-                Q = torch.zeros_like(W)
 
                 fused_block_update = None
                 if (
@@ -4587,7 +4596,7 @@ class GPTQ:
                     and self._mlx_block_update_supported(W, Hinv, blocksize)
                 ):
                     scale, zero, loss_total = self._quantize_blocks_mlx(
-                        W, Q, Hinv, blocksize, energy=ordered_energy
+                        W, W, Hinv, blocksize, energy=ordered_energy
                     )
                     break
 
@@ -4605,7 +4614,9 @@ class GPTQ:
                         count = i2 - i1
 
                         W1 = W[:, i1:i2]
-                        Q1 = torch.zeros_like(W1)
+                        # The quantized output replaces each processed column
+                        # in place; no full-projection ``Q`` copy is needed.
+                        Q1 = W1
 
                         # Handle group quantization parameters efficiently (similar to original)
                         if self.qcfg.group_size != -1:
@@ -4647,8 +4658,7 @@ class GPTQ:
                             # dropped code 0 (issue #5756). QQQ keeps its signed
                             # clamp through ``requires_groupwise_processing``.
                             Q1 = self.quantizer.quantize(W1)
-
-                        Q[:, i1:i2] = Q1
+                            W1.copy_(Q1)
                 else:
                     # Original heavy loop for normal quantization
                     effective_block = blocksize
@@ -4660,17 +4670,27 @@ class GPTQ:
                     block_group_size = (
                         -1 if self.qcfg.static_groups else self.qcfg.group_size
                     )
+                    if Hinv is not None:
+                        errors_scratch = torch.empty(
+                            (W.shape[0], min(effective_block, self.columns)),
+                            dtype=W.dtype,
+                            device=W.device,
+                        )
                     for i1, i2 in _dynamic_group_processing_blocks(
                         self.columns, effective_block, block_group_size
                     ):
                         count = i2 - i1
 
-                        W1 = W[:, i1:i2].clone()
-                        Q1 = Q[:, i1:i2]
+                        # The processed columns are never read again, so the
+                        # quantized output can replace them in place.  A CPU
+                        # eager block keeps a contiguous work copy for cache
+                        # locality while still writing its result into ``W``.
+                        Q1 = W[:, i1:i2]
+                        block_is_clone = Hinv is not None and W.device.type == "cpu"
+                        W1 = Q1.clone() if block_is_clone else Q1
                         # ``Err1`` is fully overwritten per block by the fused kernel (or by
-                        # ``torch.sub(..., out=delta)`` in the eager loop) before it is read,
-                        # so skip the redundant zero-fill of a 128-column block.
-                        Err1 = torch.empty_like(W1) if Hinv is not None else None
+                        # ``torch.sub(..., out=delta)`` in the eager loop) before it is read.
+                        Err1 = errors_scratch[:, :count] if Hinv is not None else None
                         Losses1 = loss_scratch[:, :count] if Hinv is not None else None
 
                         if Hinv is not None:
@@ -4844,27 +4864,27 @@ class GPTQ:
                                         ).flatten(),
                                         update_weight=True,
                                     )
-                                    Q1[:, i] = q_col
-                                    if count > 1:
+                                    if block_is_clone and count > 1:
                                         W1[:, 1:count] = tail[:, : count - 1]
                                     del tail
                                     delta = Err1[:, i]
-                                    torch.sub(W[:, 0], q_col, out=delta)
+                                    torch.sub(w, q_col, out=delta)
                                     Losses1[:, i] = delta.square() / d.square()
                                     # The first step already solved the whole
                                     # trailing tail, so it must not be applied
                                     # again by block propagation.
                                     delta.zero_()
+                                    Q1[:, i].copy_(q_col)
                                     continue
 
                                 q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
-                                Q1[:, i] = q
                                 if Hinv is not None:
                                     delta = Err1[:, i]
                                     torch.sub(w, q, out=delta)
                                     Losses1[:, i] = delta.square() / d.square()
                                     delta.div_(d)
                                     W1[:, i:] -= delta.unsqueeze(1) * Hinv1[i, i:]
+                                Q1[:, i].copy_(q)
 
                         if Hinv is not None:
                             self._accumulate_block_loss(loss_total, Losses1)
@@ -4873,6 +4893,7 @@ class GPTQ:
                         del W1, Q1, Err1, Losses1
                         if Hinv is not None:
                             del Hinv1
+                    errors_scratch = None
                 break
             except RuntimeError as exc:
                 if (
@@ -4885,6 +4906,7 @@ class GPTQ:
                 cpu_fallback_used = True
                 block_retry = True
 
+        Q = W
         qronos_correction = None
 
         if Hinv is not None:
@@ -4896,7 +4918,7 @@ class GPTQ:
                     print("Losses sum item:", loss_total.item())
                     if fallback_configured:
                         log.info(f"Quantization: Failed due to non-finite loss for `{self.name}`, use mock quantization retry for `{self.name}`")
-                        del loss_total, loss_scratch, Q, W
+                        del loss_total, loss_scratch, errors_scratch, Q, W
                         if retry_hessian_diag is not None:
                             self.H = torch.diag(retry_hessian_diag)
                         self.qcfg.mock_quantization = True
@@ -4912,6 +4934,7 @@ class GPTQ:
         else:
             avg_loss = f"{resolved_strategy.value} fallback" if fallback_configured else 999999999
 
+        del loss_scratch
         del self.H
         del W
 
@@ -4924,13 +4947,17 @@ class GPTQ:
 
         if self.qcfg.desc_act and use_hessian:
             invperm = invperm.to(device=Q.device)
-            Q = Q[:, invperm]
+            scratch, chunk = _permutation_scratch(Q)
+            _apply_column_permutation(Q, invperm, scratch, chunk)
+            del scratch
             g_idx = g_idx[invperm]
             del perm, invperm
 
         elif self.qcfg.act_group_aware and use_hessian:
             inv_final = invert_perm(final_perm).to(device=Q.device)
-            Q = Q[:, inv_final]
+            scratch, chunk = _permutation_scratch(Q)
+            _apply_column_permutation(Q, inv_final, scratch, chunk)
+            del scratch
             if not self.qcfg.static_groups:
                 # Dynamic parameters were measured in reordered group order.
                 # Static parameters were measured before reordering and already

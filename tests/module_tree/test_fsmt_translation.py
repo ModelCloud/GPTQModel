@@ -104,6 +104,64 @@ def test_padded_logits_cross_attention_cache_and_beams(tied):
     torch.testing.assert_close(scored.loss, oracle(**inputs, decoder_input_ids=prepared, labels=labels).loss)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("scale", [1.0, 3.0])
+@torch.no_grad()
+def test_attention_scaling_matches_reference(dtype, scale):
+    from transformers.models.fsmt.modeling_fsmt import Attention as ReferenceAttention
+
+    torch.manual_seed(11)
+    reference = ReferenceAttention(
+        embed_dim=32, num_heads=4, dropout=0.0, bias=True, encoder_decoder_attention=False,
+    ).to(dtype).eval()
+    actual = FSMTForConditionalGeneration(FSMTConfig(**_TINY)).to(dtype).eval()
+    attention = actual.get_encoder().layers[0].self_attn
+    attention.load_state_dict(
+        {
+            "q.weight": reference.q_proj.weight,
+            "q.bias": reference.q_proj.bias,
+            "k.weight": reference.k_proj.weight,
+            "k.bias": reference.k_proj.bias,
+            "v.weight": reference.v_proj.weight,
+            "v.bias": reference.v_proj.bias,
+            "out.weight": reference.out_proj.weight,
+            "out.bias": reference.out_proj.bias,
+        },
+        strict=True,
+    )
+
+    hidden = torch.randn(2, 9, 32, dtype=dtype) * scale
+    expected, expected_weights = reference(hidden.transpose(0, 1).contiguous(), None, output_attentions=True)
+    observed, observed_weights = attention(hidden)
+    tolerance = {torch.float32: 2e-6, torch.float16: 5e-5, torch.bfloat16: 2e-4}[dtype]
+    torch.testing.assert_close(observed, expected.transpose(0, 1), atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(observed_weights, expected_weights, atol=tolerance, rtol=tolerance)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("tied", [True, False])
+@torch.no_grad()
+def test_half_precision_logits_match_reference(dtype, tied):
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = {**_TINY, "tie_word_embeddings": tied, "tgt_vocab_size": 48 if tied else 64}
+    with torch.random.fork_rng():
+        torch.manual_seed(11)
+        oracle = reference.FSMTForConditionalGeneration(reference.FSMTConfig(**settings)).eval()
+        actual = FSMTForConditionalGeneration(FSMTConfig(**settings)).eval()
+    actual.load_state_dict({checkpoint_key(name): weight for name, weight in oracle.state_dict().items()}, strict=True)
+    oracle = oracle.to(dtype)
+    actual = actual.to(dtype)
+    ids = torch.tensor([[4, 5, 6, 2], [7, 8, 2, 1]])
+    target = torch.tensor([[2, 9, 10], [2, 12, 13]])
+    options = {
+        "input_ids": ids,
+        "attention_mask": ids.ne(1),
+        "decoder_input_ids": target,
+        "use_cache": False,
+    }
+    torch.testing.assert_close(actual(**options).logits, oracle(**options).logits, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("tied", [True, False])
 def test_resizing_preserves_target_vocabulary_ownership(tied):
     target_vocab = 48 if tied else 64

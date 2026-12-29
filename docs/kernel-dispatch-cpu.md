@@ -120,6 +120,10 @@ finishes before dense weight dequantization or multiplication. The next
 same-dtype inference call can use the packed buffers without changing their dtypes. See the
 [forward dtype contract](../contracts/kernel/forward-dtype.md).
 
+Runtime scratch for the biased epilogues, casting int4pack op and dense
+runtime decoders is bounded; see
+[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch).
+
 ### `dequantize_model` contract
 
 `TorchAtenLinear.dequantize_model` and `TorchFusedLinear.dequantize_model`

@@ -47,6 +47,26 @@ flowchart TD
 The prefix begins at the current decoder branch and covers a contiguous run of
 packed blocks within `prefix_width`. A fully excluded block ends that run.
 
+## Quantization scratch
+
+Grid initialization reuses one quotient/code, decoded and error buffer set per
+row group. Candidate codes stay in the work dtype while comparing candidates,
+and only the selected per-group codes are converted to `int64` once. This
+removes the per-candidate `int64` conversion and decoded/error plane copies.
+
+GPTQ finalization takes ownership of one clone of the mutable work weight and
+Hessian, releases the Hessian before the Cholesky factor is built, and releases
+the inverse after factorization. Signed tail padding writes into one
+preallocated padded buffer rather than a padding tensor plus `torch.cat`, and
+work/code planes are released before the decoded FP32 weight is allocated.
+Scales and zero points are read-only during the fixed-grid pass. No scratch is
+retained between calls.
+
+The packed payload, FP16 grid rounding and decoded weights are bitwise
+unchanged. See
+[CDQuant and ReCast quantization scratch](kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch)
+for the old/new tensor lifecycle and measurements.
+
 ## Storage and decode
 
 `recast_codes` stores row-major uniform codes. Signed and asymmetric modes pack

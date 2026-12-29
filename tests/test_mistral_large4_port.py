@@ -1066,3 +1066,53 @@ def test_cumulative_mask_after_cache_crop(device):
     cache.crop(-4)
     replay = model(input_ids=prompt[:, 3:], attention_mask=counts[:, 3:], cache=cache, use_cache=True)
     _assert_close(replay.logits, reference.logits[:, 3:], "decode after cache crop")
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_softmax_scaling_matches_reference(dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.mistral_large4.modeling_mistral_large4 import (
+        MistralLarge4TextSoftmaxScaling as ReferenceScaling,
+    )
+
+    from gptqmodel.models.ports.mistral_large4.modeling_mistral_large4 import (
+        MistralLarge4SoftmaxScaling,
+    )
+
+    heads = 4
+    batch = 2
+    sequence = 129
+    positions = torch.arange(sequence).unsqueeze(0).expand(batch, -1).contiguous()
+    query = torch.randn(batch, heads, sequence, 8, dtype=dtype)
+    scale = torch.tensor(
+        [
+            -0.054455213248729706,
+            -0.029255608096718788,
+            -0.051968276500701904,
+            0.01080994587391615,
+        ],
+        dtype=dtype,
+    )
+    bias = torch.ones(heads, dtype=dtype)
+
+    local = MistralLarge4SoftmaxScaling(heads).to(dtype)
+    reference = ReferenceScaling(heads).to(dtype)
+    local.scale.copy_(scale)
+    local.bias.copy_(bias)
+    reference.scale.copy_(scale)
+    reference.bias.copy_(bias)
+
+    factor = local.multiplier(positions)
+    torch.testing.assert_close(
+        query * factor.to(dtype),
+        reference(query, positions, head_dim_first=True),
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(
+        (query * factor.to(dtype)).transpose(1, 2),
+        reference(query.transpose(1, 2), positions, head_dim_first=False),
+        rtol=0,
+        atol=0,
+    )

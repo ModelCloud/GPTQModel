@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
-from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
+from ..native.bart.modeling_bart import BartScaledWordEmbedding, PreScaledBartAttention
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -54,18 +54,68 @@ class XGLMConfig(ModelingConfig):
     eos_token_id: int | list[int] = 2
 
 
-class XGLMDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True):
+class XGLMSinusoidalPositionalEmbedding(nn.Module):
+    """Cached sinusoidal position table matching the reference initialization."""
+
+    offset = 2
+
+    def __init__(self, num_positions, embedding_dim, padding_idx=None):
         super().__init__()
+        self.num_positions = num_positions
+        self.embedding_dim = embedding_dim
+        self.padding_idx = padding_idx
+        self.register_buffer(
+            "weights",
+            self.get_embedding(num_positions + self.offset, embedding_dim, padding_idx),
+            persistent=False,
+        )
+
+    def make_weights(self, num_embeddings, embedding_dim, padding_idx=None):
+        weights = self.get_embedding(num_embeddings, embedding_dim, padding_idx)
+        if hasattr(self, "weights"):
+            weights = weights.to(dtype=self.weights.dtype, device=self.weights.device)
+        self.register_buffer("weights", weights, persistent=False)
+
+    @staticmethod
+    def get_embedding(num_embeddings, embedding_dim, padding_idx=None):
+        half_dim = embedding_dim // 2
+        exponent = math.log(10000) / (half_dim - 1)
+        frequencies = torch.exp(torch.arange(half_dim, dtype=torch.int64).float() * -exponent)
+        positions = torch.arange(num_embeddings, dtype=torch.int64).float().unsqueeze(1)
+        embeddings = positions * frequencies.unsqueeze(0)
+        embeddings = torch.cat([torch.sin(embeddings), torch.cos(embeddings)], dim=1).view(num_embeddings, -1)
+        if embedding_dim % 2 == 1:
+            embeddings = torch.cat([embeddings, torch.zeros(num_embeddings, 1)], dim=1)
+        if padding_idx is not None:
+            embeddings[padding_idx, :] = 0
+        return embeddings.to(torch.get_default_dtype())
+
+    def forward(self, position_ids, cache_length=0):
+        batch, sequence = position_ids.size()
+        positions = position_ids + self.offset
+        max_position = 2 + sequence + cache_length
+        if max_position > self.weights.size(0):
+            self.make_weights(max_position, self.embedding_dim, self.padding_idx)
+        return self.weights.index_select(0, positions.view(-1)).view(batch, sequence, -1).detach()
+
+
+class XGLMAttention(PreScaledBartAttention):
+    pass
+
+
+class XGLMDecoderLayer(GradientCheckpointingLayer):
+    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True, attention_cls=None):
+        super().__init__()
+        attention_cls = XGLMAttention if attention_cls is None else attention_cls
         width = config.d_model
         options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
-        self.self_attn = BartAttention(**options, is_causal=True)
+        self.self_attn = attention_cls(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if cross_attention is None:
             cross_attention = config.add_cross_attention
         if cross_attention:
-            self.cross_attn = BartAttention(**options)
+            self.cross_attn = attention_cls(**options)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.up = nn.Linear(width, ffn_dim)
@@ -97,8 +147,8 @@ class XGLMModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": XGLMDecoderLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(XGLMAttention, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(XGLMAttention, index=1, layer_name="cross_attn"),
     }
 
 
@@ -107,21 +157,13 @@ class XGLMModel(XGLMModelBase):
         super().__init__(config)
         scale = math.sqrt(config.d_model) if config.scale_embedding else 1.0
         self.token_embedding = BartScaledWordEmbedding(config.vocab, config.d_model, config.pad_token_id, scale)
+        self.embed_positions = XGLMSinusoidalPositionalEmbedding(
+            config.max_position_embeddings, config.d_model, config.pad_token_id
+        )
         self.layers = nn.ModuleList(XGLMDecoderLayer(config, idx) for idx in range(config.layers_hidden))
         self.layer_norm = nn.LayerNorm(config.d_model)
         self.gradient_checkpointing = False
         self.post_init()
-
-    def position_embedding(self, positions, dtype):
-        width = self.config.d_model
-        half = width // 2
-        frequencies = torch.arange(half, device=positions.device, dtype=torch.float32)
-        frequencies = (frequencies * (-math.log(10000) / (half - 1))).exp()
-        indices = positions + 2
-        phases = indices.unsqueeze(-1).float() * frequencies
-        result = torch.cat((phases.sin(), phases.cos()), dim=-1)
-        result = result.masked_fill((indices == self.config.pad_token_id).unsqueeze(-1), 0)
-        return F.pad(result, (0, width % 2)).to(dtype=dtype)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -135,10 +177,15 @@ class XGLMModel(XGLMModelBase):
             cache = DynamicCache(config=self.config)
             if self.config.add_cross_attention:
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
+        cache_length = cache.get_seq_length() if cache is not None else 0
         if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device)[None] + offset
-        hidden = inputs_embeds + self.position_embedding(position_ids, inputs_embeds.dtype)
+            position_ids = torch.arange(
+                cache_length,
+                inputs_embeds.shape[1] + cache_length,
+                dtype=torch.long,
+                device=inputs_embeds.device,
+            ).unsqueeze(0)
+        hidden = inputs_embeds + self.embed_positions(position_ids, cache_length).to(inputs_embeds.device)
         hidden = F.dropout(hidden, self.config.dropout, self.training)
         mask = create_causal_mask(config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
                                   cache=cache)

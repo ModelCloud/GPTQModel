@@ -41,6 +41,11 @@ _SINKHORN_CHUNK_ELEMENTS = 4 << 20
 #: Bound the temporary NormalFloat distance matrix, including its codebook axis.
 _CODEBOOK_CHUNK_ELEMENTS = 4 << 20
 
+#: Bound the per-call input of CUDA's ``torch.std`` reduction. PyTorch reserves
+#: a reduction workspace proportional to the reduced tensor; chunking an
+#: independent axis bounds it without changing any lane's arithmetic.
+_STD_CHUNK_ELEMENTS = 2 << 20
+
 
 class SinqTiles(NamedTuple):
     """One quantized weight tensor and its packing metadata."""
@@ -193,7 +198,57 @@ def _std_or_zero(value: torch.Tensor, dim: int) -> torch.Tensor:
 
     if value.shape[dim] < 2:
         return value.new_zeros(value.shape[:dim] + value.shape[dim + 1:])
-    std = torch.std(value, dim=dim)
+    if (
+        value.device.type == "cuda"
+        and value.ndim > 1
+        and dim != value.ndim - 1
+        and value.numel() > _STD_CHUNK_ELEMENTS
+    ):
+        # PyTorch's CUDA reduction workspace scales with the reduced tensor
+        # even though each output lane is independent. Split an independent
+        # axis so every lane still sees the identical reduction order and the
+        # bounded slices produce bitwise-equal values.
+        axes = [
+            axis
+            for axis in range(value.ndim)
+            if axis != dim and value.shape[axis] > 1
+        ]
+        for axis in axes:
+            axis_size = value.shape[axis]
+            elements_per_slice = value.numel() // axis_size
+            output_per_slice = (
+                value.numel()
+                // (value.shape[dim] * axis_size)
+            )
+            # PyTorch's CUDA reduction selects a vectorized schedule once the
+            # slice has at least 128 output lanes; smaller slices can round
+            # differently. Keep every piece at or above that floor so the
+            # bounded path is bitwise equal to the full reduction.
+            minimum_chunk = max(
+                1, (128 + max(output_per_slice, 1) - 1) // max(output_per_slice, 1)
+            )
+            chunk = max(1, _STD_CHUNK_ELEMENTS // max(elements_per_slice, 1))
+            if chunk >= axis_size or chunk < minimum_chunk:
+                continue
+            count = (axis_size + chunk - 1) // chunk
+            base, extra = divmod(axis_size, count)
+            if base < minimum_chunk:
+                continue
+            pieces = []
+            start = 0
+            for index in range(count):
+                size = base + (1 if index < extra else 0)
+                pieces.append(
+                    torch.std(value.narrow(axis, start, size), dim=dim)
+                )
+                start += size
+            cat_dim = axis if axis < dim else axis - 1
+            std = torch.cat(pieces, dim=cat_dim)
+            break
+        else:
+            std = torch.std(value, dim=dim)
+    else:
+        std = torch.std(value, dim=dim)
     return torch.nan_to_num(std, nan=0.0, posinf=1e3, neginf=0.0)
 
 
@@ -243,6 +298,7 @@ def _sinkhorn_scales(
 
     log_mu_col = torch.zeros((tiles, columns), dtype=dtype, device=device)
     log_mu_row = torch.zeros((tiles, rows, 1), dtype=dtype, device=device)
+    current = torch.empty_like(m)
 
     for _ in range(max(int(iters), 0)):
         # Propose a new pair of multipliers from the current tile.
@@ -257,7 +313,8 @@ def _sinkhorn_scales(
         # Score this update, including the last one in the iteration budget.
         mu_col = log_mu_col.exp()
         mu_row = log_mu_row.exp()
-        current = m / mu_col.unsqueeze(1) / mu_row
+        torch.div(m, mu_col.unsqueeze(1), out=current)
+        current.div_(mu_row)
         row_std = _std_or_zero(current, dim=2)
         col_std = _std_or_zero(current, dim=1)
         imbalance = _imbalance(row_std, col_std)
@@ -268,8 +325,9 @@ def _sinkhorn_scales(
         best_mu_row = torch.where(better.unsqueeze(1).unsqueeze(2), mu_row, best_mu_row)
         gate = torch.clamp(gate + (~better).to(dtype), max=1.0)
 
-    normalized = m / best_mu_col.unsqueeze(1) / best_mu_row
-    return normalized, best_mu_row, best_mu_col.unsqueeze(1)
+    torch.div(m, best_mu_col.unsqueeze(1), out=current)
+    current.div_(best_mu_row)
+    return current, best_mu_row, best_mu_col.unsqueeze(1)
 
 
 def _kurtosis_tensor(weight: torch.Tensor) -> torch.Tensor:
@@ -518,7 +576,7 @@ class SINQ(RTN):
         dequant = self.quantizer.quantize(flat).reshape(tiles, rows, width)
         stored_scale = self.quantizer.scale.reshape(tiles, rows, 1)
         if apply:
-            dequant = dequant * row_scale
+            dequant.mul_(row_scale)
             stored_scale = stored_scale * row_scale
         zero = self.quantizer.zero.reshape(tiles, rows, 1)
         if scale_view is not None:
@@ -609,7 +667,7 @@ class SINQ(RTN):
         unit = torch.where(absmax > safe_limit, absmax, torch.ones_like(absmax))
         scaled = normalized / unit
         mean = scaled.mean(dim=2, keepdim=True)
-        centered = scaled - mean
+        scaled.sub_(mean)
         # The floor is relative to the tile magnitude and to the FP16 scale
         # the checkpoint can store. An absolute floor would coarsen every
         # small-magnitude tile, including A-SINQ tiles shrunk by the fold.
@@ -618,7 +676,7 @@ class SINQ(RTN):
             SCALE_STORAGE_FLOOR / (unit * row_scale),
         )
         step = torch.maximum(
-            centered.abs().amax(dim=2, keepdim=True), step_floor
+            scaled.abs().amax(dim=2, keepdim=True), step_floor
         )
         zero = -mean / step
         if validate and not bool(torch.isfinite(step).all() and torch.isfinite(zero).all()):
@@ -626,29 +684,75 @@ class SINQ(RTN):
                 f"SINQ {codebook.upper()} codebook fit produced a non-finite "
                 "step or zero point; the weight tile is not finite."
             )
-        coordinates = centered.div_(step).reshape(-1)
-        codes = torch.empty_like(coordinates, dtype=torch.int64)
+        coordinates = scaled.div_(step)
+        width = coordinates.shape[2]
+        rows = coordinates.shape[0] * coordinates.shape[1]
+        coordinate_rows = coordinates.reshape(rows, width)
         weights_per_chunk = max(1, _CODEBOOK_CHUNK_ELEMENTS // levels.numel())
-        for start in range(0, coordinates.numel(), weights_per_chunk):
-            stop = min(start + weights_per_chunk, coordinates.numel())
-            distances = (coordinates[start:stop, None] - levels).abs_()
+        rows_per_chunk = max(1, weights_per_chunk // width)
+
+        codes_direct = None
+        codes_full = None
+        if codes_out is not None:
+            if codes_out.is_contiguous() and codes_out.shape == coordinates.shape:
+                codes_direct = codes_out.view(-1)
+            else:
+                codes_full = torch.empty_like(coordinates, dtype=torch.uint8)
+        codes_full_rows = (
+            codes_full.reshape(rows, width) if codes_full is not None else None
+        )
+
+        # The codebook fit needs one code per weight only to gather levels and
+        # copy into ``codes_out``. Keep that plane in the destination dtype and
+        # fill it one distance chunk at a time instead of materializing a
+        # full INT64 index plane beside the gathered FP32 values.
+        values = torch.empty_like(
+            coordinates, memory_format=torch.contiguous_format
+        )
+        value_rows = values.reshape(rows, width)
+        value_flat = values.reshape(-1)
+        zero_rows = zero.reshape(rows, 1)
+        # Reuse one bounded INT64 index scratch across distance chunks; the
+        # destination code plane stays in its uint8 storage dtype.
+        code_buffer = torch.empty(
+            (min(rows_per_chunk, rows), width),
+            dtype=torch.int64,
+            device=coordinates.device,
+        )
+        for start in range(0, rows, rows_per_chunk):
+            stop = min(start + rows_per_chunk, rows)
+            code_chunk = code_buffer[: stop - start]
+            distances = (coordinate_rows[start:stop, :, None] - levels).abs_()
             # Each weight still sees all levels in order. argmin keeps the
             # first level when two computed distances are equal.
-            torch.argmin(distances, dim=-1, out=codes[start:stop])
+            torch.argmin(distances, dim=-1, out=code_chunk)
             del distances
-        codes = codes.view_as(centered)
-        if codes_out is not None:
-            codes_out.copy_(codes)
+            if codes_direct is not None:
+                codes_direct[start * width : stop * width].copy_(
+                    code_chunk.reshape(-1)
+                )
+            elif codes_full_rows is not None:
+                codes_full_rows[start:stop].copy_(code_chunk)
+            torch.index_select(
+                levels,
+                0,
+                code_chunk.reshape(-1),
+                out=value_flat[start * width : stop * width],
+            )
+            value_rows[start:stop].sub_(zero_rows[start:stop])
+        if codes_full is not None:
+            codes_out.copy_(codes_full)
+
         stored_scale = step * unit * row_scale
-        values = levels[codes] - zero
         if replay_stored_scale:
             # A-SINQ scores the same step that its fitted codes will use
             # after packing. The scorer rejects unrepresentable scales.
             decoded_scale = stored_scale.to(torch.float16).float()
             usable = torch.isfinite(decoded_scale) & (decoded_scale > 0.0)
-            dequant = values * torch.where(usable, decoded_scale, 1.0)
+            values.mul_(torch.where(usable, decoded_scale, 1.0))
         else:
-            dequant = values * step * unit * row_scale
+            values.mul_(step).mul_(unit).mul_(row_scale)
+        dequant = values
         if validate and not bool(
             torch.isfinite(dequant).all() and torch.isfinite(stored_scale).all()
         ):
@@ -772,8 +876,10 @@ class SINQ(RTN):
                 )
             total_tiles += blocks.shape[0]
             applied_tiles += selected_tiles
-            quantized[:, col_start:col_stop] = (
-                dequant.permute(1, 0, 2).reshape(out_features, tiles * group_size)
+            quantized[:, col_start:col_stop].view(
+                out_features, tiles, group_size
+            ).copy_(
+                dequant.permute(1, 0, 2)
             )
             scale_chunks.append(stored_scale.squeeze(-1).transpose(0, 1))
             zero_chunks.append(zero.squeeze(-1).transpose(0, 1))

@@ -269,6 +269,9 @@ def initialize_recast_grid(
     scales_out = torch.ones((rows, groups), dtype=work, device=device)
     zeros_out = torch.full((rows, groups), fallback_zero, dtype=work, device=device)
     codes_out = torch.zeros((rows, columns), dtype=torch.int64, device=device)
+    differentiable = torch.is_grad_enabled() and (
+        weight.requires_grad or h.requires_grad
+    )
 
     for group in range(groups):
         start = group * step
@@ -288,9 +291,17 @@ def initialize_recast_grid(
         best_zero = torch.full(
             (rows,), fallback_zero, dtype=work, device=device
         )
-        best_codes = torch.full(
-            (rows, width), int(fallback_zero), dtype=torch.int64, device=device
-        )
+        if differentiable:
+            best_codes = torch.full(
+                (rows, width), int(fallback_zero), dtype=torch.int64, device=device
+            )
+        else:
+            best_codes = torch.full(
+                (rows, width), fallback_zero, dtype=work, device=device
+            )
+            codes_buf = torch.empty((rows, width), dtype=work, device=device)
+            decoded_buf = torch.empty_like(codes_buf)
+            error_buf = torch.empty_like(codes_buf)
 
         for zero in zero_candidates:
             terms = []
@@ -310,16 +321,30 @@ def initialize_recast_grid(
                 )
                 scale = scale.clamp(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
                 safe_scale = torch.where(valid, scale, torch.ones_like(scale))
-                quotient = group_weight / safe_scale.unsqueeze(1) + zero
-                candidate_codes = torch.round(quotient).clamp(0, max_code).to(
-                    torch.int64
-                )
-                decoded = safe_scale.unsqueeze(1) * (
-                    candidate_codes.to(work) - zero
-                )
-                error = (
-                    (group_weight - decoded).square() * group_h.unsqueeze(0)
-                ).sum(dim=1)
+                if differentiable:
+                    quotient = group_weight / safe_scale.unsqueeze(1) + zero
+                    candidate_codes = torch.round(quotient).clamp(0, max_code).to(
+                        torch.int64
+                    )
+                    decoded = safe_scale.unsqueeze(1) * (
+                        candidate_codes.to(work) - zero
+                    )
+                    error = (
+                        (group_weight - decoded).square() * group_h.unsqueeze(0)
+                    ).sum(dim=1)
+                else:
+                    torch.div(
+                        group_weight, safe_scale.unsqueeze(1), out=codes_buf
+                    )
+                    codes_buf.add_(zero)
+                    codes_buf.round_().clamp_(0, max_code)
+                    torch.sub(codes_buf, zero, out=decoded_buf)
+                    decoded_buf.mul_(safe_scale.unsqueeze(1))
+                    torch.sub(group_weight, decoded_buf, out=error_buf)
+                    error_buf.square_()
+                    error_buf.mul_(group_h.unsqueeze(0))
+                    error = error_buf.sum(dim=1)
+                    candidate_codes = codes_buf
                 error = torch.where(valid, error, torch.full_like(error, float("inf")))
                 update = valid & (error < best_error)
                 if bool(update.any()):
@@ -328,9 +353,17 @@ def initialize_recast_grid(
                     best_zero = torch.where(
                         update, torch.full_like(scale, zero), best_zero
                     )
-                    best_codes = torch.where(
-                        update.unsqueeze(1), candidate_codes, best_codes
-                    )
+                    if differentiable:
+                        best_codes = torch.where(
+                            update.unsqueeze(1), candidate_codes, best_codes
+                        )
+                    else:
+                        torch.where(
+                            update.unsqueeze(1),
+                            candidate_codes,
+                            best_codes,
+                            out=best_codes,
+                        )
 
         if bool(all_zero.any()):
             fallback_code = int(fallback_zero)
@@ -338,15 +371,25 @@ def initialize_recast_grid(
             best_zero = torch.where(
                 all_zero, torch.full_like(best_zero, fallback_zero), best_zero
             )
-            best_codes = torch.where(
-                all_zero.unsqueeze(1),
-                torch.full_like(best_codes, fallback_code),
-                best_codes,
-            )
+            if differentiable:
+                best_codes = torch.where(
+                    all_zero.unsqueeze(1),
+                    torch.full_like(best_codes, fallback_code),
+                    best_codes,
+                )
+            else:
+                torch.where(
+                    all_zero.unsqueeze(1),
+                    torch.full_like(best_codes, fallback_zero),
+                    best_codes,
+                    out=best_codes,
+                )
 
         scales_out[:, group] = best_scale
         zeros_out[:, group] = best_zero
-        codes_out[:, start:stop] = best_codes
+        codes_out[:, start:stop] = (
+            best_codes if differentiable else best_codes.to(torch.int64)
+        )
 
     return ReCastGrid(
         scales=scales_out,
@@ -677,6 +720,45 @@ def fixed_grid_gptq(
         if zeros is None
         else zeros.detach().to(device, dtype=work).clone()
     )
+    owned_work = [w_work, h_work]
+    del w_work, h_work
+    return _fixed_grid_gptq_work(
+        owned_work,
+        s_work,
+        z_work,
+        rows=rows,
+        columns=columns,
+        bits=bits,
+        group_size=group_size,
+        mode=mode,
+        damping=damping,
+        work=work,
+    )
+
+
+def _fixed_grid_gptq_work(
+    owned_work: List[torch.Tensor],
+    s_work: torch.Tensor,
+    z_work: Optional[torch.Tensor],
+    *,
+    rows: int,
+    columns: int,
+    bits: int,
+    group_size: Any,
+    mode: str,
+    damping: float,
+    work: torch.dtype,
+) -> torch.Tensor:
+    """Fixed-grid GPTQ over caller-owned work tensors.
+
+    ``owned_work`` carries the caller's last references to ``[w_work, h_work]``
+    so the helper can release each mutable work plane at its last use.
+    ``s_work`` and ``z_work`` are read-only.
+    """
+
+    w_work, h_work = owned_work
+    owned_work.clear()
+    device = w_work.device
     max_code, fixed_zero = _mode_bounds(mode, bits)
     step = _effective_group_size(columns, group_size)
 
@@ -689,7 +771,10 @@ def fixed_grid_gptq(
     try:
         with quant_blas_backend(device):
             h_work.diagonal().add_(damping * mean_diag)
-            factor = cholesky_upper(torch.linalg.inv(h_work))
+            h_inv = torch.linalg.inv(h_work)
+            del h_work
+            factor = cholesky_upper(h_inv)
+            del h_inv
         if not bool(torch.isfinite(factor).all()):
             raise torch._C._LinAlgError("non-finite inverse Cholesky factor")
         if bool((torch.diagonal(factor) <= 0).any()):
@@ -698,7 +783,6 @@ def fixed_grid_gptq(
         return _encode_fixed_grid(
             w_work, s_work, z_work, bits=bits, group_size=group_size, mode=mode
         )
-    del h_work
 
     codes = torch.empty((rows, columns), dtype=torch.int64, device=device)
     # Use the regular GPTQ block update with fixed grids. Each column updates
@@ -888,12 +972,12 @@ def finalize_recast_quantization(
     zeros_work = (
         None if zeros_eff is None else zeros_eff.to(dtype=work, device=device)
     )
-    weight_work = weight.to(device, dtype=work)
-    if dead is not None and bool(dead.any()):
-        weight_work = weight_work.clone()
-        weight_work.masked_fill_(dead.unsqueeze(0), 0.0)
 
     if quantizer == "rtn":
+        mask_weight = dead is not None and bool(dead.any())
+        weight_work = weight.to(device, dtype=work, copy=mask_weight)
+        if mask_weight:
+            weight_work.masked_fill_(dead.unsqueeze(0), 0.0)
         codes = _encode_fixed_grid(
             weight_work,
             scales_work,
@@ -902,50 +986,67 @@ def finalize_recast_quantization(
             group_size=group_size,
             mode=mode,
         )
+        del weight_work
     else:
-        codes = fixed_grid_gptq(
-            weight_work,
-            hessian.to(device=device, dtype=work),
+        owned_work = [
+            weight.detach().to(device=device, dtype=work).clone(),
+            hessian.detach().to(device=device, dtype=work).clone(),
+        ]
+        if dead is not None:
+            owned_work[0].masked_fill_(dead.unsqueeze(0), 0.0)
+        codes = _fixed_grid_gptq_work(
+            owned_work,
             scales_work,
             zeros_work if mode != "ternary" else None,
+            rows=rows,
+            columns=columns,
             bits=bits,
             group_size=group_size,
             mode=mode,
             damping=damping,
-            work_dtype=work,
+            work=work,
         )
+    del scales_work
+    if zeros_work is not None:
+        del zeros_work
 
     if mode == "signed":
         step = _effective_group_size(columns, group_size)
         groups = codec.recast_group_count(columns, group_size)
         padded_columns = groups * step
-        mirror_codes = codes
         if padded_columns != columns:
             # ``canonical_to_signed_storage`` infers the group width from the
             # column count.  Pad the trailing partial group with neutral codes
             # so the codec applies the mirror to exactly the real columns.
-            padding = torch.zeros(
-                (rows, padded_columns - columns),
+            mirror_codes = torch.zeros(
+                (rows, padded_columns),
                 dtype=codes.dtype,
                 device=codes.device,
             )
-            mirror_codes = torch.cat((codes, padding), dim=1)
+            mirror_codes[:, :columns] = codes
+            del codes
+        else:
+            mirror_codes = codes
+            del codes
         stored_codes, stored_scales = codec.canonical_to_signed_storage(
             mirror_codes,
             scales_fp16,
             zeros_fp16,
             bits=bits,
         )
+        del mirror_codes
         stored_codes = stored_codes[:, :columns]
         stored_scales = stored_scales.to(dtype=torch.float16)
         packed = codec.pack_recast_codes(
             stored_codes.to(dtype=torch.int64), bits=bits, mode="signed"
         )
+        del stored_codes
         zeros_out = None
     else:
         packed = codec.pack_recast_codes(
             codes.to(dtype=torch.int64), bits=bits, mode=mode
         )
+        del codes
         stored_scales = scales_fp16
         zeros_out = zeros_fp16 if mode == "asymmetric" else None
 

@@ -17,6 +17,9 @@ from .configuration import DepthAnythingConfig
 
 
 class DinoV2Embeddings(nn.Module):
+    antialias = False
+    interpolation_mode = "bicubic"
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -36,7 +39,8 @@ class DinoV2Embeddings(nn.Module):
         if grid == (side, side):
             return position
         spatial = position[:, 1:].unflatten(1, (side, side)).permute(0, 3, 1, 2)
-        resized = F.interpolate(spatial.float(), size=grid, mode="bicubic", align_corners=False)
+        resized = F.interpolate(spatial.float(), size=grid, mode=self.interpolation_mode, align_corners=False,
+                                antialias=self.antialias)
         return torch.cat((position[:, :1], resized.to(position.dtype).flatten(2).transpose(1, 2)), dim=1)
 
     def forward(self, pixel_values, bool_masked_pos=None):
@@ -65,10 +69,12 @@ class DinoV2LayerScale(nn.Module):
 
 
 class DinoV2Layer(GradientCheckpointingLayer):
+    attention_class = DinoV2Attention
+
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = DinoV2Attention(config, qkv_bias=config.qkv_bias)
+        self.self_attn = self.attention_class(config, qkv_bias=config.qkv_bias)
         self.attention_scale = DinoV2LayerScale(config)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)

@@ -32,6 +32,8 @@ log = setup_logger()
 # different packed weights (#9689).
 ROTATION_SEED = 0
 
+_FUSE_WEIGHT_TILE_BYTES = 16 * 1024 * 1024
+
 
 def resolve_head_dim(config) -> typing.Optional[int]:
     """Return the attention head width, honoring an explicit ``config.head_dim``.
@@ -120,22 +122,45 @@ def fuse_ln_linear(
     """
     fuse the linear operations in Layernorm into the adjacent linear blocks.
     """
+    norm_gain = layernorm.weight.detach().double()
+    norm_bias = (
+        layernorm.bias.detach().double()
+        if getattr(layernorm, "bias", None) is not None
+        else None
+    )
     for linear in linear_layers:
         linear_dtype = linear.weight.dtype
-
-        # Calculating new weight and bias
-        W_ = linear.weight.data.double()
-        linear.weight.data = (W_ * layernorm.weight.double()).to(linear_dtype)
-
-        if getattr(layernorm, "bias", None) is not None:
+        weight = linear.weight.data
+        in_features = weight.shape[1]
+        out_features = weight.shape[0]
+        out_weight = torch.empty_like(weight)
+        out_bias = (
+            torch.empty(out_features, dtype=linear_dtype, device=weight.device)
+            if norm_bias is not None
+            else None
+        )
+        # Row tiles keep the FP64 norm-fold plane bounded.  Each row's scale
+        # and bias dot product are independent, so the result is bitwise
+        # identical to the full-tensor formulation.
+        tile_rows = max(1, _FUSE_WEIGHT_TILE_BYTES // max(1, in_features * 8))
+        for start in range(0, out_features, tile_rows):
+            stop = min(out_features, start + tile_rows)
+            chunk = weight[start:stop].to(torch.float64, copy=True)
+            if norm_bias is not None:
+                folded_bias = torch.matmul(chunk, norm_bias)
+                if linear.bias is not None:
+                    folded_bias.add_(linear.bias.data[start:stop].double())
+                else:
+                    folded_bias.add_(torch.zeros_like(folded_bias))
+                out_bias[start:stop].copy_(folded_bias)
+            chunk.mul_(norm_gain)
+            out_weight[start:stop].copy_(chunk)
+        linear.weight.data = out_weight
+        if norm_bias is not None:
             if linear.bias is None:
-                linear.bias = torch.nn.Parameter(
-                    torch.zeros(linear.out_features, dtype=torch.float64, device=W_.device)
-                )
-            linear.bias.data = linear.bias.data.double() + torch.matmul(
-                W_, layernorm.bias.double()
-            )
-            linear.bias.data = linear.bias.data.to(linear_dtype)
+                linear.bias = torch.nn.Parameter(out_bias)
+            else:
+                linear.bias.data = out_bias
 
 
 def reset_ln(ln):

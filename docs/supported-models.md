@@ -189,9 +189,33 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
+| [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
+| [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
+| [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
+| [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
+| [BEiT Base](#beit-base) | `beit` |
+| [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
+| [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
+| [Hiera Tiny](#hiera-tiny) | `hiera` |
+| [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
+| [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
+| [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
+| [VideoMAE Base](#videomae-video-classification) | `videomae` |
+| [ViViT B/16x2](#vivit-video-classification) | `vivit` |
+| [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
+| [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [PVT Tiny](#pvt-tiny) | `pvt` |
+| [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
+| [SegFormer B0](#segformer-b0) | `segformer` |
+| [GLPN KITTI](#glpn-kitti) | `glpn` |
+| [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [CvT-13](#cvt-13) | `cvt` |
+| [MobileViT XX-Small](#mobilevit-xx-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny) | `swin` |
+| [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -993,6 +1017,41 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
 
+### DINOv3 ConvNeXt Tiny
+
+[DINOv3 ConvNeXt Tiny](https://huggingface.co/facebook/dinov3-convnext-tiny-pretrain-lvd1689m)
+extracts image features with four convolutional stages. The official checkpoint
+requires access approval. Validation used a [public snapshot](https://huggingface.co/dflorea/dinov3-convnext-tiny-pretrain-lvd1689m-andina/tree/4eaeaffcdd7e21c1f51b8d5136f21dcab1561dd5)
+with the same safetensors SHA-256. The DINOv3 license applies to the weights.
+
+Load a local snapshot with `model = GPTQModel.load(path)` and run
+`features = model(**model.processor(images=image))`. For a 224 × 224 RGB
+image, `features.last_hidden_state` contains 50 vectors of width 768. The
+first is `features.pooler_output`, computed by averaging the final spatial
+grid before normalization. The remaining 49 vectors represent a 7 × 7 grid
+in row-major order.
+
+GPTQ and plain AWQ pack the two pointwise MLP projections in each of the
+18 blocks. Convolutions, layer scales and normalization stay dense.
+
+### DINOv3 ViT Small
+
+[DINOv3 ViT-S/16](https://huggingface.co/facebook/dinov3-vits16-pretrain-lvd1689m)
+is a standalone image encoder. The official release requires access approval.
+Validation used the [public snapshot](https://huggingface.co/Tooony133/dinov3-vits16-pretrain-lvd1689m/tree/fc6921f7a0b44d5b33ab4482cfed5443db6ccd81)
+with the same safetensors SHA-256. Follow the DINOv3 license for use of the weights.
+
+Load a local snapshot with `model = GPTQModel.load(path)` and run
+`features = model(**model.processor(images=image))`. For a 224 × 224 image,
+`features.pooler_output` contains the 384-dimensional class vector.
+`features.last_hidden_state[:, 5:]` holds the 14 × 14 patch grid in row-major
+order after one class token and four registers. Only patches receive 2D rotary
+positions.
+
+GPTQ and plain AWQ quantize 72 attention and MLP projections across 12 blocks.
+The patch convolution, learned tokens, layer scales and normalization stay
+dense. This port covers the ungated ViT Small architecture.
+
 ### DINOv2 Small
 
 The native [DINOv2 Small checkpoint](https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056)
@@ -1006,10 +1065,105 @@ encoder = GPTQModel.load("facebook/dinov2-small", device="cpu")
 features = encoder(**encoder.processor(images=image)).pooler_output
 ```
 
+For [DINOv2 Small with registers](https://huggingface.co/facebook/dinov2-with-registers-small/tree/0d9846e56b43a21fa46d7f3f5070f0506a5795a9),
+load `facebook/dinov2-with-registers-small` with the same API. This model
+adds four dense register tokens after the class token. The default crop yields
+261 tokens. Use `last_hidden_state[:, 5:]` for the 256 patch features.
+
 For calibration, pass processor batches containing `pixel_values`. GPTQ and plain
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
 scales and normalization weights stay dense. Support covers the GELU feature
 encoder. Classification heads and SwiGLU variants are outside this scope.
+
+### SwinV2 Tiny
+
+[Microsoft SwinV2 Tiny](https://huggingface.co/microsoft/swinv2-tiny-patch4-window8-256/tree/40213dad8563a5a916d434a1291443c0fa6358f0)
+classifies 256 × 256 images using 8 × 8 windows. Use
+`GPTQModel.load("microsoft/swinv2-tiny-patch4-window8-256", convert_bin=True)`
+on first load so DataShoal converts the published PyTorch ZIP file to safetensors.
+Use `model(**model.processor(image)).logits.argmax(-1)` to predict a class.
+
+Pass processor output dictionaries for calibration. CPU GPTQ and plain AWQ
+pack the 12 attention and feed-forward projections in the final stage at
+4 bits with group size 64. The continuous position bias networks, learned
+attention scales, earlier stages, patch merging, norms and classifier stay dense.
+This port supports the native training window size and eager attention.
+
+### V-JEPA 2 video features
+
+[V-JEPA 2 ViT-L/16](https://huggingface.co/facebook/vjepa2-vitl-fpc64-256/tree/b3c1679b7c34d3255ef3547f27c7b226aefab26f)
+encodes sampled RGB clips. Use an even number of frames. Each token
+represents two frames and a 16 × 16 patch at 256 × 256 resolution.
+A 64-frame clip produces 8,192 tokens of width 1,024.
+
+Load with `model = GPTQModel.load("facebook/vjepa2-vitl-fpc64-256", device="cpu")`
+and prepare `inputs = model.processor(videos=frames, return_tensors="pt")`.
+Use `model(**inputs, skip_predictor=True).last_hidden_state` for features.
+The default forward also computes `predictor_output.last_hidden_state`.
+To select visible and predicted positions, supply `context_mask` and
+`target_mask` as lists containing one index tensor each, with a row per clip.
+
+For calibration pass one processor output dictionary per clip. GPTQ
+and plain AWQ target the 144 attention and MLP projections in the 24
+encoder blocks. The tubelet projection, layer norms and 12-block
+predictor remain dense.
+
+On two synthetic motion clips, plain 4-bit AWQ with BF16 compute and group
+size 32 yielded encoder cosine similarities of 0.80–0.81 against FP32.
+Using FP16 compute and limiting AWQ to blocks 20–23 raised both to about
+0.98 while packing 24 projections. To try this scope, set
+`dynamic={r"-:^encoder[.]layers[.]([0-9]|1[0-9])[.]": {}}` in `AWQConfig`
+and pass `dtypes=DtypeConfig(compute=torch.float16)` at load time.
+Check downstream quality on representative clips.
+
+### ViT-MSN Small
+
+[ViT-MSN Small](https://huggingface.co/facebook/vit-msn-small/tree/a50267de5e56f5b66a7fec6d2d8a8c60db24a704)
+returns a class token and 196 patch tokens per image, each with 384 features.
+The original release uses PyTorch ZIP weights. Set `convert_bin=True` to let
+DataShoal convert them to safetensors once and reuse the cached file.
+
+```python
+from gptqmodel import GPTQModel
+
+encoder = GPTQModel.load("facebook/vit-msn-small", device="cpu", convert_bin=True)
+tokens = encoder(**encoder.processor(images=image)).last_hidden_state
+image_features = tokens[:, 0]
+patch_features = tokens[:, 1:]
+```
+
+For calibration, pass a list of processor outputs containing `pixel_values`.
+GPTQ and plain AWQ pack all 72 attention and MLP projections. Embeddings and
+normalization stay dense. This release extracts features without a classification head.
+
+### CvT-13
+
+[Microsoft CvT-13](https://huggingface.co/microsoft/cvt-13/tree/84e365a5f6a5ca987486abb25f3d8e5265cdc44d)
+classifies RGB images with three convolutional transformer stages.
+Load it with `model = GPTQModel.load("microsoft/cvt-13", device="cpu")`.
+The processor resizes the short edge to 256 pixels, center-crops a 224 × 224
+square and applies ImageNet normalization. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+Pass processor outputs containing `pixel_values` as calibration rows.
+GPTQ and plain AWQ pack the 60 linear attention and MLP projections across
+the final ten blocks. The first two stages, depthwise convolutions, normalization
+layers and classifier stay dense. CPU validation used 4 bits and group size 64.
+
+### MobileViT XX-Small
+
+[Apple MobileViT XX-Small](https://huggingface.co/apple/mobilevit-xx-small/tree/6703997f9e940e312a04b8b7c26463d631c0d1f8)
+classifies RGB images. The processor resizes the short edge to 288 pixels,
+takes a 256 × 256 center crop, rescales values to [0, 1] and switches to BGR.
+Load the released PyTorch ZIP through DataShoal with
+`model = GPTQModel.load("apple/mobilevit-xx-small", device="cpu", convert_bin=True)`.
+The conversion is cached. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+For calibration, supply a list of processor outputs containing `pixel_values`.
+GPTQ and plain AWQ pack the 18 attention and MLP projections in the final
+three transformer blocks. Earlier stages, convolutions, normalization layers
+and the classification head stay dense. CPU validation used 4 bits and group size 32.
 
 ### Swin Tiny
 
@@ -1022,6 +1176,211 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### Data2Vec Vision Base
+
+[Data2Vec Vision Base FT1K](https://huggingface.co/facebook/data2vec-vision-base-ft1k/tree/9c7678bab4dcde1342510d62f201db7f8e98e6ff)
+classifies 224 × 224 RGB images into 1,000 ImageNet classes. The release
+provides legacy PyTorch ZIP weights. Use
+`GPTQModel.load("facebook/data2vec-vision-base-ft1k", device="cpu", convert_bin=True)`
+to opt into DataShoal conversion. Later loads reuse the local safetensors.
+
+Call `inputs = model.processor(image, return_tensors="pt")` and
+`model(**inputs).logits.argmax(-1)` for class IDs. Use dictionaries of
+`pixel_values` for calibration. GPTQ and AWQ pack 72 attention and MLP
+projections in 12 encoder blocks. Patch embeddings, relative position biases,
+residual scales, normalization and the classifier stay dense. This port covers
+image classification only.
+
+### BEiT Base
+
+[Microsoft BEiT Base Patch16 224](https://huggingface.co/microsoft/beit-base-patch16-224/tree/f02e8f77db4703e3fbd3766e3375a4619c5a4863)
+classifies 224 × 224 RGB images by averaging the 196 patch tokens before
+normalization. The classifier uses one relative position bias table per
+encoder block and requires the checkpoint's original patch grid.
+
+Load with `model = GPTQModel.load("microsoft/beit-base-patch16-224", device="cpu")`.
+For a PIL image, use `inputs = model.processor(image.convert("RGB"))` and
+read the top label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
+
+For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
+Both methods pack the four attention and two MLP projections in all 12
+blocks. Patch projection, relative position tables, residual scales,
+normalization and the classifier stay dense.
+
+### Hiera Tiny
+
+[Hiera Tiny 224 IN1K](https://huggingface.co/facebook/hiera-tiny-224-in1k-hf/tree/338416869b968d22be84f4f70c3bc8a118df9fa7)
+classifies 224 × 224 RGB images into 1,000 ImageNet classes. Load with
+`model = GPTQModel.load("facebook/hiera-tiny-224-in1k-hf", device="cpu")`.
+Use `inputs = model.processor(image, return_tensors="pt")` and
+`model(**inputs).logits.argmax(-1)` for class IDs.
+
+This port covers the Tiny classifier with stage depths 1, 2, 7 and 2.
+Calibrate on dictionaries of `pixel_values`. Use 4-bit GPTQ or AWQ groups
+of 32 to accommodate the 96-channel first stage. Both methods pack 48
+projections across all 12 blocks, including the combined query, key and
+value projection in each block. Patch embeddings, residual projections,
+normalization and the classifier stay dense.
+
+### FocalNet Tiny
+
+[Microsoft FocalNet Tiny](https://huggingface.co/microsoft/focalnet-tiny/tree/20d638e48e9b0f915874420a937b55f0a104f85c)
+classifies RGB images with short-range focal modulation. Load the PyTorch ZIP
+weights with `model = GPTQModel.load("microsoft/focalnet-tiny", device="cpu", convert_bin=True)`.
+DataShoal caches the converted safetensors. The processor resizes the short edge
+to 256 pixels and takes a 224 × 224 center crop. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+For calibration, pass processor outputs containing `pixel_values`. GPTQ and
+plain AWQ pack the modulation output and both MLP projections in each of
+the 12 blocks. The joint modulation input stays dense because its three gate
+outputs make its width unaligned. Convolutions, norms and the classifier also
+stay dense. CPU validation used 4 bits and group size 32.
+
+### ConvNeXt Tiny
+
+[ConvNeXt Tiny 224](https://huggingface.co/facebook/convnext-tiny-224/tree/6166b7613034066690a621d8bf25ffdf181a34f0)
+ships a PyTorch ZIP checkpoint. Load it with
+`model = GPTQModel.load("facebook/convnext-tiny-224", convert_bin=True, device="cpu")`
+to let DataShoal create a reusable safetensors copy.
+
+For a PIL image, `inputs = model.processor(image.convert("RGB"))` resizes
+the short edge to 256 pixels and takes a 224 × 224 center crop.
+Read the label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
+
+Use processed image batches for calibration. GPTQ and plain AWQ pack
+both linear MLP projections in each of the 18 blocks. A group size of
+32 divides every stage width. Convolutions, normalization, residual
+scales and the classifier stay dense.
+
+### ConvNeXt V2 Tiny
+
+[ConvNeXt V2 Tiny 1K 224](https://huggingface.co/facebook/convnextv2-tiny-1k-224/tree/f4db009e63145e02b3c075aa64d90ce41bcca4b1)
+uses global response normalization between the two MLP projections.
+Load the published safetensors with
+`model = GPTQModel.load("facebook/convnextv2-tiny-1k-224", device="cpu")`.
+For a PIL image, use `inputs = model.processor(image.convert("RGB"))`
+and `model(**inputs).logits.argmax(dim=-1).item()` for its label ID.
+
+GPTQ and plain AWQ pack all 36 MLP projections with a group size of 32.
+Use processed image batches for calibration. Global response normalization,
+convolutions, layer normalization and the classifier stay dense.
+
+### DeiT Tiny Distilled
+
+[DeiT Tiny Distilled Patch16 224](https://huggingface.co/facebook/deit-tiny-distilled-patch16-224/tree/488ad407f8f6bcfc79829ece3507658c46d15563)
+returns separate class and distillation scores. Its ImageNet prediction
+averages both heads. Pass `convert_bin=True` on the first load so DataShoal
+can convert the published PyTorch ZIP checkpoint into local safetensors.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/deit-tiny-distilled-patch16-224", convert_bin=True, device="cpu")
+pixels = model.processor(Image.open("photo.jpg").convert("RGB"))
+outputs = model(**pixels)
+print(outputs.logits.argmax(-1).item())
+```
+
+For GPTQ or plain AWQ, calibrate with one processor output per image. Use
+group size 64 for the 192-wide encoder. Both methods pack 72 attention and
+MLP projections. The embeddings, norms and both classifiers stay dense.
+Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+### VideoMAE video classification
+
+[VideoMAE Base fine-tuned on Kinetics](https://huggingface.co/MCG-NJU/videomae-base-finetuned-kinetics/tree/488eb9a0565f257b32866000305c8178965eb9f6)
+classifies clips across 400 action categories. Sample 16 RGB frames per
+clip before calling the processor. It resizes, center crops and normalizes
+each frame. The mean-pooled classifier consumes batches shaped
+`[batch, 16, 3, 224, 224]`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("MCG-NJU/videomae-base-finetuned-kinetics", device="cpu")
+inputs = model.processor(videos=frames, return_tensors="pt")
+scores = model(**inputs).logits.softmax(dim=-1)
+```
+
+Pass processor output dictionaries for individual clips to calibration.
+GPTQ and plain AWQ pack 72 encoder attention and feed-forward projections.
+The 3D tubelet projection, layer norms and classifier stay dense.
+
+On two synthetic motion clips, 4-bit GPTQ with group size 64 retained both
+dense top predictions. Plain AWQ with group sizes 32 and 64 changed both.
+Restricting group-size-32 AWQ to blocks 8–11 retained both predictions
+and packed 24 projections. Set
+`dynamic={r"-:^videomae[.]encoder[.]layers[.][0-7][.]": {}}` in
+`AWQConfig` to use that scope. Measure accuracy on representative clips
+before choosing a configuration.
+
+### TimeSformer video classification
+
+[TimeSformer Base Kinetics-400](https://huggingface.co/facebook/timesformer-base-finetuned-k400/tree/8aaf40ea7d3d282dcb0a5dea01a198320d15d6c0)
+classifies clips of eight sampled RGB frames. The native processor resizes,
+center crops and normalizes each frame using the checkpoint settings.
+Each block attends across frames at each patch location, then across
+patches within each frame. Frame updates to the class token are averaged.
+
+Load the published PyTorch ZIP checkpoint with
+`GPTQModel.load("facebook/timesformer-base-finetuned-k400", device="cpu", convert_bin=True)`
+to enable one-time DataShoal conversion. Prepare a clip with
+`inputs = model.processor(videos=frames, return_tensors="pt")`.
+Use `model(**inputs).logits` for 400 class scores, or provide a list of
+individual processor output dictionaries for calibration.
+
+GPTQ and plain AWQ pack 84 linear projections across 12 blocks, including
+the fused QKV and output projections in both attention paths, the temporal
+residual projection and both feed-forward projections. The patch embedder,
+learned positions, normalizations and classifier stay dense. Only the
+divided space-time layout is supported.
+
+### ViViT video classification
+
+[ViViT B/16x2 Kinetics-400](https://huggingface.co/google/vivit-b-16x2-kinetics400/tree/8a7171a57f79b9aaa58bc8d977c002a0ea0f0d42)
+uses 32 sampled RGB frames per clip. The processor resizes and crops to
+224 × 224, rescales channels to [−1, 1] and applies the checkpoint's
+normalization. The encoder attends to a class token and 3,136 video tokens
+with learned positions. The classifier returns 400 action scores.
+
+Load the PyTorch ZIP release with
+`GPTQModel.load("google/vivit-b-16x2-kinetics400", device="cpu", convert_bin=True)`.
+DataShoal converts the checkpoint to safetensors for reuse on later loads.
+Call `model.processor(videos=frames, return_tensors="pt")` on your clip
+and pass the resulting dictionary to `model(**inputs).logits`.
+
+For calibration, provide a list of processor output dictionaries with one
+clip per entry. GPTQ and plain AWQ target all 72 linear projections in the
+12 encoder blocks. The tubelet projection, class token, positions, layer
+norms and action classifier stay dense.
+
+On two synthetic motion clips, 4-bit GPTQ with group size 32 retained
+both top predictions. Plain AWQ with the same settings changed one.
+Limiting AWQ to blocks 8–11 with
+`dynamic={r"-:^vivit[.]encoder[.]layers[.][0-7][.]": {}}` retained both
+predictions and packed 24 projections. Evaluate accuracy on representative
+videos before choosing a recipe.
+
+### ViT-MAE Base
+
+[ViT-MAE Base](https://huggingface.co/facebook/vit-mae-base/tree/25b184bea5538bf5c4c852c79d221195fdd2778d)
+reconstructs masked patches of 224 × 224 images. Pass one noise value per
+patch to repeat a particular mask. Omitting `noise` draws a new mask each time.
+
+Load the checkpoint with `GPTQModel.load("facebook/vit-mae-base", device="cpu")`
+and use `model.processor(image, return_tensors="pt")` on an RGB image. Call
+`output = model(**inputs, noise=noise)` with a tensor shaped `[batch_size, 196]`.
+Use `model.model.unpatchify(output.logits)` to arrange the predicted patches
+in channel-first image order.
+
+The mask marks reconstructed positions with ones. The loss averages patch
+prediction errors over those positions. Use dictionaries containing
+`pixel_values` and optional `noise` for calibration. GPTQ and AWQ pack the
+72 attention and MLP projections in the 12 encoder blocks. The patch
+embedding, normalization layers and complete reconstruction decoder stay dense.
 
 ### ViT image classification
 
@@ -1044,6 +1403,97 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### PVT Tiny
+
+[Zetatech PVT Tiny](https://huggingface.co/Zetatech/pvt-tiny-224/tree/6a44ba96dda6a6f3e2b6913682acfa0071482e83)
+uses learned positions on a fixed 224 × 224 image grid. The final stage
+prepends a class token for ImageNet classification.
+
+Load the classifier with `model = GPTQModel.load("Zetatech/pvt-tiny-224", device="cpu")`.
+Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
+Set `output_hidden_states=True` to collect all eight block outputs and the
+final normalized sequence.
+
+For calibration, pass a list of `model.processor(image)` batches. GPTQ and
+plain AWQ pack the 12 attention and MLP projections in the last stage.
+The earlier stages, patch embeddings, class token, normalization and
+classifier stay dense.
+
+### PVTv2 B0
+
+[OpenGVLab PVTv2 B0](https://huggingface.co/OpenGVLab/pvt_v2_b0/tree/bafa29fe7664535848bf1b64b72ade2ab27b9360)
+resizes RGB images to 224 × 224 and returns 1,000 ImageNet logits per image.
+Pass `output_hidden_states=True` for all four spatial feature maps.
+
+Load the classifier with `model = GPTQModel.load("OpenGVLab/pvt_v2_b0", device="cpu")`.
+Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
+
+For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
+pack the 12 attention and MLP projections in the last two blocks. The first
+three stages, convolutions, normalization and classifier stay dense. The
+supported checkpoint uses spatial reduction attention and biased QKV projections.
+
+### SegFormer B0
+
+The native [ADE20K checkpoint](https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512/tree/489d5cd81a0b59fab9b7ea758d3548ebe99677da)
+predicts 150 semantic classes. The processor resizes RGB images to 512 × 512
+and interpolates logits to the requested height and width before selecting
+the class at each pixel.
+
+```python
+import torch
+from PIL import Image
+from gptqmodel import DtypeConfig, GPTQModel
+
+segmenter = GPTQModel.load(
+    "nvidia/segformer-b0-finetuned-ade-512-512", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+)
+image = Image.open("photo.jpg").convert("RGB")
+with torch.inference_mode():
+    result = segmenter(**segmenter.processor(image))
+mask, = segmenter.processor.post_process_semantic_segmentation(
+    result, target_sizes=[(image.height, image.width)],
+)
+```
+
+Use image processor batches for calibration. GPTQ and plain AWQ pack the
+12 attention and MLP projections in the final stage. The first three stages,
+patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
+
+### GLPN KITTI
+
+[GLPN KITTI](https://huggingface.co/vinvino02/glpn-kitti/tree/e9e84852cb27aa6347db0f98bf86e296505ac014)
+publishes legacy PyTorch ZIP weights. Use
+`model = GPTQModel.load("vinvino02/glpn-kitti", device="cpu", convert_bin=True)`
+to convert them once with DataShoal. Subsequent loads reuse the safetensors.
+
+The processor rounds each RGB image dimension down to a multiple of 32.
+Use `output = model(**model.processor(image))` and
+`model.processor.post_process_depth_estimation(output, [(image.height, image.width)])[0]["predicted_depth"]`
+to restore a depth map to the original image size.
+
+Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
+18 attention and MLP projections in the final encoder stage. Earlier stages,
+depthwise convolutions, normalization, feature fusion and the depth head stay dense.
+
+### DPT Large
+
+[Intel DPT Large](https://huggingface.co/Intel/dpt-large/tree/bc15f29aa3a80d532f2ed650b5e16ac48d8958f9)
+predicts relative depth from an RGB image. This port supports the nonhybrid ViT
+backbone with projected class-token readout. Hybrid convolutional backbones
+are outside this port's scope.
+
+Load with `model = GPTQModel.load("Intel/dpt-large")` and run
+`output = model(**model.processor(images=image))`. The raw map is
+`output.predicted_depth`. To restore the image dimensions, call
+`model.processor.post_process_depth_estimation(output, target_sizes=[(image.height, image.width)])`
+and read `predicted_depth` from the first result.
+
+GPTQ and plain AWQ quantize six attention and MLP projections in each of
+24 encoder blocks. Patch embeddings, readouts, reassembly, fusion and the
+depth head stay dense. The first fusion block has no skip input, so the
+native model omits its unused skip branch, matching the published weights.
 
 ### Depth Anything V2 Small
 

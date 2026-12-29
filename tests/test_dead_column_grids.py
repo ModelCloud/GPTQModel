@@ -155,7 +155,8 @@ def test_recast_dead_channel_does_not_set_grid_range():
     torch.testing.assert_close(bad.codes, neutral.codes, rtol=0, atol=0)
 
 
-def test_recast_finalize_neutralizes_dead_channel_codes():
+@pytest.mark.parametrize("quantizer", ["rtn", "gptq"])
+def test_recast_finalize_neutralizes_dead_channel_codes(quantizer):
     weight, inputs = _fixture()
     energy = inputs.square().mean(dim=0)
     dead_columns = energy <= 0
@@ -170,7 +171,8 @@ def test_recast_finalize_neutralizes_dead_channel_codes():
         bits=4,
         group_size=8,
         mode="signed",
-        quantizer="rtn",
+        quantizer=quantizer,
+        hessian=inputs.T @ inputs if quantizer == "gptq" else None,
         dead_columns=dead_columns,
     )
 

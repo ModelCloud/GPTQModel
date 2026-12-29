@@ -19,11 +19,11 @@ from gptqmodel import (
     HubConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.dinov2 import Dinov2QModel
+from gptqmodel.models.definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov2.checkpoint import checkpoint_key, normalize_checkpoint_state
-from gptqmodel.models.ports.dinov2.configuration import Dinov2Config
-from gptqmodel.models.ports.dinov2.modeling import Dinov2Model
+from gptqmodel.models.ports.dinov2.configuration import Dinov2Config, Dinov2WithRegistersConfig
+from gptqmodel.models.ports.dinov2.modeling import Dinov2Model, Dinov2WithRegistersModel
 from gptqmodel.models.ports.native.auto import NativeModel, NativeProcessor
 
 
@@ -32,23 +32,32 @@ _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "m
 _TINY = {"hidden_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "image_size": 56, "patch_size": 14}
 
 
-def test_released_dinov2_plan():
-    config = Dinov2Config.load(_FIXTURE)
+@pytest.mark.parametrize("model_class, definition, owners", [
+    (Dinov2Model, Dinov2QModel, 223),
+    (Dinov2WithRegistersModel, Dinov2WithRegistersQModel, 224),
+])
+def test_released_dinov2_plan(model_class, definition, owners):
+    config = model_class.config_class.load(_FIXTURE.parent / model_class.config_class.model_type)
     with torch.device("meta"):
-        model = Dinov2Model(config)
-    assert len(model.state_dict()) == 223
-    plan = ModulePlan.from_tree(Dinov2QModel.module_tree)
+        model = model_class(config)
+    assert len(model.state_dict()) == owners
+    plan = ModulePlan.from_tree(definition.module_tree)
     assert len(model.encoder.layers) == 12
     for layer in model.encoder.layers:
         names = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in names if plan.find(name).quantize} == _PROJECTIONS
 
 
+@pytest.mark.parametrize("model_class", [Dinov2Model, Dinov2WithRegistersModel])
 @torch.inference_mode()
-def test_masked_rectangular_grid():
+def test_masked_rectangular_grid(model_class):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    ref = oracle.Dinov2Model(oracle.Dinov2Config(**_TINY, attn_implementation="eager")).eval()
-    native = Dinov2Model(Dinov2Config(**_TINY, attn_implementation="eager")).eval()
+    cfg = model_class.config_class
+    ref_config = getattr(oracle, cfg.__name__)(**_TINY, attn_implementation="eager")
+    ref = getattr(oracle, model_class.__name__)(ref_config).eval()
+    if model_class is Dinov2WithRegistersModel:
+        ref.embeddings.register_tokens.normal_()
+    native = model_class(cfg(**_TINY, attn_implementation="eager")).eval()
     native.load_state_dict(normalize_checkpoint_state(ref.state_dict()), strict=True)
     pixels = torch.randn(2, 3, 42, 70, generator=torch.Generator().manual_seed(21))
     mask = torch.arange(30).reshape(2, 15) % 5 == 1
@@ -58,18 +67,23 @@ def test_masked_rectangular_grid():
         torch.testing.assert_close(actual[field], expected[field], rtol=1e-5, atol=2e-6)
 
 
-@pytest.fixture()
-def tiny_release(tmp_path):
+@pytest.fixture(params=[Dinov2Config, Dinov2WithRegistersConfig])
+def tiny_release(tmp_path, request):
     source = tmp_path / "bundle/variants/small"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(444)
-        model = Dinov2Model(Dinov2Config(**_TINY)).eval().to(torch.bfloat16)
+        model = NativeModel.build(request.param(**_TINY)).eval().to(torch.bfloat16)
+        if request.param is Dinov2WithRegistersConfig:
+            with torch.no_grad():
+                model.embedder.register_embedding.normal_()
     state = model.state_dict()
     legacy = {
         "embeddings.patch_embeddings.projection.weight": "embedder.patch_embedding.weight",
         "encoder.layer.0.attention.attention.query.weight": "encoder.layers.0.self_attn.q.weight",
         "encoder.layer.0.layer_scale1.lambda1": "encoder.layers.0.attention_scale.weight",
     }
+    if request.param is Dinov2WithRegistersConfig:
+        legacy["embeddings.register_tokens"] = "embedder.register_embedding"
     for published, owner in legacy.items():
         assert checkpoint_key(published) == owner
         state[published] = state.pop(owner)
@@ -87,7 +101,8 @@ def test_nested_image_features(tiny_release):
     native = NativeModel.load(bundle, subfolder=subfolder, local_files_only=True, dtype=torch.bfloat16)
     torch.testing.assert_close(native.state_dict(), expected.state_dict(), rtol=0, atol=0)
     pixels = proc(Image.new("RGB", (98, 29), (13, 119, 76)))
-    assert native(**pixels).last_hidden_state.shape == (1, 17, 64)
+    tokens = 21 if isinstance(expected, Dinov2WithRegistersModel) else 17
+    assert native(**pixels).last_hidden_state.shape == (1, tokens, 64)
 
 
 @pytest.mark.parametrize("recipe", ["gptq", "awq"])

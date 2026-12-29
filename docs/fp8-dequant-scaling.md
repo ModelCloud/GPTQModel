@@ -71,6 +71,10 @@ Rows below 640 stay on the native split-K kernel, which is faster there. The
 historical `rows > 1024` path keeps its dispatch and now also produces FP32,
 which removes the fp16-before-bias rounding it previously had.
 
+The tensor lifetimes for the large-M fallback, the wide-scale FP32 epilogue
+and the backward weight reconstruction are documented in [legacy AWQ GEMM
+dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch).
+
 ## Before / after
 
 | Area | Before (`origin/main`) | After |

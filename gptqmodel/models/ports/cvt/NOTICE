@@ -1,0 +1,5 @@
+GPT-QModel independently implements CvT image classification.
+Behavior references
+- Wu et al., CvT, https://arxiv.org/abs/2103.15808
+- https://huggingface.co/microsoft/cvt-13/tree/84e365a5f6a5ca987486abb25f3d8e5265cdc44d
+- Transformers 5.26 CvtForImageClassification and ConvNextImageProcessor outputs

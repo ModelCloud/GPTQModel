@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.cvt import CvtQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.convnext.processing import ConvNextImageProcessor
+from gptqmodel.models.ports.cvt.checkpoint import checkpoint_key
+from gptqmodel.models.ports.cvt.configuration import CvtConfig
+from gptqmodel.models.ports.cvt.modeling import CvtForImageClassification
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+_RELEASE = Path(__file__).parents[1] / "fixtures" / "ports" / "cvt"
+_TINY = {
+    "image_size": 64, "embed_dim": [16, 32, 64], "num_heads": [1, 2, 4],
+    "depth": [1, 2, 3], "mlp_ratio": [2.0, 2.0, 2.0], "num_labels": 5,
+}
+_TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_cvt_released_layout_and_plan():
+    config = CvtConfig.load(_RELEASE)
+    with torch.device("meta"):
+        model = CvtForImageClassification(config)
+    assert len(model.state_dict()) == 459
+    assert model.classifier.weight.shape == (1000, 384)
+    assert [len(stage.layers) for stage in model.stages] == [1, 2, 10]
+    plan = ModulePlan.from_tree(CvtQModel.module_tree)
+    for layer in model.stages[2].layers:
+        linears = {key for key, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
+        assert {name for name in linears if plan.find(name).quantize} == _TARGETS
+    with pytest.raises(ValueError, match="depthwise"):
+        CvtConfig(qkv_projection_method=["linear"] * 3)
+
+
+@torch.inference_mode()
+def test_cvt_reference_crop_and_rectangular_grids():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    processor = ConvNextImageProcessor.load(_RELEASE)
+    reference_processor = oracle.ConvNextImageProcessor.from_pretrained(_RELEASE)
+    image = torch.arange(3 * 190 * 325).reshape(3, 190, 325).byte()
+    actual = processor(image, return_tensors="pt").pixel_values
+    expected = reference_processor(image, return_tensors="pt").pixel_values
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    opts = dict(**_TINY, attn_implementation="eager")
+    reference = oracle.CvtForImageClassification(oracle.CvtConfig(**opts)).eval()
+    native = CvtForImageClassification(CvtConfig(**opts)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    for width in (64, 80):
+        pixels = torch.linspace(-1, 1, 3 * 64 * width).reshape(1, 3, 64, width)
+        actual = native(pixels, output_hidden_states=True)
+        expected = reference(pixels, output_hidden_states=True)
+        torch.testing.assert_close(actual.hidden_states, expected.hidden_states, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(actual.logits, expected.logits, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_cvt_packed_reload(tmp_path, method):
+    src = tmp_path / "assets"
+    with torch.random.fork_rng():
+        torch.manual_seed(33)
+        model = CvtForImageClassification(CvtConfig(**_TINY)).eval()
+    model.save(src)
+    ConvNextImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = method(bits=4, group_size=32, device="cpu", fallback=None)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
+    rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
+    wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
+    saved = tmp_path / "packed"
+    wrapper.save(saved)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    targets = {
+        f"stages.2.layers.{i}.{name}" for i in range(3) for name in _TARGETS
+    }
+    assert {k for k, v in loaded.model.named_modules() if isinstance(v, BaseQuantLinear)} == targets
+    restored = loaded.model.state_dict()
+    for key, value in model.state_dict().items():
+        if key.removesuffix(".weight") not in targets:
+            expected = value.bfloat16() if value.is_floating_point() else value
+            torch.testing.assert_close(restored[key], expected, atol=0, rtol=0)
+    with torch.inference_mode():
+        pixels = loaded.processor(image)
+        torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
+        torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)

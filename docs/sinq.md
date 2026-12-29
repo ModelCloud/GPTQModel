@@ -178,7 +178,10 @@ can span multiple output-row blocks. Partial edges are batched separately
 based on their actual tile dimensions. The fitted values are copied into
 the output and the batch scratch is released before the next fit. Each tile
 is fitted independently. NF3 and NF4 also cap the distance workspace
-separately, accounting for every codebook level per weight.
+separately, accounting for every codebook level per weight. Quantization-time
+Sinkhorn, codebook and A-SINQ transient scratch is bounded and released per
+call; see
+[QQQ and SINQ quantization scratch](kernel-scratch-lifecycle.md#qqq-and-sinq-quantization-scratch).
 
 #### Tiling flow
 

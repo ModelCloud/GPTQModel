@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import traceback
+from bisect import bisect_right, insort_right
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -25,7 +26,13 @@ import pcre
 import torch
 
 from .conversion_ops import ConversionOps
-from .conversion_utils import apply_converters, apply_renamings, build_glob_alternation, dot_natural_key
+from .conversion_utils import (
+    _ComponentCache,
+    apply_converters,
+    apply_renamings,
+    build_glob_alternation,
+    dot_natural_key,
+)
 from .logging import get_logger
 from .sharding import DtensorShardOperation, _dtensor_from_local_like
 
@@ -77,26 +84,30 @@ def _is_env_variable_true(name: str) -> bool:
 
 
 def _expand_device_map(device_map: dict | None, param_names: list[str]) -> dict:
-    if device_map is None:
-        return dict.fromkeys(param_names, "cpu")
-
-    keys = sorted(device_map.keys(), key=lambda key: (key.count("."), len(key)), reverse=True)
-    device_map_regex = pcre.compile("|".join(f"({key})" for key in keys)) if keys else None
-    expanded = {}
-    for param in param_names:
-        device_match = device_map_regex.match(param) if device_map_regex is not None else None
-        expanded[param] = device_map[device_match.group()] if device_match else device_map.get("", "cpu")
-    return expanded
+    return {name: _get_device(device_map, name) for name in param_names}
 
 
 def _get_device(device_map: dict | None, param_name: str, valid_torch_device: bool = False):
-    device = _expand_device_map(device_map, [param_name])[param_name]
+    """Resolve the exact parameter or its closest mapped parent module."""
+    if not device_map:
+        return "cpu"
+    device = device_map.get("", "cpu")
+    if len(device_map) != 1 or "" not in device_map:
+        path = param_name
+        while path:
+            if path in device_map:
+                device = device_map[path]
+                break
+            path = path.rpartition(".")[0]
     if valid_torch_device and device == "disk":
         return "cpu"
     return device
 
 
 def _is_dtensor(tensor) -> bool:
+    # DTensor parameters retain their tensor subclass.
+    if type(tensor) is torch.Tensor or type(tensor) is torch.nn.Parameter:
+        return False
     try:
         from torch.distributed.tensor import DTensor
     except Exception:
@@ -138,7 +149,9 @@ class WeightTransform:
         "base_model_prefix",
     )
 
-    def __init__(self, source_patterns: str | list[str], target_patterns: str | list[str]):
+    def __init__(
+        self, source_patterns: str | list[str], target_patterns: str | list[str], *, _resolved: bool = False
+    ):
         self.source_patterns = source_patterns
         self.target_patterns = target_patterns
         self._original_source_patterns = list(self.source_patterns)
@@ -151,6 +164,11 @@ class WeightTransform:
         self._was_used = False
         self.scope_prefix: str | None = None
         self.base_model_prefix: str | None = None
+
+        # Load-local mappings already have literal keys and never perform a match.
+        if _resolved:
+            self.compiled_sources = None
+            return
 
         target_capturing_groups: list[str] = []
         for i, pattern in enumerate(self.target_patterns):
@@ -224,26 +242,26 @@ class WeightTransform:
         match_object = self.compiled_sources.search(key_to_match)
         if match_object is None:
             return None
-        return (prefix, key_to_match, match_object)
+        # Each alternative closes its named wrapper after any nested captures.
+        group_name = match_object.lastgroup
+        start, end = match_object.span()
+        return (prefix or "") + key_to_match[:start], key_to_match[end:], match_object, group_name
 
     def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
         matched = self._scoped_match(source_key)
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
+        before, after, match_object, matching_group_name = matched
         self._was_used = True
 
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
         source_pattern_that_matched = self.source_patterns[int(matching_group_name[1:])]
         replacement = self.target_patterns[0]
         if r"\1" in replacement:
             replaced_group_idx = self.compiled_sources.groupindex[matching_group_name] + 1
             replacement = replacement.replace(r"\1", match_object.group(replaced_group_idx))
 
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, source_pattern_that_matched
 
     def reverse_transform(self) -> WeightTransform:
@@ -357,8 +375,7 @@ class GroupWeightRename(WeightRenaming):
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        before, after, match_object, matching_group_name = matched
         group_index = int(matching_group_name[1:])
 
         if group_index == 0:
@@ -375,9 +392,7 @@ class GroupWeightRename(WeightRenaming):
                 lambda match: match_object.group(group_start + int(match.group(1))),
                 replacement,
             )
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, self.source_patterns[group_index]
 
     def reverse_transform(self) -> GroupWeightRename:
@@ -404,14 +419,11 @@ class Inkling2IndexOffsetWeightRename(WeightRenaming):
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
+        before, after, match_object, matching_group_name = matched
         self._was_used = True
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
         index = int(match_object.group(self.compiled_sources.groupindex[matching_group_name] + 1))
         replacement = self.target_patterns[0].replace(r"\1", str(index + self.offset))
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, self.source_patterns[int(matching_group_name[1:])]
 
     def reverse_transform(self) -> Inkling2IndexOffsetWeightRename:
@@ -567,10 +579,24 @@ class SkipParameters(Exception):
     pass
 
 
+def _checkpoint_owner(model, path):
+    """Resolve live children once per segment, preserving custom module routing."""
+    resolve = model.get_submodule
+    if getattr(resolve, "__func__", None) is not torch.nn.Module.get_submodule:
+        return resolve(path)
+    module = model
+    for segment in path.split("."):
+        module = getattr(module, segment, None)
+        if not isinstance(module, torch.nn.Module):
+            # Preserve PyTorch diagnostics for invalid paths.
+            return resolve(path)
+    return module
+
+
 @torch.no_grad()
 def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loading_info, hf_quantizer):
     module_path, _, param_name = target_name.rpartition(".")
-    module_obj = model.get_submodule(module_path) if module_path else model
+    module_obj = _checkpoint_owner(model, module_path) if module_path else model
 
     if param_name == torch.nn.modules.module._EXTRA_STATE_KEY_SUFFIX:
         module_obj.set_extra_state(param_value)
@@ -581,12 +607,13 @@ def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loa
     if ref is None:
         loading_info.unexpected_keys.add(target_name)
     else:
-        if not isinstance(param_value, torch.nn.Parameter) and not _is_dtensor(ref):
+        distributed = _is_dtensor(ref)
+        if not isinstance(param_value, torch.nn.Parameter) and not distributed:
             if param_name not in module_obj._buffers:
                 param_value = torch.nn.Parameter(param_value, requires_grad=param_value.is_floating_point())
 
         loading_info.missing_keys.discard(target_name)
-        expected_shape = ref._local_tensor.shape if _is_dtensor(ref) else ref.shape
+        expected_shape = ref._local_tensor.shape if distributed else ref.shape
 
         if (
             ref is not None
@@ -595,7 +622,7 @@ def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loa
         ):
             loading_info.mismatched_keys.add((target_name, param_value.shape, expected_shape))
         else:
-            if _is_dtensor(ref):
+            if distributed:
                 local_param = param_value.detach() if isinstance(param_value, torch.nn.Parameter) else param_value
                 dtensor_param = _dtensor_from_local_like(local_param, ref)
                 param_value = torch.nn.Parameter(
@@ -621,6 +648,14 @@ def offload_and_maybe_resave_param(
     return disk_offload_index
 
 
+def _resolve_base_prefix(key, prefix, meta_state_dict):
+    stripped = key.removeprefix(prefix)
+    if stripped != key and meta_state_dict.get(stripped) is not None:
+        return stripped
+    prefixed = prefix + key
+    return prefixed if meta_state_dict.get(prefixed) is not None else key
+
+
 def rename_source_key(
     source_key: str,
     weight_renamings: list,
@@ -637,12 +672,7 @@ def rename_source_key(
         renamed_key = apply_renamings(renamed_key, weight_renamings)
 
     if base_model_prefix and meta_state_dict is not None:
-        prefix = base_model_prefix + "."
-        stripped = renamed_key.removeprefix(prefix)
-        if stripped != renamed_key and meta_state_dict.get(stripped) is not None:
-            renamed_key = stripped
-        elif meta_state_dict.get(prefixed := prefix + renamed_key) is not None:
-            renamed_key = prefixed
+        renamed_key = _resolve_base_prefix(renamed_key, base_model_prefix + ".", meta_state_dict)
 
     return renamed_key, converter_source_pattern
 
@@ -672,15 +702,52 @@ def _source_prefixes(original, renamed):
     return (".".join(old) + "." if old else "", ".".join(new) + "." if new else "")
 
 
+def _direct_checkpoint_keys(state_dict):
+    """Avoid retaining all natural keys when the mapping is already ordered."""
+    cache = _ComponentCache()
+    previous = []
+    for index, name in enumerate(state_dict):
+        current = dot_natural_key(name, cache=cache)
+        if current < previous:
+            key = partial(dot_natural_key, cache=cache)
+            # Bound list shifts and insert equal keys after earlier entries.
+            if len(state_dict) - index <= 32 and index >= 64:
+                names = list(state_dict)
+                tail = names[index:]
+                del names[index:]
+                for item in tail:
+                    insort_right(names, item, key=key)
+                return names
+            # Limit the extra minimum scan to the final eighth. Equal keys
+            # in the verified prefix precede all equal keys in the tail.
+            if (len(state_dict) - index) * 8 <= len(state_dict):
+                names = list(state_dict)
+                smallest = min(map(key, names[index:]))
+                start = bisect_right(names, smallest, hi=index, key=key)
+                if start == 0:
+                    names.sort(key=key)
+                else:
+                    suffix = names[start:]
+                    del names[start:]
+                    suffix.sort(key=key)
+                    names.extend(suffix)
+                return names
+            return sorted(state_dict, key=key)
+        previous = current
+    return state_dict
+
+
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
-    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
-    if not (renamings or converters or base_model_prefix):
-        for key in keys:
-            yield key, key, None, state_dict[key]
+    if not (renamings or converters):
+        prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
+        for key in _direct_checkpoint_keys(state_dict):
+            target = _resolve_base_prefix(key, prefix, meta_state_dict) if prefix else key
+            yield key, target, None, state_dict[key]
         return
 
+    keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
     ordered_entries = []
     before = after = ""
     exceptions = {}
@@ -712,7 +779,7 @@ def _checkpoint_load_entries(
     del keys
     # The collection order determines both the stacked row and its shard.
     if exceptions:
-        cache = {}
+        cache = _ComponentCache()
 
         def sort_key(entry):
             original = entry[0]
@@ -781,24 +848,42 @@ def convert_and_load_state_dict_in_model(
     pattern_to_converter = {k: converter for converter in converters for k in converter.source_patterns}
 
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
-    load_entries = _checkpoint_load_entries(
-        state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
-    )
-    if getattr(load_config, "dense_dtypes", None) is not None:
-        # Resolve names once: renamings may be stateful. Keep lazy tensor
-        # handles and preserve original keys for converter inputs.
-        load_entries = list(load_entries)
-        storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, load_entries))
-        # Release the entry list when iteration ends, before tensor conversion.
-        load_entries = iter(load_entries)
+    plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
+    if plan_dtypes and base_model_prefix and not (renamings or converters):
+        # Resolve names once without reading lazy tensors before planning.
+        prefix = base_model_prefix + "."
+        keys = list(_direct_checkpoint_keys(state_dict))
+        targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
+        load_entries = ((key, target, None, state_dict[key]) for key, target in zip(keys, targets))
+        replay = keys != targets
+        del keys, targets
+    else:
+        load_entries = _checkpoint_load_entries(
+            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
+        )
+        replay = bool(renamings or converters)
+    if plan_dtypes:
+        if replay:
+            # Stateful transforms must run once. Replay the resolved entries.
+            entries = list(load_entries)
+            storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, entries))
+            load_entries = iter(entries)
+            del entries
+        else:
+            storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)
-            if source_pattern is not None:
-                new_converter = deepcopy(pattern_to_converter[source_pattern])
-                mapping = param_name_to_load.setdefault(renamed_key, new_converter)
-            else:
-                mapping = param_name_to_load.setdefault(renamed_key, WeightRenaming(original_key, renamed_key))
+            # Each destination collects all of its inputs in one load-local mapping.
+            mapping = param_name_to_load.get(renamed_key)
+            if mapping is None:
+                mapping = (
+                    deepcopy(pattern_to_converter[source_pattern])
+                    if source_pattern is not None
+                    else WeightRenaming(original_key, renamed_key, _resolved=True)
+                )
+                param_name_to_load[renamed_key] = mapping
+            if source_pattern is None:
                 source_pattern = original_key
 
             needs_quantization = (
