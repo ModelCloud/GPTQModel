@@ -308,6 +308,14 @@ def fold_linear_parameters(
     return work, bias_work
 
 
+def checked_let_parameter(name: str, value: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Validate the actual replay dtype after LET scaling."""
+    stored = value.to(device=target.device, dtype=target.dtype)
+    if not torch.isfinite(stored).all():
+        raise ValueError(f"OmniQuant LET produced non-finite {name} in {target.dtype}")
+    return stored
+
+
 def fold_let_scales(
     block: nn.Module,
     *,
@@ -328,6 +336,7 @@ def fold_let_scales(
         if old is None:
             return
         requires_grad = bool(getattr(old, "requires_grad", False))
+        value = checked_let_parameter(name, value, old)
         setattr(module, name, nn.Parameter(value, requires_grad=requires_grad))
 
     with torch.no_grad():

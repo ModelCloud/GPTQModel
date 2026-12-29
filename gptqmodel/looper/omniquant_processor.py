@@ -25,6 +25,7 @@ from ..quantization import FORMAT, METHOD
 from ..quantization.config import QuantizeConfig
 from ..quantization.omniquant import (
     OmniQuantBlockTrainer,
+    checked_let_parameter,
     fake_quant_weight,
     fold_let_scales,
     fold_linear_parameters,
@@ -621,9 +622,9 @@ class OmniQuantProcessor(GPTQProcessor):
                 "replay_bias": (
                     None
                     if folded_bias is None
-                    else folded_bias.detach()
-                    .to(device=weight.device, dtype=weight.dtype)
-                    .clone()
+                    else checked_let_parameter(
+                        f"{named.full_name}.bias", folded_bias.detach(), source_bias
+                    ).clone()
                 ),
                 # Hand off the exact affine reconstruction. The GPTQ packer
                 # otherwise rounds after adding the zero point, which changes

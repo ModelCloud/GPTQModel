@@ -351,3 +351,23 @@ def test_omniquant_fp16_bounds_reconstruction_before_and_after_scale_storage():
     stored_scale = result.scales.half()
     assert torch.isinf(253 * stored_scale).all()
     assert torch.isfinite(252 * stored_scale).all()
+
+
+@pytest.mark.parametrize("source", [float("inf"), 1024.0])
+@pytest.mark.parametrize("path", ["input_layernorm", "self_attn.v"])
+def test_let_fold_rejects_nonfinite_storage(path, source):
+    block, _, norm_groups = _toy_block_and_specs()
+    block.half()
+    module = block.get_submodule(path)
+    name = "weight" if path == "input_layernorm" else "bias"
+    original = nn.Parameter(torch.full((8,), source, dtype=torch.float16))
+    setattr(module, name, original)
+    with pytest.raises(ValueError, match="non-finite"):
+        fold_let_scales(
+            block,
+            norm_groups=norm_groups,
+            v_out=("self_attn.v", "self_attn.out"),
+            let_scales={path: torch.full((8,), 0.01)},
+            include_linear_weights=False,
+        )
+    assert getattr(module, name) is original
