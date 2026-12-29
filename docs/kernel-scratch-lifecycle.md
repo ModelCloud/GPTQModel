@@ -4893,6 +4893,236 @@ tree.
 | Runtime contract | Quantization-time solver and eager `AQLMLinear`; no graph-capture or compile claim changes |
 | Selectability | No new environment switch, backend, config field or public API; existing `owns_hessian` ownership contract documented |
 
+## TesseraQ quantization scratch
+
+TesseraQ learns per-weight rounding offsets and per-group scales against a
+decoder block.  Before this change, each solver stage expanded the small
+per-group grid into full `[rows, columns]` FP32 planes and held them beside the
+weight:
+
+1. `build_grid` cast the whole weight to FP32 before slicing groups.
+2. `initialize_state`, `soft_dequant` (forward and backward) and `finalize`
+   called `_expand_grid`, materializing full FP32 scale and zero-point planes
+   and then full alpha, code and dequantized planes beside the weight.
+3. `_SoftDequantContiguous` did not exist: autograd saved the expanded
+   forward intermediates for backward, so a training forward retained them
+   until the backward pass.
+4. `hardening_scores` allocated a full alpha plane beside a full score plane;
+   `select_hardening` sorted the entire score tensor into value and index
+   planes and then allocated a full `new_code` plane; `_stable_quantile`
+   always used a stable sort even on CPU, where order statistics need no
+   sorted value or index plane.
+5. `finalize` expanded `fold_scale` and zero-point grids into full FP32
+   `folded_exp` and `zero_exp_i` planes before multiplying into a full
+   `dequantized` plane.
+6. The processor cloned the FP32 training weight twice, ran one backward over
+   all sampled training batches (retaining one full autograd graph per batch),
+   and cloned the hardening state on every round.
+
+The replacement recognizes canonical contiguous group layouts with
+`_contiguous_group_layout`, writes preallocated state and output tensors in
+bounded group chunks from `_iter_group_chunks`, and broadcasts per-group
+metadata through `_strided_group_view`.  Arbitrary `g_idx` layouts, non-contiguous
+tensors, and grad-requiring weight or grid inputs keep the general
+index-select path.  The processor reuses the clone's FP32 weight tensor,
+hardens its own state in place, and backpropagates each sampled batch before
+the next batch's graph is built.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full expanded grids and saved planes"]
+        direction TB
+        G0["group grid scale and zero"] --> E0["full expanded scale and zero"]
+        E0 --> A0["full alpha and factor planes"]
+        E0 --> C0["full floor code plane"]
+        A0 --> D0["full dequantized output"]
+        C0 --> D0
+        D0 --> S0["forward planes saved to backward"]
+        S0 --> B0["backward recomputes from saved planes"]
+        W0["processor batch list"] --> L0["all batch losses added"]
+        L0 --> G0B["single backward retains every batch graph"]
+    end
+    style E0 fill:#ffccc7,stroke:#cf1322
+    style A0 fill:#ffccc7,stroke:#cf1322
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style G0B fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded group broadcast and recompute"]
+        direction TB
+        L1["canonical g_idx layout"] --> C1["balanced group chunks"]
+        C1 --> B1["broadcast per-group scale and zero"]
+        B1 --> I1["in-place chunk code and output"]
+        I1 --> O1["preallocated state or output plane"]
+        O1 --> R1["backward saves tensor references only"]
+        R1 --> C2["backward recomputes each group chunk"]
+        P1["processor sampled batch"] --> P2["per-batch backward"]
+        P2 --> P1
+        L1 --> F1{"arbitrary g_idx or grad weight"}
+        F1 -- "yes" --> G1["general index-select fallback"]
+        F1 -- "no" --> C1
+    end
+    style B1 fill:#d9f7be,stroke:#237804
+    style I1 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+    style P2 fill:#d9f7be,stroke:#237804
+    style G1 fill:#fff1b8,stroke:#ad8b00
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_PROC["Before: processor training copy"]
+        direction TB
+        M0["deepcopy block"] --> C0["FP32 clone in clone_for_training"]
+        C0 --> W0["second FP32 clone in TesseraQLinear"]
+        W0 --> H0["select_hardening clones mask and code"]
+        H0 --> T0["all sampled batch graphs retained"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style W0 fill:#ffccc7,stroke:#cf1322
+    style H0 fill:#ffccc7,stroke:#cf1322
+    style T0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_PROC["After: processor training copy"]
+        direction TB
+        M1["deepcopy block"] --> C1["cast deepcopied tensors in place"]
+        C1 --> W1["reuse source_weight in TesseraQLinear"]
+        W1 --> H1["in-place hardening on owned state"]
+        H1 --> T1["count valid batches before loop"]
+        T1 --> T2["backward each batch graph then release"]
+    end
+    style C1 fill:#d9f7be,stroke:#237804
+    style W1 fill:#d9f7be,stroke:#237804
+    style H1 fill:#d9f7be,stroke:#237804
+    style T2 fill:#d9f7be,stroke:#237804
+```
+
+| Stage | Before | After | Retained after call |
+| --- | --- | --- | --- |
+| `build_grid` | Whole-weight FP32 cast plus a full `isfinite` mask | Per-group FP32 casts; chunked finiteness check | Grid metadata only |
+| `initialize_state` | Full FP32 weight, expanded scale/zero, quotient and latent planes | Preallocated `nu`, `hard_mask`, `hard_code`; bounded chunks over group views | State tensors |
+| `soft_dequant` forward | Expanded scale, zero, alpha, factor, code and output planes | Chunked group-broadcast math into preallocated output | Output only |
+| `soft_dequant` backward | Saved expanded forward intermediates | Saves tensor references; recomputes chunks from them | Gradients only |
+| `hardening_scores` | Full `nu` cast and alpha plane beside score plane | In-place score plane | Score while selecting |
+| `select_hardening` | Full stable-sort values and indices plus full `new_code` | CPU `kthvalue` order statistics; CUDA stable sort; masked fill on owned code | State tensors |
+| `finalize` | Expanded folded scale and zero planes beside codes and dequantized output | Preallocated `codes` and `dequantized`; chunked broadcast math | Result tensors |
+| Processor training | Two FP32 clones per projection; one graph per sampled batch; cloned hardening state | Reused FP32 weight; one batch graph at a time; in-place hardening | Result payload only |
+
+The output contract is unchanged: every quantized code, scale, zero point,
+`g_idx`, dequantized value and processor loss matches the removed expanded-grid
+formulation bit for bit in the tested dtypes and layouts.  Gradients are
+mathematically identical, with FP32 rounding differences below `1e-5`
+relative; an FP64 oracle pins the gradient formula.  No dense, dequantized or
+expanded cache is retained between calls.  Inference still uses the packed
+GPTQ tensors and the existing kernels; no inference path was modified.
+
+### Measurement and tests
+
+Measured on the same host with `torch.set_num_threads(8)` for CPU and
+`CUDA_VISIBLE_DEVICES=4` (RTX 4090) for CUDA, Torch `2.15.0+cu132`, Python
+3.14.4.  Peak memory is the live allocator delta around one call excluding
+prepared inputs.  Latencies are medians of all synchronized rounds from two
+interleaved paired runs (5 rounds per run for CPU, 3 rounds per run for CUDA);
+individual round ranges are noted below the tables.  The host and GPU 4 were
+shared with other workers: GPU 4 showed other Python processes holding
+0.5-1.7 GiB and 0-19% utilization during the runs, so CUDA latency is
+noisy while the peak deltas repeated exactly.
+
+CPU, `2048 x 2048` FP32 weights, group 128, 4-bit:
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `build_grid` | 28.00 MiB | **3.34 MiB** | -24.66 MiB (-88.1%) | 9.45 ms | 9.02 ms | -4.6% |
+| `initialize_state` | 112.00 MiB | **48.00 MiB** | -64.00 MiB (-57.1%) | 30.35 ms | 18.85 ms | -37.9% |
+| `soft_dequant` forward | 176.27 MiB | **36.12 MiB** | -140.15 MiB (-79.5%) | 31.13 ms | 13.25 ms | -57.4% |
+| `soft_dequant` forward + backward | 176.27 MiB | **80.47 MiB** | -95.80 MiB (-54.3%) | 38.39 ms | 35.18 ms | -8.4% |
+| `select_hardening` | 64.00 MiB | **40.00 MiB** | -24.00 MiB (-37.5%) | 523.38 ms | 118.25 ms | -77.4% |
+| `finalize` | 156.20 MiB | **40.69 MiB** | -115.51 MiB (-73.9%) | 54.91 ms | 20.89 ms | -62.0% |
+| Processor `1024 x 1024` | 133.61 MiB | **45.39 MiB** | -88.22 MiB (-66.0%) | 197.25 ms | 63.38 ms | -67.9% |
+| Processor `2048 x 2048` | 533.92 MiB | **169.01 MiB** | -364.91 MiB (-68.3%) | 873.18 ms | 301.06 ms | -65.5% |
+
+CUDA (RTX 4090, shared GPU 4), same shapes:
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `build_grid` | 28.00 MiB | **3.34 MiB** | -24.66 MiB (-88.1%) | 4.32 ms | 3.44 ms | -20.4% |
+| `initialize_state` | 112.00 MiB | **48.00 MiB** | -64.00 MiB (-57.1%) | 1.23 ms | 2.51 ms | +104.1% |
+| `soft_dequant` forward | 176.27 MiB | **36.12 MiB** | -140.15 MiB (-79.5%) | 1.41 ms | 1.72 ms | +22.0% |
+| `soft_dequant` forward + backward | 176.27 MiB | **80.47 MiB** | -95.80 MiB (-54.3%) | 1.58 ms | 2.93 ms | +85.4% |
+| `select_hardening` | 144.77 MiB | 144.77 MiB | 0 (0%) | 1.16 ms | 1.32 ms | +13.8% |
+| `finalize` | 156.20 MiB | **40.69 MiB** | -115.51 MiB (-73.9%) | 1.58 ms | 3.37 ms | +113.3% |
+| Processor `1024 x 1024` | 145.51 MiB | **53.16 MiB** | -92.35 MiB (-63.5%) | 15.82 ms | 14.75 ms | -6.8% |
+| Processor `2048 x 2048` | 517.67 MiB | **197.16 MiB** | -320.51 MiB (-61.9%) | 17.80 ms | 20.80 ms | +16.9% |
+
+The CUDA `select_hardening` peak at `2048 x 2048` is dominated by PyTorch's
+stable-sort workspace, which the CPU `kthvalue` path avoids; at `1024 x 1024`
+the peak drops from 19 MiB to 14 MiB.  The sub-millisecond CUDA solver cases
+pay extra Python and kernel-launch overhead for bounded chunks; the processor
+`2048` case trades about 3 ms for 320 MiB less transient VRAM.  All CPU
+solver cases are faster, and the CPU processor cases are 3.1x and 2.9x faster.
+
+The regression suite is
+[tests/test_tesseraq_quant_memory.py](../tests/test_tesseraq_quant_memory.py).
+It pins peak bounds on CPU and CUDA, compares every solver stage bitwise
+against independent expanded-grid references, checks FP64 gradients, checks
+that backward saves no new full plane, and covers tie-heavy hardening,
+single-column and oversized-group boundaries, and processor peaks at 1024 and
+2048.  On unmodified base `8ebf7ce83`, 15 of its 76 tests fail: backward saves
+38,784 new bytes; `build_grid` 28.00 MiB; `initialize_state` 112.00 MiB;
+`soft_dequant` 176.27 MiB; CPU hardening 19.00 MiB against 16 MiB; `finalize`
+156.20 MiB; and processor peaks 133.61 MiB CPU / 145.51 MiB CUDA at 1024 and
+533.92 MiB CPU / 517.67 MiB CUDA at 2048.  All 76 pass on the branch.  The
+affected suite (TesseraQ config/math/packing, dead-column grids, sort
+determinism, the new memory suite and tiny Llama end-to-end quantization)
+reports 246 passed.  A 29-tensor payload (soft dequant, three hardening rounds,
+finalization and processor results) matched bitwise across base and branch on
+both CPU and CUDA.
+
+```bash
+# CPU and CUDA benchmark (run the same command in base and branch trees):
+PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_tesseraq_memory.py --device cpu --rounds 5
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_tesseraq_memory.py --device cuda --rounds 3
+
+# Affected tests:
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_tesseraq.py tests/test_tesseraq_math.py \
+  tests/test_tesseraq_packing.py tests/test_dead_column_grids.py \
+  tests/test_sort_determinism_contract.py \
+  tests/test_tesseraq_quant_memory.py \
+  tests/models/test_tesseraq_e2e.py -q -rs --disable-warnings
+```
+
+Limitations: measured on one RTX 4090 (shared GPU 4) and one host CPU; ROCm,
+MPS and other GPU architectures were not re-run here.  The CUDA stable-sort
+workspace for `select_hardening` remains a full-plane allocation; only the CPU
+path avoids the sorted planes.  The chunk budgets are module constants, not
+environment switches.  The general fallback still expands the grid for
+arbitrary `g_idx`, non-contiguous tensors, or grad-requiring weight and grid
+inputs, preserving the differentiable contract for those cases.
+
+### Scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | TesseraQ grid fitting, state initialization, soft-dequant forward/backward, hardening, finalization, and processor training |
+| Regimes | Quantization-time CPU and CUDA solver paths; packed inference unchanged |
+| Dispatch domain | Canonical contiguous group layouts use bounded group broadcast; arbitrary `g_idx`, non-contiguous tensors, and grad-requiring weight/grid inputs keep the expanded index-select path |
+| Layouts | Weight remains `[rows, columns]`; group metadata remains `[rows, groups]`; `g_idx` is unchanged |
+| Numerics | Forward outputs, masks, codes, scales, zero points and losses are bitwise identical to the expanded-grid formulation in tested dtypes and layouts; backward recomputes in bounded chunks and matches the FP64 oracle within FP32 rounding |
+| Determinism | Quantiles use `kthvalue` on CPU and `stable=True` sort on CUDA; equal scores produce the same threshold and selected set; no device-dependent tie ordering |
+| Forward dtype | Quantized outputs and state tensors keep their existing FP32/FP16 dtypes; no forward dtype cache or dtype-change invalidation |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (sm_89) exercised; ROCm, MPS and other CUDA architectures were not rerun here |
+| Resources | Bounded chunk scratch (`_CHUNK_ELEMENTS = 4,000,000`, `_ONESHOT_CHUNK_ELEMENTS = 1,000,000`, `_FINITE_CHECK_ELEMENTS = 500,000`); output/state planes only; CUDA stable-sort workspace at hardening |
+| Runtime contract | No persistent dense or dequantized cache; autograd saves tensor references and recomputes; no environment switch, monkeypatch or global registration |
+| Selectability | No new backend or config field; canonical layout detection is automatic with a general fallback |
+
 ## Rotation and Hadamard scratch
 
 The rotation helpers (`gptqmodel/quantization/rotation/rotation.py`) and the
