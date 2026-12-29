@@ -1030,3 +1030,20 @@ def test_uniform_prefix_releases_renamed_keys_before_collection_ends():
     assert next(entries)[-1] == 20
     assert all(ref() is None for ref in refs[:-1])
     assert [row[-1] for row in entries] == list(range(20))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix,source,target,expected", [
+    ("model", "model.weight", "weight", "weight"),
+    ("model", "weight", "model.weight", "model.weight"),
+    ("model", "modelXweight", "weight", "modelXweight"),
+    ("", "xweight", "weight", "xweight"),
+    ("", "weight", ".weight", "weight"),
+    ("encoder.0", "encoder.0.weight", "weight", "weight"),
+    ("model+", "model+.weight", "weight", "weight"),
+    ("model", "model.weight", "other.weight", "model.weight"),
+])
+def test_base_model_prefix_matches_literal_path(prefix, source, target, expected, reverse):
+    from gptqmodel_torch.runtime.checkpoint_engine import rename_source_key
+
+    assert rename_source_key(source, [], [], prefix, {target: object()}, reverse) == (expected, None)

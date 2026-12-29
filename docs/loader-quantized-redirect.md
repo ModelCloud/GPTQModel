@@ -182,6 +182,18 @@ flowchart TD
 
 #### Checkpoint names
 
+The loader adds or removes a nonempty base model prefix only when the
+resulting name exists in the model. The separator is a literal dot.
+For example, `model.weight` can map to `weight`, while `modelXweight`
+keeps its name. An empty prefix disables this step.
+
+```mermaid
+flowchart LR
+    A[Base model prefix] -->|Before| B[Pattern with wildcard separator]
+    A -->|Now| C[Match literal dotted path]
+    C --> D[Check candidate against model keys]
+```
+
 The loader resolves direct renames before planning dense storage. For
 example, a checkpoint’s `q_proj` weight and bias keep their individual
 dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
