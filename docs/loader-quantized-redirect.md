@@ -180,6 +180,21 @@ flowchart TD
     G --> H
 ```
 
+#### Planning native converter inputs
+
+When native converters run without a base prefix or rename rules, the dtype
+planner uses the original checkpoint names. It can inspect the source mapping
+before the loader reads individual tensors. Custom converters keep the replay
+path because they can change how names are resolved.
+
+```mermaid
+flowchart LR
+    A[Native converters only] -->|Before| B[Resolve and buffer inputs]
+    B --> C[Plan and replay]
+    A -->|Now| D[Plan from original mapping]
+    D --> E[Resolve inputs during collection]
+```
+
 #### Direct tensor assignment
 
 Ordinary tensors can use direct copies when there is no converter, quantizer or
@@ -428,7 +443,7 @@ sort keys. For a short unordered tail the loader inserts remaining keys
 into the verified prefix in stable order. For larger tails within the final
 eighth of the mapping, the loader finds
 the smallest remaining key and sorts only the suffix that can change.
-Earlier inversions trigger a full sort. Loads with transforms still retain resolved
+Earlier inversions trigger a full sort. Dense plans with renames or custom converters retain resolved
 entries to replay them once.
 
 ```mermaid

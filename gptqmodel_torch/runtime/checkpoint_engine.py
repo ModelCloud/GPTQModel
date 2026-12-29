@@ -882,8 +882,11 @@ def convert_and_load_state_dict_in_model(
             # Dtype planning may inspect every source, including unmatched names.
             skip_unmatched_reads=not plan_dtypes,
         )
-        if plan_dtypes and (renamings or converters):
-            # Stateful transforms must run once. Replay the resolved entries.
+        # Native converters plan against source names. Only key rewrites or
+        # custom converters require resolving and replaying entries up front.
+        if plan_dtypes and (
+            renamings or base_model_prefix or any(type(rule) is not WeightConverter for rule in converters)
+        ):
             entries = deque(load_entries)
             dtype_inputs = _storage_dtype_inputs(state_dict, entries)
             load_entries = _drain_checkpoint_entries(entries)
