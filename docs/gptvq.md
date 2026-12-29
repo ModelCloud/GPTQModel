@@ -79,6 +79,20 @@ forward fixes the activation dtype; graph capture, compilation and training are
 not supported. Forward runs with gradient recording disabled and releases
 its decoded tiles after use.
 
+`decode_gptvq_weight` keeps the original single-pass path for decoded weights
+of at most 1,048,576 elements, which covers every `GPTVQLinear` forward tile.
+Larger standalone decodes unpack and gather bounded row-block chunks and copy
+each permuted chunk directly into the output, so a full INT64 index plane or a
+second contiguous decoded weight is not materialized beside the result.
+
+Quantization-time scratch is bounded as well: the solver reuses an owned
+Hessian, releases it before allocating the weight work plane, stores 4-bit
+indices in `uint8`, packs in bounded chunks, accumulates large centroid
+distances one coordinate at a time, and evaluates the FP64 calibration loss in
+row and column chunks.  See
+[GPTVQ quantization scratch](kernel-scratch-lifecycle.md#gptvq-quantization-scratch)
+for the lifecycle, contract and measured peak memory.
+
 | Kernel contract | `GPTVQLinear` |
 | --- | --- |
 | Dispatch | `METHOD.GPTVQ` and `FORMAT.GPTVQ` select `BACKEND.GPTVQ_TORCH` through `AUTO` or explicit selection. CPU, CUDA and ROCm use the same portable Torch path. |

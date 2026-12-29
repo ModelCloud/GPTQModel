@@ -5217,6 +5217,233 @@ inputs, preserving the differentiable contract for those cases.
 | Runtime contract | No persistent dense or dequantized cache; autograd saves tensor references and recomputes; no environment switch, monkeypatch or global registration |
 | Selectability | No new backend or config field; canonical layout detection is automatic with a general fallback |
 
+## GPTVQ quantization scratch
+
+GPTVQ quantizes one projection at a time in
+`gptqmodel/quantization/gptvq.py` and packs/decodes it in
+`gptqmodel/quantization/gptvq_codec.py`.  Its calibration, solver and replay
+paths are separate from `GPTVQLinear` inference, which already decodes bounded
+output-row tiles.  The quantization-time peak came from several full-size
+planes that coexisted:
+
+1. `solve_gptvq_weight` converted and cloned the weight and Hessian with two
+   copies when the source dtype differed from the work dtype, then kept the
+   Hessian copy alive through the solve and the FP64 loss.
+2. The loss materialized FP64 weight, decoded weight, residual, Hessian and
+   matmul planes for the whole projection at once.
+3. `indices_blocks` and `pack_gptvq_indices` used INT64 planes for 4-bit
+   indices and materialized another full INT64 copy plus comparison planes.
+4. `select_gptvq_indices` built the full `[..., N, K, d]` weighted difference
+   and an INT64 candidate plane for every k-means and pair assignment.
+5. `decode_gptvq_weight` unpacked every group to INT64 and gathered a full
+   decoded plane before materializing the contiguous `[out, in]` weight.
+6. `_snapshot_locked` and `_merge_locked` allocated a full `raw_new` sum
+   beside the previous Hessian and a new combined Hessian, even when a single
+   device chunk could be reused.
+
+The optimized paths keep the same arithmetic order for codes, codebooks,
+scales, decoded weights and loss within FP64 chunk boundaries.  No scratch or
+expanded weight is retained after the call; `GPTVQLinear` still retains only
+the packed buffers and bias.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_SOLVER["Before: full GPTVQ solver planes"]
+        direction TB
+        W0["weight"] --> WW0["to work dtype then clone"]
+        H0["Hessian"] --> HW0["to work dtype then clone"]
+        HW0 --> F0["Cholesky factor U"]
+        WW0 --> SOLVE0["column-block compensation"]
+        F0 --> SOLVE0
+        SOLVE0 --> IDX0["int64 index plane"]
+        IDX0 --> PK0["int64 pack copy"]
+        SOLVE0 --> DEC0["full work-dtype decode"]
+        DEC0 --> LOSS0["full FP64 residual, weight, decoded, Hessian and product"]
+    end
+    style WW0 fill:#ffccc7,stroke:#cf1322
+    style HW0 fill:#ffccc7,stroke:#cf1322
+    style IDX0 fill:#ffccc7,stroke:#cf1322
+    style PK0 fill:#ffccc7,stroke:#cf1322
+    style LOSS0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_SOLVER["After: bounded GPTVQ solver scratch"]
+        direction TB
+        H1["owned or single-copy Hessian"] --> F1["Cholesky factor U"]
+        F1 --> REL1["release Hessian before weight copy"]
+        REL1 --> W1["single weight work copy"]
+        W1 --> SOLVE1["column-block compensation"]
+        SOLVE1 --> IDX1["uint8 index plane"]
+        IDX1 --> PK1["pack in 2 Mi element chunks"]
+        SOLVE1 --> REL2["release work, U, error block and views"]
+        REL2 --> DEC1["chunked decode above forward tile budget"]
+        DEC1 --> LOSS1["FP64 loss in row and column chunks"]
+        H1 -.->|"non-finite or Cholesky failure"| ERR1["ValueError fail closed"]
+    end
+    style F1 fill:#d9f7be,stroke:#237804
+    style W1 fill:#d9f7be,stroke:#237804
+    style IDX1 fill:#d9f7be,stroke:#237804
+    style PK1 fill:#d9f7be,stroke:#237804
+    style LOSS1 fill:#d9f7be,stroke:#237804
+    style ERR1 fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_CODEC["Before: full codec planes"]
+        direction TB
+        S0["select: N x K x d weighted difference and int64 candidate"] --> R0["indices and min distance"]
+        P0["pack: full int64 copy and comparison planes"] --> BY0["packed bytes"]
+        U0["unpack: full int64 index plane"] --> G0["full gather plane"]
+        G0 --> D0["contiguous decoded weight copy"]
+    end
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+    style U0 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_CODEC["After: bounded selection, packing and decode"]
+        direction TB
+        S1["small select: original direct path"] --> R1["indices and min distance"]
+        S2["large select: per-coordinate accumulation and int32 candidate"] --> R1
+        P1["pack: aminmax validation then 2 Mi element chunks"] --> BY1["packed bytes"]
+        U1["row-block chunk at most 4 Mi unpack"] --> G1["chunk gather"]
+        G1 --> D1["copy permuted chunk into weight view"]
+        T1["forward tile at most 1 Mi elements"] --> D2["direct single-pass decode"]
+        P1 -.->|"index out of range"| ERR2["ValueError before return"]
+        S2 -.->|"non-broadcastable"| ERR2
+    end
+    style S2 fill:#d9f7be,stroke:#237804
+    style P1 fill:#d9f7be,stroke:#237804
+    style U1 fill:#d9f7be,stroke:#237804
+    style D1 fill:#d9f7be,stroke:#237804
+    style D2 fill:#d9f7be,stroke:#237804
+    style ERR2 fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+The decode split is deliberate: `GPTVQLinear` tiles are at most
+`DECODE_TILE_VALUES = 2^20` decoded values, so they stay on the original
+single-pass path and keep their latency.  Full-projection decode calls above
+that budget use row-block chunks; the returned weight is the only full plane.
+
+| Tensor / plane | Before | After |
+| --- | --- | --- |
+| Weight work copy | `.to(work_dtype).clone()` created a second copy when dtypes differed | `_work_copy` creates one private plane |
+| Hessian work copy | Always cloned, then stayed live through solve and loss | Reused when `owns_hessian=True` and dtype/device match; otherwise one copy; diagonal restored; released before weight copy |
+| Solver indices | `int64` `[row_blocks, col_blocks, 8, 128]` plane | `uint8` plane; packed bytes written in bounded chunks |
+| Pack validation | Full comparison planes plus full `int64` conversion | `aminmax` scalar validation plus 2 Mi element packing chunks |
+| Selection | Full `[..., N, K, d]` weighted difference and `int64` candidate | Direct path below 262,144 elements; per-coordinate accumulation and `int32` candidate above it |
+| Distance weights | Full `u_factor * u_factor` square plane | Column chunks bounded to 2 Mi elements |
+| Decode | Full `int64` unpack, full gather and a second contiguous weight copy | Direct path for forward tiles; row-block chunks above 1 Mi values copying a permuted view directly into the output |
+| Hessian merge | `raw_new` plus `combined` beside the old Hessian | Single chunk becomes the merged plane; existing Hessian merge uses one combined copy |
+| Loss | Full FP64 residual, weight, decoded, Hessian and product planes | Row/column chunks of 2 Mi FP64 elements; identical oracle result within FP64 rounding |
+| Retained state | No quantization scratch retained | Unchanged: none |
+
+### Measured impact
+
+Measured with `tests/benchmark/bench_gptvq_quant_memory.py` on a shared host
+CPU (`torch.set_num_threads(8)`) and one RTX 4090 (`CUDA_VISIBLE_DEVICES=1`,
+Torch `2.15.0+cu132`).  The CPU host was shared with other workers; the paired
+CPU solve rounds were interleaved base/candidate.  GPU device 1 was idle at
+the start of each paired run, but the host remained shared.  Peak is the live
+storage probe peak for one call (excluding prepared inputs); CUDA peak is
+`max_memory_allocated - baseline`.  Latencies are medians of repeated
+synchronized calls after warm-up.  Solver loss differs by at most FP64
+summation rounding (observed 2.9e-11 absolute on a 4096x2048 fixture); all
+discrete payload fields and decoded weights matched bitwise.
+
+CPU, 8 threads, shared host:
+
+| Scenario | Peak before | Peak after | Peak change | Wall median before | Wall median after | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `select_gptvq_indices` 256x1024x2, K=16 | 149.00 MiB | **64.00 MiB** | -85.00 MiB (-57.0%) | 77.1 ms | **17.8 ms** | -76.9% |
+| `pack_gptvq_indices` 4096 groups, int64 | 32.00 MiB | **6.00 MiB** | -26.00 MiB (-81.3%) | 5.87 ms | **0.85 ms** | -85.5% |
+| `decode_gptvq_weight` 2048x2048, FP32 | 48.25 MiB | **24.25 MiB** | -24.00 MiB (-49.7%) | 2.81 ms | 4.29 ms | +52.7% |
+| `solve_gptvq_weight` 512x2048, kmeans 1 | 101.82 MiB | **52.77 MiB** | -49.05 MiB (-48.2%) | 774 ms | **603 ms** | -22.1% |
+| `GPTVQ.materialize_hessian` 1024 columns | 8.00 MiB | **4.00 MiB** | -4.00 MiB (-50.0%) | 0.292 ms | **0.256 ms** | -12.3% |
+| `GPTVQ.quantize` 128x1024, kmeans 1 | 24.93 MiB | **15.50 MiB** | -9.43 MiB (-37.8%) | 113.1 ms | 112.9 ms | -0.2% |
+
+The CPU host was heavily shared during these runs; a later paired run of the
+task row varied from 114 ms to 215 ms while the peak stayed at 15.50 MiB.
+The interleaved `solve_gptvq_weight` rounds are the more reliable CPU latency
+comparison.
+
+CUDA, RTX 4090 device 1:
+
+| Scenario | Probe peak before | Probe peak after | CUDA peak before | CUDA peak after | Wall median before | Wall median after |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `select_gptvq_indices` 256x1024x2, K=16 | 149.00 MiB | **64.00 MiB** | 149.00 MiB | **64.00 MiB** | 0.268 ms | **0.196 ms** |
+| `pack_gptvq_indices` 4096 groups, int64 | 32.00 MiB | **6.00 MiB** | 32.00 MiB | **6.00 MiB** | 0.089 ms | 0.096 ms |
+| `decode_gptvq_weight` 2048x2048, FP32 | 48.25 MiB | **24.25 MiB** | 48.25 MiB | **24.25 MiB** | 0.292 ms | 0.413 ms |
+| `solve_gptvq_weight` 512x2048, kmeans 1 | 101.82 MiB | **52.77 MiB** | 101.94 MiB | **52.77 MiB** | 0.155 ms | 0.165 ms |
+| `GPTVQ.materialize_hessian` 1024 columns | 8.00 MiB | **4.00 MiB** | 12.13 MiB | 12.13 MiB | 0.089 ms | **0.080 ms** |
+| `GPTVQ.quantize` 128x1024, kmeans 1 | 24.93 MiB | **15.50 MiB** | 32.05 MiB | **23.29 MiB** | 0.070 ms | 0.081 ms |
+
+The CUDA solve and task latencies are interleaved base/candidate medians of
+four and five paired rounds on a shared host; their ranges overlap
+(solve 0.140-0.168 ms before, 0.151-0.217 ms after; task 0.063-0.071 ms before,
+0.074-0.088 ms after).  The standalone 2048x2048 decode trades two extra
+chunk launches for half the peak.  `GPTVQLinear.forward` uses the direct path
+for its tiles: measured 4096x4096 FP16 at M=128 was 4.305 ms before and
+4.306 ms after, and 1024x2048 at M=1 was 0.599 ms before and 0.598 ms after.
+The merge CUDA peak is unchanged because the caching allocator's existing
+cuBLAS workspace dominates the live probe delta.
+
+```bash
+# Base tree then branch tree, CPU (shared host):
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_gptvq_quant_memory.py --threads 8 \
+  --save /tmp/gptvq_cpu_base.pt
+
+# Branch tree, CPU parity and measurements:
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_gptvq_quant_memory.py --threads 8 \
+  --load /tmp/gptvq_cpu_base.pt
+
+# CUDA on RTX 4090 device 1:
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_gptvq_quant_memory.py --threads 8 --device cuda \
+  --save /tmp/gptvq_cuda_base.pt
+```
+
+The regression suite is
+[tests/test_gptvq_quant_memory.py](../tests/test_gptvq_quant_memory.py).
+On unmodified base `be290c437`, the 12 memory-bound nodes fail at their peak
+assertions (`select` 37.25 MiB against 24 MiB, `pack` 32 MiB against 8 MiB,
+`decode` 48.25 MiB against 28 MiB, `solve` 12.21 MiB against 9 MiB, fresh
+merge 4 MiB against 1.5 MiB, and task quantize 24.93 MiB against 19 MiB; CPU
+and CUDA pairs), while the boundary and oracle nodes pass.  After the change
+all 19 nodes pass, including the independent FP64 loss oracle with a
+non-symmetric Hessian, the independent decode oracle over minimal and
+multi-chunk geometries, tie/empty selection boundaries, pack dtype
+boundaries, and owned-Hessian diagonal restoration.  The benchmark's paired
+payload comparison reported bitwise-equal indices, codebooks, scales,
+decoded weights, packed bytes, selection distances and merged Hessians for
+every scenario; only the loss scalar differed by FP64 chunk-boundary
+rounding.
+
+### Quantization scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | GPTVQ Hessian-weighted 2-D vector quantization, codebook packing, dense decode and FP64 calibration loss |
+| Regimes | Quantization-time solver for projections with `in_features` divisible by 256 and `out_features` divisible by 8; k-means iterations >= 0; FP32 and FP64 work dtypes; 2-bit nominal `gptvq-d2-v1` layout |
+| Dispatch domain | Unchanged public entry points: `solve_gptvq_weight`, `GPTVQ.quantize`, `GPTVQ.quantize_weight`, `pack_gptvq_indices`, `unpack_gptvq_indices`, `decode_gptvq_weight`, `select_gptvq_indices`; no AUTO or backend selection change |
+| Layouts | Unchanged `gptvq-d2-v1` nibble order, INT8 codebooks, FP32 per-group scale and `[out, in]` decode layout; `GPTVQLinear` row-tile alignment unchanged |
+| Numerics | Discrete payloads and decoded weights bitwise identical on CPU and CUDA; FP64 loss uses bounded chunks and matches the independent FP64 oracle within `1e-10` relative; `GPTVQLinear` forward keeps its FP32 decode/reduce/bias epilogue |
+| Determinism | Stable tie selection, sorted device-chunk reduction and unchanged arithmetic order; no new sort, top-k or atomics |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (`sm_89`, CUDA) exercised; ROCm, other GPU architectures and MPS were not run |
+| Resources | Decode chunks bound the int64 unpack plane to 4 MiB above the 1 Mi forward-tile threshold; selection direct path <= 262,144 elements; pack chunks 2 Mi elements; loss chunks 2 Mi FP64 elements; distance-weight chunks 2 Mi elements; no persistent scratch |
+| Runtime contract | Quantization-only changes; no graph capture, compile, training or environment switch; `owns_hessian=True` is an explicit caller ownership argument and restores the diagonal before returning |
+| Selectability | n/a: no backend or config switch added; direct decode remains selected by shape size |
+
 ## Rotation and Hadamard scratch
 
 The rotation helpers (`gptqmodel/quantization/rotation/rotation.py`) and the
