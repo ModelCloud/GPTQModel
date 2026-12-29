@@ -10,7 +10,7 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.qianfan_ocr import QianfanOCRQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForImageTextToText, NativeProcessor
@@ -180,9 +180,9 @@ def test_qianfan_ocr_loads_selected_processor_assets(tmp_path, checkpoint):
     root_template = tmp_path / "chat_template.jinja"
     root_template.write_text("wrong template")
 
-    opts = {"device": "cpu", "dtype": torch.float32, "local_files_only": True}
-    direct = GPTQModel.load(selected, **opts)
-    nested = GPTQModel.load(tmp_path, subfolder=subfolder, **opts)
+    opts = {"device": "cpu", "dtype": torch.float32}
+    direct = GPTQModel.load(selected, hub=HubConfig(offline=True), **opts)
+    nested = GPTQModel.load(tmp_path, hub=HubConfig(offline=True, subfolder=subfolder), **opts)
     square = Image.new("RGB", (32, 32), "green")
     direct_inputs = chat(direct.processor, square)
     nested_inputs = chat(nested.processor, square)
