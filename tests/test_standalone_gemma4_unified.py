@@ -180,12 +180,12 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=32)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            attn_implementation="eager",
+            attn=EagerAttn(),
             device=device,
             dtype=torch.float16,
         ).model.eval()
@@ -268,13 +268,13 @@ def _compare_float32_oracle(root, regular):
 def test_unified_media_projection_follows_vision_placement(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
     _source(tmp_path)
     packed = tmp_path / "packed"
     quantize_checkpoint(tmp_path / "source", packed, group_size=32)
-    options = {"backend": BACKEND.TORCH, "attn_implementation": "eager", "dtype": torch.float16}
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.float16}
     resident = GPTQModel.load(str(packed), device="cuda:0", **options).model.eval()
     placed = GPTQModel.load(
         str(packed),

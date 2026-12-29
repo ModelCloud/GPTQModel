@@ -25,7 +25,7 @@ from tokenizers import Tokenizer, models
 from torch import nn
 from transformers import Glm4MoeLiteConfig, Glm4MoeLiteForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.looper import gptq_processor as gptq_processor_module
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
@@ -238,7 +238,7 @@ def _attention_rows(directory, batch_size, monkeypatch):
         str(directory),
         quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
         dtype=torch.float32,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=batch_size, min_length=1))
     return {name: rows[name] for name in rows if name in ATTENTION}

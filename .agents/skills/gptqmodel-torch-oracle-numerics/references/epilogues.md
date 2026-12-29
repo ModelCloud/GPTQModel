@@ -26,6 +26,24 @@ including dispatch and fallbacks. Select regressions from the
   or add the bias to a wide native result. Exercise the supported fallback or
   explicit rejection when the native path cannot honor the contract.
 
+## Linear adapters
+
+Trace a LoRA delta from the activation through both projections and the base
+addition. Keep the activation, both projections, and the base output in FP32
+or a wider dtype until the final add, then round once to the public output
+dtype. An FP16 first projection can overflow even when the scaled delta and
+the base-plus-delta result are representable. Likewise, a kernel that rounds
+the base before the adapter loses a delta that cancels a base outside the
+activation dtype's finite range. Test a zero base whose first projection
+overflows, a base cancellation outside the activation range, and a finite
+control on every adapter-bearing dispatch path, including fused and streaming
+paths.
+
+Carry any wider stored bias through the adapter addition. Test a wide base
+plus bias whose low bit would disappear in an FP32 temporary, with an
+adapter delta that cancels the other bits and makes the low bit visible in
+the final output.
+
 ## Deferred scaling
 
 When a kernel applies a weight scale in an epilogue instead of to the weight,

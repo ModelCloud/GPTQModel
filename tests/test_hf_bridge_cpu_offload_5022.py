@@ -47,7 +47,7 @@ def checkpoints(tmp_path_factory):
 
     from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig, RTNConfig
     from gptqmodel.quantization.config import CalibrationConfig
     from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -105,7 +105,7 @@ def checkpoints(tmp_path_factory):
             quant=quantize_config,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
         model.quantize(
             CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -142,17 +142,17 @@ def _logits(model):
 @pytest.mark.parametrize("map_name", OFFLOAD_MAPS)
 def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
     """Explicit CPU offload uses a compatible kernel and preserves logits."""
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     for name, checkpoint in checkpoints.items():
-        reference = GPTQModel.load(checkpoint, device="cuda:0", dtype=torch.float16, attn_implementation="eager")
+        reference = GPTQModel.load(checkpoint, device="cuda:0", dtype=torch.float16, attn=EagerAttn())
         expected = _logits(reference.model)
         del reference
         model = GPTQModel.load(
             checkpoint,
             placement=OFFLOAD_MAPS[map_name],
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
         try:
             kernel = type(model.model.model.layers[0].self_attn.q).__name__
@@ -1081,13 +1081,13 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
     process, #6471; GPT-QModel placement is ``placement=``.)
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     offloaded = GPTQModel.load(
         str(v1_offload_checkpoint),
         placement={"": "accel:0", "model.layers": "cpu>accel:0"},
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     ).model
     # A rule on the layer ModuleList is published per layer (hooks live on the layers).
     assert all(
@@ -1103,7 +1103,7 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
         placement="accel:0",
         backend="torch",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     ).model
 
     ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype=torch.long, device="cuda:0")

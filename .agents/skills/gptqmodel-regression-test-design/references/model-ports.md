@@ -167,6 +167,43 @@ For an optional child, compare the live attribute by
 identity with its entry in `dict(model.named_modules())` when enabled.
 Check the disabled branch separately as in the [Granite hybrid fixture](../../../../tests/test_standalone_granitemoehybrid.py).
 
+#### Encoder and cross-attention visibility
+
+A decoder hint can reach both source self-attention and cross-attention.
+For bidirectional sources, pass `is_causal=True` through the public wrapper
+with an **unpadded** source longer than a multi-token decoder prompt.
+Verify SDPA actually sees multiple queries and no explicit source mask.
+A one-token step or an explicit mask can suppress the faulty causal branch.
+
+- Compare encoder states and **every** prompt logit with a dropout-free
+  eager reference using full source visibility and causal target attention.
+  Repeat with fixed precomputed encoder states to isolate cross-attention.
+  Compare a cached continuation with full recomputation and check that the
+  cross-attention cache still spans the source. See [Whisper](../../../../tests/test_native_aligned_logits.py)
+  and [LED](../../../../tests/module_tree/test_led_local_port.py).
+- Make a late valid source value affect an early query. In separate controls,
+  changing a future decoder token or a masked source value must leave earlier
+  valid logits unchanged. Compare each padded row to its trimmed run, as in
+  the [Florence-2 and BART tests](../../../../tests/module_tree/test_florence2_port.py).
+
+#### Generation and labeled logits
+
+Start with all logits in eval mode and hold the decoder inputs fixed.
+For [aligned seq2seq targets](../../../../tests/module_tree/test_speech_to_text_local_port.py),
+request `logits_to_keep=1` first without labels, then with a full label row.
+Check that generation projects only the final position and matches the last
+full logit row. With labels, require all positions and compare loss with
+FP64 cross entropy on the full reference logits. Include an ignored target
+and finite FP16 logits whose summed loss exceeds FP16 range while the mean
+fits. Check the projection input length and returned logits dtype separately.
+
+For heads that score selected positions, use different columns per example
+and a Boolean mask with unequal counts. Index the full logits by hand and
+pair each row with its expected target. Follow the head's shift convention
+exactly once. Exercise explicit pre-shifted targets where supported. See
+[BART](../../../../tests/test_native_aligned_logits.py) and
+[BLIP](../../../../tests/module_tree/test_blip_caption_port.py).
+
 #### Dense export to a stock model
 
 A stock loader can initialize a missing weight and still return finite
@@ -178,6 +215,15 @@ logits in evaluation mode. Seed agreement alone misses a deterministic
 layout error. Compare the saved and reloaded tensors with independently
 arranged decoded values, as in the [VPTQ fixtures](../../../../tests/test_vptq_dense_export.py).
 
+- A packed token table can inherit from a linear. Pair it with a real
+  projection. After [in-memory conversion](../../../../tests/test_dequantize_model_embedding_10880.py),
+  look up repeated integer IDs including the last valid token and compare
+  with hand-decoded rows. Check the neighbor's linear projection too.
+  On disk, verify logical `[vocab, hidden]` after trimming packing padding.
+  Use a custom key and a non-symmetric square table for [resume](../../../../tests/test_model_dequant_dense.py).
+  Change only `meta.embedding_modules` from `[]` to a list containing that prefix.
+  Require the saved values to change orientation and match a fresh export.
+  Separately omit the field on a legacy token name to exercise inference.
 - For Conv1D, use a non-symmetric square weight so a missed or repeated
   transpose preserves shape. Check the published matrix for both a linear
   decoder and a sidecar that already specifies its orientation.

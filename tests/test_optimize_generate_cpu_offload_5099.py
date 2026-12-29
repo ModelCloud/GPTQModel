@@ -31,7 +31,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.quantization.config import CalibrationConfig
 from gptqmodel.utils.model import has_cpu_offload_hooks
@@ -100,7 +100,7 @@ def _offloaded_model(checkpoint):
         placement=dict(_OFFLOAD_MAP),
         backend=BACKEND.GPTQ_TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert has_cpu_offload_hooks(model.model), "the offload map did not install a moving hook"
     return model
@@ -134,7 +134,7 @@ def offloaded_gptq_checkpoint(tmp_path_factory):
         quant=RTNConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),

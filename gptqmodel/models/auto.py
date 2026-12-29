@@ -85,7 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
-from ..utils.backend_config import Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
+from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
@@ -119,6 +119,8 @@ from .definitions.deepseek_v4 import DeepSeekV4QModel  # noqa: E402
 from .definitions.deepseek_v41_flash import DeepSeekV41FlashQModel  # noqa: E402
 from .definitions.deepseek_ocr2 import DeepSeekOCR2QModel  # noqa: E402
 from .definitions.deepseek_vl import DeepSeekVLQModel  # noqa: E402
+from .definitions.deepseek_vl_hybrid import DeepSeekVLHybridQModel  # noqa: E402
+from .definitions.janus import JanusQModel  # noqa: E402
 from .definitions.deepseek_vl_v2 import DeepSeekVLV2QModel  # noqa: E402
 from .definitions.diffusion_gemma import DiffusionGemmaQModel  # noqa: E402
 from .definitions.dots1 import Dots1QModel  # noqa: E402
@@ -158,6 +160,7 @@ from .definitions.gptj import GptJQModel  # noqa: E402
 from .definitions.granitemoe import GraniteMoeQModel
 from .definitions.granitemoehybrid import GraniteMoeHybridQModel
 from .definitions.granitemoe_swa import GraniteMoeSWAQModel
+from .definitions.granite4_vision import Granite4VisionQModel
 from .definitions.granite_speech import GraniteSpeechQModel
 from .definitions.granite_speech_plus import GraniteSpeechPlusQModel
 from .definitions.granite_swa import GraniteSWAQModel
@@ -787,6 +790,8 @@ MODEL_MAP = {
     "deepseek_v41": DeepSeekV41FlashQModel,
     "deepseek_ocr2": DeepSeekOCR2QModel,
     "deepseek_vl": DeepSeekVLQModel,
+    "deepseek_vl_hybrid": DeepSeekVLHybridQModel,
+    "janus": JanusQModel,
     "deepseek_vl_v2": DeepSeekVLV2QModel,
     "dots_ocr": DotsOCRQModel,
     "dots1": Dots1QModel,
@@ -801,6 +806,7 @@ MODEL_MAP = {
     "mage_vl": MageVLQModel,
     "granite": LlamaQModel, # 100% llama clone
     "granite_swa": GraniteSWAQModel,
+    "granite4_vision": Granite4VisionQModel,
     "granite_speech": GraniteSpeechQModel,
     "granite_speech_plus": GraniteSpeechPlusQModel,
     "granitemoe": GraniteMoeQModel,
@@ -1416,6 +1422,7 @@ class GPTQModel:
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
+            attn: Optional[AttnConfig] = None,
             state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
@@ -1423,6 +1430,15 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        if "attn_implementation" in kwargs:
+            raise TypeError(
+                'GPTQModel.load: `attn_implementation` was removed. Use `attn=SDPAttn()` '
+                'or another AttnConfig subclass.'
+            )
+        if attn is not None:
+            if not isinstance(attn, AttnConfig):
+                raise TypeError("attn must be an AttnConfig or None")
+            kwargs["attn_implementation"] = attn.implementation
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (

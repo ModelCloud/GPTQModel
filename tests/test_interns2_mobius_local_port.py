@@ -1223,7 +1223,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
 
 
 def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -1251,7 +1251,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert loaded.checkpoint_source is not None
     materialize_all_meta_from_source(loaded.model, loaded.checkpoint_source)
@@ -1273,7 +1273,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
 
 def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -1298,7 +1298,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     ids = torch.tensor([[4, 6, 8, 10, 12]])
     calibration = [
@@ -1350,7 +1350,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     with torch.inference_mode():
         after = restored.model(input_ids=ids, use_cache=False).logits

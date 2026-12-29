@@ -129,11 +129,14 @@ _DECODERS = {
 CONFIG = vendored.CONFIG | _entries({
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
     "minicpm_ocr_vision": "minicpm_ocr.configuration.MiniCPMOcrVisionConfig",
+    "granite4_vision": "granite4_vision.configuration.Granite4VisionConfig",
     "canary": "canary.configuration.CanaryConfig",
     "canary_decoder": "canary.configuration.CanaryDecoderConfig",
     "idefics": "idefics.configuration.IdeficsConfig",
     "idefics_vision": "idefics.configuration.IdeficsVisionConfig",
     "idefics_perceiver": "idefics.configuration.IdeficsPerceiverConfig",
+    "janus": "janus.configuration.JanusConfig",
+    "janus_vision_model": "janus.configuration.JanusVisionConfig",
     "kosmos-2": "kosmos2.configuration.Kosmos2Config",
     "kosmos-2.5": "kosmos25.configuration.Kosmos25Config",
     "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
@@ -167,6 +170,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
+    "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
@@ -241,8 +245,11 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
+    "janus": "janus.modeling.JanusModel",
+    "janus_vision_model": "janus.modeling.JanusVisionModel",
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
     "fast_vlm": "fastvlm.modeling.FastVlmModel",
+    "deepseek_vl_hybrid": "deepseek_vl_hybrid.modeling.DeepseekVLHybridModel",
     "led": "led.modeling.LEDModel",
     "pegasus_x": "pegasus_x.modeling.PegasusXModel",
     "canary": "canary.modeling.CanaryModel",
@@ -343,14 +350,17 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrForConditionalGeneration",
+    "granite4_vision": "granite4_vision.modeling.Granite4VisionForConditionalGeneration",
     "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
+    "janus": "janus.modeling.JanusForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
     "udop": "udop.modeling.UdopForConditionalGeneration",
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableForConditionalGeneration",
     "fast_vlm": "fastvlm.modeling.FastVlmForConditionalGeneration",
+    "deepseek_vl_hybrid": "deepseek_vl_hybrid.modeling.DeepseekVLHybridForConditionalGeneration",
     "pp_formulanet": "pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
@@ -409,8 +419,10 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
+    "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
+    "janus": "janus.processing.JanusProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
@@ -418,6 +430,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "udop": "udop.processing.UdopProcessor",
     "pp_chart2table": "pp_chart2table.processing.PPChart2TableProcessor",
     "fast_vlm": "native.llava.processing_llava.LlavaProcessor",
+    "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
@@ -472,6 +485,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
+    "granite4_vision",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text",
@@ -497,6 +511,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "janus": "janus.processing.JanusImageProcessor",
     "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrImageProcessor",
@@ -508,6 +523,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "udop": "udop.processing.UdopImageProcessor",
     "pp_chart2table": "pp_chart2table.processing.PPChart2TableImageProcessor",
     "fast_vlm": "native.clip.image_processing_clip.CLIPImageProcessor",
+    "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",

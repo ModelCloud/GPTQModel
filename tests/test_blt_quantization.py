@@ -5,7 +5,7 @@ import torch
 from test_blt_local_port import Reference, ReferenceConfig, tiny
 from test_llama_local_port import save_tokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.weight_loader import safe_open
@@ -35,7 +35,7 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert wrapper.checkpoint_source is not None
     assert all(wrapper.model.get_parameter(name).is_meta for name in cross_attention_weights)
@@ -68,7 +68,7 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
         backend=BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert {n for n, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == targets
     with torch.inference_mode():

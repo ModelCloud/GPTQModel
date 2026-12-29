@@ -112,6 +112,10 @@
       "definition": "Florence2QModel",
       "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
     },
+    "janus": {
+      "definition": "JanusQModel",
+      "reason": "Janus projection fusion with aligned image-token context remains unqualified."
+    },
     "fast_vlm": {
       "definition": "FastVlmQModel",
       "reason": "FastVLM projection fusion with FastViT-conditioned context remains unqualified."
@@ -552,6 +556,10 @@
           "parent_type": "gptqmodel.models.ports.native.llama.modeling_llama.LlamaMLP"
         }
       ]
+    },
+    "deepseek_vl_hybrid": {
+      "definition": "DeepSeekVLHybridQModel",
+      "reason": "Projection fusion has not been qualified on the decoder path receiving dual-resolution visual tokens."
     },
     "deepseek_vl_v2": {
       "definition": "DeepSeekVLV2QModel",
@@ -1810,6 +1818,10 @@
     "granite_speech_plus": {
       "definition": "GraniteSpeechPlusQModel",
       "reason": "Projection fusion has not been qualified for Granite Speech Plus."
+    },
+    "granite4_vision": {
+      "definition": "Granite4VisionQModel",
+      "reason": "Projection fusion has not been qualified for the vision adapter."
     },
     "granite_speech": {
       "definition": "GraniteSpeechQModel",

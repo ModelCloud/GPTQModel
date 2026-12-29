@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **409 registered model types**: **75 qualified** and **334 not
+accounts for all **412 registered model types**: **75 qualified** and **337 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -234,6 +234,7 @@ layout alone does not authorize it.
 | `deepseek_v32` | `DeepSeekV32QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `deepseek_v4` | `DeepSeekV4QModel` | Native sliding/compressed attention and hash/routed experts have no independently qualified fused executor. |
 | `deepseek_v41` | `DeepSeekV41FlashQModel` | The published FP8 and FP4 weights use dedicated projection modules. |
+| `deepseek_vl_hybrid` | `DeepSeekVLHybridQModel` | Projection fusion has not been qualified on the decoder path receiving dual-resolution visual tokens. |
 | `deepseek_vl_v2` | `DeepSeekVLV2QModel` | Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled. |
 | `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
 | `doge` | `DogeQModel` | Definition does not opt this model type into projection fusion. |
@@ -286,6 +287,7 @@ layout alone does not authorize it.
 | `gpt_oss` | `GPTOSSGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `gpt_pangu` | `PanguAlphaQModel` | Package-owned PanGu-alpha top-query decoder; fusion executor has not been qualified. |
 | `gptj` | `GptJQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `granite4_vision` | `Granite4VisionQModel` | Projection fusion has not been qualified for the vision adapter. |
 | `granite_docling` | `GraniteDoclingQModel` | Definition does not opt this model type into projection fusion. |
 | `granite_speech` | `GraniteSpeechQModel` | Projection fusion has not been qualified for the conditional speech adapter. |
 | `granite_speech5_ctc` | `GraniteSpeech5CTCQModel` | Projection fusion has not been qualified for audio subsampling and CTC self-conditioning. |
@@ -325,6 +327,7 @@ layout alone does not authorize it.
 | `iquestloopcoder` | `IQuestLoopCoderQModel` | Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified. |
 | `jais2` | `Jais2QModel` | Definition does not opt this model type into projection fusion. |
 | `jamba` | `JambaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `janus` | `JanusQModel` | Janus projection fusion with aligned image-token context remains unqualified. |
 | `jet_nemotron` | `JetNemotronQModel` | Mixed recurrent Jet mixer and full/sliding attention branches; projection fusion executor remains unqualified. |
 | `jetmoe` | `JetMoeQModel` | Definition does not opt this model type into projection fusion. |
 | `jev` | `JevQModel` | Definition does not opt this model type into projection fusion. |

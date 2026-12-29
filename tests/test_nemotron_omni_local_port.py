@@ -14,7 +14,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
@@ -213,7 +213,7 @@ def test_public_model_tokenizer_processor_ignores_hostile_maps(tmp_path, monkeyp
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+                           attn=EagerAttn())
     assert type(actual) is NemotronOmniQModel
     assert type(actual.model) is NemotronH_Omni_Reasoning_V3
     assert type(actual.processor) is NemotronOmniProcessor

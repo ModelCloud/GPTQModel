@@ -103,12 +103,12 @@ def test_nas_cache_failure_preserves_history(packed):
 
 
 def test_nas_padding_and_additive_masks(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     standalone = load_checkpoint(packed, device="cpu")
     native = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     with torch.inference_mode():
         for mode in ("padding", "additive"):

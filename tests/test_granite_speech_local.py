@@ -125,3 +125,49 @@ def test_speech_quantization_reload(tmp_path, checkpoint, method):
         torch.testing.assert_close(layer.self_attn.q.lora_a.weight, original.self_attn.q.lora_a.weight.bfloat16())
         torch.testing.assert_close(layer.self_attn.v.lora_b.weight, original.self_attn.v.lora_b.weight.bfloat16())
     assert loaded.generate(**prepared, max_new_tokens=2).shape[1] > prepared.input_ids.shape[1]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("length", [10, 12])
+@torch.inference_mode()
+def test_conformer_attention_matches_reference(dtype, length):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from gptqmodel.models.ports.granite_speech.audio import BlockAttention
+    from gptqmodel.models.ports.granite_speech.configuration import GraniteSpeechEncoderConfig
+
+    options = {
+        "input_dim": 16, "hidden_dim": 32, "num_layers": 1, "num_heads": 4, "dim_head": 8,
+        "feedforward_mult": 4, "output_dim": 42, "context_size": 6, "max_pos_emb": 8,
+        "conv_kernel_size": 5, "dropout": 0.0,
+    }
+    reference_config = transformers.GraniteSpeechEncoderConfig(**options)
+    reference = transformers.models.granite_speech.modeling_granite_speech.GraniteSpeechConformerAttention(
+        reference_config
+    ).eval().to(dtype)
+    local = BlockAttention(GraniteSpeechEncoderConfig(**options)).eval().to(dtype)
+    mapping = {
+        "pre_norm.": "norm.",
+        "to_q.": "q.",
+        "to_kv.": "kv.",
+        "to_out.": "out.",
+        "rel_pos_emb.": "relative_embedding.",
+    }
+    state = {}
+    for name, tensor in reference.state_dict().items():
+        for source, target in mapping.items():
+            if name.startswith(source):
+                name = target + name[len(source):]
+                break
+        state[name] = tensor
+    local.load_state_dict(state, strict=True)
+
+    indices = torch.arange(reference_config.context_size)
+    distances = indices[:, None] - indices[None, :]
+    distances = distances.clamp(-reference_config.context_size, reference_config.context_size)
+    attention_dists = distances + reference_config.max_pos_emb
+    hidden = torch.randn(
+        2, length, options["hidden_dim"], generator=torch.Generator().manual_seed(11)
+    ).to(dtype)
+    expected = reference(hidden, attention_dists)
+    actual = local(hidden)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

@@ -187,10 +187,10 @@ def _compare_dispatch(model, ids):
 def _worker(mode, checkpoint, device, output):
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
         model = GPTQModel.load(
-            checkpoint, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="sdpa",
+            checkpoint, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
         ).model.eval()
     else:
         _block_model_dependencies()

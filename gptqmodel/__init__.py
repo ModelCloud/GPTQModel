@@ -425,12 +425,15 @@ import torch
 from . import extension
 from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
+    AttnConfig,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,
     BackendConfig,
     BitsAndBytesConfig,
+    EagerAttn,
     EXL3CUDAConfig,
+    Flash2Attn,
     GGUFCPPConfig,
     GGUFCUDAConfig,
     GGUFTorchConfig,
@@ -438,6 +441,7 @@ from .backend import (  # noqa: F401
     ParoCUDAConfig,
     ParoTritonConfig,
     RuntimeConfig,
+    SDPAttn,
     SwordfishConfig,
     TorchConfig,
     TTBlockFloatConfig,

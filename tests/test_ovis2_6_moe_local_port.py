@@ -220,18 +220,18 @@ def assert_public_generation_policy(loaded, inputs):
 @pytest.mark.parametrize("cycles", [0, 2])
 @pytest.mark.parametrize("media", [False, True])
 def test_public_saved_generation_policy_dense_two_reloads(definition, config_class, cycles, media, tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     source = tmp_path / "source"
     checkpoint(source, definition, config_class, generation_config=released_generation_policy())
-    loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, attn=EagerAttn())
     for cycle in range(cycles):
         target = tmp_path / f"dense{cycle}"
         loaded.model.save(target)
         loaded.processor.save(target)
         assert list(target.glob("*.safetensors"))
         assert not list(target.glob("*.bin"))
-        loaded = GPTQModel.load(str(target), device="cpu", dtype=torch.float32, attn_implementation="eager")
+        loaded = GPTQModel.load(str(target), device="cpu", dtype=torch.float32, attn=EagerAttn())
     inputs = media_inputs() if media else {"input_ids": torch.tensor([[1, 4, 5]])}
     assert_public_generation_policy(loaded, inputs)
 
@@ -241,10 +241,10 @@ def test_public_saved_generation_policy_dense_two_reloads(definition, config_cla
     {"return_dict_in_generate": True}, {"num_beams": 3}, {"do_sample": True, "num_return_sequences": 2},
 ])
 def test_thinking_guard_resolves_root_policy_and_caller_repair(definition, config_class, policy_options, tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     checkpoint(tmp_path, definition, config_class)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     policy = GenerationConfig(max_new_tokens=40, eos_token_id=None, pad_token_id=0, **policy_options)
     loaded.model.generation_config = copy.deepcopy(policy)
     options = {"enable_thinking": True, "enable_thinking_budget": True, "thinking_budget": 1}
@@ -261,11 +261,11 @@ def test_thinking_guard_resolves_root_policy_and_caller_repair(definition, confi
 
 @pytest.mark.parametrize("definition,config_class", CASES)
 def test_thinking_uses_saved_max_new_tokens_for_both_native_stages(definition, config_class, tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     policy = GenerationConfig(max_new_tokens=40, do_sample=False, eos_token_id=None, pad_token_id=0)
     checkpoint(tmp_path, definition, config_class, generation_config=policy)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     options = {"enable_thinking": True, "enable_thinking_budget": True, "thinking_budget": 1}
     inputs = {"input_ids": torch.tensor([[1, 4, 5]])}
     appendent = loaded.tokenizer(
@@ -287,7 +287,7 @@ def test_thinking_uses_saved_max_new_tokens_for_both_native_stages(definition, c
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust, bypass, tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
     checkpoint(tmp_path, definition, config_class)
     if bypass is None:
@@ -315,7 +315,7 @@ def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust,
         device="cpu",
         dtype=torch.float32,
         trust_remote_code=trust,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert isinstance(loaded, definition)
     assert type(loaded.model).__module__.startswith("gptqmodel.models.ports.ovis2_6_moe")
@@ -331,7 +331,7 @@ def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust,
 def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_class, offload, tmp_path):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
 
     checkpoint(tmp_path, definition, config_class)
@@ -341,7 +341,7 @@ def test_public_missing_post_ln_corrupt_payload_repair_retry(definition, config_
     save_file(state, file, metadata={"format": "pt"})
     payload = file.read_bytes()
     file.write_bytes(b"invalid-safetensors")
-    options = {"backend": BACKEND.TORCH, "dtype": torch.float16, "device": "cpu", "attn_implementation": "eager"}
+    options = {"backend": BACKEND.TORCH, "dtype": torch.float16, "device": "cpu", "attn": EagerAttn()}
     with pytest.raises(Exception, match="header|safetensor|buffer"):
         GPTQModel.load(str(tmp_path), **options)
     file.write_bytes(payload)
@@ -374,7 +374,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
     import numpy as np
     from PIL import Image
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -388,7 +388,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     loaded = GPTQModel.load(
-        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
     )
     # Image assets drive actual processor patchification and multimodal capture.
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
@@ -446,7 +446,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
             target = tmp_path / f"quantized{cycle}"
             loaded.save(target)
             loaded = GPTQModel.load(
-                str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+                str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
             )
             assert loaded.model.state_dict().keys() == state.keys()
             for key, tensor in loaded.model.state_dict().items():

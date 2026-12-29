@@ -116,7 +116,16 @@ try:
 except BaseException:
     pass
 
-from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, ShardConfig, SinkTokenPolicy  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    DEBUG_ON,
+    CalibrationConfig,
+    EagerAttn,
+    Flash2Attn,
+    GPTQModel,
+    ShardConfig,
+    SinkTokenPolicy,
+)
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
 from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402
@@ -1825,11 +1834,11 @@ class ModelTest(unittest.TestCase):
 
         if self.USE_FLASH_ATTN:
             if is_flash_attn_2_available():
-                args["attn_implementation"] = "flash_attention_2"
+                args["attn"] = Flash2Attn()
             else:
                 log.warn("flash-attn requested but not available; falling back to framework defaults")
         else:
-            args["attn_implementation"] = "eager"
+            args["attn"] = EagerAttn()
 
 
         log.info(f"args: {args}")
@@ -2050,11 +2059,11 @@ class ModelTest(unittest.TestCase):
 
         if self.USE_FLASH_ATTN:
             if is_flash_attn_2_available():
-                load_kwargs["attn_implementation"] = "flash_attention_2"
+                load_kwargs["attn"] = Flash2Attn()
             else:
                 log.warn("flash-attn requested but not available; falling back to framework defaults")
         else:
-            load_kwargs["attn_implementation"] = "eager"
+            load_kwargs["attn"] = EagerAttn()
 
         active_backend = backend if backend is not None else self._current_load_backend()
         torch_fused_backend = self._torch_fused_backend()

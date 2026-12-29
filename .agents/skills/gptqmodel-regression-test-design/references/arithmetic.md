@@ -64,6 +64,18 @@ for actual ties. For the expert-parallel combine, reverse two expert slots
 with opposite outputs and unequal FP32 weights. Check the residual after
 restoring slot order and the returned expert dtype.
 
+For [grouped selection](../../../../tests/test_grouped_router_selection.py),
+make **every corrected score negative**. With two groups of two, keep one
+group and select two experts. Use corrected scores `[-0.1, -0.4, -0.7, -0.8]`
+and swap the groups on a second token. For hard exclusion, expect IDs
+`{0, 1}` then `{2, 3}`. Filling inactive slots with zero selects the opposite
+group. Check the pinned policy separately for families that specify zero fill.
+Choose unequal raw probabilities and verify the weight paired with each ID
+from the model's raw or corrected scores, normalization and scale. Compare
+native, standalone and [defused dispatch](../../../../tests/test_glm_group_routing.py)
+against those expectations with distinct expert outputs. For a keep-all
+control, swap the two middle scores and require a winner from each group.
+
 #### Effective weight in model coordinates
 
 A correct forward can bypass `effective_weight()` entirely. Call it on each

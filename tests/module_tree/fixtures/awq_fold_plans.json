@@ -669,6 +669,16 @@
       }
     }
   },
+  "deepseek_vl_hybrid": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/deepseek_vl_hybrid/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-29", "groups": []}
+        ]
+      }
+    }
+  },
   "deepseek_vl_v2": {
     "default": {
       "layers": {
@@ -2262,6 +2272,16 @@
       "layers": {
         "model.language_model.layers": [
           {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
+  "janus": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/janus/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
         ]
       }
     }

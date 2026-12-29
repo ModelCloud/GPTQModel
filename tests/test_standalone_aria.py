@@ -90,7 +90,7 @@ def aria_checkpoints(tmp_path_factory):
 )
 @torch.inference_mode()
 def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
@@ -104,7 +104,7 @@ def test_aria_image_logits_cache_dispatch_and_release_layouts(aria_checkpoints, 
 
     model = load_checkpoint(packed["current"], device=device)
     oracle = GPTQModel.load(
-        str(packed["current"]), backend=BACKEND.TORCH, dtype=torch.float16, device=device, attn_implementation="eager",
+        str(packed["current"]), backend=BACKEND.TORCH, dtype=torch.float16, device=device, attn=EagerAttn(),
     ).model.eval()
     torch.manual_seed(617)
     pictures = torch.rand((3, 3, 16, 16)).to(device=device, dtype=torch.float16)

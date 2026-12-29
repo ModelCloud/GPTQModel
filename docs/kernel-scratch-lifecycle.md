@@ -611,6 +611,88 @@ CUDA peaks, the Q8_0 block peak, padded-width layout and bit-exact parity
 against the independent NumPy decoder.  Dense and fused outputs, strides and
 all FP16/BF16/FP32 qtypes were compared bitwise against the pre-change tree.
 
+## GGUF exact-bias and BF16 decode scratch
+
+The biased GGUF exact fallback (`_ggml_exact_bias_product` for
+`GGUFCudaKernel`, and `GGUFTorchLinear._forward_wide_dequant` for the wide
+dense path) keeps the product and bias in FP32 until one final output cast.
+Adding the bias out of place allocated a second full FP32 output while the
+reconstructed weight and the first output were still live.  For wide
+projections (`N > K`) that overlap exceeded the GEMM's own live set.  The
+bias addition is now applied in place when autograd does not need the old
+value, and the reconstructed weight is released immediately after the GEMM
+before the bias add and cast.  Autograd and the CPU non-finite repair path
+keep their existing behavior.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: bias result overlaps weight and output"]
+        W0["dequantized FP32 weight"] --> G0["FP32 GEMM"]
+        X0["FP32 activation"] --> G0
+        G0 --> O0["FP32 output"]
+        O0 --> B0["new FP32 output plus bias"]
+        W0 -. "still referenced" .-> B0
+        B0 --> C0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: in-place add and released weight"]
+        W1["dequantized FP32 weight"] --> G1["FP32 GEMM"]
+        X1["FP32 activation"] --> G1
+        G1 --> O1["FP32 output"]
+        G1 --> R1["release weight"]
+        O1 --> A1["add bias in place"]
+        A1 --> C1["cast to activation dtype"]
+    end
+```
+
+`GGUFReader` BF16 decoding used `rows.astype(np.uint32)` followed by
+`np.left_shift`, then `dequantize_to_torch` copied that FP32 array again.  The
+three full-size buffers overlapped.  `_decode_gguf_bf16` now fills one owned
+`uint32` buffer in place and `dequantize_to_torch` hands it to Torch without
+another copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: three overlapping buffers"]
+        D0["packed BF16 bytes"] --> U0["uint32 astype copy"]
+        U0 --> L0["left-shift result"]
+        L0 --> C0["extra FP32 copy"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: one owned FP32 buffer"]
+        D1["packed BF16 bytes"] --> U1["empty uint32 buffer"]
+        U1 --> L1["left shift into the same buffer"]
+        L1 --> T1["Torch FP32 tensor"]
+    end
+```
+
+Measured on an idle RTX 4090 (SM89, torch 2.15.0+cu132) with
+`scripts/bench_gguf_cpp_scratch.py`, `torch.cuda.max_memory_allocated` deltas,
+Q8_0 packed weights, BF16 activations, `bias=True`, and a `2048 x 8192`
+projection (`K x N`).  Median latency is from CUDA events over repeated calls.
+Output SHA-256 hashes matched the pre-change tree bitwise at every point.
+
+| Path | Rows | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `GGUFTorchLinear` wide bias | 2048 | 192.00 | 152.125 | 1.833 | 1.749 |
+| `GGUFCudaKernel` exact bias | 2048 | 192.00 | 152.125 | 1.841 | 1.744 |
+| `GGUFTorchLinear` wide bias | 4096 | 320.00 | 232.125 | 3.154 | 3.153 |
+| `GGUFCudaKernel` exact bias | 4096 | 320.00 | 232.125 | 3.157 | 3.139 |
+
+The same script's `internal-bf16` mode measured `dequantize_to_torch` on
+4096 x 4096 BF16 storage to FP32 on CPU with `tracemalloc`: peak scratch fell
+from 128.00 MiB to 64.03 MiB and median decode latency from 17.224 ms to
+5.909 ms, with an identical output hash.  The GPU regression is
+[`tests/kernels/test_gguf_cpp_scratch_memory.py`](../tests/kernels/test_gguf_cpp_scratch_memory.py);
+the CPU decode bound is pinned by
+[`tests/test_internal_gguf.py`](../tests/test_internal_gguf.py).
+
 ## Torch QQQ unpack temporaries
 
 `QQQTorchLinear` used to widen the packed INT32 weights to INT64 and divide by
@@ -624,6 +706,132 @@ Measured on a synthetic 896x4864 BF16 layer at M=1 with
 after.  The CUDA QQQ extension itself was unavailable in the validation
 container (`CUDA_HOME` unset), so the native `QQQLinear` kernel path was
 exercised only through mocked `qqq_gemm` dispatch.
+
+## QQQ activation quantization scratch
+
+`qqq_activation_quantize` widens the activation to FP32 before taking each
+row's scale.  It used to allocate that FP32 plane for the whole activation and
+then hold two full-size FP32 intermediates while dividing, rounding and
+clamping.  A 4096 x 4096 BF16 prefill therefore held 192 MiB of scratch on both
+CPU and the non-contiguous CUDA fallback.
+
+The deployed grid is row-local.  Activations whose FP32 plane would exceed
+4,194,304 elements (16 MiB) are now processed in row chunks of that size: each
+chunk is widened into a fresh FP32 buffer, normalized in place, and copied into
+the preallocated INT8 output; the chunk is released before the next one.
+Smaller activations keep the direct expression so their allocation profile and
+latency are unchanged.  The threshold is independent of the caller's dtype or
+device, and the output codes and scales are bitwise equal to the full-plane
+formula.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-plane FP32 intermediates"]
+        A["activation x"] --> B["wide = x.float()<br/>full FP32 plane"]
+        B --> C["wide.abs() + amax<br/>full FP32 temporary"]
+        C --> D["divide, round, clamp<br/>full FP32 temporary"]
+        D --> E["cast to INT8 codes"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: row-chunked FP32 scratch"]
+        F["activation x"] --> G["slice next row chunk"]
+        G --> H["chunk.to(float32, copy=True)"]
+        H --> I["per-row amax and scale"]
+        I --> J["div_, round_, clamp_ in place"]
+        J --> K["copy codes and scale into outputs"]
+        K --> L{"more rows?"}
+        L -- Yes --> G
+        L -- No --> M["return INT8 codes and FP32 scales"]
+    end
+```
+
+Measured with `scripts/bench_qqq_activation_scratch.py` on an RTX 4090 (SM89,
+torch 2.15.0+cu132) and the host CPU (AMD sample, 640 logical CPUs).  CUDA
+peaks are `torch.cuda.max_memory_allocated` deltas around one helper call;
+CPU peaks are `TorchDispatchMode` live-storage maxima.  Latency is the median
+of 20 calls after warmup.
+
+| Device | Shape (rows x width) | Dtype | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 0.774 | 0.378 |
+| CUDA | 8192 x 4096 | BF16 | 384.03 | 64.04 | 319.99 | 1.688 | 0.735 |
+| CPU | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 55.641 | 14.339 |
+
+The module-level non-contiguous prefill path (`QQQTorchLinear`, 8192 x 4096
+BF16, `out_features=128`) likewise dropped from 384.03 MiB to 96.04 MiB peak
+delta and from 1.875 ms to 1.313 ms median in the same environment; the extra
+32 MiB is the preallocated INT8 activation operand consumed by the fused GEMM.
+At 4096 rows the same layer dropped from 224.02 MiB to 80.02 MiB and from
+0.900 ms to 0.675 ms.
+The small 512 x 4096 BF16 fallback (`out_features=14336`) stays at 32.00 MiB
+and 0.858 ms versus 32.00 MiB and 0.871 ms before.  The helper was also faster
+at every measured size (for example 14.339 ms vs 55.641 ms on CPU).
+`tests/test_qqq_activation_scratch.py` pins the bounded CPU and CUDA peaks,
+bitwise equality with the full-plane formula, non-mutation of a FP32 input and
+empty-row/zero-width handling.
+
+## QQQ Torch fallback weight plane
+
+`QQQTorchLinear._int8_weight_for_forward` builds the transient INT8 weight plane
+for the CPU integer fallback (the packed AVX512 kernel and the fused GPU GEMM
+do not use it).  The grouped path used to unpack the full checkpoint word
+matrix into UINT8 codes, widen all of it to FP32, scale, round and clamp it,
+and then cast the whole plane to INT8 while the FP32 plane was still live.
+That held six bytes per weight at once: a 4096 x 4096 layer peaked at 96.5 MiB
+of transient scratch.
+
+The weight plane is now filled in contiguous input-row chunks of up to
+2,097,152 output elements (8 MiB in FP32).  Each chunk unpacks, scales, rounds
+and casts one bounded slice into the preallocated INT8 plane; the next chunk
+reuses that scratch.  Small layers (under four chunks, 8,388,608 weights) keep
+the single-pass path so their allocation profile and latency are unchanged.
+The per-channel path shares the same chunking for large layers, and every
+slice produces the same bits as the full-plane formula.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-weight intermediates"]
+        A["packed checkpoint words"] --> B["_unpack_uint4<br/>full UINT8 code plane"]
+        B --> C["codes.float()<br/>full FP32 plane"]
+        C --> D["subtract 8, scale, round, clamp"]
+        D --> E["cast to INT8 while FP32 stays live"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: row-chunked INT8 plane"]
+        F["packed checkpoint words"] --> G["allocate INT8 output plane"]
+        G --> H["slice next input-row chunk"]
+        H --> I["_unpack_uint4 on the slice"]
+        I --> J["scale, round, clamp, cast INT8"]
+        J --> K["copy slice into the output plane"]
+        K --> L{"more rows?"}
+        L -- Yes --> H
+        L -- No --> M["one INT8 plane reaches _int8_matmul"]
+    end
+```
+
+Measured with `scripts/bench_qqq_weight_scratch.py --in-features 4096
+--out-features 4096 --rows 4 --threads 8` on the host CPU with the packed
+AVX512 kernel disabled; peak is `TorchDispatchMode` live-storage maximum and
+latency is the median of seven calls.
+
+| Mode | Group | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | ---: | ---: | ----: | ---: |
+| weight only | 128 | 96.51 | 28.51 | 68.00 | 29.849 | 12.136 |
+| weight only | per-channel | 32.01 | 20.01 | 12.00 | 14.787 | 14.801 |
+| fallback forward | 128 | 96.52 | 28.52 | 68.00 | 28.822 | 14.757 |
+| fallback forward | per-channel | 32.02 | 20.02 | 12.00 | 21.973 | 13.722 |
+
+The 4096 x 4096 grouped fallback forward therefore uses 70% less transient
+memory and runs about twice as fast; the per-channel path is unchanged at
+small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.py`
+pins the chunked/full-plane bitwise equality, the small-layer single pass, the
+bounded grouped peak and the absence of a retained expanded plane.
 
 ## EXL3 quantization stream and tile scratch
 
@@ -1711,8 +1919,81 @@ Peak live bytes are from the regression probe; the forward row is
 On the RTX 5090 the forward peaks were 289.0 -> 57.0 MiB at M=128 and
 438.25 -> 96.02 MiB at M=2048; median latency changed from 1.08 to 0.70 ms
 and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
-0.19 ms, and the Triton paths are untouched.
+0.19 ms. The Triton activation paths are covered below.
 [Tests](../tests/kernels/test_macaq_memory_scratch.py)
+
+## MACaQ Triton activation scratch
+
+The Triton W4A4 activation path previously copied the whole activation before
+every launch. Untransformed inputs materialized `x2.to(bfloat16)` as a separate
+full-size plane, and row-strided inputs such as `base[::2]` materialized a
+contiguous copy. The non-32-block fallback (`bh` wider than the 32-element
+MXFP4 group) built `x.float()`, a separate pre-scale product, a BF16 round
+trip through another FP32 plane, the FP32 block rotation, a second BF16 round
+trip and a final contiguous copy before quantizing.
+
+The direct packer now rounds to BF16 inside the kernel, so the caller's
+FP16/FP32 activation is read directly. Row-strided inputs with unit column
+stride are passed to the kernel by row stride instead of being copied. The
+fallback keeps one owned FP32 plane at a time for the pre-scale and rotation
+and lets the quantizer apply the final BF16 round in registers. No scratch is
+retained after the forward: only packed weights, scales and transform buffers
+stay in module state.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-tensor activation copies"]
+        X0["activation x"] --> X1["contiguous copy for row stride"]
+        X1 --> X2["x2.to(bfloat16) full plane"]
+        X2 --> X3["direct MXFP4 packer"]
+        X0 --> F1["x2.float and pre_scale product"]
+        F1 --> F2["BF16 round and FP32 plane"]
+        F2 --> F3["FP32 block rotation"]
+        F3 --> F4["BF16 round and FP32 plane"]
+        F4 --> F5["contiguous copy and MXFP4 packer"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: kernel rounding and row stride"]
+        X0["activation x"] --> X1["row stride and unit column stride"]
+        X1 -->|yes| X2["direct MXFP4 packer"]
+        X1 -->|no| X3["contiguous copy"]
+        X3 --> X2
+        X2 --> X4["kernel BF16 round in registers"]
+        X0 --> F1["x * FP32 pre_scale"]
+        F1 --> F2["owned FP32 plane and BF16 round"]
+        F2 --> F3["FP32 block rotation"]
+        F3 --> F4["kernel BF16 round in registers"]
+        F4 --> F5["MXFP4 packer"]
+    end
+```
+
+Measured on an RTX 4090 and RTX 5090 (torch 2.15.0+cu132, Triton 3.9.0) with
+`scripts/bench_macaq_memory.py`, layer 4096x2048, M=2048, and the peak live
+tensor probe from [the regression test](../tests/kernels/test_macaq_triton_memory_scratch.py).
+The `cuda` rows are the `torch.cuda.max_memory_allocated` delta reported by the
+benchmark script. On the RTX 5090 the 32 MiB cuBLAS workspace dominates the
+non-32-block rotation row, so the live-tensor probe is reported separately.
+
+| Measurement | GPU | Before | After |
+| --- | --- | --- | --- |
+| Untransformed W4A4, FP16 input, cuda peak | 4090 | 20.25 MiB | 12.25 MiB |
+| Row-strided W4A4, FP32 input, cuda peak | 4090 | 52.25 MiB | 20.25 MiB |
+| `bh` 64 block rotation, BF16, live tensor peak | 4090 | 80.0 MiB | 64.03 MiB |
+| `bh` 64 block rotation, BF16, cuda peak | 4090 | 80.00 MiB | 72.16 MiB |
+| Untransformed W4A4, FP16 input, median latency | 4090 | 0.5606 ms | 0.5618 ms |
+| Row-strided W4A4, FP32 input, median latency | 4090 | 0.6215 ms | 0.5654 ms |
+| `bh` 64 block rotation, median latency | 4090 | 0.7731 ms | 0.6791 ms |
+| Untransformed W4A4, FP16 input, cuda peak | 5090 | 20.25 MiB | 12.25 MiB |
+| Row-strided W4A4, FP32 input, cuda peak | 5090 | 52.25 MiB | 20.25 MiB |
+| `bh` 64 block rotation, BF16, live tensor peak | 5090 | 80.0 MiB | 64.03 MiB |
+| `bh` 64 block rotation, BF16, cuda peak | 5090 | 96.02 MiB | 96.03 MiB |
+| Untransformed W4A4, FP16 input, median latency | 5090 | 0.1386 ms | 0.1333 ms |
+| Row-strided W4A4, FP32 input, median latency | 5090 | 0.1470 ms | 0.1394 ms |
+| `bh` 64 block rotation, median latency | 5090 | 0.2419 ms | 0.2221 ms |
+[Tests](../tests/kernels/test_macaq_triton_memory_scratch.py)
 
 ## BitsAndBytes INT8 FP32 activation and epilogue scratch
 
@@ -1773,6 +2054,92 @@ rows stay on the original compact quantizer and single-chunk epilogue, with
 latency differences within noise. Reproduce with
 `scripts/bench_bitsandbytes_int8_memory.py` and
 [`tests/test_bitsandbytes_int8_scratch.py`](../tests/test_bitsandbytes_int8_scratch.py).
+
+## Marlin and AWQ-Marlin preparation scratch
+
+`AwqMarlinLinear.post_init` and `MarlinLinear.post_init` rewrite checkpoint
+zero points, scales and packed weights into Marlin's runtime layout.  Those
+preparations used to materialize full-width intermediates: `unpack_cols`
+expanded AWQ `qzeros` into an `[groups, N]` INT32 tensor on the device,
+`marlin_zero_points` permuted it twice, and `pack_cols` moved the full result
+through CPU.  `marlin_scale_cast_is_exact` also cast the whole FP32 scale
+tensor to the activation dtype and back at once.
+
+The zero-point helpers now fold the AWQ interleave undo and Marlin column
+permutation into one source-column map and process bounded row chunks.
+CUDA inputs gather directly from the packed words on device; CPU inputs use a
+NumPy chunk path.  Only the final packed tensor is allocated at full width.
+The scale exactness check round-trips bounded row chunks, and `post_init`
+releases each padding/permutation staging tensor before allocating the next
+one.  The outputs are bitwise unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-width device staging"]
+        A0["AWQ qzeros"] --> A1["unpack_cols: INT32 [groups, N] on device"]
+        A1 --> A2["undo AWQ interleave + Marlin permute"]
+        A2 --> A3["pack_cols: CPU round-trip"]
+        A3 --> A4["Marlin qzeros"]
+        B0["FP32 scales"] --> B1["cast whole tensor to activation dtype"]
+        B1 --> B2["cast whole tensor back to FP32"]
+        B2 --> B3["equality check"]
+    end
+```
+
+```mermaid
+flowchart LR
+    A0["AWQ qzeros"] --> A1{"shape and pack factor valid?"}
+    A1 -- No --> X["AssertionError before allocation"]
+    A1 -- Yes --> A2["row chunk <= 256 KiB"]
+    A2 --> A3["gather packed words, shift, mask and OR"]
+    A3 --> A4["write packed output chunk"]
+    A4 --> A5["Marlin qzeros"]
+    B0["FP32 scales"] --> B1["row chunk <= 2 MiB"]
+    B1 --> B2["cast chunk to activation dtype and back"]
+    B2 --> B3{"chunk equal to source?"}
+    B3 -- No --> B4["return False"]
+    B3 -- Yes --> B5{"more rows?"}
+    B5 -- Yes --> B1
+    B5 -- No --> B6["return True"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X,B4 failure
+```
+
+Measured on an RTX 4090 (sm89) and RTX 5090 (sm120), torch 2.15.0+cu132,
+for a `4096 x 11008` 4-bit FP16 AWQ-Marlin layer.  Peak is the
+`torch.cuda.max_memory_allocated` delta for one call; times are medians of
+three alternating baseline/candidate runs.  The benchmark script is
+`scripts/bench_marlin_awq_memory.py`.
+
+| Measurement (RTX 4090, group 128) | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `post_init` peak | 27,478,016 B | 22,544,896 B | -4,933,120 B (-4.70 MiB) |
+| `post_init` median | 1.503 ms | 1.103 ms | -0.400 ms |
+| `awq_to_marlin_zero_points` peak | 4,227,584 B | 1,761,792 B | -2,465,792 B (-2.35 MiB) |
+| `awq_to_marlin_zero_points` median | 0.883 ms | 0.331 ms | -0.552 ms |
+| `marlin_scale_cast_is_exact` peak | 2,113,536 B | 2,113,536 B | unchanged |
+| Decode M=1 median | 0.0260 ms | 0.0264 ms | within noise |
+| Prefill M=512 median | 0.1976 ms | 0.1980 ms | within noise |
+
+| Measurement (RTX 4090, group 32) | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `post_init` peak | 42,272,768 B | 22,544,896 B | -19,727,872 B (-18.81 MiB) |
+| `post_init` median | 4.639 ms | 1.967 ms | -2.672 ms |
+| `awq_to_marlin_zero_points` peak | 16,908,800 B | 2,290,176 B | -14,618,624 B (-13.94 MiB) |
+| `awq_to_marlin_zero_points` median | 2.225 ms | 1.001 ms | -1.224 ms |
+| `marlin_scale_cast_is_exact` peak | 8,454,144 B | 3,104,256 B | -5,349,888 B (-5.10 MiB) |
+| `marlin_scale_cast_is_exact` median | 0.0369 ms | 0.1095 ms | +0.0726 ms |
+| Decode M=1 median | 0.0278 ms | 0.0276 ms | within noise |
+| Prefill M=512 median | 0.6347 ms | 0.6313 ms | within noise |
+
+On the RTX 5090 the same peaks were 27,478,016 -> 22,544,896 B for group 128
+and 42,272,768 -> 22,544,896 B for group 32; `post_init` medians were
+1.482 -> 1.147 ms and 3.066 -> 1.704 ms.  Base and candidate outputs had
+identical SHA-256 digests for both decode and prefill.
+
+The regression is pinned by
+[`test_marlin_awq_memory_scratch.py`](../tests/kernels/test_marlin_awq_memory_scratch.py)
+and the [benchmark script](../scripts/bench_marlin_awq_memory.py).
 
 ## GPU linear algebra scratch
 
@@ -1936,6 +2303,13 @@ plane before the change and are equal afterwards; the negated output matches
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
+- VPTQ portable packing widens one column block at a time, index unpacking
+  reuses one extraction buffer, and residual decoding adds bounded index-row
+  chunks; see [portable packing and decode scratch](vptq.md#portable-packing-and-decode-scratch).
+- Marlin and AWQ-Marlin zero-point preparation folds the column permutation
+  into bounded row chunks and releases each padding/permutation staging tensor
+  before allocating the next; only the final packed weights, scales and zero
+  points are retained.
 - A SealKV encode scratch pair is keyed by device, stream, head width and
   dtype.  Its views and encode pointer cache are dropped when a plane grows,
   and the rotation pointer cache is cleared when a staging call returns.

@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.quantization import GPTQConfig
 from gptqmodel.quantization.config import CalibrationConfig
 from tests.accelerator_gates import requires_nvidia_cuda
@@ -105,7 +105,7 @@ def quantized_checkpoint(tmp_path_factory):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -157,7 +157,7 @@ def _run_two_generates(checkpoint):
         device="cuda:0",
         backend=BACKEND.GPTQ_TRITON,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.optimize()
     hf_model = model.model
@@ -183,7 +183,7 @@ def _run_optimized_generate(checkpoint, backend, baseline):
         device="cuda:0",
         backend=backend,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.optimize()
     hf_model = model.model

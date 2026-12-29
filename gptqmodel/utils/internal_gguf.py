@@ -499,7 +499,9 @@ def dequantize_to_torch(
                 bits = np.ascontiguousarray(raw, dtype=np.uint16)
             tensor = torch.from_numpy(bits.copy()).view(torch.bfloat16)
         else:
-            tensor = torch.from_numpy(_decode_gguf_bf16(data).copy())
+            # _decode_gguf_bf16 fills a fresh uint32 buffer in place; copying
+            # it again would overlap a second full FP32 output.
+            tensor = torch.from_numpy(_decode_gguf_bf16(data))
     else:
         tensor = torch.from_numpy(np.ascontiguousarray(_dequantize_gguf_tensor_numpy(np.asarray(data), resolved_qtype)))
 

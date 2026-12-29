@@ -11,7 +11,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.phi3small import Phi3SmallQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.phi3small import (
@@ -230,7 +230,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
         quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     wrapper.quantize(
         CalibrationConfig(
@@ -268,7 +268,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
         backend=BACKEND.TORCH,
         device=device,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     _assert_quantized_paths(reloaded.model, TorchLinear)
     with torch.inference_mode():
@@ -301,7 +301,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
         quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert [(fold.source, fold.targets) for fold in wrapper.awq_folds] == [
         ("input_layernorm", ("self_attn.fused_qkv",)),
@@ -378,7 +378,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
         backend=BACKEND.AWQ_TORCH,
         device=device,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     _assert_quantized_paths(reloaded.model, AwqTorchLinear)
     with torch.inference_mode():

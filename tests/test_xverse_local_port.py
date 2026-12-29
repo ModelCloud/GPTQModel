@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
@@ -463,7 +463,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is XverseConfig
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
     )
     assert type(loaded.model) is XverseForCausalLM
     assert isinstance(loaded.tokenizer.tokenizer, XverseTokenizer)
@@ -488,7 +488,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
             previous = {k: v.clone() for k, v in loaded.model.state_dict().items()}
             loaded.model.save(destination)
             loaded.tokenizer.tokenizer.save(destination)
-            loaded = GPTQModel.load(str(destination), device="cpu", dtype=torch.float32, attn_implementation="eager")
+            loaded = GPTQModel.load(str(destination), device="cpu", dtype=torch.float32, attn=EagerAttn())
             for key, value in previous.items():
                 torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
             for prompt, tokens in reference_tokenizer["ids"].items():
@@ -508,7 +508,7 @@ def test_corrupt_real_tokenizer_after_warm_load_fails_and_repaired_same_path_rec
     with pytest.raises(Exception, match="(?i)json|expect|key must"):
         GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
     tokenizer_path.write_bytes(saved)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     expected = ORACLES[family]["ids"]
     for prompt, ids in expected.items():
         assert repaired.tokenizer.tokenizer.encode(prompt, add_special_tokens=False) == ids

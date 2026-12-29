@@ -256,12 +256,12 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
             quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, AttnConfig, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attention)
         )
         model = wrapped.model.eval()
         from safetensors import safe_open

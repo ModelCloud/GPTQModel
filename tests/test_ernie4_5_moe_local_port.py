@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoModelForCausalLM, Ernie4_5_MoeConfig, Ernie4_5_MoeForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.ernie4_5_moe import Ernie4_5_MoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -89,7 +89,7 @@ def test_public_load_ignores_malicious_auto_map_and_preserves_logits(tmp_path, m
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is VendoredErnie4_5_MoeConfig
     loaded = GPTQModel.load(
         str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert isinstance(loaded, Ernie4_5_MoeQModel)
     assert type(loaded.model) is VendoredErnie4_5_MoeForCausalLM
@@ -166,9 +166,9 @@ def test_failed_checkpoint_read_can_retry_without_executing_remote_code(tmp_path
     (tmp_path / "model.safetensors").write_bytes(b"invalid header")
     # #6475: the corrupt shard is refused at the trust boundary, before any model init.
     with pytest.raises(UnsafeModelArtifactError, match="Unsafe safetensors file .*invalid header"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     save_file(weights, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     ids = torch.tensor([[1, 4, 5]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-6, atol=1e-6)
@@ -195,7 +195,7 @@ def test_original_numbered_experts_and_legacy_statics_checkpoint_load_exactly(tm
         else:
             original[name.replace(".mlp.gate.moe_statics.", ".mlp.moe_statics.")] = tensor.clone()
     save_file(original, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     reference_state = reference.state_dict()
     loaded_state = loaded.model.state_dict()
     mapping = runtime_checkpoint_key_map(loaded.model, reference_state)
@@ -219,7 +219,7 @@ def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(
     reference, marker = checkpoint(source, num_hidden_layers=2, intermediate_size=32, moe_intermediate_size=16)
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
-                          dtype=dtype, attn_implementation="eager")
+                          dtype=dtype, attn=EagerAttn())
     reference_state = reference.state_dict()
     canonical = runtime_checkpoint_key_map(model.model, reference_state)
     router = {
@@ -266,7 +266,7 @@ def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(
     assert list(destination.glob("*.safetensors"))
     assert not list(destination.glob("*.bin"))
     restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                             dtype=dtype, attn_implementation="eager")
+                             dtype=dtype, attn=EagerAttn())
     assert restored.model.state_dict().keys() == model.model.state_dict().keys()
     for name, value in model.model.state_dict().items():
         torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0, msg=name)

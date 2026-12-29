@@ -428,23 +428,54 @@ class Lora(Adapter):
             lora_a = self.lora_A.to(x)
             lora_b = self.lora_B.to(x)
             autocast = nullcontext()
+            compute_dtype = x.dtype
         else:
             self._align_forward_dtype(x)
             lora_a = self.lora_A
             lora_b = self.lora_B
             autocast = _autocast_disabled(x.device.type)
+            compute_dtype = torch.promote_types(
+                torch.promote_types(x.dtype, lora_a.dtype),
+                torch.promote_types(lora_b.dtype, out.dtype),
+            )
+            if compute_dtype in (torch.float16, torch.bfloat16):
+                compute_dtype = torch.float32
 
         with autocast:
-            wide_update = lora_a.dtype != x.dtype or lora_b.dtype != x.dtype
-            if wide_update:
-                compute_dtype = torch.promote_types(
-                    torch.promote_types(x.dtype, lora_a.dtype), lora_b.dtype
-                )
-                update = (x.to(compute_dtype) @ lora_a.to(compute_dtype)) @ lora_b.to(compute_dtype)
+            # A wide GEMM output keeps both projections away from FP16
+            # overflow without expanding the first GEMM's input operands.
+            if (
+                x.is_cuda
+                and x.ndim == 2
+                and x.dtype == lora_a.dtype
+                and x.dtype in (torch.float16, torch.bfloat16)
+                and compute_dtype == torch.float32
+                and not (torch.is_grad_enabled() and (x.requires_grad or lora_a.requires_grad))
+            ):
+                projection = torch.mm(x, lora_a, out_dtype=torch.float32)
             else:
-                update = (x @ lora_a) @ lora_b
+                projection = x.to(compute_dtype) @ lora_a.to(compute_dtype)
+
+            wide_b = lora_b.to(compute_dtype)
+            if (
+                not x.is_meta
+                and self._lora_scale_folded
+                and out.dtype == compute_dtype
+                and projection.ndim == wide_b.ndim == 2
+                and out.ndim != 0
+                and out.shape[-1] == wide_b.shape[-1]
+                and out.numel() == projection.shape[0] * wide_b.shape[-1]
+            ):
+                # The base uses the same flattened row order as the input.
+                # Accumulate directly into a new result to avoid a full-size delta.
+                return torch.addmm(
+                    out.reshape(projection.shape[0], wide_b.shape[-1]), projection, wide_b
+                ).reshape(out.shape)
+
+            update = projection @ wide_b
             if not self._lora_scale_folded:
-                # Apply the scale to the product in PEFT order (#5426).
+                # Preserve the PEFT order when folding the scale into B would
+                # overflow or flush a value in the stored adapter dtype (#5426).
                 update = update * self.lora_scale
 
         # Align the flattened adapter update with the base output. TorchLinear
@@ -460,9 +491,8 @@ class Lora(Adapter):
         if torch.broadcast_shapes(out.shape, update.shape) != out.shape:
             raise RuntimeError("LoRA update would expand the base output shape")
         result = out + update
-        if wide_update:
-            # The sum can fit even when the update alone would overflow.
-            result = result.to(dtype=torch.promote_types(x.dtype, out.dtype))
+        if not x.is_meta:
+            result = result.to(torch.promote_types(x.dtype, out.dtype))
         return result.view(original_shape) if original_shape is not None else result
 
     def _set_forward_dtype_lock(self, dtype: torch.dtype) -> None:

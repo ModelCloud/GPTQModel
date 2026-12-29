@@ -1,0 +1,10 @@
+Granite 4.0 3B Vision
+
+Independent implementation reusing GPT-QModel's Granite decoder, SigLIP
+vision encoder, BLIP-2 Q-Former, and LLaVA-NeXT tile geometry.
+
+Official checkpoint, media settings, and vision-only adapter
+https://huggingface.co/ibm-granite/granite-4.0-3b-vision/tree/bf108f36960fb4df79bf035e506c592f4ee3c2d3
+
+External numerical oracle
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/granite4_vision

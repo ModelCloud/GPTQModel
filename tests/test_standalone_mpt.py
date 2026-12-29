@@ -90,12 +90,12 @@ def test_packed_matches_production(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_padding_explicit_positions_and_context_limit(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed, device="cpu", dtype=torch.float16)
     reference = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 5, 6, 12], [5, 6, 0, 8, 7]])
     mask = ids.ne(0)

@@ -159,6 +159,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.deepseek_v41_flash.configuration.DeepSeekV41FlashConfig": [
         "deepseek_v41"
     ],
+    "gptqmodel.models.ports.deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig": [
+        "deepseek_vl_hybrid"
+    ],
     "gptqmodel.models.ports.deepseek_vl_v2.configuration_deepseek_vl_v2.DeepseekVLV2Config": [
         "deepseek_vl_v2"
     ],
@@ -240,6 +243,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.gpt_neox_japanese.GPTNeoXJapaneseConfig": [
         "gpt_neox_japanese"
     ],
+    "gptqmodel.models.ports.granite4_vision.configuration.Granite4VisionConfig": [
+        "granite4_vision"
+    ],
     "gptqmodel.models.ports.granite_docling.GraniteDoclingConfig": [
         "granite_docling"
     ],
@@ -317,6 +323,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
+    ],
+    "gptqmodel.models.ports.janus.configuration.JanusConfig": [
+        "janus"
     ],
     "gptqmodel.models.ports.jet_nemotron.JetNemotronConfig": [
         "jet_nemotron"

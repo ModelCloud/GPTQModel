@@ -20,6 +20,10 @@ SPDX-License-Identifier: Apache-2.0 -->
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- Trace decoder hints through both stacks. Would the [visibility test](../../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)
+  catch a causal encoder even if cross-attention were correct, and vice versa?
+  For [labeled scoring](../../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits),
+  check which rows reach the head and which target each row scores.
 - For [nested assets](../../gptqmodel-regression-test-design/references/model-ports.md#nested-checkpoint-assets),
   trace the selection through each native loader and Hub read. Check whether
   consuming options for one child changes a sibling's lookup and whether a
@@ -54,6 +58,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [dense export](../../gptqmodel-regression-test-design/references/model-ports.md#dense-export-to-a-stock-model),
   check whether the receiving model initialized a missing projection and
   whether a shape-preserving transpose or expert swap would fail the test.
+  Trace token-table ownership through both dequantizers. Can a metadata-only
+  role change reuse a stale shard with exactly the expected dimensions?
 - When a port changes base classes, trace inherited FP32 declarations to a
   concrete checkpoint parameter or buffer. Check that the test names that
   slot independently. Iterating the rewritten class's declarations can make

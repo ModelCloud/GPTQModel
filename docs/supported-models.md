@@ -48,6 +48,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |
+| [DeepSeek-VL Hybrid 7B](#deepseek-vl-hybrid) | `deepseek_vl_hybrid` |
 | DiffLlama | `diffllama` |
 | DiffusionGemma | `diffusion_gemma` |
 | Doge | `doge` |
@@ -78,6 +79,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | GPT-OSS | `gpt_oss` |
 | Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
 | Granite Docling | `granite_docling` |
+| [Granite 4.0 3B Vision](#granite-40-3b-vision) | `granite4_vision` |
 | Granite Speech | `granite_speech` |
 | Granite Speech Plus | `granite_speech_plus` |
 | GRIN-MoE | `grinmoe` |
@@ -97,6 +99,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | IQuest-Q1 | `iquest_q1` |
+| [Janus-Pro-1B](#janus-pro-1b) | `janus` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
@@ -729,6 +732,58 @@ image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
 
+### DeepSeek-VL Hybrid
+
+The [typed DeepSeek-VL 7B chat release](https://huggingface.co/deepseek-community/deepseek-vl-7b-chat/tree/4d6f7f4aad464b5426a5321d176a11da6191ba60)
+combines a 384-pixel SigLIP view and a 1024-pixel SAM view into 576 visual tokens
+per image. Tokenicer handles the published tokenizer and chat template. GPTQ and
+AWQ quantize the 210 Llama decoder projections. The two vision towers and the
+image aligner use their dense weights.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/deepseek-vl-7b-chat", device="cuda:0")
+conversation = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown in this image?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    conversation, add_generation_prompt=True, tokenize=True,
+    return_dict=True, return_tensors="pt",
+).to("cuda:0")
+output = model.generate(**inputs, max_new_tokens=64, do_sample=False)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0])
+```
+
+### Janus-Pro-1B
+
+GPT-QModel supports image understanding and text generation with the [typed
+Janus-Pro-1B safetensors checkpoint](https://huggingface.co/deepseek-community/Janus-Pro-1B).
+Four-bit GPTQ and plain AWQ pack the Llama decoder projections. The vision
+tower, image alignment layers, token embedding, and language head stay dense.
+Tokenicer supplies the tokenizer and chat template.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/Janus-Pro-1B", device="cuda:0")
+messages = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+).to("cuda:0")
+tokens = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(tokens[:, inputs.input_ids.shape[1]:], skip_special_tokens=True))
+```
+
+The image synthesis mode raises a clear error. Packed checkpoints omit the
+source's VQ and image synthesis weights.
+
 ### FastVLM 0.5B
 
 Load the [published FastVLM 0.5B conversion](https://huggingface.co/KamilaMila/FastVLM-0.5B)
@@ -1180,6 +1235,27 @@ the original resolution and prepares the batch for `model.generate`.
 For GPTQ or AWQ, use processor-prepared calibration rows with representative
 images and text. Quantization targets the language decoder projections and
 keeps the CLIP vision tower, projector, and image newline in floating point.
+
+### Granite 4.0 3B Vision
+
+The model supports text-only and any-resolution image-to-text generation.
+Image requests use the released vision adapter, SigLIP image encoder, and
+Q-Former projectors. GPTQ and AWQ quantize the six base projections in each
+language decoder layer. Saved artifacts carry the adapter safetensors and
+configuration for image inference.
+
+```mermaid
+flowchart LR
+    Text[Prompt] --> Processor[Granite4VisionProcessor]
+    Image[Image] --> Processor
+    Processor -->|Tiles| Vision[SigLIP and Q-Former projectors]
+    Processor -->|Tokenicer IDs| Decoder[Granite4VisionTextModel]
+    Vision -->|Image feature routes| Decoder
+    Adapter[Vision adapter safetensors] -->|Image request rows| Decoder
+    Decoder --> Tokens[Generated tokens]
+```
+
+[Granite 4.0 3B Vision checkpoint](https://huggingface.co/ibm-granite/granite-4.0-3b-vision/tree/bf108f36960fb4df79bf035e506c592f4ee3c2d3)
 
 ### Granite Speech 3.3
 
