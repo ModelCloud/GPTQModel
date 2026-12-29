@@ -1084,6 +1084,23 @@ def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
     assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]
 
 
+def test_prefix_only_entries_skip_empty_transform_lists(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args):
+        pytest.fail("No rename or converter rules were supplied")
+
+    monkeypatch.setattr(engine, "apply_renamings", unexpected)
+    monkeypatch.setattr(engine, "apply_converters", unexpected)
+    state = {"model.x": 1, "layer.10": 2, "layer.2": 3}
+    meta = {"x": 1, "model.layer.10": 2}
+    assert list(engine._checkpoint_load_entries(state, (), (), "model", meta, set())) == [
+        ("layer.2", "layer.2", None, 3),
+        ("layer.10", "model.layer.10", None, 2),
+        ("model.x", "x", None, 1),
+    ]
+
+
 def test_direct_dtype_planning_precedes_entry_reads():
     reads = []
 

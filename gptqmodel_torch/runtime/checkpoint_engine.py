@@ -648,6 +648,14 @@ def offload_and_maybe_resave_param(
     return disk_offload_index
 
 
+def _resolve_base_prefix(key, prefix, meta_state_dict):
+    stripped = key.removeprefix(prefix)
+    if stripped != key and meta_state_dict.get(stripped) is not None:
+        return stripped
+    prefixed = prefix + key
+    return prefixed if meta_state_dict.get(prefixed) is not None else key
+
+
 def rename_source_key(
     source_key: str,
     weight_renamings: list,
@@ -664,12 +672,7 @@ def rename_source_key(
         renamed_key = apply_renamings(renamed_key, weight_renamings)
 
     if base_model_prefix and meta_state_dict is not None:
-        prefix = base_model_prefix + "."
-        stripped = renamed_key.removeprefix(prefix)
-        if stripped != renamed_key and meta_state_dict.get(stripped) is not None:
-            renamed_key = stripped
-        elif meta_state_dict.get(prefixed := prefix + renamed_key) is not None:
-            renamed_key = prefixed
+        renamed_key = _resolve_base_prefix(renamed_key, base_model_prefix + ".", meta_state_dict)
 
     return renamed_key, converter_source_pattern
 
@@ -737,9 +740,11 @@ def _direct_checkpoint_keys(state_dict):
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
-    if not (renamings or converters or base_model_prefix):
+    if not (renamings or converters):
+        prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
         for key in _direct_checkpoint_keys(state_dict):
-            yield key, key, None, state_dict[key]
+            target = _resolve_base_prefix(key, prefix, meta_state_dict) if prefix else key
+            yield key, target, None, state_dict[key]
         return
 
     keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
