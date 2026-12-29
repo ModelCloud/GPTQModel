@@ -46,6 +46,7 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [DRQ](drq.md) (GPTQ/AWQ post-quantization) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
@@ -53,7 +54,7 @@ reference inventories, not a promise that every combination works on every devic
 
 `GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
 
-† GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
+† GSQ and DRQ preserve the initializer's checkpoint format; neither adds a runtime format.
 
 ADMM-Q, QuantEase, and SignRound export ordinary GPTQ checkpoints (`quant_method: gptq`)
 with their internal method recorded for provenance, so external runtimes consume
@@ -103,6 +104,11 @@ rounding with a cross-Gram first-code choice and damped tail solve, then
 writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired
 native calibration inputs and does not support checkpoint resume or W4A
 activation quantization. See [Qronos](qronos.md).
+
+DRQ is also not a checkpoint format: it refines the integer codes of an
+existing GPTQ or AWQ solution on the same grid, writes the same packed
+tensors, and leaves `quant_method` unchanged. Its settings are recorded in
+`meta.drq`. See [DRQ](drq.md).
 
 See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference),
 [prompt normalization](runtime-prompt-input-normalization.md), and

@@ -3529,6 +3529,108 @@ class MagRConfig:
 
 
 @dataclass
+class DRQConfig:
+    r"""Configuration for distributionally robust code refinement.
+
+    DRQ (arXiv:2610.11226v1) refines the integer codes of an already
+    quantized weight matrix while keeping its scales, zero points, grouping
+    and inference format fixed.  The option is nested in GPTQ/AWQ configs and
+    is never serialized as a new checkpoint format.
+
+    Args:
+        alpha: Distribution-change budget (the weight on the worst-case
+            directional error).  ``0`` reduces to reconstruction-only search.
+        beta: Identity weight in ``C = (1 - beta) H + beta I``; must be in
+            ``(0, 1]`` so ``C`` is positive definite.
+        rounds: Maximum refinement rounds (paper: 3).
+        search_size: Maximum calibration rows used for search.
+        check_size: Maximum calibration rows used for each checking subset.
+        shortlist: Single-code replacements retained per row (paper: 8).
+        tolerance: Allowed reconstruction-loss increase relative to the
+            initial solution.  ``None`` selects the base method's default.
+        dtype: Solver precision, ``"float32"`` or ``"float64"``.
+        seed: Deterministic seed for selecting the search/checking rows.
+    """
+
+    alpha: float = 0.3
+    beta: float = 0.25
+    rounds: int = 3
+    search_size: int = 512
+    check_size: int = 256
+    shortlist: int = 8
+    tolerance: Optional[float] = None
+    dtype: str = "float64"
+    seed: int = 42
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.drq`` mapping written into checkpoints."""
+
+        return {
+            "alpha": self.alpha,
+            "beta": self.beta,
+            "rounds": self.rounds,
+            "search_size": self.search_size,
+            "check_size": self.check_size,
+            "shortlist": self.shortlist,
+            "tolerance": self.tolerance,
+            "dtype": self.dtype,
+            "seed": self.seed,
+        }
+
+    def __post_init__(self):
+        self.alpha = _validate_finite_float(
+            "DRQConfig", "alpha", self.alpha, minimum=0.0
+        )
+        self.beta = _validate_finite_float(
+            "DRQConfig", "beta", self.beta, minimum=0.0
+        )
+        if not 0.0 < self.beta <= 1.0:
+            raise ValueError("DRQConfig: `beta` must be in (0, 1].")
+        for name, maximum in (
+            ("rounds", 10),
+            ("search_size", 1 << 20),
+            ("check_size", 1 << 20),
+            ("shortlist", 64),
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 1 <= value <= maximum
+            ):
+                raise ValueError(
+                    f"DRQConfig: `{name}` must be an integer between 1 and {maximum}."
+                )
+        if self.tolerance is not None:
+            self.tolerance = _validate_finite_float(
+                "DRQConfig", "tolerance", self.tolerance, minimum=0.0
+            )
+            if self.tolerance >= 1.0:
+                raise ValueError("DRQConfig: `tolerance` must be less than 1.")
+        if self.dtype not in ("float32", "float64"):
+            raise ValueError("DRQConfig: `dtype` must be `float32` or `float64`.")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < (1 << 64):
+            raise ValueError("DRQConfig: `seed` must be an integer between 0 and 2**64 - 1.")
+
+
+def _normalize_drq(
+    drq: Optional[Union[DRQConfig, Dict[str, Any], bool]],
+) -> Optional[DRQConfig]:
+    """Normalize the nested ``drq`` option."""
+
+    if drq is None:
+        return None
+    if isinstance(drq, bool):
+        return DRQConfig() if drq else None
+    if isinstance(drq, dict):
+        return DRQConfig(**drq)
+    if not isinstance(drq, DRQConfig):
+        raise ValueError("QuantizeConfig: `drq` must be a DRQConfig, dict, boolean, or None.")
+    drq.__post_init__()
+    return drq
+
+
+@dataclass
 class BaseMoERouting:
     pass
 
@@ -5932,6 +6034,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "magr": _normalize_magr,
         "gptaq": _normalize_gptaq,
         "qronos": _normalize_qronos,
+        "drq": _normalize_drq,
         "rescomp": _normalize_rescomp,
         "gsq": normalize_gsq_config,
         "hessian": _normalize_hessian,
@@ -5944,7 +6047,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr", "qronos"):
+            if canonical in ("gsq", "jointq", "magr", "qronos", "drq"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -6639,6 +6742,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "qronos": _normalize_qronos,
+        "drq": _normalize_drq,
         "rescomp": _normalize_rescomp,
         "hessian": _normalize_hessian,
     }
@@ -7177,6 +7281,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "jointq",
     "magr",
     "qronos",
+    "drq",
     "moequant",
     "weight_only",
     "preprocessors",
@@ -8297,6 +8402,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("qronos") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
+    if layer_dict.get("drq") not in (None, False):
+        if method not in (METHOD.GPTQ, METHOD.AWQ) or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.drq` requires method `gptq` or `awq`.")
 
     rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
     # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
@@ -9235,7 +9343,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                         key: value
                         for key, value in layer_dict.items()
                         if value is not None
-                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "qronos")
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "qronos", "drq")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -9771,6 +9879,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["magr"] = _normalize_magr(normalized["magr"])
         if isinstance(normalized.get("qronos"), bool):
             normalized["qronos"] = _normalize_qronos(normalized["qronos"])
+        if isinstance(normalized.get("drq"), bool):
+            normalized["drq"] = _normalize_drq(normalized["drq"])
 
         # `format` defaults to GPTQ above for legacy payloads. Weight-only
         # methods have their own defaults, and forcing FORMAT.GPTQ would make
@@ -10155,6 +10265,7 @@ class GPTQConfig(PreProcessorConfig):
     jointq: Optional[JointQConfig] = field(default=None)
     magr: Optional[MagRConfig] = field(default=None)
     qronos: Optional[QronosConfig] = field(default=None)
+    drq: Optional[DRQConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
@@ -10208,6 +10319,7 @@ class GPTQConfig(PreProcessorConfig):
         self.jointq = _normalize_jointq(self.jointq)
         self.magr = _normalize_magr(self.magr)
         self.qronos = _normalize_qronos(self.qronos)
+        self.drq = _normalize_drq(self.drq)
         self.moequant = _normalize_moequant(self.moequant)
         self.gsq = normalize_gsq_config(self.gsq)
         if isinstance(self.gsq_training, dict):
@@ -10218,6 +10330,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_jointq()
         self.validate_magr()
         self.validate_qronos()
+        self.validate_drq()
         self._validate_moequant()
         self.validate_rescomp()
         self.validate_propagation()
@@ -10417,6 +10530,46 @@ class GPTQConfig(PreProcessorConfig):
         if self.activation is not None:
             raise ValueError("GPTQConfig: `qronos` does not support the W4A activation stream.")
 
+    def validate_drq(self) -> None:
+        """Reject configurations the DRQ post-quantization refinement cannot honor."""
+
+        if self.drq is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `drq` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("rescomp", self.rescomp),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("qronos", self.qronos),
+            ("moequant", self.moequant),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `drq` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `drq` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `drq` is incompatible with mock quantization.")
+        if self.activation is not None:
+            raise ValueError("GPTQConfig: `drq` does not support the W4A activation stream.")
+        if self.desc_act:
+            raise ValueError("GPTQConfig: `drq` does not support `desc_act=True`.")
+        if self.static_groups:
+            raise ValueError("GPTQConfig: `drq` does not support `static_groups=True`.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in (2, 3, 4):
+            raise ValueError("GPTQConfig: `drq` supports 2, 3, or 4 bit weights only.")
+        if self.format not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
+            raise ValueError("GPTQConfig: `drq` requires FORMAT.GPTQ or FORMAT.GPTQ_V2.")
+
     def _validate_moequant(self) -> None:
         """Reject MoEQuant combinations whose calibration semantics conflict."""
 
@@ -10581,6 +10734,8 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["magr"] = self.magr.meta_payload()
         if self.qronos is not None:
             meta_payload["qronos"] = self.qronos.meta_payload()
+        if self.drq is not None:
+            meta_payload["drq"] = self.drq.meta_payload()
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
         )
@@ -11761,6 +11916,7 @@ class AWQConfig(PreProcessorConfig):
     moequant: Optional[MoEQuantConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
+    drq: Optional[DRQConfig] = field(default=None)
     # HF Transformers and vLLM AutoAWQ only skip modules listed here. GPT-QModel
     # expresses the same exclusions as `-:` rules in `dynamic`, so the writer
     # mirrors them into this key for a checkpoint those loaders can consume.
@@ -11816,6 +11972,7 @@ class AWQConfig(PreProcessorConfig):
             if self.gsq is not None and self.gsq.enabled:
                 raise ValueError("AWQConfig: choose staged gsq_training or per-linear gsq")
         self.moequant = _normalize_moequant(self.moequant)
+        self.drq = _normalize_drq(self.drq)
         if self.moequant is not None:
             if self.moequant.agq:
                 raise ValueError(
@@ -11826,8 +11983,57 @@ class AWQConfig(PreProcessorConfig):
                 self.gsq_training is not None and self.gsq_training.enabled
             ):
                 raise ValueError("AWQConfig: `moequant` cannot be combined with GSQ.")
+        self.validate_drq()
+        for pattern, overrides in (self.dynamic or {}).items():
+            if not pattern.startswith("-:") and isinstance(overrides, Mapping):
+                self.validate_drq(overrides)
         self._awq_declared_dynamic = self._derived_declared_exclusions()
         self._awq_post_init_done = True
+
+    def validate_drq(self, overrides: Optional[Mapping] = None) -> None:
+        """Reject unsupported DRQ options on the effective AWQ configuration."""
+
+        overrides = overrides or {}
+
+        def effective(name):
+            return overrides.get(name, getattr(self, name, None))
+
+        if effective("drq") in (None, False):
+            return
+        if self.method != METHOD.AWQ:
+            raise ValueError(
+                f"AWQConfig: `drq` requires method `awq`; got `{self.method.value}`."
+            )
+        # AWQ's GSQ training and scalar refinement are selected at run scope.
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("AWQConfig: `drq` cannot be combined with GSQ.")
+        if self.moequant is not None:
+            raise ValueError("AWQConfig: `drq` cannot be combined with `moequant`.")
+        for name in ("desc_act", "static_groups", "act_group_aware"):
+            if effective(name):
+                raise ValueError(f"AWQConfig: `drq` does not support `{name}=True`.")
+        if effective("mock_quantization"):
+            raise ValueError("AWQConfig: `drq` is incompatible with mock quantization.")
+        if effective("activation") is not None:
+            raise ValueError("AWQConfig: `drq` cannot use the W4A activation stream.")
+        bits = effective("bits")
+        if isinstance(bits, bool) or not isinstance(bits, int) or bits not in (2, 3, 4):
+            raise ValueError("AWQConfig: `drq` supports 2, 3, or 4 bit weights only.")
+        format_code = resolve_quant_format(effective("format"), self.method)
+        if format_code not in (
+            FORMAT.GEMM,
+            FORMAT.GEMV,
+            FORMAT.GEMV_FAST,
+            FORMAT.LLM_AWQ,
+        ):
+            raise ValueError(
+                "AWQConfig: `drq` supports GEMM, GEMV, GEMV_FAST, and LLM_AWQ formats only."
+            )
+
+        if format_code is not FORMAT.GEMM and bits != 4:
+            raise ValueError(f"AWQConfig: `drq` requires 4-bit weights with FORMAT.{format_code.name}.")
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
@@ -11983,6 +12189,8 @@ class AWQConfig(PreProcessorConfig):
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
         )
+        if self.drq is not None:
+            meta_payload["drq"] = self.drq.meta_payload()
 
 
 # Per-module `dynamic` keys Paro's grouped scopes (`compute_block`, `layer`)

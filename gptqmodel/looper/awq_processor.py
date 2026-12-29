@@ -19,7 +19,7 @@ import torch
 from torch import nn
 from torch.nn import Module
 
-from gptqmodel_torch.awq import _awq_round_quotient
+from gptqmodel_torch.awq import _awq_round_quotient, awq_affine_codes
 from gptqmodel_torch.awq_quantize import (
     _awq_affine_qparams,
     _awq_bound_affine_codes,
@@ -81,13 +81,16 @@ from ..quantization.config import (
     FORMAT,
     METHOD,
     CalibrationConfig,
+    DRQConfig,
     Fallback,
     FallbackStrategy,
     MSEConfig,
     QuantizeConfig,
+    _normalize_drq,
     _normalize_mse,
     resolve_quant_format,
 )
+from ..quantization.drq import refine_drq
 from ..quantization.fallback_smooth import affine_range_with_zero, symmetric_range_from_bounds
 from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
@@ -114,7 +117,7 @@ from ..utils.model import (
     set_moe_topk,
 )
 from ..utils.module_locks import parent_module_lock
-from ..utils.packing_math import awq_storage_dtype, scaled_zero_offset
+from ..utils.packing_math import awq_storage_dtype, scale_to_storage_dtype, scaled_zero_offset
 from ..utils.torch import CPU
 from .rotary import RotaryReplayMixin
 
@@ -1375,6 +1378,14 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         way around).
         """
         return _resolve_module_sym(self.qcfg, module_name, resolved_cfg)
+
+    def _module_drq(self, module: NamedModule, resolved_cfg=None) -> Optional[DRQConfig]:
+        if resolved_cfg is None:
+            resolved_cfg = get_resolved_module_config(module)
+        if resolved_cfg is None:
+            resolver = getattr(self.qcfg, "resolve_module_config", None)
+            resolved_cfg = resolver(module.full_name) if resolver is not None else {}
+        return _normalize_drq(resolved_cfg.get("drq", getattr(self.qcfg, "drq", None)))
 
     def _fallback_for_module(self, resolved_cfg=None, module_name: Optional[str] = None) -> Optional[Fallback]:
         """Resolve the fallback policy that applies to one module.
@@ -4285,6 +4296,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         layer_index: int,
         state: _AWQLayerState,
         reason: str,
+        input_feat: Optional[Dict[str, torch.Tensor]] = None,
     ) -> None:
         """Falls back to direct quantization when AWQ scaling cannot proceed safely."""
 
@@ -4299,6 +4311,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if isinstance(unwrap(module), tuple(SUPPORTS_MODULE_TYPES))
         }
 
+        if input_feat is None and any(self._module_drq(module) for module in named_childs.values()):
+            input_feat = self._layer_input_features(state)
+
         log.warning(
             "AWQProcessor: layer %s using fallback quantization (%s).",
             layer_index,
@@ -4306,7 +4321,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         )
 
         if named_childs:
-            self.apply_quant(named_childs, scales_list=[])
+            self._apply_quant_with_features(named_childs, [], input_feat)
         else:
             log.warning("AWQProcessor: layer %s had no supported modules to quantize.", layer_index)
 
@@ -4573,6 +4588,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 layer_index,
                 state,
                 "no AWQ scaling groups were generated",
+                input_feat=input_feat,
             )
             return
 
@@ -4704,6 +4720,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 layer_index,
                 state,
                 "no scaling group survived filtering",
+                input_feat=input_feat,
             )
             return
 
@@ -4859,7 +4876,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         # search skips it because it has no calibration row to clip against.
         named_childs = {name: named for name, named in named_childs.items() if name not in fallback_names}
 
-        self.apply_quant(named_childs, scales_list)
+        self._apply_quant_with_features(named_childs, scales_list, input_feat)
 
         if staged_teacher is not None:
             from .gsq_training_awq import refine_awq_staged_layer
@@ -4873,7 +4890,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 len(fallback_named_childs),
                 list(fallback_named_childs)[:6],
             )
-            self.apply_quant(fallback_named_childs, scales_list=[])
+            self._apply_quant_with_features(fallback_named_childs, [], input_feat)
 
         self._finalize_quantized_layer(state, fallback_task_names=set(named_childs))
 
@@ -6878,7 +6895,192 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         for ref_chunk in reference_output:
             yield ref_chunk
 
-    def apply_quant(self, named_linears: Dict[str, NamedModule], scales_list):
+    def _apply_drq_to_module(
+        self,
+        named_module: NamedModule,
+        name: str,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+        weight_for_quant: torch.Tensor,
+        original_cols: int,
+        wq: torch.Tensor,
+        pack_weight: Optional[torch.Tensor],
+        scales: torch.Tensor,
+        zeros: Optional[torch.Tensor],
+        *,
+        bits: int,
+        group_size: int,
+        format: FORMAT,
+        cfg: DRQConfig,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Refine one module's AWQ codes on its stored grid with DRQ."""
+
+        module_label = getattr(named_module, "full_name", None) or named_module.name
+        if zeros is None:
+            raise ValueError(f"AWQ DRQ requires zero points for `{module_label}`.")
+        scales = scales.detach()
+        zeros = zeros.detach()
+        if zeros.shape != scales.shape:
+            raise ValueError(
+                f"AWQ DRQ zero-point shape {tuple(zeros.shape)} does not match "
+                f"scale shape {tuple(scales.shape)} for `{module_label}`."
+            )
+
+        storage_dtype = awq_storage_dtype(
+            scales.dtype,
+            gemm=format in (FORMAT.GEMM, FORMAT.MARLIN),
+        )
+        stored_scales = scale_to_storage_dtype(
+            scales,
+            storage_dtype,
+            label=f"AWQ DRQ scales for `{module_label}`",
+        )
+        if zeros.is_floating_point():
+            zeros_logical = zeros.round().to(dtype=torch.int64)
+            if not bool((zeros_logical.to(dtype=zeros.dtype) == zeros).all()):
+                raise ValueError(
+                    f"AWQ DRQ requires integer zero points for `{module_label}`."
+                )
+        else:
+            zeros_logical = zeros.to(dtype=torch.int64)
+
+        max_code = (1 << int(bits)) - 1
+        group_index = int(group_size) if int(group_size) > 0 else int(original_cols)
+        if pack_weight is not None:
+            source = pack_weight.detach()
+        else:
+            source = wq.detach()
+        codes = awq_affine_codes(
+            source,
+            stored_scales,
+            zeros_logical,
+            group_index,
+            max_code,
+        )
+
+        offsets = (
+            scaled_zero_offset(stored_scales, zeros_logical)
+            if format in (FORMAT.GEMV_FAST, FORMAT.LLM_AWQ)
+            else None
+        )
+        code_grid = torch.arange(max_code + 1, device=codes.device)
+        scales_wide = stored_scales.float()
+        if offsets is None:
+            grid_values = (code_grid - zeros_logical.unsqueeze(-1)) * scales_wide.unsqueeze(-1)
+        else:
+            grid_values = code_grid * scales_wide.unsqueeze(-1) + offsets.float().unsqueeze(-1)
+        valid = torch.isfinite(grid_values.to(stored_scales.dtype)) & torch.isfinite(grid_values.to(wq.dtype))
+        code_lo = torch.where(valid, code_grid, max_code + 1).amin(dim=-1)
+        code_hi = torch.where(valid, code_grid, -1).amax(dim=-1)
+        if group_size > 0:
+            group_map = (
+                torch.arange(original_cols, device=codes.device, dtype=torch.long)
+                // int(group_size)
+            )
+        else:
+            group_map = torch.zeros(
+                original_cols, device=codes.device, dtype=torch.long
+            )
+        code_lo_cols = code_lo.index_select(1, group_map)
+        code_hi_cols = code_hi.index_select(1, group_map)
+        outside = (codes < code_lo_cols) | (codes > code_hi_cols)
+        if bool(outside.any()):
+            raise ValueError(
+                f"AWQ DRQ initial codes for `{module_label}` fall outside the "
+                "stored or replay dtype range."
+            )
+
+        rows = None
+        if input_feat:
+            feature = input_feat.get(name)
+            if feature is None:
+                full_name = getattr(named_module, "full_name", None)
+                if full_name is not None:
+                    feature = input_feat.get(full_name)
+            if feature is None:
+                feature = input_feat.get(getattr(named_module, "name", ""))
+            if feature is not None and feature.numel() > 0:
+                if feature.shape[-1] != original_cols:
+                    raise ValueError(
+                        f"AWQ DRQ activation width {feature.shape[-1]} does not match "
+                        f"module input width {original_cols} for `{module_label}`."
+                    )
+                rows = feature.detach().reshape(-1, original_cols)
+                if rows.shape[0] == 0:
+                    rows = None
+
+        work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
+        tolerance = 0.01 if cfg.tolerance is None else float(cfg.tolerance)
+        result = refine_drq(
+            weight=weight_for_quant[:, :original_cols].detach().float(),
+            codes=codes,
+            scales=stored_scales,
+            zeros=zeros_logical,
+            g_idx=None,
+            bits=int(bits),
+            group_size=int(group_size),
+            rows=rows,
+            alpha=float(cfg.alpha),
+            beta=float(cfg.beta),
+            rounds=int(cfg.rounds),
+            shortlist=int(cfg.shortlist),
+            fractions=(1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 0.5, 1.0),
+            tolerance=tolerance,
+            work_dtype=work_dtype,
+            search_size=int(cfg.search_size),
+            check_size=int(cfg.check_size),
+            seed=int(cfg.seed),
+            code_lo=code_lo,
+            code_hi=code_hi,
+            offsets=offsets,
+        )
+        refined_wq = result.weight.to(dtype=wq.dtype)
+        if not bool(torch.isfinite(refined_wq).all()):
+            raise ValueError(
+                f"AWQ DRQ refined weight for `{module_label}` overflows {wq.dtype}."
+            )
+        refined_pack = result.weight.to(dtype=torch.float32)
+        if offsets is not None:
+            # The packer recovers codes on the integer-origin scale grid and
+            # writes the separately rounded offset for inference.
+            centered = result.codes - zeros_logical.index_select(1, group_map)
+            refined_pack = centered * scales_wide.index_select(1, group_map)
+        recovered = awq_affine_codes(
+            refined_pack,
+            stored_scales,
+            zeros_logical,
+            group_index,
+            max_code,
+        )
+        if not torch.equal(recovered.to(dtype=torch.int64), result.codes.to(dtype=torch.int64)):
+            raise ValueError(
+                f"AWQ DRQ refined codes for `{module_label}` do not round-trip through the AWQ packer."
+            )
+
+        diagnostics = dict(result.diagnostics)
+        diagnostics["module"] = module_label
+        diagnostics["layer_index"] = getattr(named_module, "layer_index", None)
+        named_module.state["drq_diagnostics"] = diagnostics
+        return refined_wq, refined_pack, stored_scales, zeros
+
+    def _apply_quant_with_features(
+        self,
+        named_linears: Dict[str, NamedModule],
+        scales_list,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+    ) -> None:
+        """Pass scaled inputs when the selected modules use DRQ."""
+
+        if input_feat and any(self._module_drq(module) for module in named_linears.values()):
+            self.apply_quant(named_linears, scales_list, input_feat=input_feat)
+        else:
+            self.apply_quant(named_linears, scales_list)
+
+    def apply_quant(
+        self,
+        named_linears: Dict[str, NamedModule],
+        scales_list,
+        input_feat: Optional[Dict[str, torch.Tensor]] = None,
+    ):
         """Pseudo-quantizes selected linears and stages AWQ tensors for packing.
 
         An empty ``scales_list`` is the fallback path: no AWQ scale was folded
@@ -6948,7 +7150,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             from ..quantization.gsq_scalar import gsq_enabled_for, refine_affine_scalar
 
             gsq = getattr(self.qcfg, "gsq", None)
-            if gsq_enabled_for(gsq, named_module.full_name):
+            gsq_active = gsq_enabled_for(gsq, named_module.full_name)
+            if gsq_active:
                 group_size = (
                     module_group_size
                     if module_group_size > 0
@@ -6989,6 +7192,25 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     scales = scales[:, :original_cols]
                     if zeros is not None:
                         zeros = zeros[:, :original_cols]
+
+            if not gsq_active:
+                drq_cfg = self._module_drq(named_module, resolved_cfg=resolved_cfg)
+                if drq_cfg is not None:
+                    wq, pack_weight, scales, zeros = self._apply_drq_to_module(
+                        named_module,
+                        name,
+                        input_feat,
+                        weight_for_quant,
+                        original_cols,
+                        wq,
+                        pack_weight,
+                        scales,
+                        zeros,
+                        bits=module_bits,
+                        group_size=module_group_size,
+                        format=module_format,
+                        cfg=drq_cfg,
+                    )
 
             if is_conv1d:
                 # Restore the Conv1D [in, out] storage layout for the in-place
