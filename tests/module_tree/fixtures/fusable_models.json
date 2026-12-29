@@ -152,6 +152,10 @@
       "definition": "SuperGlueQModel",
       "reason": "Cross-image attention exchanges key and value inputs between views."
     },
+    "lightglue": {
+      "definition": "LightGlueQModel",
+      "reason": "Cross-image attention exchanges key and value inputs between views."
+    },
     "convnextv2": {
       "definition": "ConvNextV2QModel",
       "reason": "ConvNeXt V2 has no attention projections."

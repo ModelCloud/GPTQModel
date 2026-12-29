@@ -778,6 +778,16 @@
       }
     }
   },
+  "lightglue": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/lightglue/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-8", "groups": []}
+        ]
+      }
+    }
+  },
   "convnextv2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/convnextv2/config.json"},

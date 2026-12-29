@@ -1,0 +1,4 @@
+LightGlue native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+Independent implementation based on LightGlue (arXiv:2306.13643)
+and ETH-CVG/lightglue_superpoint checkpoint metadata.
+Transformers 5.26 served as an external numerical oracle.
