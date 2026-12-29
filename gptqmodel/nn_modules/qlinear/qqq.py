@@ -1286,43 +1286,28 @@ class QQQTorchLinear(QQQLinear):
 
         return weight, s_channel
 
-    def _grouped_weight_fp32(
-        self,
-        codes: torch.Tensor,
-        s_group: torch.Tensor,
-        row_start: int = 0,
-    ) -> torch.Tensor:
+    def _grouped_weight_fp32(self, codes: torch.Tensor, s_group: torch.Tensor) -> torch.Tensor:
         """Expand grouped QQQ codes to the FP32 INT8-valued weight plane.
 
-        ``codes`` is the UINT8 nibble plane.  When the group size divides
-        the input rows the scale broadcast is a view, so no ``in_features *
-        out_features`` gather temporary is created; the odd tail keeps the
-        index-select fallback.  ``row_start`` is the input-row offset of
-        ``codes`` inside the full weight, so bounded row slices apply the
-        group scales for their own rows.
+        ``codes`` is the UINT8 nibble plane and ``s_group`` holds the scales
+        for those rows. A whole number of groups or a slice within one group
+        uses a broadcast view. An odd tail spanning several groups uses a
+        gather.
         """
 
         in_features, out_features = codes.shape
         weight = codes.to(torch.float32)
         weight.sub_(8.0)
-        group_start = row_start // self.group_size
-        if in_features % self.group_size == 0 and row_start % self.group_size == 0:
+        if self.group_size > 0 and in_features % self.group_size == 0:
             groups = in_features // self.group_size
             weight = weight.reshape(groups, self.group_size, out_features)
-            weight.mul_(
-                s_group[group_start:group_start + groups].reshape(groups, 1, out_features)
-            )
+            weight.mul_(s_group.reshape(groups, 1, out_features))
             weight = weight.reshape(in_features, out_features)
-        elif group_start == (row_start + in_features - 1) // self.group_size:
-            weight.mul_(s_group[group_start])
+        elif in_features < self.group_size and s_group.shape[0] == 1:
+            weight.mul_(s_group)
         else:
             group_idx = torch.floor_divide(
-                torch.arange(
-                    row_start,
-                    row_start + in_features,
-                    dtype=torch.int64,
-                    device=codes.device,
-                ),
+                torch.arange(in_features, dtype=torch.int64, device=codes.device),
                 self.group_size,
             )
             weight.mul_(s_group[group_idx])
@@ -1441,7 +1426,9 @@ class QQQTorchLinear(QQQLinear):
         codes = self._unpack_code_rows(
             packed[in_start // self.tile:in_end // self.tile]
         )
-        return self._grouped_weight_fp32(codes, s_group, row_start=in_start)
+        group_start = in_start // self.group_size
+        group_end = (in_end - 1) // self.group_size + 1
+        return self._grouped_weight_fp32(codes, s_group[group_start:group_end])
 
     def _torch_weight_state_key(self):
         return (
