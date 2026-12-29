@@ -57,3 +57,44 @@ def test_relative_position_config_round_trip():
     assert {key: typed.to_dict()[key] for key in wire} == wire
     typed.num_buckets = 21
     assert typed.relative_position.buckets == 21
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16], ids=["fp32", "fp16", "bf16"])
+@pytest.mark.parametrize("eps", [0.0, 0.1])
+@pytest.mark.parametrize("disable_ngram_loss", [False, True])
+def test_loss_matches_reference_in_float32(dtype, eps, disable_ngram_loss):
+    spec = {
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "num_decoder_layers": 2,
+        "num_decoder_attention_heads": 4,
+        "decoder_ffn_dim": 64,
+        "num_encoder_attention_heads": 4,
+        "tie_word_embeddings": False,
+        "ngram": 2,
+        "num_buckets": 5,
+        "relative_max_distance": 4,
+        "eps": eps,
+        "disable_ngram_loss": disable_ngram_loss,
+        "dropout": 0.0,
+        "attention_dropout": 0.0,
+        "activation_dropout": 0.0,
+    }
+    torch.manual_seed(401)
+    ref = Oracle(OracleConfig(**spec)).to(dtype).eval()
+    model = ProphetNetForCausalLM(ProphetNetConfig(**spec)).to(dtype).eval()
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    model.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in ref.state_dict().items()},
+        strict=True,
+    )
+    ids = torch.tensor([[3, 4, 7, 0], [9, 3, 8, 1]])
+    labels = ids.clone()
+    labels[0, 3] = -100
+    with torch.inference_mode():
+        expected = ref(ids, attention_mask=ids.ne(0).long(), labels=labels)
+        actual = model(ids, attention_mask=ids.ne(0).long(), labels=labels)
+    assert expected.loss.dtype == torch.float32
+    assert actual.loss.dtype == torch.float32
+    torch.testing.assert_close(actual.loss, expected.loss, atol=0, rtol=0)

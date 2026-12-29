@@ -226,10 +226,16 @@ def decode_streams(
     logits = lm_head(hidden[:, length:].unflatten(1, (config.ngram, length)))
     loss = None
     if labels is not None:
-        scores = logits[:, :1] if config.disable_ngram_loss else logits
-        loss = F.cross_entropy(
-            scores.flatten(0, 2), labels[:, None].expand(scores.shape[:3]).reshape(-1), label_smoothing=config.eps
-        )
+        targets = labels.new_full((config.ngram, labels.size(0), labels.size(1)), -100)
+        for stream in range(config.ngram):
+            if stream > 0 and config.disable_ngram_loss:
+                break
+            targets[stream] = labels
+        probs = F.log_softmax(logits.transpose(0, 1).reshape(-1, logits.size(-1)), dim=-1, dtype=torch.float32)
+        loss = F.nll_loss(probs, targets.reshape(-1), reduction="mean")
+        if config.eps > 0.0:
+            smooth = -probs.sum(dim=-1, keepdim=True)[targets.reshape(-1).ne(-100)].mean()
+            loss = (1.0 - config.eps) * loss + (config.eps / probs.size(-1)) * smooth
     return {
         "loss": loss,
         "logits": logits[:, 0],
