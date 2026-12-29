@@ -104,6 +104,28 @@ def test_padded_logits_cross_attention_cache_and_beams(tied):
     torch.testing.assert_close(scored.loss, oracle(**inputs, decoder_input_ids=prepared, labels=labels).loss)
 
 
+@pytest.mark.parametrize("tied", [True, False])
+def test_resizing_preserves_target_vocabulary_ownership(tied):
+    target_vocab = 48 if tied else 64
+    model = FSMTForConditionalGeneration(FSMTConfig(**{**_TINY, "tgt_vocab_size": target_vocab},
+                                                    tie_word_embeddings=tied))
+    original = model.get_input_embeddings().weight.detach().clone()
+    target = model.get_decoder().token_embedding.weight.detach().clone()
+    head = model.get_output_embeddings().weight.detach().clone()
+    resized = model.resize_token_embeddings(54, pad_to_multiple_of=8, mean_resizing=False)
+    assert resized.num_embeddings == 56
+    torch.testing.assert_close(resized.weight[:original.shape[0]], original)
+    if tied:
+        assert model.get_decoder().token_embedding.num_embeddings == 56
+        assert model.get_decoder().token_embedding.weight is model.get_output_embeddings().weight is resized.weight
+        assert model.get_output_embeddings().out_features == 56
+    else:
+        torch.testing.assert_close(model.get_decoder().token_embedding.weight, target)
+        torch.testing.assert_close(model.get_output_embeddings().weight, head)
+    serialized = FSMTConfig.from_dict(model.config.to_dict())
+    assert (serialized.vocab, serialized.tgt_vocab_size) == (56, 56 if tied else target_vocab)
+
+
 @pytest.fixture
 def legacy_checkpoint(tmp_path):
     pytest.importorskip("sacremoses")

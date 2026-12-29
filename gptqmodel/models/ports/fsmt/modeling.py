@@ -117,6 +117,22 @@ class FSMTForConditionalGeneration(BartModelBase, GenerationMixin):
     def set_input_embeddings(self, embeddings):
         self.model.encoder.token_embedding = embeddings
 
+    def resize_token_embeddings(self, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):
+        from ..runtime.checkpoint_io import _get_resized_embeddings
+
+        embeddings = self.get_input_embeddings()
+        if new_num_tokens is None and pad_to_multiple_of is None:
+            return embeddings
+        _get_resized_embeddings(self, embeddings, new_num_tokens, pad_to_multiple_of, mean_resizing)
+        vocab = embeddings.num_embeddings
+        self.config.vocab = self.vocab_size = vocab
+        if self.config.tie_word_embeddings:
+            self.config.tgt_vocab_size = vocab
+            self.get_decoder().token_embedding.num_embeddings = vocab
+            self.lm_head.out_features = vocab
+            self.tie_weights()
+        return embeddings
+
     def prepare_decoder_input_ids_from_labels(self, labels):
         padding = self.config.pad_token_id
         labels = labels.masked_fill(labels.eq(-100), padding)
