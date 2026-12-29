@@ -1,0 +1,492 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""AWQ packing, affine rounding and repack scratch: exact results, bounded peaks.
+
+Every packed, rounded, gathered and repaired value is pinned against an
+independent scalar or full-plane oracle. The memory bounds pin the absence of
+the previous full-width INT32/INT64/FP32 transient planes on CPU and CUDA.
+"""
+
+from __future__ import annotations
+
+import math
+import weakref
+
+import pytest
+import torch
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from gptqmodel.quantization.awq.utils.packing_utils import pack_exllama, unpack_reorder_pack
+from gptqmodel_torch.awq import (
+    AWQ_ORDER,
+    _pack_contiguous,
+    awq_affine_codes,
+    pack_awq_columns,
+)
+from gptqmodel_torch.awq_quantize import (
+    _awq_bound_affine_codes,
+    _awq_round_affine_codes,
+    quantize_awq_weight,
+)
+
+
+pytestmark = [pytest.mark.cpu, pytest.mark.gpu]
+
+
+class _AllocationProbe(TorchDispatchMode):
+    """Record every newly allocated storage and its peak live byte total."""
+
+    def __init__(self, inputs=()):
+        super().__init__()
+        self._existing = {tensor.untyped_storage().data_ptr() for tensor in inputs if isinstance(tensor, torch.Tensor)}
+        self._live = {}
+        self.peak_bytes = 0
+        self.max_bytes = 0
+        self.max_int64_numel = 0
+
+    def _live_bytes(self):
+        total = 0
+        dead = []
+        for ptr, (ref, nbytes) in self._live.items():
+            if ref() is None:
+                dead.append(ptr)
+            else:
+                total += nbytes
+        for ptr in dead:
+            del self._live[ptr]
+        return total
+
+    def _record(self, value):
+        if not isinstance(value, torch.Tensor):
+            return
+        storage = value.untyped_storage()
+        ptr = storage.data_ptr()
+        if ptr in self._existing:
+            return
+        if ptr not in self._live:
+            nbytes = storage.nbytes()
+            self._live[ptr] = (weakref.ref(storage), nbytes)
+            self.max_bytes = max(self.max_bytes, nbytes)
+            if value.dtype == torch.int64:
+                self.max_int64_numel = max(self.max_int64_numel, value.numel())
+        self.peak_bytes = max(self.peak_bytes, self._live_bytes())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        values = out if isinstance(out, tuple) else (out,)
+        for value in values:
+            self._record(value)
+        self.peak_bytes = max(self.peak_bytes, self._live_bytes())
+        return out
+
+
+def _signed32(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - 0x100000000 if value >= 0x80000000 else value
+
+
+def _pack_contiguous_oracle(values: torch.Tensor, bits: int) -> torch.Tensor:
+    count = values.shape[-1]
+    if count == 0:
+        return torch.empty((*values.shape[:-1], 0), dtype=torch.int32, device=values.device)
+    mask = (1 << bits) - 1
+    word_count = math.ceil(count * bits / 32)
+    rows = values.reshape(-1, count).tolist()
+    packed_rows = []
+    for row in rows:
+        codes = [int(value) & mask for value in row]
+        words = []
+        for word in range(word_count):
+            word_value = 0
+            for bit_position in range(word * 32, word * 32 + 32):
+                code_index = bit_position // bits
+                if code_index >= count:
+                    break
+                bit = (codes[code_index] >> (bit_position % bits)) & 1
+                word_value |= bit << (bit_position - word * 32)
+            words.append(_signed32(word_value))
+        packed_rows.append(words)
+    result = torch.tensor(packed_rows, dtype=torch.int32, device=values.device)
+    return result.reshape(*values.shape[:-1], word_count)
+
+
+def _pack_columns_oracle(codes: torch.Tensor, bits: int, order=None) -> torch.Tensor:
+    pack_num = 32 // bits
+    columns = codes.shape[-1] // pack_num
+    mask = (1 << bits) - 1
+    rows = codes.reshape(-1, codes.shape[-1]).tolist()
+    packed_rows = []
+    for row in rows:
+        words = []
+        for column in range(columns):
+            word = 0
+            for index in range(pack_num):
+                lane = index if order is None else order[index]
+                value = int(row[column * pack_num + lane]) & mask
+                word |= value << (index * bits)
+            words.append(_signed32(word))
+        packed_rows.append(words)
+    result = torch.tensor(packed_rows, dtype=torch.int32, device=codes.device)
+    return result.reshape(*codes.shape[:-1], columns)
+
+
+def _unpack_natural_oracle(packed: torch.Tensor, bits: int, count: int | None) -> torch.Tensor:
+    rows, words = packed.shape
+    raw = (packed.cpu().to(torch.int64) & 0xFFFFFFFF).tolist()
+    if bits == 4:
+        count = count if count is not None else words * 8
+        result = torch.zeros((rows, count), dtype=torch.int64)
+        for row in range(rows):
+            for word_index in range(words):
+                word = raw[row][word_index]
+                for lane in range(8):
+                    column = word_index * 8 + AWQ_ORDER[lane]
+                    if column < count:
+                        result[row, column] = (word >> (4 * lane)) & 15
+        return result.to(packed.device)
+
+    count = count if count is not None else words * 32 // bits
+    mask = (1 << bits) - 1
+    result = torch.zeros((rows, count), dtype=torch.int64)
+    for row in range(rows):
+        for code_index in range(count):
+            bit = code_index * bits
+            word, shift = divmod(bit, 32)
+            value = raw[row][word] >> shift
+            if shift + bits > 32:
+                value |= raw[row][word + 1] << (32 - shift)
+            result[row, code_index] = value & mask
+    return result.to(packed.device)
+
+
+def _pack_exllama_oracle(codes: torch.Tensor, zeros: torch.Tensor, bits: int) -> tuple[torch.Tensor, torch.Tensor]:
+    if bits != 4:
+        return (
+            _pack_contiguous_oracle(codes.T.contiguous(), bits).T.contiguous(),
+            _pack_contiguous_oracle(zeros, bits),
+        )
+
+    rows, columns = codes.shape
+    code_rows = codes.cpu().tolist()
+    qweight = torch.zeros((rows // 8, columns), dtype=torch.int32, device=codes.device)
+    for group in range(rows // 8):
+        for column in range(columns):
+            word = 0
+            for lane in range(8):
+                word |= (int(code_rows[group * 8 + lane][column]) & 15) << (4 * lane)
+            qweight[group, column] = _signed32(word)
+
+    zero_rows = zeros.cpu().tolist()
+    qzeros = torch.zeros((zeros.shape[0], columns // 8), dtype=torch.int32, device=zeros.device)
+    for group in range(zeros.shape[0]):
+        for word_index in range(columns // 8):
+            word = 0
+            for lane in range(8):
+                word |= (int(zero_rows[group][word_index * 8 + lane]) & 15) << (4 * lane)
+            qzeros[group, word_index] = _signed32(word)
+    return qweight, qzeros
+
+
+def _round_quotient_reference(numerator, divisor):
+    dtype = torch.promote_types(torch.promote_types(numerator.dtype, divisor.dtype), torch.float32)
+    if dtype != torch.float32 or torch.float32 not in (numerator.dtype, divisor.dtype):
+        quotient = numerator.to(dtype=dtype, copy=True)
+        return quotient.div_(divisor).round_()
+    quotient = numerator.to(device=divisor.device, dtype=torch.float64)
+    quotient.div_(divisor.to(device=numerator.device, dtype=torch.float64))
+    return quotient.round_().to(device=numerator.device, dtype=dtype)
+
+
+def _round_affine_reference(weight, scales, zeros, max_code):
+    codes = _round_quotient_reference(weight, scales)
+    return codes.add_(zeros.to(codes.dtype)).clamp_(0, max_code).to(weight.dtype)
+
+
+def _bound_affine_reference(codes, zeros, scales, max_code):
+    decoded = (codes - zeros).mul_(scales).to(codes.dtype)
+    bounded = torch.where(decoded == -float("inf"), codes + 1, codes)
+    bounded = torch.where(decoded == float("inf"), bounded - 1, bounded)
+    return bounded.clamp_(0, max_code)
+
+
+def _affine_irregular_reference(weight, scales, zeros, group_index, max_code):
+    dtype = torch.promote_types(torch.promote_types(weight.dtype, scales.dtype), torch.float32)
+    divisor = scales.index_select(1, group_index)
+    codes = _round_quotient_reference(weight, divisor).to(dtype=dtype)
+    return codes.add_(zeros.to(dtype).index_select(1, group_index)).clamp_(0, max_code)
+
+
+def _quantize_reference(weight, bits, group_size):
+    out_features, in_features = weight.shape
+    max_code = (1 << bits) - 1
+    groups = weight.reshape(-1, group_size)
+    zero = torch.zeros_like(groups[:, :1])
+    minimum = torch.minimum(groups.amin(dim=1, keepdim=True), zero)
+    maximum = torch.maximum(groups.amax(dim=1, keepdim=True), zero)
+    info = torch.finfo(weight.dtype)
+    floor = float(info.smallest_normal) * float(info.eps)
+    span = maximum.float() - minimum.float()
+    scales = (span / max_code).clamp(min=floor).to(weight.dtype)
+    zeros = (-(minimum.float() / scales.float()).round()).clamp(0, max_code)
+    zeros = zeros.to(weight.dtype)
+    codes = ((groups.float() / scales.float()).round() + zeros.float()).clamp_(0, max_code).to(weight.dtype)
+    codes_t = codes.reshape_as(weight).T
+    zeros_t = zeros.reshape(out_features, -1).T.to(torch.int32)
+    if bits == 4:
+        qweight = _pack_columns_oracle(codes_t, bits, AWQ_ORDER)
+        qzeros = _pack_columns_oracle(zeros_t, bits, AWQ_ORDER)
+    else:
+        qweight = _pack_contiguous_oracle(codes_t, bits)
+        qzeros = _pack_contiguous_oracle(zeros_t, bits)
+    return {
+        "qweight": qweight,
+        "qzeros": qzeros,
+        "scales": scales.reshape(out_features, -1).T.contiguous(),
+    }
+
+
+@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8])
+@pytest.mark.parametrize("shape", [(4, 64), (3, 37), (2, 17), (1, 1), (2, 0)])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64, torch.float16])
+def test_pack_contiguous_matches_scalar_bit_oracle(bits, shape, dtype):
+    torch.manual_seed(0)
+    rows, columns = shape
+    values = torch.randint(-20, 300, (rows, columns), dtype=torch.int32).to(dtype)
+    actual = _pack_contiguous(values, bits)
+    expected = _pack_contiguous_oracle(values, bits)
+    assert torch.equal(actual, expected)
+    # A non-contiguous transpose must use the same stride-aware packing.
+    transposed = values.T.contiguous().T
+    if transposed.stride(-1) != 1:
+        assert torch.equal(_pack_contiguous(transposed, bits), expected)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("dtype", [torch.int32, torch.int64, torch.float16])
+def test_pack_awq_columns_matches_scalar_oracle(bits, dtype):
+    torch.manual_seed(1)
+    pack_num = 32 // bits
+    columns = pack_num * 3 + 2
+    values = torch.randint(-4, 1 << bits, (7, columns), dtype=torch.int32).to(dtype)
+    orders = (None, AWQ_ORDER) if bits == 4 else (None,)
+    for order in orders:
+        actual = pack_awq_columns(values, bits, order=order)
+        expected = _pack_columns_oracle(values, bits, order=order)
+        assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 7, 8])
+def test_unpack_reorder_pack_matches_reference(bits):
+    torch.manual_seed(2)
+    rows, columns = 32, 24
+    words = math.ceil(columns * bits / 32)
+    if bits == 4:
+        words = columns // 8
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, words), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (4, words), dtype=torch.int32)
+
+    expected_weight, expected_zeros = _pack_exllama_oracle(
+        _unpack_natural_oracle(qweight, bits, None),
+        _unpack_natural_oracle(qzeros, bits, None),
+        bits,
+    )
+    actual_weight, actual_zeros = unpack_reorder_pack(qweight, qzeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize("bits", [3, 4, 8])
+def test_pack_exllama_matches_reference(bits):
+    torch.manual_seed(3)
+    rows, columns = 24, 32
+    if bits == 4:
+        rows, columns = 32, 32
+    codes = torch.randint(0, 1 << bits, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 1 << bits, (4, columns), dtype=torch.int32)
+
+    actual_weight, actual_zeros = pack_exllama(codes, zeros, bits)
+    expected_weight, expected_zeros = _pack_exllama_oracle(codes, zeros, bits)
+
+    assert torch.equal(actual_weight, expected_weight)
+    assert torch.equal(actual_zeros, expected_zeros)
+
+
+@pytest.mark.parametrize(
+    "weight_dtype,scale_dtype",
+    [
+        (torch.float16, torch.float16),
+        (torch.bfloat16, torch.bfloat16),
+        (torch.float32, torch.float32),
+        (torch.float16, torch.float32),
+    ],
+)
+@pytest.mark.parametrize("shape", [(4, 128), (4096, 2048)])
+def test_awq_round_affine_codes_matches_full_plane_reference(weight_dtype, scale_dtype, shape):
+    if shape[0] * shape[1] > 1 << 20 and weight_dtype is torch.bfloat16:
+        pytest.skip("large BF16 case covered by FP16/FP32 matrix")
+    torch.manual_seed(4)
+    weight = torch.randn(shape, dtype=weight_dtype) * 3
+    scales = torch.rand(shape[0], 1, dtype=scale_dtype) + 0.5
+    zeros = torch.randint(0, 16, (shape[0], 1), dtype=torch.int32).to(weight_dtype)
+
+    actual = _awq_round_affine_codes(weight, scales, zeros, 15)
+    expected = _round_affine_reference(weight, scales, zeros, 15)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("shape", [(2, 128), (4096, 2048)])
+def test_awq_bound_affine_codes_matches_full_plane_reference(dtype, shape):
+    torch.manual_seed(5)
+    codes = torch.randint(0, 16, shape, dtype=torch.int32).to(dtype)
+    zeros = torch.randint(0, 16, (shape[0], 1), dtype=torch.int32).to(dtype)
+    scales = torch.rand(shape[0], 1, dtype=dtype) * 0.5 + 0.5
+    scales[::5] = torch.tensor(torch.finfo(dtype).max / 4, dtype=dtype)
+
+    actual = _awq_bound_affine_codes(codes, zeros, scales, 15)
+    expected = _bound_affine_reference(codes, zeros, scales, 15)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize(
+    "weight_dtype,scale_dtype",
+    [
+        (torch.float16, torch.float16),
+        (torch.bfloat16, torch.bfloat16),
+        (torch.float32, torch.float32),
+    ],
+)
+@pytest.mark.parametrize("shape", [(32, 128), (2048, 2048)])
+def test_awq_affine_codes_irregular_matches_full_gather(weight_dtype, scale_dtype, shape):
+    torch.manual_seed(6)
+    rows, columns = shape
+    groups = columns // 32
+    weight = torch.randn(shape, dtype=weight_dtype) * 3
+    scales = torch.rand(rows, groups, dtype=scale_dtype) + 0.5
+    zeros = torch.randint(0, 16, (rows, groups), dtype=torch.int32).to(weight_dtype)
+    group_index = torch.randint(0, groups, (columns,), dtype=torch.int64)
+
+    actual = awq_affine_codes(weight, scales, zeros, group_index, 15)
+    expected = _affine_irregular_reference(weight, scales, zeros, group_index, 15)
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 8])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    "shape,group_size",
+    [((16, 128), 32), ((24, 256), 128)],
+)
+def test_quantize_awq_weight_matches_independent_reference(bits, dtype, shape, group_size):
+    torch.manual_seed(7)
+    weight = torch.randn(shape, dtype=dtype)
+    actual = quantize_awq_weight(weight, bits=bits, group_size=group_size)
+    expected = _quantize_reference(weight, bits, group_size)
+
+    for name in ("qweight", "qzeros", "scales"):
+        assert torch.equal(actual[name], expected[name]), name
+
+
+def test_quantize_awq_weight_bounds_full_code_planes():
+    torch.manual_seed(8)
+    weight = torch.randn(2048, 4096, dtype=torch.float16)
+    with _AllocationProbe([weight]) as probe:
+        quantize_awq_weight(weight, bits=4, group_size=128)
+
+    assert probe.max_bytes <= weight.nbytes
+    assert probe.peak_bytes < 2.5 * weight.nbytes
+
+
+def test_pack_contiguous_bounds_int32_code_plane():
+    torch.manual_seed(9)
+    values = torch.randint(0, 256, (2048, 2048), dtype=torch.int32).to(torch.float16)
+    with _AllocationProbe([values]) as probe:
+        _pack_contiguous(values, 8)
+
+    assert probe.max_bytes < values.nbytes
+    assert probe.peak_bytes <= values.nbytes
+
+
+def test_unpack_reorder_pack_avoids_full_int64_code_plane():
+    torch.manual_seed(10)
+    rows = columns = 2048
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, columns // 8), dtype=torch.int32)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, columns // 8), dtype=torch.int32)
+    code_plane_bytes = rows * columns * 4
+    with _AllocationProbe([qweight, qzeros]) as probe:
+        unpack_reorder_pack(qweight, qzeros, 4)
+
+    assert probe.max_int64_numel <= 1024
+    assert probe.peak_bytes <= 2 * code_plane_bytes
+
+
+def test_pack_exllama_avoids_full_int64_code_plane():
+    torch.manual_seed(11)
+    rows = columns = 2048
+    codes = torch.randint(0, 16, (rows, columns), dtype=torch.int32)
+    zeros = torch.randint(0, 16, (32, columns), dtype=torch.int32)
+    with _AllocationProbe([codes, zeros]) as probe:
+        pack_exllama(codes, zeros, 4)
+
+    assert probe.max_int64_numel <= 1024
+    assert probe.peak_bytes <= codes.nbytes
+
+
+def test_bound_affine_codes_peak_below_full_plane():
+    torch.manual_seed(12)
+    rows = columns = 4096
+    codes = torch.randint(0, 16, (rows, columns), dtype=torch.float16)
+    zeros = torch.randint(0, 1, (rows, 1), dtype=torch.float16)
+    scales = torch.rand(rows, 1, dtype=torch.float16) + 0.5
+    scales[::7] = torch.tensor(65504, dtype=torch.float16) / 15
+    with _AllocationProbe([codes, zeros, scales]) as probe:
+        _awq_bound_affine_codes(codes, zeros, scales, 15)
+
+    assert probe.peak_bytes <= 3 * codes.nbytes
+
+
+def test_affine_codes_irregular_peak_bounded():
+    torch.manual_seed(13)
+    rows = columns = 4096
+    groups = columns // 128
+    weight = torch.randn(rows, columns, dtype=torch.float16)
+    scales = torch.rand(rows, groups, dtype=torch.float16) + 0.5
+    zeros = torch.randint(0, 1, (rows, groups), dtype=torch.int32).half()
+    group_index = torch.randint(0, groups, (columns,), dtype=torch.int64)
+    output_bytes = rows * columns * 4
+    with _AllocationProbe([weight, scales, zeros, group_index]) as probe:
+        awq_affine_codes(weight, scales, zeros, group_index, 15)
+
+    assert probe.peak_bytes <= 1.5 * output_bytes
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak test")
+def test_quantize_awq_weight_cuda_peak_below_full_code_planes():
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(14)
+    weight = torch.randn(4096, 4096, dtype=torch.float16, device=device)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    quantize_awq_weight(weight, bits=4, group_size=128)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    assert peak <= 2.5 * weight.nbytes
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA peak test")
+def test_unpack_reorder_pack_cuda_peak_bounded():
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(15)
+    rows = columns = 4096
+    qweight = torch.randint(-(2**31), 2**31 - 1, (rows, columns // 8), dtype=torch.int32, device=device)
+    qzeros = torch.randint(-(2**31), 2**31 - 1, (32, columns // 8), dtype=torch.int32, device=device)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    unpack_reorder_pack(qweight, qzeros, 4)
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    assert peak <= 2 * rows * columns * 4

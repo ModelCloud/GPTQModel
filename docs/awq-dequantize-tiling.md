@@ -57,7 +57,11 @@ of the same `codes` storage would invalidate tensors already saved for backward.
 For four-bit weights, extraction offsets derived from `AWQ_REVERSE_ORDER` emit
 codes and zero points in natural column order. Other widths use the continuous
 little-endian bit stream. `_unpack_columnwise` keeps INT64 as its default so
-packing and repacking consumers retain their existing arithmetic.
+bit-stream callers retain their existing arithmetic; `unpack_reorder_pack`
+requests INT32 codes and supplies the reverse offsets for INT4, so repacking
+avoids the full INT64 code plane, the separate column gather and the
+post-unpack mask copy. Its bounded packing scratch is documented in
+[AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch).
 
 ## Capture-safe extraction offsets
 

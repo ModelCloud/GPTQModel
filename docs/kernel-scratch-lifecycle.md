@@ -8142,6 +8142,211 @@ parity across devices, dtypes, learn and replay branches, partial groups,
 gradients, trainer parameter parity, in-place LET fold parity, clone privacy
 and FP64 oracle checks.  After the change all 30 nodes pass.
 
+## AWQ packing, affine rounding and repack scratch
+
+The AWQ checkpoint packers and standalone affine quantizer keep only the
+packed checkpoint tensors and bounded scratch. The previous implementations
+materialized full-width code planes while selecting packed fields, narrowing
+bit streams, rounding affine codes, repairing overflowing groups and
+repacking ExLlama layouts.
+
+| Helper | Previous full-width scratch | Current bounded scratch |
+| --- | --- | --- |
+| `_pack_contiguous` (`gptqmodel_torch/awq.py:27`) | Masked full INT32 code copy, padded full copy and per-word `torch.where` fields | `as_strided` view over 32-code blocks, one masked/shifted INT32 field copy per word, tiny 32-column tail only |
+| `pack_awq_columns` (`gptqmodel_torch/awq.py:67`) | Full masked lane and shifted lane planes before OR | One reusable owned INT32 lane buffer copied from the strided input, masked and shifted in place, then ORed into the packed words |
+| `pack_exllama` (`gptqmodel/quantization/awq/utils/packing_utils.py:54`) | Full INT64 shifted plane for all eight INT4 lanes, then narrow to INT32 | Lane-by-lane INT32 shift and accumulate; modulo 2^32 matches the narrowed INT64 sum |
+| `unpack_reorder_pack` (`gptqmodel/quantization/awq/utils/packing_utils.py:75`) | Full INT64 code plane, `reverse_awq_order` column gather and separate mask | Reverse extraction offsets emit natural column order directly; INT32 codes mask in place before `pack_exllama` |
+| `_awq_round_affine_codes` (`gptqmodel_torch/awq_quantize.py:131`) | Full FP32 quotient plane, then clamp and full output cast | Row tiles; FP32 output slices receive the FP64-rounded quotient directly; FP64 sources keep one expression |
+| `_awq_bound_affine_codes` (`gptqmodel_torch/awq_quantize.py:118`) | Full-plane multiply, two full `torch.where` planes and clamp | Row tiles update a cloned/owned output in place; dense repair uses `_awq_bound_affine_codes_inplace` to avoid a second code plane |
+| `awq_affine_codes` (`gptqmodel_torch/awq.py:119`) | Irregular group maps gather full divisor and zero planes at weight shape | Irregular maps gather metadata per row tile and convert zero points per tile; regular integer groups keep the broadcast path |
+| `_awq_round_quotient` (`gptqmodel_torch/awq.py:93`) | Broadcast divisor to full numerator shape before a device move | Slice the matching leading dimension and release each FP64 quotient tile |
+| `_unpack_columnwise` (`gptqmodel_torch/awq.py:150`) | Full masked INT64 assignment for non-INT4 widths | Copy into the word slice and mask in place |
+| `quantize_awq_weight` (`gptqmodel_torch/awq_quantize.py:173`) | Full `.to(torch.int32)` copy of the codes before `pack_awq` | Pass the float code view to `pack_awq`; packers cast each field or lane |
+
+The diagrams below show the old full-plane flow and the shipped bounded flow.
+The repack path also keeps the NPU `pack_exllama` powers branch and all
+public function signatures unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane AWQ pack and repack"]
+        V0["_pack_contiguous values"] --> M0["mask full INT32 code copy"]
+        M0 --> P0["pad full copy to 32-code blocks"]
+        P0 --> W0["torch.where fields and sum per word"]
+        C0["pack_awq_columns codes"] --> L0["mask full lane plane"]
+        L0 --> S0["shift full lane plane"]
+        S0 --> O0["OR into packed words"]
+        E0["pack_exllama INT4 codes"] --> I0["shift full INT64 plane"]
+        I0 --> R0["sum lanes and narrow to INT32"]
+        U0["unpack_reorder_pack packed"] --> U1["unpack INT64 code plane"]
+        U1 --> U2["reverse_awq_order column gather"]
+        U2 --> U3["mask and pack_exllama"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded AWQ pack and repack"]
+        V1["_pack_contiguous values"] --> A1{"count == 0?"}
+        V1 -. "bits outside 2..8" .-> X1["raise ValueError"]
+        A1 -- yes --> E1["return empty words"]
+        A1 -- no --> B1["as_strided view over 32-code blocks"]
+        B1 --> C1["copy one INT32 field per word"]
+        C1 --> D1["mask and shift in place; sum into words"]
+        D1 --> T1{"remainder columns?"}
+        T1 -- yes --> T2["32-column tail only"]
+        T1 -- no --> R1["return packed words"]
+        T2 --> R1
+        C2["pack_awq_columns codes"] --> L2["copy strided lane into reused INT32 buffer"]
+        C2 -. "codes dim under 2" .-> X2["raise ValueError"]
+        L2 --> S2["mask and shift buffer in place"]
+        S2 --> O2["OR into packed words"]
+        E2["pack_exllama INT4 codes"] --> I2["lane loop: INT32 shift and add"]
+        I2 --> R2["return ExLlama words"]
+        U2["unpack_reorder_pack packed"] --> S3["_derive_awq_shifts reverse offsets"]
+        S3 --> D3["_unpack_columnwise INT32 natural codes"]
+        D3 --> P3["pack_exllama; no column gather"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1,X2 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_AFFINE["Before: full-plane affine rounding and metadata"]
+        W0["_awq_round_affine_codes weight"] --> Q0["_awq_round_quotient full FP32 plane"]
+        Q0 --> A0["add zeros and clamp full plane"]
+        A0 --> C0["cast full plane to weight dtype"]
+        B0["_awq_bound_affine_codes codes"] --> D0["multiply full plane"]
+        D0 --> E0["two full torch.where planes"]
+        G0["awq_affine_codes irregular"] --> H0["index_select full divisor"]
+        G0 --> I0["index_select full zero points"]
+        H0 --> J0["round and clamp full plane"]
+        I0 --> J0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_AFFINE["After: row-tiled affine rounding and metadata"]
+        W1["_awq_round_affine_codes weight"] --> S1{"weight ndim 0 or small?"}
+        S1 -- yes --> Q1["_awq_round_quotient single expression"]
+        S1 -- no --> R1["row tile loop"]
+        R1 --> F1{"FP32 direct path?"}
+        F1 -- yes --> D1["FP64 quotient into FP32 result slice"]
+        F1 -- no --> T1["_awq_round_quotient tile"]
+        D1 --> Z1["add zeros and clamp in place"]
+        T1 --> Z1
+        Z1 --> O1["copy into FP16/BF16 result slice"]
+        B1["_awq_bound_affine_codes codes"] --> B2["clone codes; row tiles"]
+        B2 --> B3["_awq_bound_affine_into tile"]
+        B4["_awq_bound_affine_codes_inplace codes"] --> B3
+        B3 --> B5["decode, add/subtract masks in place, clamp"]
+        G1["awq_affine_codes irregular"] --> G2{"weight ndim 2 and rows > tile?"}
+        G2 -- no --> G3["single expression fallback"]
+        G2 -- yes --> G4["row tile: gather divisor and zeros"]
+        G4 --> G5["round, add zeros, clamp, copy to output"]
+    end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class Q1,G3 fallback
+```
+
+The regression tests live in
+[tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py)
+and the benchmark lives in
+[scripts/bench_awq_utils_memory.py](../scripts/bench_awq_utils_memory.py).
+Every packed, rounded, repaired and gathered value is compared with an
+independent scalar bit-stream or full-plane oracle on CPU and CUDA. On the
+unmodified base commit `ea1f5c1cc`, the eight memory-bound assertions fail
+(full-width INT32/INT64/FP32 code planes exceed the bounds) while the 160
+oracle and parity cases pass; with this change all 168 cases pass and the
+CUDA-gated test skips when no GPU is present.
+
+Measured on 2026-12-29 on a shared host with concurrent agents. CUDA used
+`CUDA_VISIBLE_DEVICES=3`, one idle RTX 4090 (SM89), torch `2.15.0+cu132`; the
+load average was about 90-100 during the final pair of runs. CPU used
+`--threads 8` with the same shared host load; latency is noisy while other
+agents run, while peak bytes are deterministic. The commands were:
+
+```bash
+PYTHONPATH=. /root/venv/bin/python scripts/bench_awq_utils_memory.py \
+    --device cpu --size 4096 --threads 8 --iters 5
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+    scripts/bench_awq_utils_memory.py --device cuda:0 --size 4096 --iters 7
+```
+
+CUDA 4096x4096 FP16 weights and INT32 code fixtures (peak delta in MiB,
+median latency in ms):
+
+| Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| `quantize_awq_weight` 4-bit, group 128 | 121.00 | 49.00 | 1.262 | 0.987 |
+| `quantize_awq_weight` 8-bit, group 128 | 209.00 | 57.00 | 1.862 | 1.497 |
+| `pack_awq_columns` 4-bit | 24.00 | 16.00 | 0.793 | 0.686 |
+| `_pack_contiguous` 8-bit INT32 | 112.00 | 24.00 | 0.951 | 0.556 |
+| `_pack_contiguous` 8-bit INT64 | 128.00 | 24.00 | 1.165 | 0.685 |
+| `unpack_reorder_pack` 4-bit | 273.00 | 80.50 | 1.562 | 0.413 |
+| `pack_exllama` 4-bit | 144.00 | 16.00 | 0.423 | 0.241 |
+| `_awq_round_affine_codes` FP16 | 96.00 | 48.00 | 0.481 | 0.306 |
+| `_awq_bound_affine_codes` FP16 | 144.00 | 44.00 | 0.530 | 0.278 |
+| `awq_affine_codes` regular group | 64.50 | 64.50 | 0.443 | 0.444 |
+| `awq_affine_codes` irregular group | 128.50 | 74.03 | 0.850 | 0.692 |
+| `_awq_round_quotient` FP32 | 32.01 | 24.01 | 0.160 | 0.170 |
+
+CPU 4096x4096 FP16 fixtures (peak delta in MiB, median latency in ms):
+
+| Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| `quantize_awq_weight` 4-bit, group 128 | 121.00 | 49.00 | 72.573 | 30.144 |
+| `quantize_awq_weight` 8-bit, group 128 | 209.00 | 57.00 | 81.705 | 32.014 |
+| `pack_awq_columns` 4-bit | 24.00 | 16.00 | 2.941 | 2.314 |
+| `_pack_contiguous` 8-bit INT32 | 112.00 | 24.00 | 34.756 | 8.044 |
+| `_pack_contiguous` 8-bit INT64 | 128.00 | 24.00 | 46.778 | 9.717 |
+| `unpack_reorder_pack` 4-bit | 273.00 | 80.50 | 99.876 | 13.859 |
+| `pack_exllama` 4-bit | 144.00 | 16.00 | 49.176 | 0.871 |
+| `_awq_round_affine_codes` FP16 | 96.00 | 48.00 | 20.305 | 7.261 |
+| `_awq_bound_affine_codes` FP16 | 128.00 | 44.00 | 66.793 | 13.823 |
+| `awq_affine_codes` regular group | 64.50 | 64.50 | 35.746 | 13.003 |
+| `awq_affine_codes` irregular group | 128.50 | 74.03 | 144.401 | 72.942 |
+| `_awq_round_quotient` FP32 | 32.01 | 24.01 | 8.432 | 0.513 |
+
+The CPU latency column was sampled while other agents loaded the shared host;
+the bounds and bitwise parity are stable. The largest reductions come from
+removing full-width INT32/INT64 code planes from packing and repacking, and
+from row-tiling affine rounding and irregular group metadata. The regular
+group path is intentionally unchanged (its equal peak and differing latency
+are shared-host variance), and the NPU `pack_exllama` powers path is retained.
+
+Contracts:
+
+- Every public AWQ helper keeps its existing signature and returns the same
+  bit pattern as the previous implementation on CPU and CUDA.
+- `_pack_contiguous` reads full 32-code blocks through a stride view and only
+  allocates one word-sized field copy per packed word plus a 32-column tail
+  when the last block is partial; an empty width returns an empty packed
+  tensor.
+- `pack_awq_columns` copies each strided lane into one reusable owned INT32
+  buffer before masking and shifting, so it never mutates caller codes and
+  never keeps a second full lane plane.
+- `pack_exllama` INT4 lanes and `unpack_reorder_pack` decode codes as INT32;
+  their modulo-2^32 sums and natural column order match the previous INT64
+  path. Non-INT4 widths continue through `_pack_contiguous`.
+- `_awq_round_affine_codes`, `_awq_bound_affine_codes` and `_awq_bound_affine_codes_inplace`
+  bound row scratch by `_AWQ_AFFINE_TILE_ELEMENTS` / `_AWQ_CODE_TILE_ELEMENTS`
+  (1M and 4M elements), write into an owned result, and leave inputs
+  unchanged except for the explicit in-place helper used on freshly owned
+  repair codes.
+- `awq_affine_codes` keeps the regular integer-group broadcast path and tiles
+  only irregular 2-D group maps; scalar, small and non-2-D shapes retain the
+  single-expression path.
+- No scratch is cached between calls; only the existing device-local
+  `_AWQ_SHIFTS_CACHE` extraction table is retained.
+
+The regressions are in
+[tests/test_awq_pack_rounding_scratch.py](../tests/test_awq_pack_rounding_scratch.py).
+The benchmark is
+[scripts/bench_awq_utils_memory.py](../scripts/bench_awq_utils_memory.py).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

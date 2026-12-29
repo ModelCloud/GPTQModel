@@ -13,8 +13,6 @@ from gptqmodel_torch.awq import (
     AWQ_REVERSE_ORDER,
     _derive_awq_shifts,
     _pack_contiguous,
-    reverse_awq_order,
-    unpack_awq,
 )
 from gptqmodel_torch.awq import (
     AWQ_ORDER as AWQ_ORDER,
@@ -30,6 +28,12 @@ from gptqmodel_torch.awq import (
 )
 from gptqmodel_torch.awq import (
     pack_awq_columns as pack_awq_columns,
+)
+from gptqmodel_torch.awq import (
+    reverse_awq_order as reverse_awq_order,
+)
+from gptqmodel_torch.awq import (
+    unpack_awq as unpack_awq,
 )
 from gptqmodel_torch.layout import is_transformers_conv1d
 
@@ -59,13 +63,26 @@ def pack_exllama(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
             powers = torch.pow(torch.full_like(shifts, 2, dtype=torch.int64), shifts.to(torch.int64))
             qweight = (iweights.to(torch.int64) * powers[None, :, None]).sum(dim=1).to(torch.int32)
         else:
-            qweight = torch.bitwise_left_shift(iweights, shifts[None, :, None]).sum(dim=1).to(torch.int32)
+            # Pack one lane at a time in INT32. The modulo-2^32 sum matches
+            # the previous INT64 sum narrowed to INT32, while avoiding the
+            # full-width INT64 shifted copy of every code.
+            qweight = torch.zeros((iweights.shape[0], iweights.shape[2]), dtype=torch.int32, device=iweights.device)
+            for lane in range(8):
+                shifted = iweights[:, lane, :].to(dtype=torch.int32, copy=True)
+                shifted.bitwise_left_shift_(lane * bits)
+                qweight.add_(shifted)
+                del shifted
         izeros = izeros.view(-1, izeros.shape[1] // 8, 8)
         if izeros.device.type == "npu":
             powers = torch.pow(torch.full_like(shifts, 2, dtype=torch.int64), shifts.to(torch.int64))
             qzeros = (izeros.to(torch.int64) * powers[None, None, :]).sum(dim=-1).to(torch.int32)
         else:
-            qzeros = torch.bitwise_left_shift(izeros, shifts[None, None, :]).sum(dim=-1).to(torch.int32)
+            qzeros = torch.zeros((izeros.shape[0], izeros.shape[1]), dtype=torch.int32, device=izeros.device)
+            for lane in range(8):
+                shifted = izeros[:, :, lane].to(dtype=torch.int32, copy=True)
+                shifted.bitwise_left_shift_(lane * bits)
+                qzeros.add_(shifted)
+                del shifted
         return qweight, qzeros
     # GPTQ/ExLlama packs the input axis of qweight and the output axis of
     # qzeros. Transposing lets the same continuous stream helper cover both.
@@ -73,14 +90,13 @@ def pack_exllama(iweights: torch.Tensor, izeros: torch.Tensor, bits: int):
 
 
 def unpack_reorder_pack(qweight, qzeros, bits):
-    # Unpack the qweight and qzeros tensors
-    iweight, izeros = unpack_awq(qweight, qzeros, bits)
-    # Reverse the order of the iweight and izeros tensors
-    iweight, izeros = reverse_awq_order(iweight, izeros, bits)
-
-    # overflow checks
-    iweight = torch.bitwise_and(iweight, (2**bits) - 1)
-    izeros = torch.bitwise_and(izeros, (2**bits) - 1)
+    # The reverse extraction offsets emit INT4 codes in natural column order
+    # directly, and every unpacked code is already masked to its bit width.
+    # Decoding as INT32 avoids the full INT64 code plane and the separate
+    # column gather that ``reverse_awq_order`` used to allocate.
+    shifts = _derive_awq_shifts(qweight.device, bits) if bits == 4 else None
+    iweight = _unpack_columnwise(qweight, bits, dtype=torch.int32, shifts=shifts)
+    izeros = _unpack_columnwise(qzeros, bits, dtype=torch.int32, shifts=shifts) if qzeros is not None else qzeros
 
     # Pack the qweight and qzeros tensors
     qweight, qzeros = pack_exllama(iweight, izeros, bits)
@@ -167,6 +183,4 @@ def _awq_shifts(device: torch.device, bits: int) -> torch.Tensor:
 def dequantize_gemm(qweight, qzeros, scales, bits, group_size):
     """Decode with the inference backend's per-device shift table."""
     shifts = _awq_shifts(qweight.device, bits) if bits == 4 else None
-    return _decode_awq(
-        qweight, qzeros, scales, bits, group_size, shifts=shifts, tile_bytes=_AWQ_DEQUANT_TILE_BYTES
-    )
+    return _decode_awq(qweight, qzeros, scales, bits, group_size, shifts=shifts, tile_bytes=_AWQ_DEQUANT_TILE_BYTES)

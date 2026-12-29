@@ -50,9 +50,7 @@ def _awq_affine_qparams(
     span = maximum.to(range_device).to(wide) - minimum.to(range_device).to(wide)
     # A tensor divisor uses division on CUDA. A rounded scalar reciprocal
     # can push an exact checkpoint midpoint to the adjacent scale.
-    scales = span.div_(span.new_tensor(max_code)).clamp_(min=scale_floor).to(
-        device=w.device, dtype=w.dtype
-    )
+    scales = span.div_(span.new_tensor(max_code)).clamp_(min=scale_floor).to(device=w.device, dtype=w.dtype)
 
     # A finite input range can overflow its low-precision subtraction. The
     # maximum code can also decode outside the dtype even when the scale itself
@@ -70,9 +68,7 @@ def _awq_affine_qparams(
             # the two endpoints separately before subtracting them.
             wide_device = w.device if w.device.type in ("cpu", "cuda") else "cpu"
             wide_span = maximum.to(wide_device).double() - minimum.to(wide_device).double()
-            wide_scales = wide_span.div_(wide_span.new_tensor(max_code)).clamp_(
-                min=scale_floor
-            )
+            wide_scales = wide_span.div_(wide_span.new_tensor(max_code)).clamp_(min=scale_floor)
             scales = torch.where(scales.isinf(), wide_scales.to(w.dtype).to(w.device), scales)
 
         # Round the safe scale bound once in checkpoint precision. Its nearest
@@ -115,22 +111,129 @@ def _awq_affine_qparams(
     return scales.to(w.dtype), zeros.to(w.dtype), repair
 
 
+_AWQ_CODE_TILE_ELEMENTS = 1 << 22
+_AWQ_AFFINE_TILE_ELEMENTS = 1 << 20
+
+
+def _awq_code_tile(tensor: torch.Tensor, rows: slice, leading: int) -> torch.Tensor:
+    if tensor.ndim > 0 and tensor.shape[0] == leading:
+        return tensor[rows]
+    return tensor
+
+
+def _awq_bound_affine_into(
+    out: torch.Tensor,
+    zeros: torch.Tensor,
+    scales: torch.Tensor,
+    max_code: int,
+) -> torch.Tensor:
+    # Code distances are exact integers in every supported checkpoint dtype.
+    # Check the rounded decode, including finite values just outside ±finfo.max.
+    decoded = (out - zeros).mul_(scales).to(out.dtype)
+    out.add_(decoded == -float("inf"))
+    out.add_(decoded == float("inf"), alpha=-1)
+    return out.clamp_(0, max_code)
+
+
+def _awq_bound_affine_tile(
+    codes: torch.Tensor, zeros: torch.Tensor, scales: torch.Tensor, max_code: int
+) -> torch.Tensor:
+    return _awq_bound_affine_into(codes.clone(), zeros, scales, max_code)
+
+
 def _awq_bound_affine_codes(
     codes: torch.Tensor, zeros: torch.Tensor, scales: torch.Tensor, max_code: int
 ) -> torch.Tensor:
     """Move an overflowing endpoint code one step into the finite range."""
 
-    # Code distances are exact integers in every supported checkpoint dtype.
-    # Check the rounded decode, including finite values just outside ±finfo.max.
-    decoded = (codes - zeros).mul_(scales).to(codes.dtype)
-    codes = torch.where(decoded == -float("inf"), codes + 1, codes)
-    codes = torch.where(decoded == float("inf"), codes - 1, codes)
-    return codes.clamp_(0, max_code)
+    if codes.numel() <= _AWQ_CODE_TILE_ELEMENTS:
+        return _awq_bound_affine_tile(codes, zeros, scales, max_code)
+    leading = codes.shape[0]
+    row_elements = codes.numel() // max(leading, 1)
+    tile_rows = max(1, _AWQ_CODE_TILE_ELEMENTS // max(row_elements, 1))
+    if leading <= tile_rows:
+        return _awq_bound_affine_tile(codes, zeros, scales, max_code)
+    result = codes.clone()
+    for start in range(0, leading, tile_rows):
+        rows = slice(start, min(start + tile_rows, leading))
+        _awq_bound_affine_into(
+            result[rows],
+            _awq_code_tile(zeros, rows, leading),
+            _awq_code_tile(scales, rows, leading),
+            max_code,
+        )
+    return result
+
+
+def _awq_bound_affine_codes_inplace(
+    codes: torch.Tensor, zeros: torch.Tensor, scales: torch.Tensor, max_code: int
+) -> torch.Tensor:
+    """``_awq_bound_affine_codes`` for a freshly owned ``codes`` tensor."""
+
+    if codes.numel() <= _AWQ_CODE_TILE_ELEMENTS:
+        return _awq_bound_affine_into(codes, zeros, scales, max_code)
+    leading = codes.shape[0]
+    row_elements = codes.numel() // max(leading, 1)
+    tile_rows = max(1, _AWQ_CODE_TILE_ELEMENTS // max(row_elements, 1))
+    if leading <= tile_rows:
+        return _awq_bound_affine_into(codes, zeros, scales, max_code)
+    for start in range(0, leading, tile_rows):
+        rows = slice(start, min(start + tile_rows, leading))
+        _awq_bound_affine_into(
+            codes[rows],
+            _awq_code_tile(zeros, rows, leading),
+            _awq_code_tile(scales, rows, leading),
+            max_code,
+        )
+    return codes
 
 
 def _awq_round_affine_codes(weight, scales, zeros, max_code):
     """Round the stored-grid quotient without a low-precision intermediate."""
-    return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
+
+    if weight.ndim == 0:
+        return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
+
+    dtype = torch.promote_types(torch.promote_types(weight.dtype, scales.dtype), torch.float32)
+    wide = dtype == torch.float32 and torch.float32 in (weight.dtype, scales.dtype)
+    direct = weight.dtype == torch.float32 and wide
+    # A float64 source already produces a full-width result of its own dtype;
+    # tiling it would only add a second copy. FP64 rounding needs the smaller
+    # tile budget, while FP32 rounding over half-precision operands can use
+    # the larger tile to keep launch overhead low.
+    if weight.dtype == torch.float64:
+        return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
+    tile_elements = _AWQ_AFFINE_TILE_ELEMENTS if wide else _AWQ_CODE_TILE_ELEMENTS
+    if weight.numel() <= tile_elements:
+        return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
+
+    leading = weight.shape[0]
+    row_elements = weight.numel() // max(leading, 1)
+    tile_rows = max(1, tile_elements // max(row_elements, 1))
+    if leading <= tile_rows:
+        return _awq_round_quotient(weight, scales).add_(zeros).clamp_(0, max_code).to(weight.dtype)
+    result = torch.empty_like(weight, dtype=weight.dtype)
+    device = weight.device
+    wide_device = device if device.type in ("cpu", "cuda") else "cpu"
+    for start in range(0, leading, tile_rows):
+        rows = slice(start, min(start + tile_rows, leading))
+        tile_scale = _awq_code_tile(scales, rows, leading)
+        tile_zero = _awq_code_tile(zeros, rows, leading)
+        if direct:
+            # Write the FP64-rounded quotient straight into the FP32 result
+            # slice instead of materializing a second tile-sized FP32 plane.
+            quotient = weight[rows].to(device=wide_device, dtype=torch.float64)
+            quotient.div_(tile_scale.to(wide_device)).round_()
+            target = result[rows]
+            target.copy_(quotient)
+            target.add_(tile_zero).clamp_(0, max_code)
+            del quotient, target
+        else:
+            tile = _awq_round_quotient(weight[rows], tile_scale)
+            tile.add_(tile_zero).clamp_(0, max_code)
+            result[rows].copy_(tile)
+            del tile
+    return result
 
 
 def _quantize_affine_groups(
@@ -160,10 +263,13 @@ def _quantize_affine_groups(
         del distance
         if rows.numel() > codes.shape[0] // 2:
             del rows
-            codes = _awq_bound_affine_codes(codes, zeros, scales, max_code)
+            codes = _awq_bound_affine_codes_inplace(codes, zeros, scales, max_code)
         elif rows.numel():
             repaired = _awq_bound_affine_codes(
-                codes.index_select(0, rows), zeros.index_select(0, rows), scales.index_select(0, rows), max_code,
+                codes.index_select(0, rows),
+                zeros.index_select(0, rows),
+                scales.index_select(0, rows),
+                max_code,
             )
             codes.index_copy_(0, rows, repaired)
     return codes, scales, zeros
@@ -201,9 +307,7 @@ def quantize_awq_weight(weight: torch.Tensor, *, bits: int = 4, group_size: int 
         raise ValueError("Weights and their decoded grid values must be finite")
     del minimum, maximum, code_min, code_max, finite
 
-    qweight, qzeros = pack_awq(
-        codes.reshape_as(weight).T.to(torch.int32), zeros.reshape(out_features, -1).T.to(torch.int32), bits
-    )
+    qweight, qzeros = pack_awq(codes.reshape_as(weight).T, zeros.reshape(out_features, -1).T.to(torch.int32), bits)
     return {
         "qweight": qweight.contiguous(),
         "qzeros": qzeros.contiguous(),
