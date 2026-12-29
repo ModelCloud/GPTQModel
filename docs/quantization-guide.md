@@ -33,6 +33,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | RTN | Rounded integer weights exported in GPTQ or AWQ layout | Normally FP16/BF16, according to the destination kernel | Not required |
 | SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
 | [KronQ](kronq.md) | 2- or 4-bit asymmetric affine codes with folded bidirectional multipliers | FP16/BF16; portable Torch decode with online Hadamard and FP32 accumulation | Required; includes an output-gradient pass |
+| [RPTQ](rptq.md) | 2, 3, 4, or 8-bit per-cluster asymmetric affine codes | FP16/BF16, or dynamic/static 3/4/8-bit per-cluster activation fake-quantization; portable Torch decode | Required for GPTQ clusters; RTN fallback without samples |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |

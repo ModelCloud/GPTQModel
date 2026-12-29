@@ -106,6 +106,8 @@ class BACKEND(str, Enum):
     KRONQ_TORCH = "kronq_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
+    # RPTQ channel-cluster affine decoder
+    RPTQ_TORCH = "rptq_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -225,6 +227,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,
+    },
+    "rptq": {
+        BACKEND.TORCH: BACKEND.RPTQ_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

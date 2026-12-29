@@ -54,6 +54,7 @@ CALIBRATED_UNSUPPORTED = [
     ("macaq", MacaqConfig),
     ("exl3", EXL3Config),
     ("recast", C.ReCastConfig),
+    ("rptq", C.RPTQConfig),
 ]
 
 
@@ -325,6 +326,7 @@ SMOOTHER_MATRIX = {
     "VPTQConfig": (True, True),
     "MacaqConfig": (True, True),
     "EXL3Config": (True, True),
+    "RPTQConfig": (True, True),
     "RTNConfig": (False, True),
     "GGUFConfig": (False, True),
     "BitsAndBytesConfig": (False, True),

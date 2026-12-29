@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
     QQQConfig,
     QuantizeConfig,
     ReCastConfig,
+    RPTQConfig,
     RTNConfig,
     SmootherConfig,
     SmoothMAD,
@@ -53,6 +54,7 @@ _CONFIG_FACTORIES = (
     (KronQConfig, {"bits": 4, "group_size": 128}),
     (QescConfig, {"bits": 4, "group_size": 128, "qesc_top_k": 4}),
     (ReCastConfig, {"bits": 2, "group_size": 128}),
+    (RPTQConfig, {}),
 )
 
 

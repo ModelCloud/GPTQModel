@@ -72,6 +72,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "nvfp4": "NVFP4Config",
     "paro": "ParoConfig",
     "recast": "ReCastConfig",
+    "rptq": "RPTQConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",
@@ -376,6 +377,7 @@ _MODULE_SETTINGS = frozenset({
     "damp_percent", "damp_auto_increment", "mse", "fallback", "hessian", "smoother",
     "gptaq", "foem", "g2ptq", "jointq", "magr", "qronos", "rescomp", "gsq",
     "codebook", "solver", "scale_solver", "out_scales",
+    "activation_bits",
 })
 #: Settings that ``dynamic`` can switch off for one module with ``None``.
 _REMOVABLE_SETTINGS = frozenset({"gsq", "jointq", "magr", "qronos"})
