@@ -182,16 +182,19 @@ flowchart TD
 
 #### Direct tensor assignment
 
-With no conversion rules, quantizer or disk offload, the loader can queue copy
-jobs directly for ordinary tensors. If a base prefix changes any names, the loader
-checks that the resolved destinations are unique. A collision keeps the original
-grouping behavior, so the first source in natural order still wins. Sharded
-entries continue through conversion. Both paths use the same dtype and assignment checks.
+Ordinary tensors with unique destinations can use direct copies when there is no
+converter, quantizer or disk offload. Prefix-only loads check destination names.
+For explicit rename rules, dense dtype planning already builds a mapping with
+one entry per destination. If its size matches the source count, no names collided.
+
+Collisions keep the original grouping behavior, so the first source in natural
+order wins. Explicit renames without planning and sharded tensors still use
+conversion. Both paths share dtype selection and assignment checks.
 
 ```mermaid
 flowchart LR
-    A[Prefix-only load] -->|Before| B[Group by destination]
-    A -->|Now| C{Unique destinations?}
+    A[Planned renames] -->|Before| B[Group by destination]
+    A -->|Now| C{Same source and destination counts?}
     C -->|No| B
     C -->|Yes| D[Queue direct copies]
     B --> E[Assign weights]
