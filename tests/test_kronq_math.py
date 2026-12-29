@@ -5,6 +5,7 @@
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.kronq import (
     KronQConfigError,
@@ -22,6 +23,16 @@ from gptqmodel.quantization.rotation.hadamard_utils import (
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _walsh(n):
@@ -661,3 +672,41 @@ def test_grid_fit_rejects_rows_without_a_representable_scale(device):
 
     with pytest.raises(KronQConfigError, match="grid fit found no"):
         fit_kronq_grid(values, 4)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_does_not_read_scalar_per_shrink_step(device):
+    torch.manual_seed(11)
+    values = torch.randn(16, 128, device=device)
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        scale, zero = fit_kronq_grid(values, 4)
+    assert torch.isfinite(scale).all()
+    assert torch.isfinite(zero).all()
+    # The 80-step shrink search must stay queued; only setup/final checks
+    # may synchronize.
+    assert recorder.reads < 10
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_working_solver_accumulates_loss_on_device(device):
+    torch.manual_seed(11)
+    rows, columns = 2, 32
+    w = torch.randn(rows, columns, dtype=torch.float32, device=device) * 0.3
+    h = torch.eye(columns, dtype=torch.float32, device=device) * 2.0
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        result = kronq_quantize_working(
+            w,
+            h,
+            None,
+            bits=4,
+            group_size=-1,
+            damp_percent=0.01,
+            alpha=0.0,
+            block_size=columns,
+            desc_act=False,
+        )
+    assert result.loss_sum > 0.0
+    # The per-column loss must not turn into one host read per column.
+    assert recorder.reads < columns

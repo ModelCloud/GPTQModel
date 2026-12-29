@@ -402,9 +402,15 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
     span = xmax - xmin
     if not bool(torch.isfinite(span).all()) or not bool((span > 0).all()):
         raise KronQConfigError("KronQ grid fit span is non-finite or non-positive.")
+    p_values = torch.tensor(
+        [1.0 - index / _GRID_DENOM for index in range(_GRID_STEPS)],
+        dtype=dtype,
+        device=values.device,
+    )
     best = torch.full((rows,), float("inf"), dtype=dtype, device=values.device)
-    best_scale = torch.zeros((rows,), dtype=dtype, device=values.device)
-    best_zero = torch.zeros((rows,), dtype=dtype, device=values.device)
+    best_index = torch.full(
+        (rows,), -1, dtype=torch.int64, device=values.device
+    )
     for index in range(_GRID_STEPS):
         p = 1.0 - index / _GRID_DENOM
         scale = p * span / maxq
@@ -420,15 +426,18 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
         # A subnormal scale can round down far enough to make zero exceed maxq.
         valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
         better = valid_grid & (error < best)
-        if bool(better.any()):
-            best = torch.where(better, error, best)
-            best_scale = torch.where(better, scale, best_scale)
-            best_zero = torch.where(better, zero, best_zero)
+        # Keep the chosen candidate index on device so the shrink search
+        # stays queued without a host read per step.
+        best = torch.where(better, error, best)
+        best_index.masked_fill_(better, index)
     if not bool(torch.isfinite(best).all()):
         raise KronQConfigError(
             "KronQ grid fit found no valid candidate for one or more rows."
         )
-    return best_scale, best_zero
+    p = p_values.index_select(0, best_index)
+    scale = p * span / maxq
+    zero = torch.round(-p * xmin / scale)
+    return scale, zero
 
 
 def kronq_quantize_working(
@@ -566,7 +575,8 @@ def kronq_quantize_working(
     group_scales = []
     group_zeros = []
     codes_perm = torch.zeros((rows, columns), dtype=torch.uint8, device=w.device)
-    loss_sum = 0.0
+    # Accumulate the reported loss on device; read it once after the loop.
+    loss_total = torch.zeros((), dtype=dtype, device=w.device)
     current_scale = None
     current_zero = None
 
@@ -608,7 +618,7 @@ def kronq_quantize_working(
             d = hinv1[i, i]
             e = (w_orig - q_col) / d
             err1[:, i] = e
-            loss_sum += float(((w_orig - q_col) ** 2 / (d * d)).sum().item())
+            loss_total.add_(((w_orig - q_col) ** 2 / (d * d)).sum())
             if p1 is None:
                 w1[:, i:] -= e.unsqueeze(1) * hinv1[i, i:].unsqueeze(0)
             else:
@@ -622,7 +632,7 @@ def kronq_quantize_working(
                 update = update - w1_pre @ p[i1:i2, i2:]
             w[:, i2:] -= update
 
-    loss_sum *= 0.5
+    loss_sum = float(loss_total.item()) * 0.5
     scale_all = torch.stack(group_scales, dim=1)
     zero_all = torch.stack(group_zeros, dim=1)
     if desc_act:
