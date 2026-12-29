@@ -212,6 +212,19 @@ flowchart LR
     D --> E[Load tensors]
 ```
 
+Ordered converters preserve the natural order of source names. They reuse
+the initial order when their source names stay unchanged. If a rename
+changes any of those names, the loader sorts the group in place before
+assigning stacked rows and shards.
+
+```mermaid
+flowchart LR
+    A[Ordered inputs] -->|Before| B[Always sort again]
+    A -->|Now| C{Source names changed?}
+    C -->|Yes| D[Sort in place with cached components]
+    C -->|No| E[Keep initial order]
+```
+
 #### Reusing dtype rules
 
 `DtypeConfig` takes a read-only snapshot of `dynamic`. Rule order affects

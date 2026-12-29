@@ -835,3 +835,33 @@ def test_natural_sort_bounds_unique_parts():
     for i in range(5000):
         assert checkpoint.dot_natural_key(str(i), cache=cache) == [(0, i)]
     assert len(cache) <= 4096
+
+
+def test_ordered_converter_sorts_again_only_after_rename(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(key, **kwargs):
+        calls.append(key)
+        return natural_key(key, **kwargs)
+
+    class Converter:
+        def rename_source_key(self, key):
+            return ("packed", "expert") if key.startswith("expert.") else (key, None)
+
+    class Rename:
+        def rename_source_key(self, key):
+            return ("expert.11" if key == "expert.2" else key), None
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {"expert.10": 10, "expert.2": 2, "other": 0}
+
+    def values(renamings):
+        entries = engine._checkpoint_load_entries(state, renamings, [Converter()], None, {}, {"expert"})
+        return [entry[-1] for entry in entries]
+
+    assert values([]) == [0, 2, 10]
+    assert len(calls) == len(state)
+    assert values([Rename()]) == [0, 10, 2]
