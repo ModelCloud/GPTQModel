@@ -127,6 +127,7 @@ def test_ergo_released_weights_target_canonical_runtime_modules():
         "tok_embeddings.weight": "model.token_embedding.weight",
         "layers.0.attention.wqkv.weight": "model.layers.0.self_attn.fused_qkv.weight",
         "layers.0.attention.wo.weight": "model.layers.0.self_attn.out.weight",
+        "layers.0.post_attention_residual.scale": "model.layers.0.attn_residual_gate.weight",
         "layers.0.feed_forward.up.weight": "model.layers.0.mlp.up.weight",
         "layers.0.feed_forward.down.weight": "model.layers.0.mlp.down.weight",
         "layers.1.feed_forward.gate_kernel": "model.layers.1.mlp.router.linear.weight",
