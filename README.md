@@ -243,6 +243,8 @@ ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, 
 
 SignRound captures only a per-column input-energy vector and a CPU-resident calibration reservoir, then decodes and backpropagates output rows in bounded chunks without a full FP32 weight copy; see [SignRound calibration and solver scratch](docs/kernel-scratch-lifecycle.md#signround-calibration-and-solver-scratch).
 
+G²PTQ quantization keeps the captured grouped Hessian and its inverse-Cholesky factor in one owned plane and bounds trust-region, permutation and block-compensation scratch; see [G²PTQ quantization scratch](docs/kernel-scratch-lifecycle.md#g2ptq-quantization-scratch).
+
 QEP and LPCD reuse the first per-device residual product, stream output-row Cholesky solves into an owned weight clone, and chunk finiteness checks; QESC streams token-row calibration, teacher Top-K and projection verification while frozen teacher capture skips masked input copies; see [QEP, LPCD and QESC quantization scratch](docs/kernel-scratch-lifecycle.md#qep-lpcd-and-qesc-quantization-scratch).
 
 TSGO checks finiteness and integrality in bounded row chunks, reuses two group planes across the beta ladder, releases the damped Hessian before inversion, skips its discarded reconstruction plane, rebuilds the refinement reconstruction after residual-only sweeps, and bounds objective and loss scratch; see [TSGO quantization scratch](docs/kernel-scratch-lifecycle.md#tsgo-quantization-scratch).
