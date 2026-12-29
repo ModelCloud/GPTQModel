@@ -188,6 +188,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "d_fine": "d_fine.configuration.DFineConfig",
     "fsmt": "fsmt.configuration.FSMTConfig",
     "vits": "vits.configuration.VitsConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
@@ -471,6 +472,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "d_fine": "d_fine.processing.DFineProcessor",
     "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
     "audioflamingo3": "audioflamingo3.processing.AudioFlamingo3Processor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
@@ -550,7 +552,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
+    "apertus1p5", "canary", "d_fine", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "granite4_vision", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
@@ -603,6 +605,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
+    "d_fine": "d_fine.processing.DFineImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv6_small_rec": "pp_ocrv6_rec.processing.PPOCRV6SmallRecImageProcessor",

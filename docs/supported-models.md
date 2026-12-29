@@ -188,6 +188,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
 | [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
@@ -1008,6 +1009,33 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### D-FINE Nano
+
+Load the published D-FINE Nano COCO safetensors for object detection. The
+processor resizes RGB images to 640 × 640 by default. The detector returns
+class logits and normalized center-format boxes. Post-processing applies
+sigmoid confidence scores and converts the boxes to corner coordinates.
+[Pinned checkpoint](https://huggingface.co/ustc-community/dfine-nano-coco/tree/066438d3d8f0da137a37b38fdf3368fd4afceced)
+
+```python
+from PIL import Image
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("ustc-community/dfine-nano-coco", device="cpu")
+with Image.open("scene.jpg") as image, torch.inference_mode():
+    outputs = model(**model.processor(images=image))
+    detections = model.processor.post_process_object_detection(
+        outputs, target_sizes=[(image.height, image.width)],
+    )[0]
+```
+
+GPTQ and plain AWQ pack the six self-attention and feed-forward projections
+in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
+and iterative box-refinement decoder stay dense. Pass each processor output
+as a calibration row with `batch_size=1`. The port supports inference and
+image calibration for the released Nano layout.
 
 ### PP-OCRv5 mobile recognition
 

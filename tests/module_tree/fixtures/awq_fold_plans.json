@@ -530,6 +530,16 @@
       }
     }
   },
+  "d_fine": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/d_fine/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "data2vec-audio": {
     "default": {
       "layers": {

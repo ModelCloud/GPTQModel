@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.d_fine import DFineQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
+from gptqmodel.models.ports.d_fine.configuration import DFineConfig
+from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
+from gptqmodel.models.ports.runtime.vision import deformable_bilinear_sample
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+RELEASE = Path(__file__).resolve().parents[1] / "fixtures/ports/d_fine/config.json"
+TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def _release_config():
+    return json.loads(RELEASE.read_text())
+
+
+def test_d_fine_released_tensor_inventory_and_projection_plan():
+    with torch.device("meta"):
+        model = DFineForObjectDetection(DFineConfig.from_dict(_release_config()))
+    owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
+    digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert len(owners) == 644
+    assert digest == "4802a97e9feedd33241169db759aa43261313d61793305e0c8db451ddcbc5c9e"
+    plan = ModulePlan.from_tree(DFineQModel.module_tree)
+    layer = model.model.encoder.layers[0]
+    paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+    assert all(plan.find(path) is not None for path in paths)
+    assert {path for path in paths if plan.find(path).quantize} == TARGETS
+    assert plan.find("self_attn.query_position") is None
+    wrapper = object.__new__(DFineQModel)
+    assert wrapper.awq_fold_declarations(layer) == []
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_deformable_sampler_with_unequal_points_and_zero_padding(dtype):
+    memory = torch.tensor([1, 3, 5, 7, 20, 60], dtype=dtype).reshape(1, 6, 1, 1)
+    points = torch.tensor([0.25, 0.25, 0.0, 0.0, 0.75, 0.5], dtype=dtype).reshape(1, 1, 1, 3, 2)
+    weights = torch.tensor([0.125, 0.375, 0.5], dtype=dtype).reshape(1, 1, 1, 3)
+    actual = deformable_bilinear_sample(memory, ((2, 2), (1, 2)), points, weights, (2, 1))
+    # The points select 1, one quarter of 1 at the zero-padded edge, and 60.
+    expected = torch.tensor(0.125 + 0.375 * 0.25 + 30, dtype=dtype).reshape(1, 1, 1)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_d_fine_rectangular_logits_and_boxes_match_reference():
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = {**_release_config(), "num_queries": 12}
+    with torch.random.fork_rng():
+        torch.manual_seed(4)
+        reference_cfg = transformers.DFineConfig(**settings)
+        reference_cfg._attn_implementation = "eager"
+        reference = transformers.DFineForObjectDetection(reference_cfg).eval()
+    native = DFineForObjectDetection(DFineConfig(**settings, attn_implementation="eager")).eval()
+    state = {
+        checkpoint_key(name): weight for name, weight in reference.state_dict().items()
+        if not name.startswith(("class_embed.", "bbox_embed."))
+    }
+    native.load_state_dict(state, strict=True)
+    pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixel_values=pixels)
+    actual = native(pixel_values=pixels)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=2e-4, rtol=1e-4)
+    torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method):
+    pytest.importorskip("torchvision")
+    from PIL import Image
+
+    from gptqmodel.models.ports.d_fine.processing import DFineImageProcessor, DFineProcessor
+
+    source = tmp_path / "variants/nano"
+    with torch.random.fork_rng():
+        torch.manual_seed(12)
+        native = DFineForObjectDetection(DFineConfig(**{**_release_config(), "num_queries": 12})).eval()
+    released_aliases = {
+        "model.backbone.model.embedder.stem1.convolution.weight": "model.backbone.stem.layers.0.conv.weight",
+        "model.encoder.encoder.0.layers.0.self_attn.q_proj.weight": "model.encoder.layers.0.self_attn.q.weight",
+        "model.encoder.encoder.0.layers.0.fc2.bias": "model.encoder.layers.0.mlp.down.bias",
+        "model.decoder.layers.0.encoder_attn.attention_weights.weight":
+            "model.decoder.layers.0.cross_attn.sampling_weights.weight",
+    }
+    state = native.state_dict()
+    for released, owner in released_aliases.items():
+        assert checkpoint_key(released) == owner
+        state[released] = state.pop(owner)
+    native.save(source, state_dict=state)
+    DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)
+    quant = method(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH, "attn": EagerAttn()}
+    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/nano", offline=True), **options)
+    assert working.tokenizer is None
+    generator = torch.Generator().manual_seed(55)
+    images = [Image.fromarray(torch.randint(0, 256, (192, 224, 3), dtype=torch.uint8, generator=generator).numpy())
+              for _ in range(6)]
+    rows = [working.processor(image) for image in images]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    working.save(destination)
+    packed = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == {
+        f"model.encoder.layers.0.{name}" for name in TARGETS
+    }
+    assert packed.tokenizer is None
+    assert packed.processor.image_processor.size == {"height": 192, "width": 224}
+    assert packed.model.model.backbone.stem.layers[0].conv.weight.shape == (16, 3, 3, 3)
+    encoded = packed.processor(images[0]).to(torch.bfloat16)
+    with torch.inference_mode():
+        before, after = working(**encoded), packed(**encoded)
+    assert torch.isfinite(after.logits).all()
+    torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
+    torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
