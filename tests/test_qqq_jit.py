@@ -219,6 +219,10 @@ def test_qqq_torch_cpu_int_mm_large_k_mixed_signs():
     assert accum is not None
     torch.testing.assert_close(accum, exact.to(torch.float32), rtol=0, atol=0)
 
+    with torch.inference_mode():
+        portable_accum = module._int8_chunked_matmul(quant_a)
+    torch.testing.assert_close(portable_accum, exact.to(torch.float32), rtol=0, atol=0)
+
     expected = (
         exact.to(torch.float64)
         * s1.to(torch.float64)

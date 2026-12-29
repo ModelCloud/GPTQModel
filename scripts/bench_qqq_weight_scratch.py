@@ -6,9 +6,8 @@
 The CPU fallback builds one transient INT8 weight plane per forward.  This
 script disables the packed AVX512 kernel so the fallback runs, then reports the
 peak live bytes of the weight plane (or of the whole fallback forward) and the
-median latency.  The ``fallback`` mode also forces the non-INT8 chunked GEMM on
-CPU or CUDA.  Run the same command on the baseline and candidate checkouts to
-reproduce the before/after tables in ``docs/kernel-scratch-lifecycle.md``.
+median latency. The ``fallback`` mode forces the portable GEMM on CPU, CUDA or
+ROCm. Add ``--chunked-fallback`` to measure the bounded scratch path.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.backend import KernelConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 
 
@@ -91,6 +91,7 @@ def _build(args) -> QQQTorchLinear:
         out_features=args.out_features,
         bias=False,
         register_buffers=False,
+        kernel=KernelConfig(qqq_chunked_fallback=args.chunked_fallback),
     )
     if module.group_size == module.in_features:
         scales = torch.rand(module.out_features, 1, dtype=torch.float16) * 0.02 + 0.005
@@ -101,7 +102,7 @@ def _build(args) -> QQQTorchLinear:
         s_extra = torch.rand(module.out_features, dtype=torch.float32) * 0.002 + 0.001
         module.pack(linear, scales, s_extra)
     module.post_init()
-    return module.to(device=args.device, dtype=dtype).eval()
+    return module.to(device=args.device).eval()
 
 
 def _sync(device: str) -> None:
@@ -117,17 +118,12 @@ def _measure(args):
     )
     original_kernel = qqq_module._qqq_cpu_kernel
     original_tuning = qqq_module.tuning_family
-    original_int8_matmul = module._int8_matmul
-    original_can_use = getattr(module, "_can_use_int8_matmul", None)
-    had_int8_matmul = "_int8_matmul" in module.__dict__
-    had_can_use = "_can_use_int8_matmul" in module.__dict__
     qqq_module._qqq_cpu_kernel = lambda: None
     try:
         if args.mode == "fallback":
             qqq_module.tuning_family = lambda _device: "unsupported_test_family"
             module._int8_matmul = lambda *_args: None
-            if original_can_use is not None:
-                module._can_use_int8_matmul = lambda _quant_a: False
+            module._can_use_int8_matmul = lambda _quant_a: False
 
             def fn():
                 return module(x)
@@ -158,20 +154,13 @@ def _measure(args):
     finally:
         qqq_module._qqq_cpu_kernel = original_kernel
         qqq_module.tuning_family = original_tuning
-        if had_int8_matmul:
-            module._int8_matmul = original_int8_matmul
-        else:
-            module.__dict__.pop("_int8_matmul", None)
-        if had_can_use:
-            module._can_use_int8_matmul = original_can_use
-        else:
-            module.__dict__.pop("_can_use_int8_matmul", None)
     return probe.peak, samples
 
 
 def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("weight", "forward", "fallback"), default="weight")
+    parser.add_argument("--chunked-fallback", action="store_true")
     parser.add_argument("--group-size", type=int, default=128)
     parser.add_argument("--in-features", type=int, default=4096)
     parser.add_argument("--out-features", type=int, default=4096)
@@ -189,6 +178,7 @@ if __name__ == "__main__":
     peak_bytes, samples = _measure(args)
     print(
         f"mode={args.mode} group_size={args.group_size} "
+        f"chunked_fallback={args.chunked_fallback} "
         f"device={args.device} dtype={args.dtype} "
         f"shape={args.in_features}x{args.out_features} rows={args.rows} "
         f"peak={peak_bytes / MIB:.2f} MiB "

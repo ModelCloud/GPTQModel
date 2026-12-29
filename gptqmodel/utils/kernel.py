@@ -36,6 +36,7 @@ _BOOL_FIELDS = (
     "marlin_fp32",
     "fp32_accum",
     "awq_fused_splitk_reduce",
+    "qqq_chunked_fallback",
     "swordfish_deterministic",
     "blockfloat_cublas",
     "cpu_bf16x3_matmul",
@@ -150,9 +151,8 @@ _ROCM_QUANT_BLAS_CHOICES = frozenset({"rocblas", "hipblaslt", "cublaslt", "", "0
 class KernelConfig:
     """Kernel, numerical-path and thread-count selection.
 
-    Every field replaces one former ``GPTQMODEL_*`` / ``GPTQ_TORCH_*``
-    environment variable.  Defaults are the values those variables defaulted
-    to, so omitting the config preserves the previous default behaviour.
+    Many fields replace former ``GPTQMODEL_*`` / ``GPTQ_TORCH_*`` environment
+    variables. Omitting the config preserves the default execution paths.
 
     Quantization-time fields (GPTQ block update, NPU Cholesky, GSQ relaxation,
     packer/worker counts, FloatX decode) are read while a run executes.
@@ -370,6 +370,9 @@ class KernelConfig:
     kernel_rebuild: bool = False
     nvcc_compile_level: Optional[str] = None
     torch_ops_lock_timeout: Optional[float] = None
+
+    # Trade portable QQQ fallback latency for bounded weight scratch.
+    qqq_chunked_fallback: bool = False
 
     def __post_init__(self) -> None:
         for name in _BOOL_FIELDS:

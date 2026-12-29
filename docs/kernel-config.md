@@ -224,6 +224,7 @@ representation, not another machine's kernel tuning.
 | `fp32_accum` | `True` | FP32 accumulation in the Triton AWQ/Paro GEMMs. |
 | `awq_triton_schedule` | `"auto"` | AWQ Triton dispatch mode: `"auto"` or `"legacy"`. |
 | `awq_fused_splitk_reduce` | `True` | Use the fused split-K reduce. `False` reduces through the eager `sum(0)`. |
+| `qqq_chunked_fallback` | `False` | Opt in to [bounded QQQ weight scratch](kernel-scratch-lifecycle.md#non-integer-fallback-gemm) when the fused and integer GEMMs are unavailable. |
 
 ### GGUF
 

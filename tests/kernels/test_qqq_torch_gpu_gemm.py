@@ -17,6 +17,7 @@ import torch
 from torch import nn
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.backend import KernelConfig
 from gptqmodel.nn_modules.qlinear.qqq_gemm_tiles import _TILES
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
 from gptqmodel.utils.arch import tuning_family
@@ -62,6 +63,7 @@ def _build(
     in_features: int = IN_FEATURES,
     out_features: int = OUT_FEATURES,
     seed: int = 20261126,
+    kernel: KernelConfig | None = None,
 ):
     """Build a packed module plus the independent codes/scales behind it."""
 
@@ -106,6 +108,7 @@ def _build(
         out_features=out_features,
         bias=bias,
         register_buffers=False,
+        kernel=kernel,
     )
     module.pack(source, passed_scales, s_extra=s_extra)
     module.post_init()
@@ -423,7 +426,8 @@ def test_portable_gpu_fallback_bounds_its_transient_weight(monkeypatch, group_si
     dtype = torch.float16
     size = 2048
     module, codes, raw_scales, s_extra = _build(
-        group_size, dtype, in_features=size, out_features=size
+        group_size, dtype, in_features=size, out_features=size,
+        kernel=KernelConfig(qqq_chunked_fallback=True),
     )
     x = torch.randn(8, size, device="cuda", dtype=dtype)
     monkeypatch.setattr(
