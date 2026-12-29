@@ -159,8 +159,8 @@ class DFineEncoderLayer(GradientCheckpointingLayer):
         self.normalize_before = config.normalize_before
 
     def forward(self, hidden_states, *, position_embeddings=None, **kwargs):
-        attention_input = self.input_layernorm(hidden_states) if self.normalize_before else hidden_states
-        state = hidden_states + self.dropout(self.self_attn(attention_input, position_embeddings))
+        attn_input = self.input_layernorm(hidden_states) if self.normalize_before else hidden_states
+        state = hidden_states + self.dropout(self.self_attn(attn_input, position_embeddings))
         if self.normalize_before:
             state = self.pre_mlp_layernorm(state)
         else:

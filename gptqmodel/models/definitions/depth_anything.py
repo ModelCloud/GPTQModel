@@ -27,7 +27,7 @@ class DepthAnythingQModel(BaseQModel):
     module_tree = ["backbone", "encoder", "layers", "#", {
         "input_layernorm:!": (),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "attention_scale:!": (),
+        "attn_scale:!": (),
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
         "mlp_scale:!": (),

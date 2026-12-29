@@ -154,7 +154,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
 
         The generic planner follows module-tree order, which is not this layer's
         data flow: ``q``/``k``/``v`` read ``input_layernorm``
-        (through ``attention_input``) rather than the
+        (through ``attn_input``) rather than the
         ``post_attn_layernorm`` the tree places before them, and
         ``out.gate`` reads the attention input rather than
         ``out.linear``'s output. Folding either generic group changes the
@@ -267,7 +267,7 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
             "k_input_layernorm": ("k_input_layernorm:!",),
             "v_input_layernorm": ("v_input_layernorm:!",),
             "post_attn_layernorm": ("post_attn_layernorm:!",),
-            "attention_input": ("attention_input:!",),
+            "attn_input": ("attn_input:!",),
             "mlp_input": ("mlp_input:!",),
             # ``q``/``k``/``v`` are wrappers around a ``linear``
             # leaf plus non-quantized short-convolution / L2-clip children. The

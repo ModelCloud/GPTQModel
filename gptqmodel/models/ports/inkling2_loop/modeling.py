@@ -145,7 +145,7 @@ class Inkling2LoopModelBase(TypedModelBase):
         "post_attn_convolution",
         "post_mlp_convolution",
         "sconv.conv1d",
-        "attention_input",
+        "attn_input",
         "mlp_input",
         "final_input",
         "message_input",

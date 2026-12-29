@@ -721,7 +721,7 @@ class Inkling2DecoderLayer(nn.Module):
         self.attention_type = "full_attention" if self.is_full_attention else "sliding_attention"
 
         num_queries = 3 if self.is_full_attention else 1
-        self.attention_input = (
+        self.attn_input = (
             Inkling2LoopBlockAttnResidual(config, num_queries=num_queries)
             if layer_idx > 0
             else None
@@ -766,10 +766,10 @@ class Inkling2DecoderLayer(nn.Module):
         dtype = hidden_states.dtype
         block_residual = hidden_states
 
-        if self.attention_input is None:
+        if self.attn_input is None:
             query_states = key_states = value_states = hidden_states
         else:
-            retrieved = self.attention_input(block_states, hidden_states)
+            retrieved = self.attn_input(block_states, hidden_states)
             if self.is_full_attention:
                 query_states, key_states, value_states = retrieved
             else:

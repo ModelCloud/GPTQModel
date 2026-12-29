@@ -121,7 +121,7 @@ class _BigCodeAttn(nn.Module):
         self.multi_query = config.get("multi_query", True)
         kv_width = self.head_dim if self.multi_query else width
         self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
-        self.eager_attention = _backend_name(config) == "eager"
+        self.eager_attn = _backend_name(config) == "eager"
         self.attn_dropout = config.get("attn_pdrop", 0.0)
         self.fused_qkv = packed_linear(config, width, width + 2 * kv_width, group, True)
         self.out = packed_linear(config, width, width, group, True)
@@ -133,7 +133,7 @@ class _BigCodeAttn(nn.Module):
             q, k, v = (p.unflatten(-1, (-1, self.head_dim)).transpose(1, 2) for p in parts)
         else:
             q, k, v = packed.unflatten(-1, (-1, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
-        attend = _attend_softmax_fp32 if self.eager_attention else _attend
+        attend = _attend_softmax_fp32 if self.eager_attn else _attend
         return self.out(
             attend(
                 q, k, v, self.index, mask, cache, self.scale,
@@ -149,7 +149,7 @@ class _CodeGenAttn(nn.Module):
         self.index = index
         self.partitions = config["partitions"]
         self.head_dim = width // config["attention_heads"]
-        self.eager_attention = _backend_name(config) == "eager"
+        self.eager_attn = _backend_name(config) == "eager"
         self.attn_dropout = config.get("attn_pdrop", 0.0)
         self.fused_qkv = packed_linear(config, width, 3 * width, group, False)
         self.out = packed_linear(config, width, width, group, False)
@@ -162,7 +162,7 @@ class _CodeGenAttn(nn.Module):
         return self.out(self.attend(q, k, v, mask, cache))
 
     def attend(self, q, k, v, mask, cache):
-        attend = _attend_fp32 if self.eager_attention else _attend
+        attend = _attend_fp32 if self.eager_attn else _attend
         return attend(
             q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache, self.head_dim**-0.5,
             dropout=self.attn_dropout, training=self.training,

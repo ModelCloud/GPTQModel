@@ -285,12 +285,12 @@ class Llama4CausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
         return None if self.image_outputs is None else self.image_outputs.pooler_output
 
 
-vision_eager_attention_forward = eager_attn_forward
+vision_eager_attn_forward = eager_attn_forward
 
 
 class Llama4VisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attn_forward)
         return backend(self, q, k, v, mask, scaling=self.scaling,
                        dropout=self.attention_dropout if self.training else 0, **kwargs)
 

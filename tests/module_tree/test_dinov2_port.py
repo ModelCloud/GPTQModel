@@ -80,7 +80,7 @@ def tiny_release(tmp_path, request):
     legacy = {
         "embeddings.patch_embeddings.projection.weight": "embedder.patch_embedding.weight",
         "encoder.layer.0.attention.attention.query.weight": "encoder.layers.0.self_attn.q.weight",
-        "encoder.layer.0.layer_scale1.lambda1": "encoder.layers.0.attention_scale.weight",
+        "encoder.layer.0.layer_scale1.lambda1": "encoder.layers.0.attn_scale.weight",
     }
     if request.param is Dinov2WithRegistersConfig:
         legacy["embeddings.register_tokens"] = "embedder.register_embedding"
@@ -137,3 +137,12 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
         after = packed(**packed.processor(held_out)).last_hidden_state
     assert after.dtype == torch.bfloat16 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)
+
+
+def test_attn_scale_native_and_published_owners():
+    from gptqmodel.models.ports.dinov2.checkpoint import checkpoint_key
+
+    runtime = "encoder.layers.0.attn_scale.weight"
+    assert checkpoint_key("encoder.layer.0.layer_scale1.lambda1") == runtime
+    assert checkpoint_key("encoder.layers.0.attention_scale.weight") == runtime
+    assert checkpoint_key(runtime) == runtime

@@ -478,7 +478,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
     ):
         residual = hidden_states
         normalized = self.input_layernorm(hidden_states)
-        attention_output, _ = self.self_attn(
+        attn_output, _ = self.self_attn(
             normalized,
             attention_mask=attention_mask,
             custom_attention_mask=custom_attention_mask,
@@ -488,7 +488,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
             current_mask=current_mask,
             output_attentions=output_attentions,
         )
-        hidden_states = residual + self.residual_gain * attention_output
+        hidden_states = residual + self.residual_gain * attn_output
         residual = hidden_states
         normalized = self.post_attn_layernorm(hidden_states)
         mlp_output = self.mlp(normalized)

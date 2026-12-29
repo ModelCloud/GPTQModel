@@ -405,7 +405,7 @@ class GLMBlock(GradientCheckpointingLayer):
         # their actual parameter dtype, including after model.half()/bfloat16().
         layernorm_output = self.input_layernorm(hidden_states.to(self.input_layernorm.weight.dtype))
         # Self attention.
-        attention_output = self.self_attn(
+        attn_output = self.self_attn(
             layernorm_output,
             attention_mask,
             rotary_pos_emb,
@@ -421,7 +421,7 @@ class GLMBlock(GradientCheckpointingLayer):
         if self.fp32_residual_connection:
             residual = residual.float()
 
-        layernorm_input = torch.nn.functional.dropout(attention_output, p=self.hidden_dropout, training=self.training)
+        layernorm_input = torch.nn.functional.dropout(attn_output, p=self.hidden_dropout, training=self.training)
         layernorm_input = residual + layernorm_input
 
         # Layer norm post the self attention.

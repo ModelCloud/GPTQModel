@@ -12,6 +12,12 @@ def test_attention_module_vocabulary():
     definitions = models / "definitions"
     legacy_names = (
         "crossattention",
+        "core_attention",
+        "attention_input",
+        "attention_scale",
+        "attention_residual",
+        "eager_attention",
+        "checkpoint_attention_aliases",
         "layernorm_before_attention",
         "attention_sink_bias",
         "relative_attention_bias",
@@ -80,6 +86,10 @@ def _long_attention_symbols(tree, *, bert_container=False):
                     if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
                             and target.value.id == "self" and "attention" in target.attr and target.attr != "attention"):
                         yield target
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            # A dropout config value is public, but a callable is a model object.
+            if node.func.attr == "attention_dropout":
+                yield node
         elif isinstance(node, (ast.Name, ast.arg, ast.Attribute)):
             if isinstance(node, ast.Attribute):
                 if node.attr == "attention" and not bert_container and (
@@ -93,6 +103,12 @@ def _long_attention_symbols(tree, *, bert_container=False):
             else:
                 name = node.arg if isinstance(node, ast.arg) else node.id
             if name in {"attention_class", "attention_cls", "attention_fn", "attention_name", "attention_module"}:
+                yield node
+            if isinstance(node, ast.Name) and name in {
+                "attention_input", "attention_output", "attention_scores", "attention_probs", "attention_weights",
+                "attention_proj", "key_for_attention", "value_for_attention", "vision_eager_attention_forward",
+                "checkpoint_attention_aliases", "CORE_ATTENTION_CLASSES",
+            }:
                 yield node
             if name == "attention" and not isinstance(node, ast.Attribute):
                 yield node
@@ -128,5 +144,6 @@ class SampleAttention:
         self.spatial_attention_pool = nn.Linear(2, 2)
         self.attention_dropout = config.attention_dropout
         first_attention = self.layers[0].self_attn
+        attention_output = self.attention_dropout(self.attn_input)
 """)
-    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9]
+    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9, 10, 10]

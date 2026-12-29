@@ -55,7 +55,7 @@ class _SparkLayer(_Layer):
 class StandaloneSpark(_StandaloneDecoder):
     family = "spark2_5"
     layer_class = _SparkLayer
-    checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
+    checkpoint_attn_aliases = FUSED_PROJECTION_ALIASES
     token_embedding_name = "embedding"
     tied_embedding_key = "model.embedding.weight"
 

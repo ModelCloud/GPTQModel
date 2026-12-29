@@ -16,12 +16,13 @@ _BLOCK = {
     "attention.o_proj": "self_attn.out",
     "mlp.up_proj": "mlp.up",
     "mlp.down_proj": "mlp.down",
-    "layer_scale1": "attention_scale",
+    "layer_scale1": "attn_scale",
     "layer_scale2": "mlp_scale",
 }
 
 
 def checkpoint_key(name):
+    name = name.replace(".attention_scale.", ".attn_scale.")
     if name.startswith("model.layer."):
         name = name.removeprefix("model.")
     root, _, rest = name.partition(".")

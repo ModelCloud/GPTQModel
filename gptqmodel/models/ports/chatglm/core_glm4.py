@@ -69,7 +69,7 @@ class CoreAttn(core.CoreAttn):
         )
 
         # change view to [b, np, sq, sk]
-        attention_scores = matmul_result.view(*output_size)
+        attn_scores = matmul_result.view(*output_size)
 
         # ===========================
         # Attention probs and dropout
@@ -77,22 +77,22 @@ class CoreAttn(core.CoreAttn):
 
         # attention scores and attention mask [b, np, sq, sk]
         if self.attention_softmax_in_fp32:
-            attention_scores = attention_scores.float()
+            attn_scores = attn_scores.float()
         if self.coeff is not None:
-            attention_scores = attention_scores * self.coeff
-        if attention_mask is None and attention_scores.shape[2] == attention_scores.shape[3]:
+            attn_scores = attn_scores * self.coeff
+        if attention_mask is None and attn_scores.shape[2] == attn_scores.shape[3]:
             attention_mask = torch.ones(output_size[0], 1, output_size[2], output_size[3],
-                                        device=attention_scores.device, dtype=torch.bool)
+                                        device=attn_scores.device, dtype=torch.bool)
             attention_mask.tril_()
             attention_mask = ~attention_mask
         if attention_mask is not None:
-            attention_scores = attention_scores.masked_fill(attention_mask, float("-inf"))
-        attention_probs = F.softmax(attention_scores, dim=-1)
-        attention_probs = attention_probs.type_as(value_layer)
+            attn_scores = attn_scores.masked_fill(attention_mask, float("-inf"))
+        attn_probs = F.softmax(attn_scores, dim=-1)
+        attn_probs = attn_probs.type_as(value_layer)
 
         # This is actually dropping out entire tokens to attend to, which might
         # seem a bit unusual, but is taken from the original Transformer paper.
-        attention_probs = self.attention_dropout(attention_probs)
+        attn_probs = self.attn_dropout(attn_probs)
 
         # query layer shape: [b * np, sq, hn]
         # value layer shape: [b, np, sk, hn]
@@ -102,9 +102,9 @@ class CoreAttn(core.CoreAttn):
         # change view [b * np, sk, hn]
         value_layer = value_layer.view(output_size[0] * output_size[1], value_layer.size(2), -1)
         # change view [b * np, sq, sk]
-        attention_probs = attention_probs.view(output_size[0] * output_size[1], output_size[2], -1)
+        attn_probs = attn_probs.view(output_size[0] * output_size[1], output_size[2], -1)
         # matmul: [b * np, sq, hn]
-        context_layer = torch.bmm(attention_probs, value_layer)
+        context_layer = torch.bmm(attn_probs, value_layer)
         # change view [b, np, sq, hn]
         context_layer = context_layer.view(*output_size)
         # [b, np, sq, hn] --> [b, sq, np, hn]
@@ -134,13 +134,13 @@ class SdpaAttn(CoreAttn):
         return context_layer
 
 
-CORE_ATTENTION_CLASSES = {"eager": CoreAttn, "sdpa": SdpaAttn}
+CORE_ATTN_CLASSES = {"eager": CoreAttn, "sdpa": SdpaAttn}
 
 
 class SelfAttn(core.SelfAttn):
     def __init__(self, config, layer_number, device=None):
         super().__init__(config, layer_number, device=device)
-        self.core_attention = CORE_ATTENTION_CLASSES[config._attn_implementation](config, self.layer_number)
+        self.core_attn = CORE_ATTN_CLASSES[config._attn_implementation](config, self.layer_number)
 
     def forward(self, hidden_states, attention_mask, rotary_pos_emb, cache=None, **kwargs):
         # hidden_states: [b, sq, h]
@@ -214,7 +214,7 @@ class SelfAttn(core.SelfAttn):
         # core attention computation
         # ==================================
 
-        context_layer = self.core_attention(query_layer, key_layer, value_layer, attention_mask)
+        context_layer = self.core_attn(query_layer, key_layer, value_layer, attention_mask)
 
         # =================
         # Output. [sq, b, h]

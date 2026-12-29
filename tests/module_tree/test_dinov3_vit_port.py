@@ -71,7 +71,7 @@ def tiny_release(tmp_path):
     legacy = {
         "embeddings.patch_embeddings.weight": "embedder.patch_embedding.weight",
         "layer.0.attention.q_proj.weight": "encoder.layers.0.self_attn.q.weight",
-        "layer.0.layer_scale1.lambda1": "encoder.layers.0.attention_scale.weight",
+        "layer.0.layer_scale1.lambda1": "encoder.layers.0.attn_scale.weight",
     }
     for published, owner in legacy.items():
         assert checkpoint_key(published) == owner

@@ -673,7 +673,7 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
         "model.llm.layers.6.controllers.attn.gain_weight"
     )
     # Attention-residual queries are offset by one layer in the checkpoint.
-    assert resolve("model.language_model.layers.6.attention_input.query") == (
+    assert resolve("model.language_model.layers.6.attn_input.query") == (
         "model.llm.attn_res.attn_queries.5"
     )
     assert resolve("model.language_model.layers.6.mlp_input.query") == "model.llm.attn_res.mlp_queries.6"

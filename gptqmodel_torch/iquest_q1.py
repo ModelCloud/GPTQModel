@@ -439,15 +439,15 @@ class _IQuestQ1Layer(nn.Module):
                 hidden.size(0), -1
             )
             layer_rotations = rotations
-        attention_input = self.input_layernorm(hidden)
+        attn_input = self.input_layernorm(hidden)
         attn = self.self_attn(
-            attention_input, layer_rotations, mask, cache, positions
+            attn_input, layer_rotations, mask, cache, positions
         )
         attn = self.post_self_attn_layernorm(attn) * self.attn_scale
         if self.index == 0:
             residual = hidden + attn
         else:
-            residual = attention_input + attn
+            residual = attn_input + attn
         ffn_input = self.post_attn_layernorm(residual)
         mlp = self.mlp(ffn_input)
         if self.index == 0:

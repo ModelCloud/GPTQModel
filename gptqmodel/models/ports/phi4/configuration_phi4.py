@@ -26,11 +26,11 @@ class Phi4MMConfig(Phi4MultimodalConfig):
         # ``_attn_implementation: flash_attention_2`` preference. This port
         # dispatches eager/SDPA only, so treat the checkpoint hint as a
         # preference unless the caller explicitly requested Flash Attention.
-        requested_attention = kwargs.pop("attn_implementation", None)
+        requested_attn = kwargs.pop("attn_implementation", None)
         serialized_attention = kwargs.pop("_attn_implementation", None)
-        attn = requested_attention if requested_attention is not None else serialized_attention
+        attn = requested_attn if requested_attn is not None else serialized_attention
         if (
-            requested_attention is None
+            requested_attn is None
             and isinstance(attn, str)
             and attn.startswith("flash_attention")
         ):

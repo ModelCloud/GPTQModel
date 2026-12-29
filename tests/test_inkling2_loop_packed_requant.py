@@ -674,7 +674,7 @@ def test_checkpoint_conversion_reverses_into_clean_save_keys():
             "model.language_model.layers.0.mlp.experts.gate_up_weight"
         ),
         "model.llm.attn_res.attn_queries.3": (
-            "model.language_model.layers.4.attention_input.query"
+            "model.language_model.layers.4.attn_input.query"
         ),
         "model.llm.attn_res.mlp_queries.5": "model.language_model.layers.5.mlp_input.query",
         "model.visual.backbone.layers.2.ln_1.weight": (

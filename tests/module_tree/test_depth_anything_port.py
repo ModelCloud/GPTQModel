@@ -47,7 +47,11 @@ def test_released_inventory_and_dinov2_plan():
     config = DepthAnythingConfig.load(_FIXTURE)
     with torch.device("meta"):
         model = DepthAnythingForDepthEstimation(config)
-    inventory = sorted((key, list(tensor.shape)) for key, tensor in model.state_dict().items())
+    # The pinned inventory uses the original LayerScale owner.
+    inventory = sorted(
+        (key.replace(".attn_scale.", ".attention_scale."), list(tensor.shape))
+        for key, tensor in model.state_dict().items()
+    )
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
     assert len(inventory) == 287
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
@@ -108,7 +112,7 @@ def tiny_release(tmp_path):
     legacy = {
         "backbone.embeddings.patch_embeddings.projection.weight": "backbone.embedder.patch_embedding.weight",
         "backbone.encoder.layer.0.attention.attention.query.weight": "backbone.encoder.layers.0.self_attn.q.weight",
-        "backbone.encoder.layer.0.layer_scale1.lambda1": "backbone.encoder.layers.0.attention_scale.weight",
+        "backbone.encoder.layer.0.layer_scale1.lambda1": "backbone.encoder.layers.0.attn_scale.weight",
         "neck.fusion_stage.layers.0.residual_layer1.convolution1.bias": "neck.fusion.0.skip_residual.conv1.bias",
         "head.conv3.weight": "depth_head.conv3.weight",
     }

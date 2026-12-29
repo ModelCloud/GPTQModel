@@ -87,6 +87,7 @@ _RELEASE_RENAMES = tuple(
 
 
 def release_key(name, *, composite):
+    name = name.replace(".attention_input.", ".attn_input.")
     if name == "model.llm.unembed.weight":
         return "lm_head.weight"
     backbone = "model.language_model" if composite else "model"
@@ -96,7 +97,7 @@ def release_key(name, *, composite):
         name = name.replace(".embed_norm.", ".embed_tokens.embed_norm.", 1)
     if name == backbone + ".embed.weight":
         return backbone + ".embed_tokens.weight"
-    for kind, target, shift in (("attn", "attention_input", 1), ("mlp", "mlp_input", 0)):
+    for kind, target, shift in (("attn", "attn_input", 1), ("mlp", "mlp_input", 0)):
         source = backbone + f".attn_res.{kind}_queries."
         if name.startswith(source) and name[len(source):].isdecimal():
             return backbone + f".layers.{int(name[len(source):]) + shift}.{target}.query"

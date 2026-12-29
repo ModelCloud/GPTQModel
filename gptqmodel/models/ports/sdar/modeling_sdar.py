@@ -161,23 +161,23 @@ class SDARSelfAttn(nn.Module):
         cos, sin = position_embeddings
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
 
-        key_for_attention = key
-        value_for_attention = value
+        key_for_attn = key
+        value_for_attn = value
         if use_cache and cache is not None and prefix_length:
             layer = cache.layers[self.layer_idx]
-            key_for_attention = torch.cat((layer.keys[..., :prefix_length, :], key), dim=2)
-            value_for_attention = torch.cat((layer.values[..., :prefix_length, :], value), dim=2)
+            key_for_attn = torch.cat((layer.keys[..., :prefix_length, :], key), dim=2)
+            value_for_attn = torch.cat((layer.values[..., :prefix_length, :], value), dim=2)
 
-        attention_output = _grouped_attn(
-            query, key_for_attention, value_for_attention, attention_mask
+        attn_output = _grouped_attn(
+            query, key_for_attn, value_for_attn, attention_mask
         )
         if use_cache and store_kv and cache is not None:
             cache.update(key, value, self.layer_idx)
 
-        attention_output = attention_output.transpose(1, 2).reshape(
+        attn_output = attn_output.transpose(1, 2).reshape(
             batch, sequence_length, self.num_heads * self.head_dim
         )
-        return self.out(attention_output)
+        return self.out(attn_output)
 
 
 class SDARMLP(nn.Module):

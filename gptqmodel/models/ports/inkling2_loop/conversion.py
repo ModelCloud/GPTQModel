@@ -140,9 +140,9 @@ def build_checkpoint_mapping():
     mapping += [
         IndexShiftRename(
             source_patterns=r"attn_res\.attn_queries\.(\d+)$",
-            target_patterns=r"layers.\1.attention_input.query",
+            target_patterns=r"layers.\1.attn_input.query",
             offset=1,
-            reverse_source_patterns=r"layers\.(\d+)\.attention_input\.query$",
+            reverse_source_patterns=r"layers\.(\d+)\.attn_input\.query$",
             reverse_target_patterns=r"attn_res.attn_queries.\1",
         ),
         IndexShiftRename(

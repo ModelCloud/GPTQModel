@@ -155,7 +155,7 @@ class _Layer(nn.Module):
 
 
 class _QwenHybridDecoder(RecurrentDecoder):
-    checkpoint_attention_aliases = None
+    checkpoint_attn_aliases = None
 
     def get_input_embeddings(self):
         return self.model.token_embedding

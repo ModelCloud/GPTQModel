@@ -361,7 +361,8 @@ forward path use the canonical leaf.
 | Residual modules | `attn_residual_gate`, `self_attn_res_norm`, `self_attn_res_proj` | Ergo loads `post_attention_residual.scale` into `attn_residual_gate.weight`. Kimi K3 checkpoints retain `self_attention_res_norm` and `self_attention_res_proj`. |
 | Residual parameters | `post_attn_residual`, `post_attn_residual_scale` | Doge multiplies the residual by a learned vector. Zaya combines the attention branch and residual through a module with separate scale and bias parameters. |
 | Post-attention operations | `post_attn_dropout`, `post_attn_convolution` | Dropout or short convolution applied after attention. Translate released spellings at the checkpoint boundary.
-| Vision transformer residual gains | `attention_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
+| Attention inputs and cores | `attn_input`, `core_attn`, `attn_dropout` | Inkling2 retrieves attention residuals through `attn_input`. ChatGLM and GLM-4 register one `core_attn` with an `attn_dropout` module. The config field remains `attention_dropout`. |
+| Vision transformer residual gains | `attn_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
 | Causal waveform mixer gain | `mixer_scale`, `mlp_scale` | Learned per-channel gains applied to the depthwise convolution and feed-forward residuals. The pre-MLP norm is `pre_feedforward_layernorm`. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |

@@ -376,14 +376,14 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
             self.drop_path2 = nn.Identity()
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        attention_output, _ = self.self_attn(
+        attn_output, _ = self.self_attn(
             self.layernorm_before(hidden_states),  # in InternS1Vision, layernorm is applied before self-attention
         )
 
-        attention_output = self.lambda_1 * attention_output
+        attn_output = self.lambda_1 * attn_output
 
         # first residual connection
-        hidden_states = self.drop_path1(attention_output) + hidden_states
+        hidden_states = self.drop_path1(attn_output) + hidden_states
 
         # in InternS1Vision, layernorm is also applied after self-attention
         layer_output = self.layernorm_after(hidden_states)

@@ -96,6 +96,7 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "attn_input": "attention_input",
     "relative_attn_bias": "relative_attention_bias",
     "global_relative_attn_bias": "global_relative_attention_bias",
     "relative_attn_bias_layer": "relative_attention_bias_layer",
@@ -140,6 +141,7 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "attention_input": "attn_input",
     "relative_attention_bias": "relative_attn_bias",
     "global_relative_attention_bias": "global_relative_attn_bias",
     "relative_attention_bias_layer": "relative_attn_bias_layer",
@@ -540,12 +542,12 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
             rewritten[index] = replacement
             rewritten_key = ".".join(rewritten)
             rewritten_container = canonicalize_container_key(rewritten_key, exists=has_module)
-            rewritten_attention = canonicalize_attn_key(rewritten_container)
+            rewritten_attn = canonicalize_attn_key(rewritten_container)
             for candidate in (
-                canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attention)),
-                canonicalize_checkpoint_leaf(rewritten_attention),
-                canonicalize_moe_router(rewritten_attention),
-                rewritten_attention,
+                canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attn)),
+                canonicalize_checkpoint_leaf(rewritten_attn),
+                canonicalize_moe_router(rewritten_attn),
+                rewritten_attn,
                 canonicalize_moe_router(rewritten_container),
                 rewritten_container,
             ):

@@ -235,18 +235,18 @@ class PaddleOCRVLConfig(ModelingConfig):
         self.rope_parameters = rope_parameters_out
         self.rope_theta = float(theta)
 
-        requested_attention = kwargs.get("attn_implementation")
-        if requested_attention is None:
-            requested_attention = "eager"
-            kwargs["attn_implementation"] = requested_attention
+        requested_attn = kwargs.get("attn_implementation")
+        if requested_attn is None:
+            requested_attn = "eager"
+            kwargs["attn_implementation"] = requested_attn
         if isinstance(vision_config, PaddleOCRVisionConfig):
             self.vision_config = vision_config
-            if isinstance(requested_attention, str):
-                self.vision_config._attn_implementation = requested_attention
+            if isinstance(requested_attn, str):
+                self.vision_config._attn_implementation = requested_attn
         else:
             vision_dict = _as_dict(vision_config)
-            if isinstance(requested_attention, str):
-                vision_dict["attn_implementation"] = requested_attention
+            if isinstance(requested_attn, str):
+                vision_dict["attn_implementation"] = requested_attn
             self.vision_config = PaddleOCRVisionConfig(**vision_dict)
 
         super().__init__(

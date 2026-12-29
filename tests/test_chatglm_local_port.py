@@ -865,3 +865,20 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, expected,
                                    atol=2e-4, rtol=2e-3)
+
+
+def test_glm4_eager_core_uses_registered_attn_dropout():
+    from gptqmodel.models.ports.chatglm.core_glm4 import CoreAttn, SelfAttn
+
+    config = _config(attention_dropout=0.25)
+    config._attn_implementation = "eager"
+    module = SelfAttn(config, layer_number=2).eval()
+    assert isinstance(module.core_attn, CoreAttn)
+    assert "core_attention" not in dict(module.named_children())
+    assert list(module.core_attn.named_children()) == [("attn_dropout", module.core_attn.attn_dropout)]
+    assert module.core_attn.attn_dropout.p == config.attention_dropout
+    generator = torch.Generator().manual_seed(37)
+    q, k, v = torch.randn(3, 2, 4, 5, 8, generator=generator)
+    actual = module.core_attn(q, k, v, attention_mask=None)
+    expected = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    torch.testing.assert_close(actual, expected.transpose(1, 2).flatten(2))

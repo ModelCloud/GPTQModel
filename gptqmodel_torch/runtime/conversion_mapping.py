@@ -817,7 +817,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"(q|k|v)_input_norm", target_patterns=r"\1_input_layernorm"),
             Inkling2IndexOffsetWeightRename(
                 source_patterns=r"attn_res\.attn_queries\.(\d+)",
-                target_patterns=r"layers.\1.attention_input.query",
+                target_patterns=r"layers.\1.attn_input.query",
                 offset=1,
             ),
             WeightRenaming(
