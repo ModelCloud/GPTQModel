@@ -99,6 +99,7 @@ _STEP5_VL_OVERRIDES = {
     "projector_bias": False, "vision_select_layer": -1,
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "detr": {"default": _released("detr/config.json")},
     "rt_detr": {"default": _released("rt_detr/r18vd.json")},
     "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
     "yolos": {"default": _released("yolos/config.json")},

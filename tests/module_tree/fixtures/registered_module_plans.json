@@ -99,6 +99,7 @@
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
     "led": "LEDQModel",
+    "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
@@ -1206,6 +1207,18 @@
         ["mixer:!"],
         ["mixer.in_proj", "mixer.conv1d:!", "mixer.norm:!"],
         ["mixer.out_proj"]
+      ]
+    },
+    "DetrQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "RTDetrQModel/gptq": {
