@@ -3469,6 +3469,16 @@
       }
     }
   },
+  "pp_ocrv5_server_rec": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_ocrv5_server_rec/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "prophetnet": {
     "default": {
       "spec": {"overrides": {"architectures": ["ProphetNetForCausalLM"]}},

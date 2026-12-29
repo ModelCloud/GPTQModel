@@ -132,6 +132,10 @@
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
     },
+    "pp_ocrv5_server_rec": {
+      "definition": "PPOCRV5ServerRecQModel",
+      "reason": "PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."

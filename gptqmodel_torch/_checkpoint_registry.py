@@ -754,6 +754,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],
+    "gptqmodel.models.ports.pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig": [
+        "pp_ocrv5_server_rec"
+    ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
