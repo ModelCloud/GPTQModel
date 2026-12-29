@@ -1451,6 +1451,39 @@ def test_direct_dtype_planning_precedes_entry_reads(prefix):
     assert reads == ["first", "second"]
 
 
+def test_prefix_dtype_collision_reads_once_without_rebuilding_entries(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    reads = []
+
+    class Lazy(dict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    def unexpected(*args):
+        pytest.fail("Prefix targets are already resolved")
+
+    monkeypatch.setattr(engine, "_storage_dtype_inputs", unexpected)
+    model = _engine_model()
+    model.base_model_prefix = "model"
+    first = torch.ones(2, 2)
+    alias = torch.zeros(2, 2)
+    state = Lazy({"model.first": alias, "first": first})
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert list(tensors) == ["first"]
+        assert tensors["first"] is alias
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert reads == ["first", "model.first"]
+    torch.testing.assert_close(model.first, first)
+
+
 def test_prefix_dtype_planning_keeps_late_rename():
     model = _engine_model()
     model.base_model_prefix = "model"

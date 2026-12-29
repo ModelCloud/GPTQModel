@@ -305,17 +305,18 @@ flowchart LR
 
 #### Dense dtype planning with a declared base prefix
 
-For prefix-only loads, the planner compares naturally ordered source and destination
-names before reading values. If they match, the planner receives the original mapping.
-Changed names and stateful rules still use buffered entries.
+If all names match, the planner uses the original checkpoint mapping. When a prefix
+changes any name, the loader reads each value once and keeps it in source order.
+The planner sees the last value for a repeated destination, while assignment
+still uses the first source in natural order.
 
 ```mermaid
 flowchart LR
-    A[Canonical names] -->|Before| B[Buffer every tensor entry]
-    B --> C[Plan dtypes]
-    A -->|Now| D[Compare names only]
-    D --> C
-    C --> E[Load tensors]
+    A[Resolved prefix names] -->|Before| B[Buffer full entries and scan again]
+    A -->|Now| C[Queue values alongside existing names]
+    B --> D[Plan dtypes]
+    C --> D
+    D --> E[Replay in source order]
 ```
 
 #### Base model prefix without conversion rules

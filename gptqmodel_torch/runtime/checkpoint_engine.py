@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
+from itertools import repeat
 from typing import Any
 
 import pcre
@@ -800,6 +801,18 @@ def _drain_checkpoint_entries(entries):
         yield entries.popleft()
 
 
+def _prefix_dtype_entries(state_dict, prefix, meta_state_dict):
+    """Resolve names once and buffer only values when the planner needs renamed keys."""
+    keys = list(_direct_checkpoint_keys(state_dict))
+    targets = [_resolve_base_prefix(key, prefix, meta_state_dict) for key in keys]
+    if keys == targets:
+        return state_dict, ((key, key, None, state_dict[key]) for key in keys)
+
+    values = deque(map(state_dict.__getitem__, keys))
+    inputs = dict(zip(targets, values))
+    return inputs, zip(keys, targets, repeat(None), _drain_checkpoint_entries(values))
+
+
 def _storage_dtype_inputs(state_dict, entries):
     """Reuse checkpoint metadata unless a direct rename changes a lookup key."""
     for original, target, pattern, _ in entries:
@@ -860,35 +873,27 @@ def convert_and_load_state_dict_in_model(
     plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
     direct = not (converters or has_disk) and hf_quantizer is None
     stream_renames = direct and not plan_dtypes and bool(renamings or base_model_prefix)
+    dtype_inputs = state_dict
     if plan_dtypes and base_model_prefix and not (renamings or converters):
-        # Resolve names before the dtype planner reads lazy tensors.
-        prefix = base_model_prefix + "."
-        keys = list(_direct_checkpoint_keys(state_dict))
-        targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
-        replay = keys != targets
-        load_entries = ((key, target, None, state_dict[key]) for key, target in zip(keys, targets))
-        del keys, targets
+        dtype_inputs, load_entries = _prefix_dtype_entries(state_dict, base_model_prefix + ".", meta_model_state_dict)
     else:
         load_entries = _checkpoint_load_entries(
             state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns,
             # Dtype planning may inspect every source, including unmatched names.
             skip_unmatched_reads=not plan_dtypes,
         )
-        replay = bool(renamings or converters)
-    if plan_dtypes:
-        if replay:
+        if plan_dtypes and (renamings or converters):
             # Stateful transforms must run once. Replay the resolved entries.
             entries = deque(load_entries)
             dtype_inputs = _storage_dtype_inputs(state_dict, entries)
-            if direct:
-                # Without converters, duplicate destinations collapse in the planner's mapping.
-                direct = len(dtype_inputs) == len(entries)
-            storage_dtypes = load_config.resolve_storage_dtypes(model, dtype_inputs)
-            del dtype_inputs
             load_entries = _drain_checkpoint_entries(entries)
             del entries
-        else:
-            storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
+    if plan_dtypes:
+        if direct and dtype_inputs is not state_dict:
+            # Without converters, duplicate destinations collapse in the planner's mapping.
+            direct = len(dtype_inputs) == len(state_dict)
+        storage_dtypes = load_config.resolve_storage_dtypes(model, dtype_inputs)
+    del dtype_inputs
     missing = object()
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         empty_param = meta_model_state_dict.get(renamed_key, missing)
