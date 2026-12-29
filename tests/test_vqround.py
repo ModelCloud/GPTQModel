@@ -409,6 +409,20 @@ def test_nearest_centroid_labels_breaks_ties_by_lowest_index(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("scale", [1e20, 1e-30])
+def test_nearest_centroid_labels_extreme_fp32_distances(device, scale):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+
+    centers = torch.tensor([[0, 2 * scale], [0, scale], [0, -scale]], dtype=torch.float32)
+    vectors = torch.tensor([[0, 0], [0, -scale]], dtype=torch.float32)
+    expected = _ref_kmeans_step(vectors, centers)
+    assert expected.tolist() == [1, 2]
+    labels = nearest_centroid_labels(vectors.to(device), centers.to(device), chunk_elements=3)
+    assert torch.equal(labels.cpu(), expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_nearest_centroid_labels_preserve_exact_matches_and_real_ties(device):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires an accelerator")

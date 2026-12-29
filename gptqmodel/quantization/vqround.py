@@ -261,17 +261,21 @@ def nearest_centroid_labels(
         raise ValueError("VQRound: vectors and centers must be nonempty.")
     dtype = _work_dtype(vectors, centers)
     device = vectors.device
-    work_vectors = vectors.to(dtype=dtype, device=device)
-    work_centers = centers.to(dtype=dtype, device=device)
+    # Widen before subtraction so even opposite FP32 extremes and the
+    # smallest FP32 differences have representable squared distances.
+    distance_dtype = torch.float64 if device.type in {"cpu", "cuda"} else dtype
+    work_centers = centers.to(dtype=distance_dtype, device=device)
+    # Keep the same distance tile byte budget when widening FP32.
+    tile_width = count * (2 if distance_dtype != dtype else 1)
     chunk = _chunk_size(
         length,
-        count,
+        tile_width,
         _KMEANS_CHUNK_ELEMENTS if chunk_elements is None else chunk_elements,
     )
     labels = torch.empty(length, dtype=torch.long, device=device)
     for start in range(0, length, chunk):
         end = min(length, start + chunk)
-        block = work_vectors[start:end]
+        block = vectors[start:end].to(dtype=distance_dtype)
         # Subtract the vectors before squaring. The norm/dot-product
         # expansion can round a nonzero distance down to zero near a center.
         distances = (block[:, :1] - work_centers[:, 0]).square_()
@@ -282,7 +286,7 @@ def nearest_centroid_labels(
             del difference
         # argmin returns the first index for equal distances.
         labels[start:end] = distances.argmin(dim=1)
-        del distances
+        del distances, block
     return labels
 
 
