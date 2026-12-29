@@ -64,23 +64,24 @@ def _task(device):
     return task
 
 
-def _fail_first_w_shaped_zeros_like(monkeypatch, error):
-    real_zeros_like = torch.zeros_like
+def _fail_first_block_scratch(monkeypatch, error, rows, block):
+    real_empty = torch.empty
     state = {"failed": False}
 
-    def flaky(tensor, *args, **kwargs):
+    def flaky(*size, **kwargs):
+        shape = tuple(size[0]) if len(size) == 1 and isinstance(size[0], (tuple, list, torch.Size)) else tuple(size)
+        device = kwargs.get("device")
         if (
             not state["failed"]
-            and isinstance(tensor, torch.Tensor)
-            and tensor.device.type == "cuda"
-            and tensor.dim() == 2
-            and tuple(tensor.shape) == (ROWS, COLUMNS)
+            and device is not None
+            and torch.device(device).type == "cuda"
+            and shape == (rows, block)
         ):
             state["failed"] = True
             raise error
-        return real_zeros_like(tensor, *args, **kwargs)
+        return real_empty(*size, **kwargs)
 
-    monkeypatch.setattr(torch, "zeros_like", flaky)
+    monkeypatch.setattr(torch, "empty", flaky)
     return state
 
 
@@ -88,9 +89,11 @@ def test_post_inverse_allocation_failure_retries_on_cpu(monkeypatch):
     reference, *_ = _task("cpu").quantize(blocksize=16)
 
     task = _task("cuda")
-    state = _fail_first_w_shaped_zeros_like(
+    state = _fail_first_block_scratch(
         monkeypatch,
         torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 32.00 MiB"),
+        ROWS,
+        16,
     )
     messages = []
     monkeypatch.setattr(
@@ -110,8 +113,8 @@ def test_post_inverse_allocation_failure_retries_on_cpu(monkeypatch):
 
 def test_post_inverse_non_memory_failure_is_not_retried(monkeypatch):
     task = _task("cuda")
-    state = _fail_first_w_shaped_zeros_like(
-        monkeypatch, RuntimeError("unrelated block-pass failure")
+    state = _fail_first_block_scratch(
+        monkeypatch, RuntimeError("unrelated block-pass failure"), ROWS, 16
     )
 
     with pytest.raises(RuntimeError, match="unrelated block-pass failure"):
@@ -193,22 +196,24 @@ def _fail_nth_block_update(monkeypatch, fail_at):
     return state
 
 
-def _fail_first_dense_w_zeros_like(monkeypatch):
-    real_zeros_like = torch.zeros_like
+def _fail_first_dense_block_scratch(monkeypatch):
+    real_empty = torch.empty
     state = {"failed": False}
 
-    def flaky(tensor, *args, **kwargs):
+    def flaky(*size, **kwargs):
+        shape = tuple(size[0]) if len(size) == 1 and isinstance(size[0], (tuple, list, torch.Size)) else tuple(size)
+        device = kwargs.get("device")
         if (
             not state["failed"]
-            and isinstance(tensor, torch.Tensor)
-            and tensor.device.type == "cuda"
-            and tuple(tensor.shape) == (DENSE_ROWS, DENSE_COLUMNS)
+            and device is not None
+            and torch.device(device).type == "cuda"
+            and shape == (DENSE_ROWS, DENSE_BLOCK)
         ):
             state["failed"] = True
             raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 20.00 MiB")
-        return real_zeros_like(tensor, *args, **kwargs)
+        return real_empty(*size, **kwargs)
 
-    monkeypatch.setattr(torch, "zeros_like", flaky)
+    monkeypatch.setattr(torch, "empty", flaky)
     return state
 
 
@@ -227,11 +232,11 @@ _BLOCK_RETRY_CONFIGS = {
 def test_block_retry_restarts_from_the_pre_pass_weight(monkeypatch, config, fail_at):
     overrides = _BLOCK_RETRY_CONFIGS[config]
 
-    # Reference: the OOM hits the first W-sized allocation, before any block
-    # touched ``W``, so the CPU retry is a clean block pass with the same
-    # (device-computed) Hessian inverse.
+    # Reference: the OOM hits the first block scratch allocation, before any
+    # block touched ``W``, so the CPU retry is a clean block pass with the
+    # same (device-computed) Hessian inverse.
     with monkeypatch.context() as patch:
-        clean_state = _fail_first_dense_w_zeros_like(patch)
+        clean_state = _fail_first_dense_block_scratch(patch)
         reference = _dense_task("cuda", **overrides).quantize(blocksize=DENSE_BLOCK)
     assert clean_state["failed"] is True
 
