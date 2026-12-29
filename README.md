@@ -57,7 +57,7 @@
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
   | [Speech recognition and translation](docs/speech-calibration.md) | Audio Flamingo 3, NVIDIA Canary 1B v2, Cohere Transcribe 2 and Nano, Fun-ASR-Nano, Granite Speech and Speech Plus, Kyutai Speech-to-Text, Moonshine and Moonshine Streaming, Nemotron ASR Streaming, Parakeet (CTC, RNN-T and TDT), Qwen3 ASR, SeamlessM4T v1 and v2, Speech2Text, SpeechT5 ASR, VibeVoice ASR, Voxtral Realtime, full Whisper audio-to-text |
   | CTC speech encoders | Data2Vec Audio, Granite Speech 5.0 TurboCTC, HuBERT, LASR, OmniASR, SEW, SEW-D, UniSpeech, UniSpeech-SAT, Wav2Vec2, Wav2Vec2-BERT, Wav2Vec2-Conformer, WavLM |
-  | Speech synthesis | MMS VITS English |
+  | Speech synthesis | [MMS VITS English](docs/supported-models.md#mms-vits-speech-synthesis) |
   | Music generation | MusicGen and MusicGen Melody composite checkpoints |
 
   </details>

@@ -250,7 +250,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
-| MMS VITS speech synthesis | `vits` |
+| [MMS VITS speech synthesis](#mms-vits-speech-synthesis) | `vits` |
 | M2M100 and dense NLLB | `m2m_100` |
 | [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
