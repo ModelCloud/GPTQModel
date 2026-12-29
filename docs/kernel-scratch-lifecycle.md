@@ -4361,6 +4361,175 @@ PyTorch CUDA schedule property observed on this torch build, not a public
 contract; a future reduction schedule change would be caught by the bitwise
 test rather than assumed.
 
+## Rotation and Hadamard scratch
+
+The rotation helpers (`gptqmodel/quantization/rotation/rotation.py`) and the
+portable Hadamard helpers (`gptqmodel/quantization/rotation/hadamard_utils.py`)
+materialized full planes for every intermediate transform:
+
+1. **Portable Walsh butterfly.** `_TorchHadamardTransform.hadamard_transform`
+   used `torch.cat((left + right, left - right), dim=-1)` at every stage.  A
+   4096-column FP16 row therefore held the input, the previous FP32 result,
+   both half-plane sums, the concatenated full plane and the scaled output at
+   the same time.
+2. **Portable `matmul_hadU`.** `matmul_hadU` cloned its operand twice
+   (`input` and `output`), allocated a full factor plane for `K > 1`, and then
+   allocated another full plane for `/ sqrt(n)`.
+3. **Exact linear-weight Hadamard.** `apply_exact_had_to_linear` converted the
+   whole linear weight to FP32, then ran `matmul_hadU_cuda` on the full plane.
+   A mixed-width weight held the full FP32 weight, the full Walsh output and
+   the full factor product together before the final cast.
+4. **LayerNorm fold.** `fuse_ln_linear` created two full FP64 planes per linear
+   weight (`linear.weight.data.double()` and `W_ * gain`) before casting back
+   to the weight dtype.
+5. **Repeated factor materialization.** `get_hadK` rebuilt the constant
+   Hadamard factor from a Python literal on every call, including every weight
+   rotation.
+
+### Old and new tensor lifecycle
+
+#### Portable Walsh butterfly
+
+```mermaid
+flowchart LR
+    subgraph OLD_BUTTERFLY["Before: concatenating butterfly"]
+        X0["x"] --> R0["result = x.to compute dtype"]
+        R0 --> A0["left + right half plane"]
+        R0 --> B0["left - right half plane"]
+        A0 --> C0["torch.cat full plane"]
+        B0 --> C0
+        C0 --> N0["result * scale full plane"]
+        N0 --> Y0["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_BUTTERFLY["After: owned buffer and bounded scratch"]
+        X1["x"] --> W1["owned work plane"]
+        W1 --> S1["save left half to scratch"]
+        S1 --> S2["write sum and difference in place"]
+        S2 --> SC1["scale in place"]
+        SC1 --> Y1["cast once to input dtype"]
+        SCR["scratch <= 4 MiB"] --> S1
+    end
+```
+
+#### Portable matmul and exact weight transform
+
+```mermaid
+flowchart LR
+    subgraph OLD_HAD["Before: full Hadamard planes"]
+        X0["operand or weight"] --> A0["clone or full FP32 plane"]
+        A0 --> B0["full Walsh plane"]
+        B0 --> C0["full factor plane"]
+        C0 --> D0["full normalized or cast plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_HAD["After: owned buffer and bounded tiles"]
+        X1["operand or weight"] --> T1["owned buffer or <= 32 MiB tile"]
+        T1 --> H1["in-place Walsh butterfly"]
+        H1 --> F1["row-tiled factor or block transform"]
+        F1 --> N1["in-place normalize or cast to output"]
+        N1 --> MORE{"more tiles?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> DONE["return or assign weight data"]
+    end
+```
+
+#### LayerNorm fold
+
+```mermaid
+flowchart LR
+    subgraph OLD_FUSE["Before: two full FP64 planes"]
+        W0["linear weight"] --> D0["double full weight"]
+        W0 --> M0["double * gain full plane"]
+        M0 --> C0["cast full weight"]
+        D0 --> B0["matmul with norm bias"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_FUSE["After: row tiles"]
+        W1["linear weight"] --> T1["row tile <= 16 MiB FP64"]
+        T1 --> B1["tile bias dot product"]
+        T1 --> M1["tile mul_ norm gain"]
+        B1 --> CB1["copy cast into output bias"]
+        M1 --> CW1["copy cast into output weight"]
+        CW1 --> MORE{"more rows?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> DONE["assign weight and bias data"]
+    end
+```
+
+```mermaid
+flowchart TD
+    ENTRY["Hadamard helper entry"] --> GATE{"grad enabled and operand requires grad?"}
+    GATE -- "yes" --> REF["differentiable full-plane path"]
+    GATE -- "no" --> BOUNDED["bounded owned-buffer path"]
+```
+
+The forward-dtype and dispatch behavior are unchanged: outputs keep the input
+dtype, the native `gptqmodel_hadamard` and Triton fallback selection is
+unchanged, and the quantization path never retains a dense weight copy.  The
+only retained new state is the read-only constant Hadamard factor cache (at
+most 172 x 172 FP32 values).
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Portable butterfly | `torch.cat` allocated a full plane beside two half planes at every stage | Owned work plane written in place with a bounded half-plane scratch; final scale in place | `hadamard_utils.py` `_inplace_walsh_butterfly` (`:28`), `_TorchHadamardTransform` (`:233`) |
+| Portable `matmul_hadU` | Two clones, a full factor plane and a full normalization plane | One owned buffer, in-place butterfly, row-tiled factor multiply, in-place normalization | `hadamard_utils.py` `matmul_hadU` (`:132`) |
+| Exact weight Hadamard | Full FP32 weight, full Walsh plane and full factor plane per weight | Weights fitting one tile keep the single call; larger weights stream 32 MiB row or column tiles | `hadamard_utils.py` `apply_exact_had_to_linear` (`:554`) |
+| LayerNorm fold | Full FP64 weight copy plus full FP64 product plane | Row-tiled FP64 scale and bias dot product, cast into preallocated outputs | `rotation.py:119` |
+| Constant factors | Rebuilt from Python literals per call | Read-only `lru_cache` per factor | `hadamard_utils.py` `get_hadK` (`:59`), cached `get_had12` (`:689`) |
+| Retained state | None | Read-only factor constants only; no weight or activation cache | n/a |
+
+### Measured impact
+
+Peak extra memory is the transient above pre-existing live tensors:
+`torch.profiler` CPU memory timeline (`max - start`) on CPU and
+`torch.cuda.max_memory_allocated() - baseline` on CUDA.  Latencies are medians
+of synchronized repeated calls after one warm-up.  CPU latencies used paired
+alternating old/new runs with `OMP_NUM_THREADS=8` on the shared host; CUDA
+latencies used `CUDA_VISIBLE_DEVICES=2` (RTX 5090, sm_120), torch
+`2.15.0+cu132`, 10 repeats.
+
+| Case | Device | Peak extra MiB before | Peak extra MiB after | Latency ms before | Latency ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `_TorchHadamardTransform` `4096x4096` FP16 | CPU | 224.0 | 96.0 | 325.6 | 38.1 |
+| `matmul_hadU` `2048x4096` FP32 | CPU | 80.0 | 36.0 | 26.3 | 12.2 |
+| `apply_exact_had_to_linear` `4096 -> 2048` FP16 | CPU | 128.0 | 68.0 | 182.1 | 24.4 |
+| `fuse_ln_linear` `4096 -> 2048` FP16 | CPU | 144.0 | 48.1 | 26.6 | 13.0 |
+| `apply_exact_had_to_linear` `11008 -> 4096` FP16 | RTX 5090 | 524.2 | 222.2 | 3.552 | 2.114 |
+| `fuse_ln_linear` `11008 -> 4096` FP16 | RTX 5090 | 774.0 | 118.1 | 2.135 | 1.173 |
+| `apply_online_hadamard` `4096x768` BF16 (unchanged path) | RTX 5090 | 20.1 | 20.1 | 0.077 | 0.080 |
+| `get_hadK(11008)` repeated (per call) | CPU | n/a | n/a | 1.68 | 0.0003 |
+
+The transient-memory assertions and bitwise-parity checks live in
+[`tests/test_hadamard_scratch_memory.py`](../tests/test_hadamard_scratch_memory.py).
+On unmodified base `9b473d5e6`, the peak-bound and cache tests fail; after the
+change all nodes pass and every weight transform matches the removed full-plane
+formulation bit for bit.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Exact Walsh-Hadamard transforms and norm folds used by rotation; mixed-width factor multiplication is unchanged |
+| Regimes | Quantization-time weight rotation and norm folding; portable online Hadamard fallback for CPU and non-native CUDA dtypes |
+| Dispatch domain | Unchanged: native `gptqmodel_hadamard` op, TorchAO Triton fallback, and portable Torch butterfly keep their existing device and dtype selection |
+| Layouts | Unchanged; weights remain in their existing `[out, in]` layout and biases in place |
+| Numerics | Bitwise identical to the removed full-plane formulations for tested dtypes, shapes and branches; FP64 reference tests preserved; output dtype follows the input dtype |
+| Determinism | Elementwise butterflies and row-independent tiles add no cross-tile reduction, atomics or ordering changes |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 5090 (sm_120) exercised; other CUDA architectures, ROCm and MPS were not rerun here |
+| Resources | 4 MiB butterfly scratch, 32 MiB weight tile, 16 MiB FP64 norm tile; read-only constant factors <= 172 x 172; no dense weight cache |
+| Runtime contract | Grad-requiring operands keep the differentiable reference path; graph capture and compile paths are unchanged; no environment switch or global registration |
+| Selectability | No new backend or config field; existing rotation/online-Hadamard flags and `backend=` selections are unchanged |
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -4474,3 +4643,9 @@ test rather than assumed.
   the uint8 destination code plane with a bounded reused INT64 index buffer and
   no full FP32 level gather, and A-SINQ releases its replay plane before the
   candidate projection.  No expanded quantization scratch survives the call.
+- Rotation and Hadamard helpers retain no dense weight or activation cache.
+  Their only persistent state is the read-only constant Hadamard factor cache
+  (at most 172 x 172 FP32 values per factor).
+- Portable Hadamard transforms and weight norm folds keep the operand's forward
+  dtype; grad-requiring Hadamard operands take the differentiable reference
+  path instead of the bounded inference path.
