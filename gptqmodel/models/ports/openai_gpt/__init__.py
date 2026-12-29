@@ -41,6 +41,11 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = OpenAIGPTConfig
     _no_split_modules = ["OpenAIGPTBlock"]
     _can_record_outputs = {"hidden_states": OpenAIGPTBlock, "attentions": GPT2Attention}
+    # The reference OpenAI GPT decoder computes attention internally and
+    # rejects SDPA and Flash Attention backends.
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_attention_backend = False
     embed_scale = 1.0
 
     def __init__(self, config):
@@ -64,6 +69,9 @@ class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
     config_class = OpenAIGPTConfig
     _no_split_modules = OpenAIGPTModel._no_split_modules
     _can_record_outputs = OpenAIGPTModel._can_record_outputs
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_attention_backend = False
     _tied_weights_keys = {"lm_head.weight": "transformer.tokens_embed.weight"}
     forward = GPT2LMHeadModel.forward
 
