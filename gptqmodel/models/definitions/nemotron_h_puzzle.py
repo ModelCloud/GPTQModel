@@ -97,7 +97,7 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         return None
 
     @staticmethod
-    def _prepare_attention_replay_mask(attention_mask, hidden_states):
+    def _prepare_attn_replay_mask(attention_mask, hidden_states):
         batch_size, sequence_length = hidden_states.shape[:2]
         dtype, device = hidden_states.dtype, hidden_states.device
         if attention_mask is not None:
@@ -126,7 +126,7 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         )
         additional_inputs.pop("use_cache", None)
         if getattr(layer, "block_type", None) == "attention":
-            additional_inputs["attention_mask"] = self._prepare_attention_replay_mask(
+            additional_inputs["attention_mask"] = self._prepare_attn_replay_mask(
                 additional_inputs.get("attention_mask"), layer_input[0],
             )
         return additional_inputs

@@ -502,7 +502,7 @@ class HymbaModel(HymbaModelBase):
             cache = HybridMambaAttnDynamicCache(self.config, embeds.shape[0])
         paged = is_dispatch_cache(cache)
         if cache is not None and not paged and not isinstance(cache, HybridMambaAttnDynamicCache):
-            raise TypeError("Hymba requires HybridMambaAttentionDynamicCache, not a KV-only cache")
+            raise TypeError("Hymba requires HybridMambaAttnDynamicCache, not a KV-only cache")
         context = cache.transaction() if use_cache and not paged else nullcontext()
         with context:
             return self._forward(embeds, attention_mask, position_ids, cache, use_cache, **kwargs)

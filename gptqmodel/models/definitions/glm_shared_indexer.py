@@ -82,16 +82,16 @@ def _align_shared_indexer_position_ids(x: Any, module_kwargs: dict) -> dict:
     return module_kwargs
 
 
-def _shared_indexer_attention(module: Any):
+def _shared_indexer_attn(module: Any):
     """Return the shared-indexer attention a replayed module runs, if any."""
 
-    attention = (
+    attn = (
         module
         if getattr(module, "skip_topk", False)
         else getattr(module, "self_attn", None)
     )
-    if attention is not None and getattr(attention, "skip_topk", False):
-        return attention
+    if attn is not None and getattr(attn, "skip_topk", False):
+        return attn
     return None
 
 
@@ -145,16 +145,16 @@ class GlmSharedIndexerAwqReplayMixin:
         """
 
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
-        attention = _shared_indexer_attention(module)
-        if attention is None:
+        attn = _shared_indexer_attn(module)
+        if attn is None:
             return x, module_kwargs
 
         module_kwargs = _align_shared_indexer_position_ids(x, module_kwargs)
         prev_topk_indices = module_kwargs.get("prev_topk_indices")
-        layer_index = getattr(attention, "layer_idx", None)
+        layer_index = getattr(attn, "layer_idx", None)
         if not isinstance(prev_topk_indices, torch.Tensor):
             raise NotImplementedError(
-                f"{type(attention).__name__} (layer {layer_index}) reuses a "
+                f"{type(attn).__name__} (layer {layer_index}) reuses a "
                 "producer layer's DSA top-k indices, but the AWQ replay carries "
                 "none. Shared-indexer layers must be replayed per calibration "
                 "batch."
@@ -162,7 +162,7 @@ class GlmSharedIndexerAwqReplayMixin:
         replay_shape = _replay_batch_sequence(x)
         if replay_shape is not None and tuple(prev_topk_indices.shape[:2]) != replay_shape:
             raise NotImplementedError(
-                f"{type(attention).__name__} (layer {layer_index}) has top-k "
+                f"{type(attn).__name__} (layer {layer_index}) has top-k "
                 f"indices shaped {tuple(prev_topk_indices.shape)} for a "
                 f"{replay_shape[0]}x{replay_shape[1]} replay. Shared-indexer "
                 "layers must be replayed per calibration batch."

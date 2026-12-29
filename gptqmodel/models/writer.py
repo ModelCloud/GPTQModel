@@ -3183,7 +3183,7 @@ def ModelWriter(cls):
                 config.quantization_config["modules_in_block_to_quantize"] = (
                     explicit_quantized_modules
                 )
-            def strip_attention_impl_fields(target: Any) -> Dict[str, Any]:
+            def strip_attn_impl_fields(target: Any) -> Dict[str, Any]:
                 removed: Dict[str, Any] = {}
                 for attr in ("attn_implementation", "_attn_implementation"):
                     if hasattr(target, attr):
@@ -3202,9 +3202,9 @@ def ModelWriter(cls):
             preserve_remote_code = False
 
             try:
-                removed_config_attention_attrs = strip_attention_impl_fields(config)
+                removed_config_attention_attrs = strip_attn_impl_fields(config)
                 if generation_config is not None:
-                    removed_generation_attention_attrs = strip_attention_impl_fields(generation_config)
+                    removed_generation_attention_attrs = strip_attn_impl_fields(generation_config)
 
                 # Save model metadata directly. Calling model.save_pretrained with
                 # an empty state_dict deletes resumable shards in recent

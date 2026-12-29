@@ -132,7 +132,7 @@ class _AWQScaleGroupError(ValueError):
 
 #: ``RuntimeError`` messages Torch emits when a replay's tensor geometry does
 #: not fit the module it is fed to. A packed token-row replay that exceeds a
-#: module's fixed context (for example ``GPTNeoSelfAttention``'s
+#: module's fixed context (for example ``GPTNeoSelfAttn``'s
 #: ``[max_position_embeddings, max_position_embeddings]`` causal buffer) raises
 #: exactly these instead of a shape check in this processor, so they must reach
 #: the configured scale-group fallback rather than abort ``quantize()`` (#5085).
@@ -6670,7 +6670,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     continue
                 return {parameter_name: value}
         # Some attentions expose the selector only through the model config:
-        # `LagunaAttention` keeps `is_local_attention`/`sliding_window` and the
+        # `LagunaAttn` keeps `is_local_attention`/`sliding_window` and the
         # `full_attention`/`sliding_attention` label lives in
         # `config.layer_types[layer_idx]` (#4874). Resolve it for the layer that
         # is being scaled, and still only pass a label the rotary declares.

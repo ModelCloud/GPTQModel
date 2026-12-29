@@ -75,13 +75,13 @@ class RwgQModel(BaseQModel):
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        attention = module.self_attn
-        if not getattr(getattr(attention, "config", None), "alibi", False):
+        attn = module.self_attn
+        if not getattr(getattr(attn, "config", None), "alibi", False):
             return nodes
         # ALiBi (falcon-rw) bakes the bias into the attention mask, which the
         # packed token-row replay of the q/k/v scale search cannot rebuild.
         # Keep the MLP folds and quantize qkv without a fold.
-        qkv = getattr(attention, "fused_qkv", None)
+        qkv = getattr(attn, "fused_qkv", None)
         return [node for node in nodes if not any(layer is qkv for layer in node.get("layers") or [])]
 
 

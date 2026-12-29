@@ -100,7 +100,7 @@ class ModernBertDecoderMLP(nn.Module):
 
 
 class ModernBertDecoderAttn(LlamaAttn):
-    """Attention with the canonical ``out`` projection registered by ``LlamaAttention``."""
+    """Attention with the canonical ``out`` projection registered by ``LlamaAttn``."""
 
 
 class ModernBertDecoderLayer(GradientCheckpointingLayer):

@@ -106,7 +106,7 @@ def _long_attention_symbols(tree, *, bert_container=False):
 def test_model_attn_symbols():
     root = Path(__file__).resolve().parents[1]
     violations = []
-    for directory in (root / "gptqmodel/models/ports", root / "gptqmodel_torch"):
+    for directory in (root / "gptqmodel/models", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             # The framework integration supplies its own public class and method names.
             if "runtime" in path.relative_to(directory).parts:
@@ -115,8 +115,8 @@ def test_model_attn_symbols():
             if "attention" not in source.lower():
                 continue
             bert_container = path.relative_to(directory).as_posix() in {
-                "bert.py", "bert_decoders/adapters.py", "bert_decoders/prenorm.py",
-                "native/roberta/modeling_roberta.py",
+                "bert.py", "ports/bert_decoders/adapters.py", "ports/bert_decoders/prenorm.py",
+                "ports/native/roberta/modeling_roberta.py",
             }
             for node in _long_attention_symbols(ast.parse(source), bert_container=bert_container):
                 violations.append((str(path.relative_to(root)), node.lineno, source.splitlines()[node.lineno - 1]))

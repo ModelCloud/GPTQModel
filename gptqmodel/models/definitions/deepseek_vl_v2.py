@@ -57,7 +57,7 @@ class DeepSeekVLV2QModel(BaseQModel):
             # MLA split mirrors DeepSeek-V2/V3: q_a/kv_a produce the low-rank
             # latents, q_b/kv_b consume them, and out consumes the attention
             # output. `use_mla=false` checkpoints (deepseek-vl2-tiny) instead
-            # instantiate `DenseAttention`, so `k`/`v` are
+            # instantiate `DenseAttn`, so `k`/`v` are
             # checkpoint-owned decoder Linears next to the dense
             # `q`/`out`; MLA checkpoints keep the q_a/q_b and
             # kv_a/kv_b low-rank path.

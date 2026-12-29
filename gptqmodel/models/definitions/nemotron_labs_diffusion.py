@@ -62,7 +62,7 @@ class NemotronLabsDiffusionQModel(BaseQModel):
         else:
             return x, module_kwargs
 
-        # `Ministral3Attention.forward` takes `**kwargs`, so `_sanitize_kwargs`
+        # `Ministral3Attn.forward` takes `**kwargs`, so `_sanitize_kwargs`
         # keeps the packed `position_ids`; `_token_row_replay_kwargs` rebuilds
         # them from the retained rows' documents. AWQ calibration always runs
         # with `is_training=False`, so `block_training` is False and the scale

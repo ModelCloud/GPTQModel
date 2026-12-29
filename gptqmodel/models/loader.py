@@ -334,7 +334,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
 
         # Some shells keep a released projection leaf inside a renamed
         # attention container or MoE router submodule. For example,
-        # ``SiglipMultiheadAttentionPoolingHead`` keeps ``head.self_attn.out_proj``
+        # ``SiglipMultiheadAttnPoolingHead`` keeps ``head.self_attn.out_proj``
         # while ``ZayaRouterMLP`` keeps ``mlp.router.router_mlp.fc1``/``fc2``,
         # where rewriting ``out_proj`` -> ``out`` or ``fc1`` -> ``up`` misses.
         # Accept container-only and container+router renames when the leaf
@@ -2311,7 +2311,7 @@ def _override_attn_implementation(config: ConfigBase, attn_implementation: str) 
             pass
 
 
-def _set_paged_attention_safe_cuda_graphs(model) -> None:
+def _set_paged_attn_safe_cuda_graphs(model) -> None:
     """Disable CUDA graph capture for paged attention by default.
 
     ``transformers`` continuous batching defaults ``use_cuda_graph=True`` for flash-attention
@@ -2409,11 +2409,11 @@ def _setup_rotation_online_had(
         )
 
 
-def _is_accelerated_attention_device(device: object) -> bool:
+def _is_accelerated_attn_device(device: object) -> bool:
     """Return True when the selected device can run CUDA/ROCm flash attention."""
 
     if isinstance(device, (tuple, list)):
-        return bool(device) and _is_accelerated_attention_device(device[0])
+        return bool(device) and _is_accelerated_attn_device(device[0])
 
     if isinstance(device, torch.device):
         return device.type in {"cuda", "hip"}
@@ -3549,7 +3549,7 @@ def ModelLoader(cls):
                 native_gguf_qspec is not None
                 and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
                 and atten_impl in {None, "auto"}
-                and _is_accelerated_attention_device(resolved_device)
+                and _is_accelerated_attn_device(resolved_device)
                 and (config.model_type == "qwen3" or _supports_flash_attn_2(cls, config))
                 and is_flash_attn_2_available()
             ):
@@ -3597,7 +3597,7 @@ def ModelLoader(cls):
                 config_load_kwargs=config_load_kwargs,
                 checkpoint_selection=checkpoint_selection,
             )
-            _set_paged_attention_safe_cuda_graphs(instance.model)
+            _set_paged_attn_safe_cuda_graphs(instance.model)
 
             _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
 
@@ -3765,7 +3765,7 @@ def ModelLoader(cls):
             config_load_kwargs=config_load_kwargs,
             checkpoint_selection=checkpoint_selection,
         )
-        _set_paged_attention_safe_cuda_graphs(instance.model)
+        _set_paged_attn_safe_cuda_graphs(instance.model)
 
         if quantize_config.dynamic:
             log_dynamic_override_cache_stats(
@@ -4224,7 +4224,7 @@ def ModelLoader(cls):
             )
             instance._runtime_generate = runtime_generate
             _align_override_generation_pad_token(instance, tokenizer, tokenizer_override)
-            _set_paged_attention_safe_cuda_graphs(instance.model)
+            _set_paged_attn_safe_cuda_graphs(instance.model)
             return instance
 
         if format_code in _KERNEL_ADMITTED_FORMATS:
@@ -4717,7 +4717,7 @@ def ModelLoader(cls):
             placement=dispatch_placement,
             dtype=dtype,
         )
-        _set_paged_attention_safe_cuda_graphs(instance.model)
+        _set_paged_attn_safe_cuda_graphs(instance.model)
         if qcfg.dynamic:
             log_dynamic_override_cache_stats(instance._dynamic_cache_stats_before, dynamic=qcfg.dynamic)
         # Quantized loads keep their own scale dtypes, so the strict dtype

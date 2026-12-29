@@ -34,7 +34,7 @@ class ErgoConfig(ModelingConfig):
         self.num_attention_heads = num_attention_heads
         self.num_key_value_heads = num_key_value_heads
         # Ergo reuses gemma3's rotary embedding, which reads ``config.head_dim`` directly.
-        # Normalize it here (matching ErgoAttention) so the config always exposes it.
+        # Normalize it here (matching ErgoAttn) so the config always exposes it.
         self.head_dim = head_dim or hidden_size // num_attention_heads
         self.first_dense_intermediate_size = first_dense_intermediate_size
         self.num_dense_blocks = num_dense_blocks

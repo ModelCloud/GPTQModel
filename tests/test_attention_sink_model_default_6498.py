@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gptqmodel.models.base import BaseQModel, resolve_calibration_attention_sinks
+from gptqmodel.models.base import BaseQModel, resolve_calibration_attn_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.definitions.qwen2 import Qwen2QModel
 from gptqmodel.quantization.config import (
@@ -32,7 +32,7 @@ LLAMA2 = SimpleNamespace(rope_parameters={"rope_type": "default"})  # TinyLlama,
 
 def _resolved(model_cls, quantize_config, model_config=LLAMA3, **sink):
     calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(**sink)])
-    return resolve_calibration_attention_sinks(
+    return resolve_calibration_attn_sinks(
         model_cls, quantize_config, calibration, model_config
     ).attention_sink[0].exclude
 

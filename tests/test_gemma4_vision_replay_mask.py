@@ -340,7 +340,7 @@ def test_all_boolean_and_disabled_replay_policies_are_unchanged(policy, padded):
     query, key = positions[:, None], positions[None, :]
     qmodel = object.__new__(Gemma3QModel)
     for layer_type in ("sliding_attention", "full_attention"):
-        mask = qmodel._build_layer_type_attention_mask(
+        mask = qmodel._build_layer_type_attn_mask(
             config, layer_type, torch.zeros(1, 6, 16), padding, positions.unsqueeze(0)
         )
         bidirectional = policy is True or policy == "all"

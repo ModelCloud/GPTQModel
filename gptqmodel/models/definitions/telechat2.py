@@ -50,7 +50,7 @@ class TeleChat2QModel(BaseQModel):
         """Give TeleChat2's attention replay the arguments its forward requires.
 
         AWQ scores the ``query``/``key_value`` scaling group by replaying their
-        common parent, ``TelechatAttention``, whose forward signature is
+        common parent, ``TelechatAttn``, whose forward signature is
         ``(hidden_states, residual, attention_mask, ...)``. The residual is an
         additive constant shared by the reference and candidate outputs, so the
         block input is enough for the scale search; a full causal bool mask

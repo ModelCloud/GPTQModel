@@ -32,7 +32,7 @@ from gptqmodel.models.ports.runtime import KVSharingDict
 from ...utils.model import get_module_by_name_prefix
 
 
-def _is_kv_shared_attention(module: Any) -> bool:
+def _is_kv_shared_attn(module: Any) -> bool:
     """Whether ``module`` is a decoder attention that reads shared K/V."""
 
     if not getattr(module, "is_kv_shared_layer", False):
@@ -142,7 +142,7 @@ def rebuild_kv_shared_replay_states(
     the AWQ processor can fall back instead of replaying with unusable state.
     """
 
-    if not _is_kv_shared_attention(module):
+    if not _is_kv_shared_attn(module):
         return None
     if not torch.is_tensor(x) or x.dim() < 2:
         return None
@@ -254,7 +254,7 @@ def rebuild_kv_shared_replay_states(
     )
 
 
-def kv_shared_attention_folds(layer: nn.Module, folds: List[Any]) -> List[Any]:
+def kv_shared_attn_folds(layer: nn.Module, folds: List[Any]) -> List[Any]:
     """Score a KV-shared consumer's norm-fed projection on its own.
 
     A KV-shared consumer owns ``q`` and ``out``; only ``q`` reads
@@ -265,7 +265,7 @@ def kv_shared_attention_folds(layer: nn.Module, folds: List[Any]) -> List[Any]:
     a fold without ``q``, is quantized plainly.
     """
 
-    if not _is_kv_shared_attention(getattr(layer, "self_attn", None)):
+    if not _is_kv_shared_attn(getattr(layer, "self_attn", None)):
         return folds
     return [
         replace(fold, targets=("self_attn.q",), boundary="self_attn.q")

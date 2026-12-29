@@ -964,12 +964,12 @@ def test_unsupported_replay_mask_preserves_base_type_and_fails_on_other_pattern(
     from gptqmodel.models.base import _LAYER_TYPE_MASK_UNSUPPORTED
 
     class _UnknownPatternQModel(Gemma3QModel):
-        def _build_layer_type_attention_mask(
+        def _build_layer_type_attn_mask(
             self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids
         ):
             if layer_type == "custom_attention":
                 return _LAYER_TYPE_MASK_UNSUPPORTED
-            return super()._build_layer_type_attention_mask(
+            return super()._build_layer_type_attn_mask(
                 text_config, layer_type, hidden_states, raw_attention_mask, position_ids
             )
 

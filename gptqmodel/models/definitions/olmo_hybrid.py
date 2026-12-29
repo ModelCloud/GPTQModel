@@ -70,10 +70,10 @@ class OlmoHybridQModel(BaseQModel):
     def awq_post_norm_modules(self, layer):
         """Only the full-attention layer's `post_attn_layernorm` is a post-norm.
 
-        ``OlmoHybridAttentionDecoderLayer`` post-norms the attention output and
+        ``OlmoHybridAttnDecoderLayer`` post-norms the attention output and
         adds it to the residual, so folding a consumer's input scale into that
         norm changes the layer output (measured 3.6e-1 on a tiny model).
-        ``OlmoHybridLinearAttentionDecoderLayer`` feeds the same-named norm
+        ``OlmoHybridLinearAttnDecoderLayer`` feeds the same-named norm
         straight into the MLP, where the fold is exact.
         """
 

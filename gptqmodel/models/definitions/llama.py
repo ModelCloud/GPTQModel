@@ -37,7 +37,7 @@ class LlamaQModel(BaseQModel):
     attention_sink_exclusion_methods = (METHOD.GPTQ, METHOD.QQQ)
 
     @staticmethod
-    def attention_sink_exclusion_applies(config) -> bool:
+    def attn_sink_exclusion_applies(config) -> bool:
         """Llama 3.x checkpoints, identified by their ``llama3`` RoPE scaling."""
 
         for name in ("rope_parameters", "rope_scaling"):

@@ -96,7 +96,7 @@ Cohere/StableLM layouts; TeleChat2 drops both norm folds in post-layernorm
 residual mode; Hymba drops a gateless (`relu2`) expert's `up_proj -> down_proj`
 and replays `mamba.in_proj` on its own; K2-Horizon drops the input-norm fold on
 MoVA layers; Gemma 4 and Gemma 4-Unified replay a KV-shared layer's input-norm
-fold on `self_attn.q_proj` (`kv_shared_attention_folds`). Intern-S2 and
+fold on `self_attn.q_proj` (`kv_shared_attn_folds`). Intern-S2 and
 MiniCPM-V 4.6 plan the DeltaNet input group only from an `in_proj_qkv` capture;
 MiniCPM-V 4.6 now plans its full-attention layers from the declarations too,
 because the tracker's only extra group there was a width-dropped

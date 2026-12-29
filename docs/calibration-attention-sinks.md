@@ -25,7 +25,7 @@ attending to them.
 `SinkTokenPolicy.exclude` defaults to `None` on the default BOS policy, which defers to the model
 definition. A definition opts in by listing quantization methods in
 `attention_sink_exclusion_methods` in its **own** class body (subclasses do not
-inherit it) and may narrow it with an `attention_sink_exclusion_applies(config)`
+inherit it) and may narrow it with an `attn_sink_exclusion_applies(config)`
 predicate. Every other model resolves to `False` and writes the same checkpoint
 as before (digest-identical: Qwen2.5-0.5B-Instruct GPTQ). An explicit `True` /
 `False` always wins; weight-only runs and staged GSQ resolve to `False`.
@@ -60,7 +60,7 @@ flowchart TD
     B -- "True / False" --> Z["use it"]
     B -- "None (default)" --> C{"definition's own<br/>attention_sink_exclusion_methods<br/>has the run's method?"}
     C -- no --> F["False: unchanged quantization"]
-    C -- yes --> D{"calibrated run, not staged GSQ,<br/>attention_sink_exclusion_applies(config)?"}
+    C -- yes --> D{"calibrated run, not staged GSQ,<br/>attn_sink_exclusion_applies(config)?"}
     D -- no --> F
     D -- yes --> T["True: drop every attended BOS<br/>(logged; meta records it)"]
 ```
@@ -183,7 +183,7 @@ objective of [RSQ](https://arxiv.org/abs/2503.01820) applied to the sink tokens;
 [IntactKV](https://arxiv.org/abs/2403.01241) shows that keeping the pivot
 tokens' KV cache lossless helps quantized models.
 
-* **Plain GPTQ only.** `resolve_calibration_attention_sinks` raises a
+* **Plain GPTQ only.** `resolve_calibration_attn_sinks` raises a
   `ValueError` for any other method (ADMM-Q and TWLA included), a weight-only
   run and staged GSQ. A GPTQ run with GPTAQ, FOEM, JointQ, G2PTQ or MoEQuant
   AGQ raises too: the option is validated for the plain GPTQ Hessian only.
@@ -209,7 +209,7 @@ tokens' KV cache lossless helps quantized models.
 flowchart TD
     A["SinkTokenPolicy(weight=w)"] --> B{"__post_init__: finite, > 0, not bool,<br/>exclude is not True?"}
     B -- no --> X1["TypeError / ValueError"]
-    B -- yes --> C{"resolve_calibration_attention_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
+    B -- yes --> C{"resolve_calibration_attn_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
     C -- no --> X2["ValueError"]
     C -- yes --> D["exclude: None resolves to False"]
     D --> E{"processor.supports_attention_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}

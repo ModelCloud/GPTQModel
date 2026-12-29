@@ -103,7 +103,7 @@ class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, Modelin
         "sliding_window": "sliding_window_size",
         "num_local_experts": "n_routed_experts",
         # checkpoints store `sconv_kernel_size`; without the mapping a fresh config has no such
-        # attribute (InklingAttention reads it) and a checkpoint value would bypass `conv_kernel_size`
+        # attribute (InklingAttn reads it) and a checkpoint value would bypass `conv_kernel_size`
         "sconv_kernel_size": "conv_kernel_size",
         # checkpoints advertise the context length as `model_max_length`
         "model_max_length": "max_position_embeddings",

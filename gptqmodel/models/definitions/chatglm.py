@@ -57,9 +57,9 @@ class ChatGLMQModel(BaseQModel):
             # residual stream, so a scale folded into either gain leaks past
             # its consumers into the block output. Keep only linear sources.
             return [node for node in nodes if all(node.get("prev_op") is not norm for norm in norms)]
-        attention = module.self_attn
+        attn = module.self_attn
         for node in nodes:
-            if node.get("prev_op") is norms[0] and node.get("module2inspect") is attention:
+            if node.get("prev_op") is norms[0] and node.get("module2inspect") is attn:
                 # The packed attention block cannot be replayed on token-row
                 # packed activations (GLM2/3 run sequence-first and every core
                 # needs a sequence-aligned mask and rotary table), so score the

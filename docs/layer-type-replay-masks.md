@@ -49,7 +49,7 @@ non-base types as before.
 ```mermaid
 flowchart TD
     A["capture layer 0 pre-hook"] --> B["_build_layer_type_replay_kwargs<br/>gptqmodel/models/base.py:3519"]
-    B --> C["for every distinct config.layer_types<br/>_build_layer_type_attention_mask<br/>gptqmodel/models/base.py:3448"]
+    B --> C["for every distinct config.layer_types<br/>_build_layer_type_attn_mask<br/>gptqmodel/models/base.py:3448"]
     C --> D["by_type entry per type<br/>base type: mask only<br/>other types: mask + position_embeddings"]
     D --> E["layer_input_kwargs<br/>_gptqmodel_layer_type_replay_kwargs"]
     E --> F["prepare_layer_replay_kwargs<br/>gptqmodel/models/base.py:3670"]

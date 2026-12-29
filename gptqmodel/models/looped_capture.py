@@ -124,7 +124,7 @@ class LoopedLayerCaptureMixin:
         self._looped_capture_batch_index = None
         host_masks = {}
 
-        def capture_attention_mask(mask):
+        def capture_attn_mask(mask):
             if mask is None:
                 return None
             if mask.device.type == "cpu":
@@ -158,7 +158,7 @@ class LoopedLayerCaptureMixin:
                 attention_mask = bound_forward_argument(
                     module, args, kwargs, "attention_mask"
                 )
-                bucket["attention_masks"].append(capture_attention_mask(attention_mask))
+                bucket["attention_masks"].append(capture_attn_mask(attention_mask))
                 position_ids = bound_forward_argument(
                     module, args, kwargs, "position_ids"
                 )

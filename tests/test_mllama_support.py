@@ -15,7 +15,7 @@ from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self):
         super().__init__()
         self.q = nn.Linear(4, 4, bias=False)
@@ -36,7 +36,7 @@ class _DecoderLayer(nn.Module):
     def __init__(self):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(4)
-        self.self_attn = _Attention()
+        self.self_attn = _Attn()
         self.post_attn_layernorm = nn.LayerNorm(4)
         self.mlp = _MLP()
         self.last_kwargs = None
@@ -44,6 +44,10 @@ class _DecoderLayer(nn.Module):
     def forward(self, hidden_states, **kwargs):
         self.last_kwargs = kwargs
         return hidden_states
+
+
+class MllamaCrossAttnDecoderLayer(_DecoderLayer):
+    pass
 
 
 class MllamaCrossAttentionDecoderLayer(_DecoderLayer):
@@ -167,7 +171,7 @@ def test_mllama_module_tree_keeps_legacy_language_model_layout():
 
 def test_mllama_loader_selection_skips_current_cross_attention_decoder_layers():
     model = _CurrentMllamaWrapper(
-        _LanguageModel(layers=[_DecoderLayer(), MllamaCrossAttentionDecoderLayer()])
+        _LanguageModel(layers=[_DecoderLayer(), MllamaCrossAttnDecoderLayer()])
     )
 
     modules = _loader_selected_modules(model)

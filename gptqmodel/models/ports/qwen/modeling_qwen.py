@@ -128,7 +128,7 @@ class QWenAttn(nn.Module):
                 q, k, v, attn_mask=sdpa_mask, dropout_p=c.attn_dropout_prob if self.training else 0.0
             )
         else:
-            # The upstream flag scale_attn_weights is stored, but QWenAttention
+            # The upstream flag scale_attn_weights is stored, but QWenAttn
             # always scales, even when that config field is False.
             scores = (q @ k.transpose(-1, -2)) / math.sqrt(c.kv_channels)
             scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)

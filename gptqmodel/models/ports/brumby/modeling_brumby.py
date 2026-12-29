@@ -238,7 +238,7 @@ class BrumbyModel(BrumbyModelBase):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
         if cache is not None and not isinstance(cache, PowerAttnDynamicCache) and not is_dispatch_cache(cache):
-            raise TypeError("Brumby requires PowerAttentionDynamicCache, not a KV-only or legacy cache")
+            raise TypeError("Brumby requires PowerAttnDynamicCache, not a KV-only or legacy cache")
         if cache is not None and not use_cache:
             raise ValueError("A Brumby cache requires use_cache=True; omit it for an independent forward")
         hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
@@ -298,7 +298,7 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
             raise ValueError("Brumby recurrent cache cannot support speculative rollback")
         cache = model_kwargs.get("cache")
         if cache is not None and not isinstance(cache, PowerAttnDynamicCache):
-            raise TypeError("Brumby requires PowerAttentionDynamicCache")
+            raise TypeError("Brumby requires PowerAttnDynamicCache")
         if generation_config.use_cache and cache is None:
             model_kwargs["cache"] = PowerAttnDynamicCache(self.config)
 

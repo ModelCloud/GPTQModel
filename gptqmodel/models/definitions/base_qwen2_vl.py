@@ -223,7 +223,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
 
         return create_causal_mask
 
-    def _prepare_first_layer_attention_mask(
+    def _prepare_first_layer_attn_mask(
         self,
         attention_mask: Optional[torch.Tensor],
         *,
@@ -340,7 +340,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             position_ids=position_ids,
             cache=cache,
         )
-        first_layer_attention_mask = self._prepare_first_layer_attention_mask(
+        first_layer_attention_mask = self._prepare_first_layer_attn_mask(
             attention_mask,
             text_config=getattr(self.model.config, "text_config", self.model.config),
             inputs_embeds=inputs_embeds,

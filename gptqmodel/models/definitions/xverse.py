@@ -28,10 +28,10 @@ class XverseQModel(LlamaQModel):
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
         tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
         blocks = tree[-1]
-        attention = blocks["self_attn"]
-        if not isinstance(attention, dict):
-            attention = blocks["self_attn"] = {"": attention}
-        attention.setdefault("rotary_emb", ("inv_freq:!",))
+        attn = blocks["self_attn"]
+        if not isinstance(attn, dict):
+            attn = blocks["self_attn"] = {"": attn}
+        attn.setdefault("rotary_emb", ("inv_freq:!",))
         if getattr(getattr(model, "config", None), "num_experts", 0) and "mlp:moe" not in blocks:
             blocks.pop("mlp", None)
             experts = {

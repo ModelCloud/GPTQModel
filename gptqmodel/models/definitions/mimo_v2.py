@@ -229,17 +229,17 @@ class MimoV2QModel(BaseQModel):
         return prepared
 
     @staticmethod
-    def _replay_attention_is_swa(module):
+    def _replay_attn_is_swa(module):
         """Whether a replayed module consumes the sliding-window rotary variant."""
 
         is_swa = getattr(module, "is_swa", None)
         if isinstance(is_swa, bool):
             return is_swa
-        attention = getattr(module, "self_attn", None)
-        is_swa = getattr(attention, "is_swa", None)
+        attn = getattr(module, "self_attn", None)
+        is_swa = getattr(attn, "is_swa", None)
         if isinstance(is_swa, bool):
             return is_swa
-        for candidate in (module, attention):
+        for candidate in (module, attn):
             if candidate is None:
                 continue
             attention_type = getattr(candidate, "attention_type", None)
@@ -262,7 +262,7 @@ class MimoV2QModel(BaseQModel):
         """
 
         x, module_kwargs = super().awq_module_replay_inputs(module, x, module_kwargs)
-        is_swa = self._replay_attention_is_swa(module)
+        is_swa = self._replay_attn_is_swa(module)
         if is_swa is None:
             return x, module_kwargs
         try:
