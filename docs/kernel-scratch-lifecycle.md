@@ -3638,6 +3638,229 @@ at most 1.5e-5 (two output ulps) because the shared scratch is contiguous;
 all symmetric and FP16/BF16 cases are bitwise equal, and every case meets the
 independent FP64 oracle bound.
 
+## Portable CPU int4pack forward and decode scratch
+
+The portable CPU GPTQ/AWQ linears (`TorchFusedLinear`, `TorchAtenLinear`,
+`TorchCpuAvx512Linear`, and their AWQ variants) keep their packed weights
+resident and decode only for the current call. Three per-call scratch paths
+were unbounded or duplicated:
+
+1. **Biased fused epilogue.** `_fused_bias_epilogue`
+   (`torch_fused.py:149`) replaces the out-of-place
+   `(product.float() + bias).to(dtype)` expression in the four ATen/fused
+   kernels (`torch_fused.py:920`, `torch_fused_awq.py:679`,
+   `torch_aten_kernel.py:694`, `torch_aten_kernel_awq.py:544`). The FP32
+   product is the wide plane; the bias is added in place on it and the output
+   is rounded once. An FP64 bias still promotes the sum before that cast.
+2. **Dense runtime decode.** `runtime_int4pack_dense_weight`
+   (`_cpu_int4pack_layout.py:192`) and the AVX512 decoders
+   (`torch_cpu_avx512.py:341`, `torch_cpu_avx512_awq.py:284`) fill the output
+   weight one bounded input-row tile at a time, broadcasting each group's
+   scale and zero row. `dense_decode_rows_per_tile`
+   (`_cpu_int4pack_layout.py:55`) caps one tile at 8 MiB of decode-dtype
+   values.
+3. **Casting int4pack temporary.** `_int4pack_mm_cast_op`
+   (`torch_fused.py:179`) releases the widened activation and metadata before
+   casting the FP32 product to the activation dtype (`torch_fused.py:213`).
+
+### Old and new tensor lifecycle
+
+#### Biased fused epilogue
+
+```mermaid
+flowchart LR
+    subgraph OLD_BIAS["Before: out-of-place bias epilogue"]
+        X0["x"] --> OP0["fused int4pack product"]
+        OP0 --> P0["FP32 product plane"]
+        P0 --> ADD0["product + bias<br/>new FP32 plane"]
+        ADD0 --> CAST0["to activation dtype<br/>new output plane"]
+        P0 -.-> PEAK0["three full planes live"]
+        ADD0 -.-> PEAK0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_BIAS["After: in-place bias epilogue"]
+        X1["x"] --> OP1["fused int4pack product"]
+        OP1 --> P1["FP32 product plane"]
+        P1 --> ADD1["out.add_(wide_bias)<br/>in place"]
+        ADD1 --> CAST1["to activation dtype<br/>one output plane"]
+        P1 -.-> PEAK1["product plane reused"]
+        ADD1 -.-> PEAK1
+    end
+```
+
+```mermaid
+flowchart TD
+    A["_fused_bias_epilogue"] --> B{"wide bias dtype?"}
+    B -- "FP64" --> C["out.to(float64)<br/>add in place"]
+    B -- "FP16, BF16 or FP32" --> D["out.float() if needed<br/>add in place"]
+    C --> E{"target dtype differs?"}
+    D --> E
+    E -- "yes" --> F["cast once to target dtype"]
+    E -- "no" --> G["return wide product"]
+```
+
+Dispatch and failure boundaries are unchanged:
+
+```mermaid
+flowchart TD
+    START["portable CPU int4pack linear"] --> VALID{"_validate widths and group?"}
+    VALID -- "no" --> VERR["raise validation error"]
+    VALID -- "yes" --> LOCK{"forward dtype lock?"}
+    LOCK -- "no" --> LERR["raise forward-dtype error"]
+    LOCK -- "yes" --> GRAD{"grad-requiring operand?"}
+    GRAD -- "yes" --> DENSE["dense runtime decode"]
+    GRAD -- "no" --> FUSED["fused int4pack forward"]
+    DENSE --> META{"metadata covers packed weight?"}
+    META -- "no" --> MERR["raise metadata error"]
+    META -- "yes" --> OUT["call-local weight"]
+    FUSED --> OUT2["output"]
+```
+
+#### Dense runtime decode
+
+```mermaid
+flowchart LR
+    subgraph OLD_DEC["Before: full-plane dense decode"]
+        Q0["packed qweight"] --> C0["codes [out, in] uint8"]
+        S0["scales"] --> R0["repeat_interleave<br/>full [in, out] plane"]
+        Z0["qzeros"] --> RZ0["repeat_interleave<br/>full [in, out] plane"]
+        C0 --> T0["codes.t().to(dtype)<br/>full [in, out] plane"]
+        T0 --> SUB0["subtract zero plane"]
+        RZ0 --> SUB0
+        SUB0 --> MUL0["multiply scale plane"]
+        R0 --> MUL0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_DEC["After: bounded input-row tiles"]
+        Q1["packed qweight"] --> C1["codes [out, in] uint8"]
+        C1 --> TILE1["row tile <= 8 MiB"]
+        S1["group scale row"] --> TILE1
+        Z1["group zero row"] --> TILE1
+        TILE1 --> FILL1["copy into output weight [in, out]"]
+        FILL1 --> NEXT{"more rows?"}
+        NEXT -- "yes" --> TILE1
+        NEXT -- "no" --> OUT1["return call-local dense weight"]
+    end
+```
+
+#### Casting int4pack temporary
+
+```mermaid
+flowchart LR
+    subgraph OLD_CAST["Before: casting int4pack op"]
+        A0["x half"] --> XC0["x.to(FP32)"]
+        M0["scales_and_zeros"] --> MC0["to compute dtype"]
+        XC0 --> G0["aten::_weight_int4pack_mm_for_cpu"]
+        MC0 --> G0
+        G0 --> O0["FP32 product"]
+        O0 --> C0["cast to output dtype<br/>activation plane still live"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_CAST["After: casting int4pack op"]
+        A1["x half"] --> XC1["x.to(FP32)"]
+        M1["scales_and_zeros"] --> MC1["to compute dtype"]
+        XC1 --> G1["aten::_weight_int4pack_mm_for_cpu"]
+        MC1 --> G1
+        G1 --> O1["FP32 product"]
+        G1 --> REL1["release widened operands"]
+        REL1 --> C1["cast to output dtype"]
+        O1 --> C1
+    end
+```
+
+The dispatch predicates and failure paths are unchanged: ragged or
+misaligned shapes are still rejected by `_validate`, a second activation dtype
+on one module still raises the forward-dtype lock, and a grad-requiring call
+still selects the call-local dense fallback. No decoded weight is cached.
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Biased fused epilogue | `product.float() + bias` allocated a second FP32 plane, then the output cast held both | Bias added in place on the wide product, one output cast | `torch_fused.py:149`, `torch_fused.py:920`, `torch_fused_awq.py:679`, `torch_aten_kernel.py:694`, `torch_aten_kernel_awq.py:544` |
+| ATen/fused runtime decode | `repeat_interleave` expanded scales and zeros to full `[in, out]` planes beside `codes.t().to(dtype)` | Bounded input-row tiles broadcast the group rows | `_cpu_int4pack_layout.py:192`, `_cpu_int4pack_layout.py:280` |
+| AVX512 GPTQ decode | Full `index_select` zero/scale planes, full subtract and multiply planes | Bounded input-row tiles | `torch_cpu_avx512.py:341`, `torch_cpu_avx512.py:393` |
+| AVX512 AWQ decode | Full `index_select` zero/scale planes, full FP32 weight plane | Bounded input-row tiles | `torch_cpu_avx512_awq.py:284`, `torch_cpu_avx512_awq.py:331` |
+| Casting int4pack op | Widened activation and metadata stayed live through the output cast | Widened operands released before the cast | `torch_fused.py:179`, `torch_fused.py:213` |
+| Retained state | Packed qweight, qzeros, scales, and bias | Unchanged; dense weights remain call-local | n/a |
+
+### Measured impact
+
+Run on the same host (AMD Eng Sample `100-000001458-01`, 320 logical CPUs,
+AVX512-BF16 available), torch `2.15.0+cu132`, `torch.set_num_threads(32)`.
+Peak is the median of three RSS-delta samples per call after `malloc_trim(0)`;
+latency is the median of 10 calls after two warmups. Output SHA-256 prefixes
+matched between the base and candidate runs for every row.
+
+```bash
+python scripts/bench_cpu_int4pack_memory.py --threads 32 --warmup 2 --iters 10 --peak-repeats 3
+```
+
+Base commit `9af52cb0ebceb27fb052a6f565670ca180663102`:
+
+| Case (shape) | Family | Peak MiB before | Peak MiB after | Latency ms before | Latency ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| bias BF16 prefill `2048x1024->4096` | fused | 79.24 | 47.07 | 468.73 | 465.35 |
+| bias BF16 prefill | aten | 80.02 | 47.60 | 468.27 | 463.78 |
+| bias BF16 prefill | fused_awq | 79.68 | 47.97 | 469.09 | 482.16 |
+| bias BF16 prefill | aten_awq | 87.91 | 55.82 | 464.83 | 488.53 |
+| bias BF16 prefill (native bias) | avx | 16.02 | 16.02 | 3.53 | 3.38 |
+| bias BF16 prefill (native bias) | avx_awq | 16.01 | 16.01 | 3.35 | 3.15 |
+| bias FP32 prefill `2048x1024->4096` | fused | 63.16 | 32.02 | 469.90 | 490.23 |
+| bias FP32 prefill | fused_awq | 63.91 | 32.02 | 471.19 | 489.76 |
+| cast BF16 prefill `2048x2048->4096` | fused | 63.43 | 48.00 | 929.08 | 958.26 |
+| cast BF16 prefill | aten | 63.98 | 48.00 | 929.68 | 975.55 |
+| cast BF16 prefill | fused_awq | 63.86 | 48.00 | 966.02 | 932.89 |
+| cast BF16 prefill | aten_awq | 63.89 | 48.00 | 965.55 | 951.52 |
+| dense decode `2048->4096` | fused | 105.34 | 27.74 | 33.98 | 17.92 |
+| dense decode | aten | 104.99 | 27.21 | 34.12 | 18.18 |
+| dense decode | avx | 143.95 | 45.52 | 47.15 | 14.11 |
+| dense decode | fused_awq | 186.14 | 47.16 | 43.98 | 28.82 |
+| dense decode | aten_awq | 186.13 | 48.20 | 43.27 | 29.47 |
+| dense decode | avx_awq | 144.04 | 26.88 | 28.15 | 5.23 |
+| grad fallback `2048x2048->4096` | fused | 120.11 | 107.96 | 55.11 | 56.10 |
+| grad fallback | aten | 122.20 | 107.96 | 53.07 | 56.12 |
+| grad fallback | avx | 146.53 | 92.60 | 67.35 | 38.00 |
+| grad fallback | fused_awq | 186.15 | 93.95 | 65.75 | 52.83 |
+| grad fallback | aten_awq | 186.15 | 84.63 | 60.37 | 50.57 |
+| grad fallback | avx_awq | 146.04 | 59.05 | 39.38 | 20.53 |
+
+Decode-M=1 cases (`bias_bf16_decode`, `bias_fp32_decode`,
+`cast_bf16_decode`) stay below 0.1 MiB and under 1 ms for the biased/cast
+classes; the AVX512 native-bias decode stays near 0.01 MiB. Run-to-run
+latency noise on the shared host is about ±5% for the prefill cells; the
+decode speedups and peak reductions are well outside that noise.
+
+The regression tests are in
+[`tests/kernels/test_cpu_int4pack_scratch_memory.py`](../tests/kernels/test_cpu_int4pack_scratch_memory.py).
+On the unmodified base commit, the 20 peak-bound nodes fail with the old
+numbers (bias half 80 MiB, FP32 64 MiB, profiler-tree decode 80/144/160 MiB,
+RSS cast 62.6–64.0 MiB);
+all 77 nodes pass after the change, and every result matches the removed
+formulation bitwise.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | 4-bit GPTQ/AWQ dequantization and GEMM through `aten::_weight_int4pack_mm_for_cpu` or the AVX512-BF16 extension GEMM, with an FP32 wide bias epilogue for half products |
+| Regimes | Small-M decode (M=1) and large-M prefill (M=2048) on real layer widths; dense fallback decode for grad/export at any M |
+| Dispatch domain | Unchanged: `TorchFusedLinear`/`TorchFusedAwqLinear` use the fused op; `TorchAtenLinear`/`TorchAtenAwqLinear` use local ATen int4pack; AVX512 classes use `int4_qzero_group_scaled_cpu`; grad-requiring calls take the dense fallback; invalid group/out widths still raise from `_validate` |
+| Layouts | Unchanged packed `qweight`/`qzeros`/`scales`; see [Torch Fused INT4 transformations](torch_fused_int4_transformations.md) |
+| Numerics | Bit-exact against the removed full-plane decode formula for every tested dtype/group/`desc_act` cell; bias epilogue keeps FP32/FP64 promotion and one output rounding; forward dtype contract unchanged |
+| Determinism | Elementwise decode and bias add have no reductions, atomics, or tie ordering; repeated runs are bitwise identical |
+| Arch coverage | CPU x86-64 with AVX512-BF16 for the AVX classes and ATen int4pack for the fused/ATen classes; XPU path unchanged and not re-run here |
+| Resources | Runtime decode scratch is bounded by one 8 MiB row tile beside the call-local output weight; no dense weight is retained after the call |
+| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
+| Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -3727,3 +3950,10 @@ independent FP64 oracle bound.
 - GGUF Triton biased forwards fold bias into Q5_K, Q4_K BF16/FP32 and Q1_0
   BF16 prefill; Q6_K/Q1_0 FP32 add bias in place; the remaining cells retain
   the measured-faster two-stage path. No dense weight copy is retained.
+- CPU int4pack biased epilogues add the bias in place on the wide product
+  plane; only an FP64 bias promotes the sum, and the output is rounded once.
+- CPU int4pack dense runtime decodes fill the call-local weight in bounded
+  input-row tiles (8 MiB decode-dtype budget); no dense weight survives the
+  call and no tile scratch is cached.
+- The casting int4pack custom op releases its widened activation and metadata
+  before casting the FP32 product to the output dtype.

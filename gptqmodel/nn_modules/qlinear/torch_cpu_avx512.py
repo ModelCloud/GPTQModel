@@ -16,7 +16,7 @@ from ...utils.cpu_features import avx512_bf16_error, has_avx512_bf16
 from ...utils.logger import setup_logger
 from . import detach_cpu_operand
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import int4pack_decode_dtype
+from ._cpu_int4pack_layout import dense_decode_rows_per_tile, int4pack_decode_dtype
 from ._fused_train_state import finalize_fused_train_state
 from .torch_aten_kernel import TorchAtenLinear
 
@@ -356,27 +356,77 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
         # arithmetic: a half fallback asks for a dtype that holds every
         # decoded weight, while ``None`` keeps the export behavior (FP32
         # arithmetic, checkpoint scale dtype on return).
+        in_features = self.in_features
+        out_features = self.out_features
+        group_size = max(int(self.group_size), 1)
         compute_dtype = torch.float32 if dtype is None else dtype
+        out_dtype = self._dequant_scales_dtype if dtype is None else dtype
         codes = unpack_hf_int4(
             self.qweight,
-            out_features=self.out_features,
-            in_features=self.in_features,
+            out_features=out_features,
+            in_features=in_features,
         )
-        group_size = max(int(self.group_size), 1)
-        groups = torch.arange(self.in_features, device=codes.device) // group_size
-        zeros = self.qzeros.index_select(0, groups).t()
-        scales = self.scales.index_select(0, groups).t()
-        weight = (codes.to(compute_dtype) - zeros.to(compute_dtype)) * scales.to(compute_dtype)
-
         # ``transform_cpu`` sorts input channels by GPTQ group before packing.
         # Restore the checkpoint's original channel order for nn.Linear users.
-        if not self._ret_idx_is_identity():
-            ret_idx = self._build_ret_idx().to(device=weight.device, dtype=torch.long)
-            restored = torch.empty_like(weight)
-            restored[:, ret_idx] = weight
-            weight = restored
-        out_dtype = self._dequant_scales_dtype if dtype is None else dtype
-        return weight.t().contiguous().to(out_dtype)
+        identity = self._ret_idx_is_identity()
+        ret_idx = (
+            None
+            if identity
+            else self._build_ret_idx().to(device=codes.device, dtype=torch.long)
+        )
+        num_groups = self.qzeros.shape[0]
+        if (
+            self.scales.shape[0] != num_groups
+            or (
+                in_features > 0
+                and (in_features - 1) // group_size >= num_groups
+            )
+        ):
+            raise RuntimeError(
+                f"{self.__class__.__name__} metadata does not cover the packed "
+                f"weight: in_features={in_features}, group_size={group_size}, "
+                f"groups={num_groups}"
+            )
+        weight = torch.empty(
+            (in_features, out_features), dtype=out_dtype, device=codes.device
+        )
+        rows_per_tile = dense_decode_rows_per_tile(out_features, compute_dtype)
+        track_grad = torch.is_grad_enabled() and any(
+            isinstance(tensor, torch.Tensor) and tensor.requires_grad
+            for tensor in (self.scales, self.qzeros)
+        )
+        # Decode one bounded row tile at a time, broadcasting the group's scale
+        # and integer zero code instead of expanding both to full-weight planes.
+        for group in range(num_groups):
+            group_start = group * group_size
+            if group_start >= in_features:
+                break
+            group_stop = min(group_start + group_size, in_features)
+            scale_row = self.scales[group].to(compute_dtype)
+            zero_row = self.qzeros[group].to(compute_dtype)
+            for tile_start in range(group_start, group_stop, rows_per_tile):
+                tile_stop = min(tile_start + rows_per_tile, group_stop)
+                tile = torch.empty(
+                    (tile_stop - tile_start, out_features),
+                    dtype=compute_dtype,
+                    device=codes.device,
+                )
+                tile.copy_(codes[:, tile_start:tile_stop].t())
+                if track_grad:
+                    tile = (tile - zero_row) * scale_row
+                else:
+                    tile.sub_(zero_row)
+                    tile.mul_(scale_row)
+                if out_dtype != compute_dtype:
+                    tile = tile.to(out_dtype)
+                if identity:
+                    if track_grad:
+                        weight[tile_start:tile_stop] = tile
+                    else:
+                        weight[tile_start:tile_stop].copy_(tile)
+                else:
+                    weight[ret_idx[tile_start:tile_stop]] = tile
+        return weight
 
     @torch.no_grad
     def _fused_op_forward(self, x):
