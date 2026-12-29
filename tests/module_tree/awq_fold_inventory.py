@@ -114,6 +114,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
     "audio-spectrogram-transformer": {"default": _released("ast/config.json")},
     "swinv2": {"default": _released("swinv2/config.json")},
+    "focalnet": {"default": _released("focalnet/config.json")},
     "convnext": {"default": _released("convnext/config.json")},
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},

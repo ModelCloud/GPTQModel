@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **461 registered model types**: **75 qualified** and **386 not
+accounts for all **462 registered model types**: **75 qualified** and **387 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -273,6 +273,7 @@ layout alone does not authorize it.
 | `fast_vlm` | `FastVlmQModel` | FastVLM projection fusion with FastViT-conditioned context remains unqualified. |
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `florence2` | `Florence2QModel` | Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified. |
+| `focalnet` | `FocalNetQModel` | FocalNet has no attention projections. |
 | `fsmt` | `FSMTQModel` | FSMT uses split post-norm decoder projections and has no fusion qualification. |
 | `fun_asr_nano` | `FunAsrNanoQModel` | SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder. |
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |

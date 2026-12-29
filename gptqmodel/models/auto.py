@@ -406,6 +406,7 @@ from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
+from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel  # noqa: E402
@@ -573,6 +574,7 @@ MODEL_MAP = {
     "pp_formulanet": PPFormulaNetQModel,
     "audio-spectrogram-transformer": ASTQModel,
     "swinv2": Swinv2QModel,
+    "focalnet": FocalNetQModel,
     "convnext": ConvNextQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
