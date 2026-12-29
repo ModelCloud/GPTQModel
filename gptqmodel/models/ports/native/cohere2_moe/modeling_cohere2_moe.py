@@ -88,11 +88,11 @@ class Cohere2MoeTopKRouter(nn.Module):
 
     def forward(self, hidden_states):
         logits = F.linear(hidden_states, self.weight)
+        scores, ids = logits.topk(self.top_k, dim=-1)
         if self.expert_selection_fn == "softmax":
-            scores, ids = logits.topk(self.top_k, dim=-1)
             weights = scores.softmax(dim=-1, dtype=torch.float32)
         elif self.expert_selection_fn == "sigmoid":
-            weights, ids = logits.float().sigmoid().topk(self.top_k, dim=-1)
+            weights = scores.sigmoid()
             if self.norm_topk_prob:
                 weights = weights / weights.sum(-1, keepdim=True)
         else:
@@ -124,7 +124,10 @@ class Cohere2MoeSparseMoeBlock(nn.Module):
 class Cohere2MoeAttention(Cohere2Attention):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
-        self.force_rope = config.mlp_layer_types[layer_idx] == "dense"
+        self.force_rope = (
+            config.mlp_layer_types[layer_idx] == "dense"
+            and config.prefix_dense_sliding_window_pattern == 1
+        )
 
 
 class Cohere2MoeRotaryEmbedding(Cohere2RotaryEmbedding):

@@ -4,6 +4,7 @@
 from types import SimpleNamespace
 
 import pytest
+import torch
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.cohere2_moe import Cohere2MoeQModel
@@ -97,3 +98,112 @@ def test_cohere2_moe_folds_legacy_rope_scaling_at_parse_time():
     canonical_rotary = RotaryEmbedding(canonical)
     torch.testing.assert_close(legacy_rotary.inv_freq, canonical_rotary.inv_freq)
     assert legacy_rotary.attention_scaling == canonical_rotary.attention_scaling == 1.5
+
+
+@pytest.mark.parametrize("prefix_pattern", [1, 2])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_cohere2_moe_dense_full_attention_matches_reference_rope(prefix_pattern, dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.cohere2_moe.modeling_cohere2_moe import (
+        Cohere2MoeAttention as ReferenceCohere2MoeAttention,
+    )
+
+    from gptqmodel.models.ports.native.cohere2_moe.configuration_cohere2_moe import Cohere2MoeConfig
+    from gptqmodel.models.ports.native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeAttention
+
+    options = {
+        "vocab_size": 64,
+        "hidden_size": 16,
+        "intermediate_size": 24,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 8,
+        "num_experts": 3,
+        "num_experts_per_tok": 2,
+        "max_position_embeddings": 64,
+        "first_k_dense_replace": 2,
+        "prefix_dense_sliding_window_pattern": prefix_pattern,
+        "sliding_window": 4,
+        "sliding_window_pattern": 4,
+        "prefix_dense_intermediate_size": 16,
+        "eos_token_id": 2,
+        "bos_token_id": 1,
+        "pad_token_id": 0,
+        "attn_implementation": "eager",
+    }
+    reference = ReferenceCohere2MoeAttention(transformers.Cohere2MoeConfig(**options), 1).to(dtype).eval()
+    candidate = Cohere2MoeAttention(Cohere2MoeConfig(**options), 1).to(dtype).eval()
+
+    assert candidate.sliding_window is None
+    assert candidate.force_rope == (prefix_pattern == 1)
+    assert reference.force_rope == candidate.force_rope
+    for local_name, reference_name in (
+        ("q", "q_proj"),
+        ("k", "k_proj"),
+        ("v", "v_proj"),
+        ("out", "o_proj"),
+    ):
+        local = getattr(candidate, local_name)
+        expected = getattr(reference, reference_name)
+        local.weight.data.copy_(expected.weight.data)
+        if expected.bias is not None:
+            local.bias.data.copy_(expected.bias.data)
+
+    hidden = torch.randn(2, 5, 16, generator=torch.Generator().manual_seed(3)).to(dtype)
+    cos = torch.randn(1, 5, 8, generator=torch.Generator().manual_seed(4)).to(dtype)
+    sin = torch.randn(1, 5, 8, generator=torch.Generator().manual_seed(5)).to(dtype)
+    with torch.no_grad():
+        expected_output, expected_weights = reference(hidden, (cos, sin), attention_mask=None)
+        actual_output, actual_weights = candidate(hidden, (cos, sin), attention_mask=None)
+
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("top_k", [1, 2])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_cohere2_moe_sigmoid_router_selects_raw_logits(top_k, dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.cohere2_moe.modeling_cohere2_moe import (
+        Cohere2MoeTopKRouter as ReferenceCohere2MoeTopKRouter,
+    )
+
+    from gptqmodel.models.ports.native.cohere2_moe.configuration_cohere2_moe import Cohere2MoeConfig
+    from gptqmodel.models.ports.native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeTopKRouter
+
+    options = {
+        "vocab_size": 64,
+        "hidden_size": 8,
+        "intermediate_size": 16,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 4,
+        "num_experts": 4,
+        "num_experts_per_tok": top_k,
+        "max_position_embeddings": 64,
+        "expert_selection_fn": "sigmoid",
+        "norm_topk_prob": True,
+        "eos_token_id": 2,
+        "bos_token_id": 1,
+        "pad_token_id": 0,
+    }
+    reference = ReferenceCohere2MoeTopKRouter(transformers.Cohere2MoeConfig(**options)).to(dtype).eval()
+    candidate = Cohere2MoeTopKRouter(Cohere2MoeConfig(**options)).to(dtype).eval()
+    with torch.no_grad():
+        for row, value in enumerate((0.0, 20.0, 30.0, 100.0)):
+            reference.weight[row].zero_()
+            candidate.weight[row].zero_()
+            reference.weight[row, 0] = value
+            candidate.weight[row, 0] = value
+
+    hidden = torch.zeros(1, 8, dtype=dtype)
+    hidden[0, 0] = 1
+    with torch.no_grad():
+        expected_logits, expected_weights, expected_indices = reference(hidden)
+        actual_logits, actual_weights, actual_indices = candidate(hidden)
+
+    torch.testing.assert_close(actual_logits, expected_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+    assert torch.equal(actual_indices, expected_indices)
