@@ -52,6 +52,7 @@
   | Language and code | Clover MoE, ERNIE 5.5 Flash Preview, Gemma 4 assistants, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder and Q1, Jet-Nemotron, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview |
   | Translation and summarization | T5, FLAN-T5, mT5, UMT5, LongT5, LED, Pegasus-X, M2M100, dense NLLB, FSMT, Marian OPUS-MT, mBART and mBART-50, Switch Transformers |
   | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, HyperCLOVAX Vision V2, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
+  | Masked image reconstruction | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) |
   | Image features | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) |
   | Image classification | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
@@ -605,6 +606,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [ViT-MSN Small](docs/supported-models.md#vit-msn-small) | `vit_msn` |
 | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) | `videomae` |
+| [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [ViT Base](docs/supported-models.md#vit-image-classification) | `vit` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |

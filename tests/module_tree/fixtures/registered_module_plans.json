@@ -12,6 +12,7 @@
     "swin": "SwinQModel",
     "deit": "DeiTQModel",
     "videomae": "VideoMAEQModel",
+    "vit_mae": "ViTMAEQModel",
     "vit": "ViTQModel",
     "vit_msn": "ViTMSNQModel",
     "segformer": "SegformerQModel",
@@ -1409,6 +1410,17 @@
     },
     "VideoMAEQModel/gptq": {
       "layers": ["videomae.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViTMAEQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
