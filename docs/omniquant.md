@@ -5,9 +5,9 @@ Following [arXiv:2308.13137v3](https://arxiv.org/abs/2308.13137v3), each block
 freezes a full-precision copy of its weights, learns learnable weight clipping
 (LWC) and equivalent linear transformations (LET), and then folds the learned
 transformations into the live block before writing an ordinary GPTQ checkpoint.
-This implementation is clean-room: it was written from the paper and the
-public reference implementation was consulted only as a behavioral reference;
-no reference code was copied.
+GPT-QModel independently implements the method from the paper. We consulted
+the [reference implementation](https://github.com/OpenGVLab/OmniQuant)
+to check behavior and copied no code.
 
 ## Quantization flow
 
