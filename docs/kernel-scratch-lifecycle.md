@@ -4198,6 +4198,169 @@ from the base commit, and an independent packed-code decoder.
 | Runtime contract | Quantization-only, no graph capture or training change; no environment switch, monkeypatch or global cache; scratch released before return |
 | Selectability | n/a: quantization API and payload layout are unchanged |
 
+## QQQ and SINQ quantization scratch
+
+This section covers transient allocations made while **quantizing** QQQ and
+SINQ weights, not their inference kernels.  The changes keep every quantized
+code, scale and zero bit-identical while bounding the scratch live at once.
+
+QQQ's fallback and main block passes previously did `clone()` followed by
+`.float()`, holding two full weight copies while narrowing a half-precision
+layer, and then allocated a second full FP32 output plane (`Q`) beside the
+working `W`.  The extra-quantizer fit also cloned its finished FP32 plane.
+QQQ now takes one FP32 working copy with `.to(dtype=torch.float32, copy=True)`;
+the block pass overwrites each consumed column of that copy with its quantized
+value, and the extra quantizer reads the finished plane without a clone.
+
+SINQ's transient scratch was concentrated in five places: Sinkhorn's CUDA
+`torch.std` reduction workspace grew with the whole reduced tile; each
+Sinkhorn iteration allocated a fresh normalized plane; `_fit_tiles` allocated
+a second plane for `dequant * row_scale`; `_fit_codebook_tiles` materialized a
+full INT64 code plane and a full FP32 `levels[codes]` gather beside the values;
+and A-SINQ kept the fitted replay plane alive beside the folded scale plane
+through the candidate projection.  The replacements reuse or chunk those
+planes without changing arithmetic order.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: QQQ full-plane duplicates"]
+        direction TB
+        M0["module weight FP16"] --> C0["clone FP16"]
+        C0 --> W0["float cast W FP32"]
+        W0 --> Q0["empty_like Q FP32"]
+        W0 --> X0["extra_weight clone"]
+    end
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style X0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: QQQ reuses its working plane"]
+        direction TB
+        M1["module weight FP16"] --> W1["to(dtype=float32, copy=True)"]
+        W1 --> Q1["processed columns overwritten in W"]
+        W1 --> X1["extra_weight passed without clone"]
+    end
+    style Q1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: SINQ transient planes"]
+        direction TB
+        N0["normalized tile"] --> S0["full-tensor torch.std CUDA workspace"]
+        N0 --> F0["INT64 codes plus full FP32 levels gather"]
+        N0 --> D0["dequant times row_scale new plane"]
+        N0 --> K0["fresh normalized plane per Sinkhorn iteration"]
+        N0 --> R0["replay plus effective planes through projection"]
+    end
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style R0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded, reused SINQ scratch"]
+        direction TB
+        N1["normalized tile"] --> S1["independent-axis std chunks with at least 128 output lanes"]
+        N1 --> K1["one reused Sinkhorn current buffer via out= and div_"]
+        N1 --> F1["row-chunked distances, uint8 codes, reused INT64 index scratch"]
+        N1 --> D1["dequant.mul_(row_scale)"]
+        N1 --> R1["1-D scale folded in place, replay released before projection"]
+        N1 --> Q1["1-D dequant copied into target view"]
+    end
+    style F1 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| QQQ working weight `W` | `clone()` FP16, then `.float()` into a second plane | One `.to(dtype=torch.float32, copy=True)` transfer/cast |
+| QQQ quantized output `Q` | Separate full FP32 `empty_like(W)` through the block pass | Processed columns overwrite `W`; `Q` aliases the working plane |
+| QQQ extra-quantizer input | Full `.clone()` of the finished FP32 plane | Read directly; the fit does not retain the input |
+| SINQ Sinkhorn std | Full-tile `torch.std`; CUDA reduction workspace grows with the reduced tensor | Independent-axis slices bounded by `_STD_CHUNK_ELEMENTS` when each slice keeps at least 128 output lanes and splits evenly; otherwise the direct call is kept |
+| SINQ Sinkhorn normalized plane | New full plane each iteration plus a final plane | One reusable `current` buffer filled with `torch.div(..., out=)` and `div_` |
+| SINQ `_fit_tiles` dequant | `dequant * row_scale` allocates another full plane | `dequant.mul_(row_scale)` in place |
+| SINQ codebook fit | Full INT64 code plane and full FP32 `levels[codes]` gather beside `values` | Row-chunked distances, uint8 destination codes, one bounded reused INT64 index buffer, and `index_select` into preallocated values |
+| SINQ codebook centering | `scaled - mean` and separate centered plane | In-place centering and scaling on the working plane |
+| SINQ `_quantize_1d` | `permute().reshape()` materializes a copy | Writes into the target view with `.view(...).copy_(...)` |
+| A-SINQ candidate scoring | Replay and folded `effective` planes both live through projection | 1-D scale folded in place and replay released before projection; 2-D scale applied then replay released; candidate error subtracted, squared and reduced in place |
+
+### Measured impact
+
+Measured on an NVIDIA RTX 4090 (`CUDA_VISIBLE_DEVICES=4`, CUDA 13.0, Torch
+`2.16.0.dev20261102+cu130`) and on the same host's CPU.  Peak memory is the
+allocator delta around one quantization call (`torch.cuda.max_memory_allocated`
+for CUDA, live storage bytes through a Torch dispatch probe for CPU, excluding
+prepared inputs).  Latency is the median of repeated synchronized calls on the
+same host; the host was shared with other workers, so repeated paired runs
+overlap for most cases.
+
+GPU, FP16 weights, 4-bit group 128, median of seven synchronized rounds:
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| QQQ `4096 x 4096` | 311.16 MiB | **247.16 MiB** | -64.00 MiB (-20.6%) | 25.186 ms | 23.076 ms | -8.4% |
+| SINQ uniform `4096 x 4096` | 306.29 MiB | **242.29 MiB** | -64.00 MiB (-20.9%) | 9.065 ms | 8.532 ms | -5.9% |
+| SINQ NF4 `4096 x 4096` | 325.54 MiB | **261.54 MiB** | -64.00 MiB (-19.7%) | 11.181 ms | 10.358 ms | -7.4% |
+| SINQ codebook fit `4 x 512 x 512` NF4 | 32.05 MiB | **26.05 MiB** | -6.00 MiB (-18.7%) | 0.499 ms | 0.556 ms | +11.4% |
+| A-SINQ candidate search `2048 x 2048`, 2048 tokens | 224.98 MiB | **160.98 MiB** | -64.00 MiB (-28.4%) | 28.970 ms | 27.374 ms | -5.5% |
+
+CPU, single Torch thread, median of five rounds:
+
+| Case | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| QQQ `256 x 256` | 1.40 MiB | **1.13 MiB** | -0.27 MiB (-19.3%) | 12.554 ms | 13.502 ms | +7.6% |
+| SINQ uniform `1024 x 1024` | 28.29 MiB | 28.29 MiB | 0 | 57.042 ms | 63.838 ms | +11.9% |
+| SINQ NF4 `1024 x 1024` | 50.22 MiB | **44.22 MiB** | -6.00 MiB (-11.9%) | 90.569 ms | 95.102 ms | +5.0% |
+| SINQ codebook fit `4 x 512 x 512` NF4 | 32.05 MiB | **26.05 MiB** | -6.00 MiB (-18.7%) | 39.805 ms | 34.654 ms | -12.9% |
+
+The CPU latency cells are one paired run; three further paired CPU runs gave
+overlapping ranges for every case (for example SINQ NF4 91.5–100.9 ms before
+and 84.4–106.2 ms after), while the peak deltas repeated exactly.  The
+sub-millisecond codebook case trades about 0.05 ms of extra chunk launches for
+removing the full INT64 and gather planes; the full SINQ NF4 quantization
+benchmark above is faster after the change.  The bounded std path splits only
+when each piece still has at least 128 output lanes, because PyTorch's CUDA
+reduction picks a different vectorized schedule below that floor; the direct
+call is retained otherwise.  Codebook ties keep first-level selection through
+`torch.argmin` on chunk rows in the original level order.
+
+```bash
+# GPU peak and latency (same command against base and branch trees):
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /opt/venvs/cu130t/bin/python \
+  tests/benchmark/bench_qqq_sinq_quant_scratch.py --device cuda --rounds 7
+
+# CPU peak and latency:
+PYTHONPATH=$PWD /opt/venvs/cu130t/bin/python \
+  tests/benchmark/bench_qqq_sinq_quant_scratch.py --device cpu --rounds 5
+```
+
+The regression suite is
+[tests/test_qqq_sinq_quantization_scratch.py](../tests/test_qqq_sinq_quantization_scratch.py).
+It pins QQQ and SINQ peak bounds across FP16/BF16/FP32, checks the QQQ fallback
+against an independent separate-buffer reference, checks chunked Sinkhorn
+`torch.std` bitwise against the unchunked call across zero, constant and
+single-lane boundary rows, and checks chunked NF3/NF4 codebook fitting
+bitwise against a full independent reference including exact midpoint ties.
+On unmodified base `9b473d5e6`, 17 of its 29 tests fail at the peak assertions
+(QQQ CPU 1.21–1.22 MiB and CUDA 82.51–82.52 MiB against 1.05/74 MiB limits;
+SINQ 192.81–197.50 MiB against 160 MiB; codebook 28.05–28.06 MiB against
+12 MiB; A-SINQ 224.98 MiB against 190 MiB); all 29 pass after the change.
+An independent 28-case output dump (QQQ static/fused and SINQ 1-D/2-D
+uniform/NF4/NF3 plus A-SINQ and Sinkhorn, CPU and CUDA, FP16/BF16/FP32)
+compared bitwise across the base and branch trees with zero mismatches.
+
+Limitations: measured on one RTX 4090 and CPU only; ROCm, XPU and other GPU
+architectures were not re-run here.  The `torch.std` chunking floor is a
+PyTorch CUDA schedule property observed on this torch build, not a public
+contract; a future reduction schedule change would be caught by the bitwise
+test rather than assumed.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -4302,3 +4465,12 @@ from the base commit, and an independent packed-code decoder.
   best codes once per group; GPTQ finalization owns one clone of its mutable
   weight and Hessian, releases the Hessian before the Cholesky factor, pads
   signed tails into one buffer and releases packing planes before decoding.
+- QQQ quantization keeps one FP32 working plane: the quantized output overwrites
+  consumed columns of that plane instead of allocating a second W-shaped FP32
+  tensor, and the extra-quantizer fit reads the finished plane without a clone.
+- SINQ quantization scratch is call-local and bounded: Sinkhorn reuses one
+  normalized buffer, CUDA `torch.std` chunks independent axes only when every
+  slice keeps the vectorized output-lane floor, codebook fitting streams into
+  the uint8 destination code plane with a bounded reused INT64 index buffer and
+  no full FP32 level gather, and A-SINQ releases its replay plane before the
+  candidate projection.  No expanded quantization scratch survives the call.
