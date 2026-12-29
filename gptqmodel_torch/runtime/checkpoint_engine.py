@@ -739,8 +739,8 @@ def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns,
     *, skip_unmatched_reads=False,
 ):
+    prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
     if not (renamings or converters):
-        prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
         for key in _direct_checkpoint_keys(state_dict):
             target = _resolve_base_prefix(key, prefix, meta_state_dict) if prefix else key
             tensor = None if skip_unmatched_reads and target not in meta_state_dict else state_dict[key]
@@ -760,16 +760,18 @@ def _checkpoint_load_entries(
     exceptions = {}
     for original_key in keys:
         # Stateful renamings still see the checkpoint's original key order.
-        source_key = apply_renamings(original_key, renamings)
-        target_key, source_pattern = rename_source_key(
-            source_key, (), converters, base_model_prefix, meta_state_dict
-        )
-        if target_key not in meta_state_dict and original_key in meta_state_dict:
-            target_key, source_pattern = rename_source_key(
-                original_key, (), (), base_model_prefix, meta_state_dict
-            )
+        source_key = apply_renamings(original_key, renamings) if renamings else original_key
+        target_key, source_pattern = apply_converters(source_key, converters) if converters else (source_key, None)
+        if prefix:
+            target_key = _resolve_base_prefix(target_key, prefix, meta_state_dict)
 
-        tensor = None if skip_unmatched_reads and target_key not in meta_state_dict else state_dict[original_key]
+        matched = target_key in meta_state_dict
+        if not matched and original_key in meta_state_dict:
+            target_key = _resolve_base_prefix(original_key, prefix, meta_state_dict) if prefix else original_key
+            source_pattern = None
+            matched = True
+
+        tensor = None if skip_unmatched_reads and not matched else state_dict[original_key]
         entry = original_key, target_key, source_pattern, tensor
         if source_pattern in ordered_source_patterns:
             if not ordered_entries and source_key != original_key:

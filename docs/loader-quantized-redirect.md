@@ -334,18 +334,22 @@ flowchart LR
     D --> E[Replay in source order]
 ```
 
-#### Base model prefix without conversion rules
+#### Checkpoint rules and base model prefixes
 
-When a checkpoint only needs prefix resolution, the loader prepares the dotted prefix
-once. It preserves natural source order and checks for a stripped destination before
-trying a prefixed one. Unknown keys retain their original names.
+The loader visits source names in natural order, runs any rename rules and
+applies the first matching converter. It prepares the dotted base prefix once
+and checks for a stripped destination before trying a prefixed one.
+If the transformed destination is missing but the original key exists in the
+model, the loader retries prefix resolution on that key without a converter.
+Prefix-only loads use direct key ordering and leave unknown names unchanged.
 
 ```mermaid
 flowchart LR
-    A[Checkpoint keys] -->|Before| B[Sort and dispatch empty rule lists]
+    A[Checkpoint key] -->|Before| B[Call both rule lists even if empty]
+    A -->|Now| C[Run configured rules only]
     B --> D[Resolve prefix]
-    A -->|Now| C[Reuse direct key ordering]
     C --> D
+    D -->|Missing target and original exists| E[Resolve original prefix]
 ```
 
 #### Renaming repeated key segments
