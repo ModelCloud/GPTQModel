@@ -1,0 +1,178 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""ResNet-50 DETR with mask-aware spatial positions and learned object queries."""
+
+import math
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from gptqmodel_torch.attention import encoder_eager_attention
+
+from ..d_fine.decoder import RegressionHead
+from ..d_fine.encoder import DFineFeedForward, DFineSelfAttention, FrozenBatchNorm
+from ..d_fine.modeling import DFineDetectionOutput
+from ..model_entry import TypedModelBase
+from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
+from .configuration import DetrConfig
+
+
+class DetrBackbone(nn.Module):
+    def __init__(self):
+        super().__init__()
+        from torchvision.models.resnet import Bottleneck
+
+        self.conv1 = nn.Conv2d(3, 64, 7, stride=2, padding=3, bias=False)
+        self.bn1 = FrozenBatchNorm(64)
+        width = 64
+        for i, count in enumerate((3, 4, 6, 3)):
+            inner = 64 << i
+            stride = 2 if i else 1
+            shortcut = nn.Sequential(
+                nn.Conv2d(width, 4 * inner, 1, stride=stride, bias=False), FrozenBatchNorm(4 * inner)
+            )
+            shortcut[1].register_buffer("num_batches_tracked", torch.tensor(0))
+            blocks = [Bottleneck(width, inner, stride, shortcut, norm_layer=FrozenBatchNorm)]
+            width = 4 * inner
+            blocks.extend(Bottleneck(width, inner, norm_layer=FrozenBatchNorm) for _ in range(count - 1))
+            self.add_module(f"layer{i + 1}", nn.Sequential(*blocks))
+
+    def forward(self, pixels):
+        stem = F.max_pool2d(self.bn1(self.conv1(pixels)).relu(), 3, 2, 1)
+        return self.layer4(self.layer3(self.layer2(self.layer1(stem))))
+
+
+class DetrAttention(DFineSelfAttention):
+    def forward(self, query, key, value, mask=None):
+        def split(x):
+            return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
+
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
+        output, _ = attend(
+            self,
+            split(self.q(query)),
+            split(self.k(key)),
+            split(self.v(value)),
+            attention_mask=mask,
+            scaling=self.head_dim**-0.5,
+            dropout=self.attention_dropout if self.training else 0.0,
+        )
+        return self.out(output.flatten(-2))
+
+
+class DetrLayer(nn.Module):
+    def __init__(self, config, decoder):
+        super().__init__()
+        width = config.hidden_size
+        heads = config.decoder_attention_heads if decoder else config.num_attention_heads
+        self.self_attn = DetrAttention(config, width, heads, config.attention_dropout)
+        self.input_layernorm = nn.LayerNorm(width)
+        if decoder:
+            self.cross_attn = DetrAttention(config, width, heads, config.attention_dropout)
+            self.cross_attn_layer_norm = nn.LayerNorm(width)
+        self.mlp = DFineFeedForward(
+            width, config.decoder_ffn_dim if decoder else config.intermediate_size, config.activation_function
+        )
+        self.pre_mlp_layernorm = nn.LayerNorm(width)
+
+    def forward(self, hidden_states, *, position_embeddings, attention_mask=None, memory=None, spatial=None, **kwargs):
+        shifted = hidden_states + position_embeddings
+        value = self.self_attn(shifted, shifted, hidden_states, attention_mask if memory is None else None)
+        state = self.input_layernorm(hidden_states + value)
+        if memory is not None:
+            cross = self.cross_attn(state + position_embeddings, memory + spatial, memory, attention_mask)
+            state = self.cross_attn_layer_norm(state + cross)
+        return self.pre_mlp_layernorm(state + self.mlp(state))
+
+
+class DetrStack(nn.Module):
+    def __init__(self, config, decoder=False):
+        super().__init__()
+        count = config.decoder_layers if decoder else config.num_hidden_layers
+        self.layers = nn.ModuleList(DetrLayer(config, decoder) for _ in range(count))
+        self.layernorm = nn.LayerNorm(config.hidden_size) if decoder else nn.Identity()
+
+    def forward(self, state, **kwargs):
+        for layer in self.layers:
+            state = layer(state, **kwargs)
+        return self.layernorm(state)
+
+
+def spatial_positions(mask, width):
+    freq = 10000 ** (torch.arange(width // 4, device=mask.device, dtype=torch.float32) / (width // 4))
+    axes = []
+    for axis in (1, 2):
+        distance = mask.cumsum(axis, dtype=torch.float32)
+        phase = distance / (distance.narrow(axis, -1, 1) + 1e-6) * math.tau
+        angles = phase.unsqueeze(-1) / freq
+        axes.append(torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(-2))
+    return torch.cat(axes, -1).flatten(1, 2)
+
+
+class DetrModel(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.backbone = DetrBackbone()
+        self.input_projection = nn.Conv2d(2048, config.hidden_size, 1)
+        self.query_position_embeddings = nn.Embedding(config.num_queries, config.hidden_size)
+        self.encoder = DetrStack(config)
+        self.decoder = DetrStack(config, decoder=True)
+
+    def forward(self, pixels, pixel_mask):
+        features = self.input_projection(self.backbone(pixels))
+        batch, width, h, w = features.shape
+        valid = (
+            torch.ones((batch, h, w), device=pixels.device, dtype=torch.bool)
+            if pixel_mask is None
+            else F.interpolate(pixel_mask[:, None].float(), (h, w))[:, 0].bool()
+        )
+        positions = spatial_positions(valid, width).to(features.dtype)
+        mask = (
+            torch.zeros_like(valid, dtype=features.dtype)
+            .masked_fill(~valid, torch.finfo(features.dtype).min)
+            .flatten(1)[:, None, None, :]
+        )
+        memory = self.encoder(features.flatten(2).transpose(1, 2), position_embeddings=positions, attention_mask=mask)
+        queries = self.query_position_embeddings.weight.expand(batch, -1, -1)
+        result = self.decoder(
+            torch.zeros_like(queries),
+            position_embeddings=queries,
+            attention_mask=mask,
+            memory=memory,
+            spatial=positions,
+        )
+        return result, memory
+
+
+@dataclass
+class DetrOutput(DFineDetectionOutput):
+    encoder_last_hidden_state: torch.Tensor | None = None
+
+
+class DetrForObjectDetection(TypedModelBase):
+    config_class = DetrConfig
+    main_input_name = "pixel_values"
+    _supports_sdpa = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = DetrModel(config)
+        self.class_labels_classifier = nn.Linear(config.hidden_size, config.num_labels + 1)
+        self.bbox_predictor = RegressionHead(config.hidden_size, config.hidden_size, 4, 3)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
+        if labels is not None or pixel_values.ndim != 4 or not pixel_values.numel() or pixel_values.shape[1] != 3:
+            raise ValueError("DETR inference requires nonempty RGB batches")
+        if pixel_mask is not None and pixel_mask.shape != pixel_values[:, 0].shape:
+            raise ValueError("Expected a BHW pixel mask")
+        state, memory = self.model(pixel_values, pixel_mask)
+        return DetrOutput(
+            logits=self.class_labels_classifier(state),
+            pred_boxes=self.bbox_predictor(state).sigmoid(),
+            last_hidden_state=state,
+            encoder_last_hidden_state=memory,
+        )

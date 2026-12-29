@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **465 registered model types**: **75 qualified** and **390 not
+accounts for all **466 registered model types**: **75 qualified** and **391 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -246,6 +246,7 @@ layout alone does not authorize it.
 | `deepseek_vl_v2` | `DeepSeekVLV2QModel` | Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled. |
 | `deit` | `DeiTQModel` | DeiT uses bidirectional attention. Projection fusion remains unqualified. |
 | `depth_anything` | `DepthAnythingQModel` | Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified. |
+| `detr` | `DetrQModel` | DETR adds spatial positions to encoder query and key inputs and has no fusion qualification. |
 | `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
 | `dinov2` | `Dinov2QModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
 | `dinov2_with_registers` | `Dinov2WithRegistersQModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
