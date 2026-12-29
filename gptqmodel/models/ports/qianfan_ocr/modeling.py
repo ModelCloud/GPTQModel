@@ -13,7 +13,7 @@ from ..native.internvl.modeling_internvl import (
     InternVLVisionLayer,
     InternVLVisionModel,
 )
-from ..native.llama.modeling_llama import eager_attention_forward
+from ..native.llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
 from .checkpoint import checkpoint_key, vision_checkpoint_key
 from .configuration import QianfanOCRConfig, QianfanOCRVisionConfig
@@ -25,15 +25,29 @@ class QianfanOCRVisionAttention(nn.Module):
         self.config = config
         width = config.hidden_size
         self.head_dim = width // config.attention_heads
+        if self.head_dim * config.attention_heads != width:
+            raise ValueError(
+                f"hidden_size ({width}) must be divisible by attention heads ({config.attention_heads})"
+            )
         self.num_key_value_groups = 1
         self.is_causal = False
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config.attention_bias)
         self.out = nn.Linear(width, width)
+        self.projection_dropout = (
+            nn.Dropout(config.projection_dropout)
+            if config.projection_dropout > 0
+            else nn.Identity()
+        )
+        self.q_norm = LlamaRMSNorm(width) if config.use_qk_norm else nn.Identity()
+        self.k_norm = LlamaRMSNorm(width) if config.use_qk_norm else nn.Identity()
 
     def project_qkv(self, hidden_states):
+        query, key, value = self.fused_qkv(hidden_states).chunk(3, dim=-1)
+        query = self.q_norm(query)
+        key = self.k_norm(key)
         return tuple(
             projection.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            for projection in self.fused_qkv(hidden_states).chunk(3, dim=-1)
+            for projection in (query, key, value)
         )
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
@@ -47,7 +61,7 @@ class QianfanOCRVisionAttention(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.out(features.flatten(2)), weights
+        return self.projection_dropout(self.out(features.flatten(2))), weights
 
 
 class QianfanOCRVisionLayer(InternVLVisionLayer):
