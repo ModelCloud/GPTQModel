@@ -417,6 +417,12 @@ def hf_compat_warnings(
         )
     method = getattr(quantize_config, "method", None)
     method_name = getattr(method, "value", method)
+    if method_name == METHOD.AQLM.value:
+        warnings.append(
+            "AQLM checkpoints are validated with `GPTQModel.load`. Transformers' "
+            "`AqlmHfQuantizer` depends on the external `aqlm` package and is not a "
+            "supported loader for GPT-QModel-native AQLM checkpoints."
+        )
     if method_name in REFUSED_HF_QUANT_METHODS:
         warnings.append(
             f"`quant_method: \"{method_name}\"` is a GPT-QModel-only layout that "

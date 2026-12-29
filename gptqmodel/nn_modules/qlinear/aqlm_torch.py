@@ -1,0 +1,480 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Portable Torch runtime for AQLM additive vector-quantization checkpoints."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional, Tuple
+
+import torch
+import torch.nn as nn
+
+from ...adapter.adapter import Adapter, Lora
+from ...models._const import DEVICE, PLATFORM
+from ...quantization import FORMAT, METHOD
+from ...quantization.aqlm_codec import decode_aqlm_weight
+from ...utils.backend import BACKEND
+from ..forward_dtype_lock import require_no_forward
+from . import WeightOnlyQuantLinear
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import codebook_rounding_dtype, linear_fp32_reduce
+
+
+class AQLMLinear(WeightOnlyQuantLinear):
+    """AQLM linear layer with packed codebooks and no dense weight cache.
+
+    Persistent state is limited to the codebooks, signed-container indices,
+    output-row scales and optional bias.  Every forward decodes a bounded
+    output-row tile, multiplies it, and releases the temporary weight before
+    the next tile.
+    """
+
+    CHECKPOINT_REQUIRED_BUFFERS = ("codebooks", "codes", "scales")
+    MODEL_DTYPE_BUFFERS = ("bias",)
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("codebooks", "scales")
+
+    SUPPORTS_BACKENDS = [BACKEND.AQLM_TORCH]
+    SUPPORTS_METHODS = [METHOD.AQLM]
+    SUPPORTS_FORMATS = {FORMAT.AQLM: 100}
+    SUPPORTS_BITS = [1, 2, 3]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = [Lora]
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE = False
+
+    REQUIRES_FORMAT_V2 = False
+    QUANT_TYPE = "aqlm"
+
+    # Bound the transient decoded weight to about 4 MiB of FP32 values.
+    DECODE_TILE_VALUES = 1 << 20
+
+    def __init__(
+        self,
+        bits: int,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        backend: Optional[BACKEND] = None,
+        adapter: Adapter = None,
+        num_codebooks: int = 1,
+        nbits_per_codebook: int = 16,
+        in_group_size: int = 8,
+        out_group_size: int = 1,
+        pack_dtype: torch.dtype = torch.int32,
+        dtype: Optional[torch.dtype] = None,
+        bias_dtype: Optional[torch.dtype] = None,
+        name: Optional[str] = None,
+        register_buffers: bool = False,
+        **kwargs,
+    ):
+        self.num_codebooks = int(num_codebooks)
+        self.nbits_per_codebook = int(nbits_per_codebook)
+        self.in_group_size = int(in_group_size)
+        self.out_group_size = int(out_group_size)
+        if int(in_features) <= 0 or int(out_features) <= 0:
+            raise ValueError(
+                f"AQLMLinear requires positive `in_features` and `out_features`, got {in_features} and {out_features}."
+            )
+        if self.out_group_size != 1:
+            raise NotImplementedError("AQLMLinear only supports `out_group_size=1`.")
+        if self.in_group_size <= 0:
+            raise ValueError("AQLMLinear requires a positive `in_group_size`.")
+        if self.in_features_group_error(in_features, self.in_group_size) is not None:
+            raise NotImplementedError(self.in_features_group_error(in_features, self.in_group_size))
+        if self.num_codebooks < 1:
+            raise ValueError("AQLMLinear requires `num_codebooks >= 1`.")
+        if self.nbits_per_codebook not in (8, 12, 16):
+            raise ValueError(
+                f"AQLMLinear requires `nbits_per_codebook` in (8, 12, 16); got {self.nbits_per_codebook}."
+            )
+        self.codebook_size = 1 << self.nbits_per_codebook
+        self.num_groups = int(in_features) // self.in_group_size
+        self.code_dtype = torch.int8 if self.nbits_per_codebook <= 8 else torch.int16
+        self._storage_dtype = dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float16
+        bias_dtype = bias_dtype or self._storage_dtype
+
+        super().__init__(
+            bits=int(bits),
+            in_features=int(in_features),
+            out_features=int(out_features),
+            bias=bias,
+            backend=backend or self.SUPPORTS_BACKENDS[0],
+            adapter=adapter,
+            name=name,
+            register_buffers=False,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            bias_dtype=bias_dtype,
+            **kwargs,
+        )
+
+        if register_buffers:
+            self._allocate_buffers(bias=bias, storage_dtype=self._storage_dtype)
+        elif not bias:
+            self.bias = None
+
+    @staticmethod
+    def in_features_group_error(in_features: int, in_group_size: int) -> Optional[str]:
+        if in_features % in_group_size != 0:
+            return f"in_features={in_features} must be divisible by in_group_size={in_group_size}."
+        return None
+
+    @classmethod
+    def validate(
+        cls,
+        bits: int,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = True,
+        in_features: int = None,
+        out_features: int = None,
+        pack_dtype: torch.dtype = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[dict] = None,
+        device: Optional[DEVICE | torch.device] = None,
+        trainable: Optional[bool] = None,
+        adapter: Optional[Adapter] = None,
+    ) -> Tuple[bool, Optional[Exception]]:
+        ok, error = super().validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=desc_act,
+            sym=sym,
+            in_features=in_features,
+            out_features=out_features,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            dynamic=dynamic,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+        )
+        if not ok:
+            return ok, error
+        if in_features is not None and group_size not in (-1, 0):
+            error = cls.in_features_group_error(in_features, group_size)
+            if error is not None:
+                return False, NotImplementedError(error)
+        return True, None
+
+    @staticmethod
+    def _default_device() -> torch.device:
+        try:
+            return torch.get_default_device()
+        except (AttributeError, RuntimeError):
+            return torch.device("cpu")
+
+    def _set_buffer(self, name: str, tensor: torch.Tensor) -> None:
+        if name in self._buffers:
+            self._buffers[name] = tensor
+        else:
+            self.register_buffer(name, tensor, persistent=True)
+
+    def _allocate_buffers(
+        self,
+        *,
+        bias: bool,
+        storage_dtype: Optional[torch.dtype] = None,
+        scale_dtype: Optional[torch.dtype] = None,
+        bias_dtype: Optional[torch.dtype] = None,
+        device: Optional[torch.device] = None,
+    ) -> None:
+        dtype = storage_dtype or self._storage_dtype
+        scales_dtype = scale_dtype or dtype
+        resolved_bias_dtype = bias_dtype or self.bias_dtype
+        target_device = torch.device(device) if device is not None else self._default_device()
+        with torch.inference_mode(False):
+            self._set_buffer(
+                "codebooks",
+                torch.zeros(
+                    (
+                        self.num_codebooks,
+                        self.codebook_size,
+                        1,
+                        self.in_group_size,
+                    ),
+                    dtype=dtype,
+                    device=target_device,
+                ),
+            )
+            self._set_buffer(
+                "codes",
+                torch.zeros(
+                    (self.out_features, self.num_groups, self.num_codebooks),
+                    dtype=self.code_dtype,
+                    device=target_device,
+                ),
+            )
+            self._set_buffer(
+                "scales",
+                torch.zeros(
+                    (self.out_features, 1, 1, 1),
+                    dtype=scales_dtype,
+                    device=target_device,
+                ),
+            )
+            if bias:
+                self.__dict__.pop("bias", None)
+                self._set_buffer(
+                    "bias",
+                    torch.zeros(self.out_features, dtype=resolved_bias_dtype, device=target_device),
+                )
+            else:
+                self._buffers.pop("bias", None)
+                self.bias = None
+
+    def _expected_buffers(self) -> Dict[str, Tuple[int, ...]]:
+        return {
+            "codebooks": (
+                self.num_codebooks,
+                self.codebook_size,
+                1,
+                self.in_group_size,
+            ),
+            "codes": (self.out_features, self.num_groups, self.num_codebooks),
+            "scales": (self.out_features, 1, 1, 1),
+        }
+
+    @staticmethod
+    def _validate_code_range(codes: torch.Tensor, bits: int) -> None:
+        if codes.numel() == 0 or codes.device.type == "meta":
+            return
+        lower = -(1 << (bits - 1))
+        upper = (1 << (bits - 1)) - 1
+        low_value, high_value = torch.aminmax(codes.to(torch.int64))
+        if int(low_value) < lower or int(high_value) > upper:
+            raise ValueError(
+                f"codes must fit the signed {bits}-bit container range "
+                f"[{lower}, {upper}], got [{int(low_value)}, {int(high_value)}]."
+            )
+
+    def _validate_loaded_state(self) -> None:
+        for name, shape in self._expected_buffers().items():
+            tensor = getattr(self, name, None)
+            if not isinstance(tensor, torch.Tensor):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: missing buffer `{name}`.")
+            if tuple(tensor.shape) != shape:
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` has shape "
+                    f"{tuple(tensor.shape)}, expected {shape}."
+                )
+        if self.codes.dtype != self.code_dtype:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: `codes` must have dtype "
+                f"{self.code_dtype}, got {self.codes.dtype}."
+            )
+        self._validate_code_range(self.codes, self.nbits_per_codebook)
+        for name in ("codebooks", "scales"):
+            tensor = getattr(self, name)
+            if tensor.device.type != "meta" and not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: buffer `{name}` contains non-finite values.")
+        bias = getattr(self, "bias", None)
+        if isinstance(bias, torch.Tensor):
+            if tuple(bias.shape) != (self.out_features,):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: `bias` has shape "
+                    f"{tuple(bias.shape)}, expected ({self.out_features},)."
+                )
+            if bias.device.type != "meta" and not bool(torch.isfinite(bias).all()):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: `bias` contains non-finite values.")
+
+    def post_init(self, **kwargs):
+        self._validate_loaded_state()
+        super().post_init(**kwargs)
+
+    def clear_weight_cache(self) -> None:
+        """AQLM keeps no decoded weight cache; this method only clears metadata."""
+        self._decoded_bound = None
+
+    def _validate_result(self, result: Any) -> None:
+        for name in ("codebooks", "codes", "scales"):
+            if not hasattr(result, name):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: `aqlm_result` must provide `{name}`.")
+        codebooks = result.codebooks
+        codes = result.codes
+        scales = result.scales
+        if not all(isinstance(t, torch.Tensor) for t in (codebooks, codes, scales)):
+            raise ValueError(f"{type(self).__name__}`{self.name}`: result tensors must be torch.Tensor values.")
+        expected = {
+            "codebooks": (
+                self.num_codebooks,
+                self.codebook_size,
+                1,
+                self.in_group_size,
+            ),
+            "codes": (self.out_features, self.num_groups, self.num_codebooks),
+            "scales": (self.out_features, 1, 1, 1),
+        }
+        for name, tensor in (
+            ("codebooks", codebooks),
+            ("codes", codes),
+            ("scales", scales),
+        ):
+            if tuple(tensor.shape) != expected[name]:
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: result `{name}` has shape "
+                    f"{tuple(tensor.shape)}, expected {expected[name]}."
+                )
+        for name, tensor in (("codebooks", codebooks), ("scales", scales)):
+            if not tensor.is_floating_point():
+                raise TypeError(f"{type(self).__name__} `{self.name}`: result `{name}` must be floating point.")
+            if tensor.device.type != "meta" and not bool(torch.isfinite(tensor).all()):
+                raise ValueError(f"{type(self).__name__} `{self.name}`: result `{name}` contains non-finite values.")
+        if codes.dtype == torch.bool or codes.is_floating_point() or codes.is_complex():
+            raise TypeError(f"{type(self).__name__} `{self.name}`: result `codes` must be an integer tensor.")
+        self._validate_code_range(codes, self.nbits_per_codebook)
+
+    def load_quant_result(self, result: Any, bias: Optional[torch.Tensor] = None) -> None:
+        """Install an AQLM quantization result without changing its storage dtype."""
+
+        require_no_forward(self, "load an AQLM quantization result")
+        self._validate_result(result)
+        codebooks = result.codebooks
+        codes = result.codes
+        scales = result.scales
+        if codes.dtype != self.code_dtype:
+            self._validate_code_range(codes, self.nbits_per_codebook)
+            codes = codes.to(self.code_dtype)
+
+        device = getattr(self, "device", None)
+        if isinstance(device, torch.device) and device.type == "meta":
+            device = codebooks.device
+        if not isinstance(device, torch.device):
+            device = codebooks.device
+
+        # Preserve the checkpoint's floating storage precision.  A pre-created
+        # module may have placeholder buffers, so replace them before copying.
+        self._allocate_buffers(
+            bias=bias is not None,
+            storage_dtype=codebooks.dtype,
+            scale_dtype=scales.dtype,
+            bias_dtype=self.bias_dtype,
+            device=device,
+        )
+        with torch.inference_mode(False):
+            self.codebooks.copy_(codebooks.to(device=device, dtype=self.codebooks.dtype))
+            self.scales.copy_(scales.to(device=device, dtype=self.scales.dtype))
+            self.codes.copy_(codes.to(device=device, dtype=self.codes.dtype))
+            if bias is not None:
+                if getattr(self, "bias", None) is None:
+                    raise ValueError(
+                        f"{type(self).__name__} `{self.name}`: received a bias but the module was built without one."
+                    )
+                source = bias.detach().to(device=device)
+                stored = source.to(dtype=self.bias.dtype)
+                if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
+                    raise ValueError(
+                        f"{type(self).__name__} `{self.name}`: bias values cannot be stored "
+                        f"exactly as {self.bias.dtype}."
+                    )
+                self.bias.copy_(stored)
+        self._validate_loaded_state()
+        self.clear_weight_cache()
+
+    def pack(self, linear: nn.Module = None, *, aqlm_result=None, **kwargs):
+        del kwargs
+        if aqlm_result is None:
+            raise ValueError("AQLMLinear.pack requires an `aqlm_result` produced by the AQLM quantizer.")
+        bias = None if linear is None else getattr(linear, "bias", None)
+        self.load_quant_result(aqlm_result, bias=bias)
+
+    def _decode_tile_rows(self) -> int:
+        if self.in_features <= 0:
+            return self.out_features
+        rows = self.DECODE_TILE_VALUES // self.in_features
+        return max(1, min(self.out_features, rows))
+
+    @torch.no_grad()
+    def dequantize(
+        self,
+        dtype: Optional[torch.dtype] = None,
+        *,
+        device: Optional[torch.device] = None,
+        tile_rows: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Decode the dense weight for an explicit export or caller-owned operation."""
+
+        target_dtype = self.codebooks.dtype if dtype is None else dtype
+        target_device = self.codebooks.device if device is None else device
+        return decode_aqlm_weight(
+            self.codebooks,
+            self.codes,
+            self.scales,
+            out_dtype=target_dtype,
+            device=target_device,
+            tile_rows=tile_rows,
+        )
+
+    def dequantize_weight(self, num_itr: int = 1, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        del num_itr
+        return self.dequantize(dtype=dtype)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.input_rows(x) == 0:
+            return self.empty_linear_output(
+                x,
+                operands=(
+                    getattr(self, "scales", None),
+                    getattr(self, "bias", None),
+                ),
+            )
+
+        rounding_dtype = codebook_rounding_dtype(x.dtype, self.codebooks.dtype)
+        tile_rows = self._decode_tile_rows()
+        bias = getattr(self, "bias", None)
+
+        if tile_rows >= self.out_features:
+            weight = decode_aqlm_weight(
+                self.codebooks,
+                self.codes,
+                self.scales,
+                out_dtype=rounding_dtype,
+                device=x.device,
+                tile_rows=None,
+            )
+            if weight.dtype != x.dtype:
+                weight = weight.to(x.dtype)
+            out = linear_fp32_reduce(x, weight, bias)
+            del weight
+        else:
+            tiles = []
+            for start in range(0, self.out_features, tile_rows):
+                end = min(self.out_features, start + tile_rows)
+                weight = decode_aqlm_weight(
+                    self.codebooks,
+                    self.codes[start:end],
+                    self.scales[start:end],
+                    out_dtype=rounding_dtype,
+                    device=x.device,
+                    tile_rows=None,
+                )
+                if weight.dtype != x.dtype:
+                    weight = weight.to(x.dtype)
+                tile_bias = None if bias is None else bias[start:end]
+                tiles.append(linear_fp32_reduce(x, weight, tile_bias))
+                del weight
+            out = torch.cat(tiles, dim=-1)
+            del tiles
+
+        if self.adapter is not None:
+            out = self.adapter.apply(x=x, out=out)
+        return out.to(dtype=x.dtype)
+
+    def extra_repr(self) -> str:
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bias={getattr(self, 'bias', None) is not None}, "
+            f"num_codebooks={self.num_codebooks}, "
+            f"nbits_per_codebook={self.nbits_per_codebook}, "
+            f"in_group_size={self.in_group_size}, out_group_size={self.out_group_size}"
+        )

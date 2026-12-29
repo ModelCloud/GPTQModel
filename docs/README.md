@@ -29,6 +29,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [AQLM additive vector quantization](aqlm.md)
 - [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)

@@ -41,6 +41,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | BitsAndBytes 8-bit | INT8 | Native INT8 matmul quantizes activations dynamically; fallback arithmetic can differ | Not required |
 | EXL3 | Variable-rate codebooks; `bits` is a target average bits per weight | Floating-point model activations | Required |
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
+| [AQLM](aqlm.md) | Shared additive codebooks with 1, 2, or 3 nominal bits per weight; stored payload depends on the recipe and layer size | Floating-point activations; portable Torch decode | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |
 
@@ -527,6 +528,44 @@ backend = BACKEND.VPTQ_TORCH
 This assigns 12 main index bits plus 4 residual index bits per 8-weight vector,
 or nominally 2 bits per weight before codebook overhead. Read the
 [VPTQ guide](vptq.md) for calibration coverage, codebook sizing, and runtime choices.
+
+### AQLM additive codebooks
+
+```python
+from gptqmodel import BACKEND
+from gptqmodel.quantization import AQLMConfig
+
+qcfg = AQLMConfig(
+    num_codebooks=2,
+    nbits_per_codebook=8,
+    in_group_size=8,
+)
+backend = BACKEND.AQLM_TORCH
+```
+
+This selects the 2-bit nominal 2x8 recipe. Supported
+`(num_codebooks, nbits_per_codebook)` recipes are 1x8, 2x8, 1x16, and 2x12,
+with `in_group_size` 8 or 16 when `(num_codebooks * nbits_per_codebook) /
+in_group_size` is an integer in `{1, 2, 3}`. `bits` is derived from those
+fields. The first version fixes `out_group_size=1`, `scale_nbits=0`, and
+`codebook_value_nbits=16`.
+
+The default solver profile uses paper Adam betas `(0.90, 0.95)`, a fixed
+traversal order, fixed seeds, and deterministic top-k and stable sorting.
+`optimizer_profile="reference"` selects betas `(0.0, 0.95)` with AMSGrad. The
+2x12 recipe stores indices in `int16`, so its stored payload is about 4.066 BPW
+on a 4096x4096 projection with FP16 codebooks and scales, not the nominal
+3.0 BPW. Codebook and scale dtypes follow the model or checkpoint dtype.
+
+Inference uses the portable `AQLMLinear` (`BACKEND.AQLM_TORCH`) on CPU, CUDA,
+and ROCm, without a dedicated CUDA/ROCm lookup-sum kernel. Forward decodes
+bounded output-row tiles without a persistent dense cache, and adds the bias
+once after the wide accumulation. Load AQLM checkpoints with `GPTQModel.load`;
+official Hugging Face AQLM base-layout checkpoints are readable, but GPT-QModel
+native AQLM checkpoints are not claimed to load directly in plain Transformers.
+No dense export is provided: `model_dequant` treats AQLM as undecodable. See
+the [AQLM guide](aqlm.md) for the full layout, solver, and compatibility
+contract.
 
 ### MACaQ MXFP4 W4A4
 

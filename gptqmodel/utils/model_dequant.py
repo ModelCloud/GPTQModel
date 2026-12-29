@@ -69,6 +69,7 @@ _UNDECODABLE_METHODS = frozenset(
         "gguf",
         "gptqmodel_gguf",
         "tetra",
+        "aqlm",
         "llvq",
         "fitq",
         "cdquant",

@@ -75,6 +75,7 @@ python -m tests.kernels.gen_compile_matrix
 
 | Kernel | Module | Level | CPU level | Graph capture | Compiled generation | Policy reason |
 | --- | --- | --- | --- | --- | --- | --- |
+| `AQLMLinear` | `aqlm_torch` | `EAGER` | `EAGER` | no | no | - |
 | `AWQBitBLASMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `AWQBitBlasKernel` | `bitblas_awq` | `EAGER` | `EAGER` | no | no | - |
 | `AWQMarlinMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | yes | - |

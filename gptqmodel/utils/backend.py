@@ -91,6 +91,9 @@ class BACKEND(str, Enum):
     VPTQ_TORCH = "vptq_torch"
     VPTQ_CUDA = "vptq_cuda"
 
+    # AQLM portable lookup-sum kernel
+    AQLM_TORCH = "aqlm_torch"
+
     # Tetra kernels
     TETRA_TORCH = "tetra_torch"
     LLVQ_TORCH = "llvq_torch"
@@ -208,6 +211,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
+    },
+    "aqlm": {
+        BACKEND.TORCH: BACKEND.AQLM_TORCH,
     },
     "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
     "tetra": {

@@ -199,6 +199,7 @@ class FORMAT(str, Enum):
     VPTQ = "vptq"
     TETRA = "tetra"
     LLVQ = "llvq"
+    AQLM = "aqlm"
     NF12 = "nf12"
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
@@ -281,6 +282,9 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     TETRA = "tetra"
+    # AQLM additive vector quantization: shared per-layer codebooks, packed
+    # indices and one output-row scale per group.
+    AQLM = "aqlm"
     LLVQ = "llvq"
     FITQ = "fitq"
     # CDQuant: greedy coordinate descent on affine group grids.
@@ -390,6 +394,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
     METHOD.TETRA: (2,),
     METHOD.LLVQ: (2,),
+    # AQLM's nominal rate is (num_codebooks * codebook_bits) / in_group_size.
+    METHOD.AQLM: (1, 2, 3),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # CDQuant stores 2/3/4-bit affine grids with FP16 group parameters.
@@ -1557,6 +1563,8 @@ def resolve_quant_format(
         return FORMAT.EXL3
     if method == METHOD.PARO:
         return FORMAT.PARO
+    if method == METHOD.AQLM:
+        return FORMAT.AQLM
     if method == METHOD.MACAQ:
         if isinstance(format_value, (str, FORMAT)) and str(getattr(format_value, "value", format_value)).strip().lower() == FORMAT.MXFP4.value:
             return FORMAT.MXFP4
@@ -3960,6 +3968,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.TETRA: {
         FORMAT.TETRA,
     },
+    METHOD.AQLM: {
+        FORMAT.AQLM,
+    },
     METHOD.LLVQ: {
         FORMAT.LLVQ,
     },
@@ -4051,6 +4062,9 @@ VPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 TETRA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.TETRA,
 )
+AQLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AQLM,
+)
 FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.FITQ,
 )
@@ -4122,6 +4136,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
+    FORMAT.AQLM: METHOD.AQLM,
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
@@ -5315,7 +5330,11 @@ def _dynamic_exclusion_patterns(dynamic, extra=()) -> List[str]:
 # list).  Fold the two exclusion lists into `-:` dynamic rules so the loader
 # has one authoritative decision surface; the inclusion list needs the module
 # tree and is applied by the loader.
-_EXTERNAL_EXCLUSION_KEYS = ("modules_to_not_convert", "ignore")
+_EXTERNAL_EXCLUSION_KEYS = (
+    "modules_to_not_convert",
+    "ignore",
+    "linear_weights_not_to_quantize",
+)
 _EXTERNAL_INCLUSION_KEY = "modules_in_block_to_quantize"
 
 
@@ -5386,6 +5405,8 @@ def _external_exclusion_dynamic_pattern(pattern: str) -> Optional[str]:
     pattern = pattern.strip()
     if not pattern:
         return None
+    if not pattern.startswith(_EXTERNAL_REGEX_PREFIX) and pattern.endswith(".weight"):
+        pattern = pattern[: -len(".weight")]
     if pattern.startswith(_EXTERNAL_REGEX_PREFIX):
         regex = pattern[len(_EXTERNAL_REGEX_PREFIX):].strip()
         if not regex:
@@ -7683,6 +7704,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.PARO,
         METHOD.VPTQ,
         METHOD.TETRA,
+        METHOD.AQLM,
         METHOD.LLVQ,
         METHOD.CDQUANT,
         METHOD.KRONQ,
@@ -10111,7 +10133,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
             if key in _EXTERNAL_EXCLUSION_KEYS:
                 external_exclusions.extend(_external_string_list(val))
-                if key == "ignore":
+                if key in ("ignore", "linear_weights_not_to_quantize"):
                     # Not a config field; the derived `-:` rules carry it.
                     continue
             if key == _EXTERNAL_INCLUSION_KEY:
@@ -10640,7 +10662,13 @@ class GPTQConfig(PreProcessorConfig):
         if not (
             (0 < self.damp_percent < 1)
             or (
-                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TESSERAQ)
+                self.method in (
+                    METHOD.QUANTEASE,
+                    METHOD.SIGNROUND,
+                    METHOD.VQROUND,
+                    METHOD.TESSERAQ,
+                    METHOD.AQLM,
+                )
                 and self.damp_percent == 0.0
             )
         ):
@@ -13219,6 +13247,257 @@ class VPTQConfig(GPTQConfig):
                         f"VPTQConfig: dynamic entry for `{layer}` must be `False` or a dict of overrides."
                     )
 
+        super().__post_init__()
+
+
+AQLM_SUPPORTED_BITS: Tuple[int, ...] = (1, 2, 3)
+AQLM_CODEBOOK_BITS: Tuple[int, ...] = (8, 12, 16)
+AQLM_GROUP_SIZES: Tuple[int, ...] = (8, 16)
+# (num_codebooks, nbits_per_codebook) recipes covered by the first version.
+AQLM_CODEBOOK_RECIPES = frozenset({(1, 8), (2, 8), (1, 16), (2, 12)})
+AQLM_OPTIMIZER_PROFILES: Tuple[str, ...] = ("paper", "reference")
+
+
+@dataclass
+class AQLMConfig(GPTQConfig):
+    """Configuration for AQLM additive vector quantization.
+
+    The first version implements the paper's shared-codebook, per-output-row
+    scale layout (``out_group_size=1``, ``scale_nbits=0``) and stores packed
+    indices in the official signed container width.  The nominal rate is
+    ``(num_codebooks * nbits_per_codebook) / in_group_size``; ``bits`` is
+    derived from that expression and kept for kernel selection and logging.
+    """
+
+    method: METHOD = field(default=METHOD.AQLM)
+    format: FORMAT = field(default=FORMAT.AQLM)
+    group_size: int = field(default=-1)
+    bits: int = field(default=2, metadata={"choices": list(AQLM_SUPPORTED_BITS)})
+    num_codebooks: int = field(default=1)
+    nbits_per_codebook: int = field(default=16)
+    in_group_size: int = field(default=8)
+    out_group_size: int = field(default=1)
+    scale_nbits: int = field(default=0)
+    codebook_value_nbits: int = field(default=16)
+    beam_size: int = field(default=1)
+    steps_per_epoch: int = field(default=100)
+    epochs: int = field(default=1)
+    learning_rate: float = field(default=1e-4)
+    beta1: float = field(default=0.90)
+    beta2: float = field(default=0.95)
+    amsgrad: bool = field(default=False)
+    optimizer_profile: str = field(default="paper")
+    kmeans_iters: int = field(default=10)
+    kmeans_seed: int = field(default=42)
+    kmeans_sample_limit: int = field(default=4096)
+
+    _METHOD = METHOD.AQLM
+    _EXPORT_FORMATS = AQLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = AQLM_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "num_codebooks",
+        "nbits_per_codebook",
+        "in_group_size",
+        "out_group_size",
+        "scale_nbits",
+        "codebook_value_nbits",
+        "beam_size",
+        "steps_per_epoch",
+        "epochs",
+        "learning_rate",
+        "beta1",
+        "beta2",
+        "amsgrad",
+        "optimizer_profile",
+        "kmeans_iters",
+        "kmeans_seed",
+        "kmeans_sample_limit",
+    )
+
+    def _derive_bits(self) -> int:
+        numerator = int(self.num_codebooks) * int(self.nbits_per_codebook)
+        denominator = int(self.in_group_size)
+        if denominator <= 0:
+            raise ValueError("AQLMConfig: `in_group_size` must be a positive integer.")
+        if (self.num_codebooks, self.nbits_per_codebook) not in AQLM_CODEBOOK_RECIPES:
+            raise ValueError(
+                "AQLMConfig: supported `(num_codebooks, nbits_per_codebook)` recipes are "
+                f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
+                f"({self.num_codebooks}, {self.nbits_per_codebook})."
+            )
+        if self.in_group_size not in AQLM_GROUP_SIZES:
+            raise ValueError(
+                f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
+                f"got {self.in_group_size}."
+            )
+        if numerator % denominator != 0:
+            raise ValueError(
+                "AQLMConfig: the nominal rate `(num_codebooks * nbits_per_codebook) / "
+                f"in_group_size` must be an integer; got {numerator}/{denominator}."
+            )
+        bits = numerator // denominator
+        if bits not in AQLM_SUPPORTED_BITS:
+            raise ValueError(
+                f"AQLMConfig: derived nominal bits {bits} is not in {AQLM_SUPPORTED_BITS}."
+            )
+        return bits
+
+    def _normalize_bits_field(
+        self,
+        bits_value,
+        checkpoint_format: FORMAT,
+        *,
+        field: str = "bits",
+    ):
+        del checkpoint_format
+        derived = self._derive_bits()
+        if bits_value is not None:
+            normalized = _normalize_quant_bits(
+                bits_value,
+                field=field,
+                valid_bit_widths=self.supported_bit_widths(),
+                method=self.method,
+            )
+            if quant_bits_width(normalized) != derived:
+                log.info(
+                    f"AQLMConfig: `bits` is derived from `num_codebooks`, "
+                    f"`nbits_per_codebook` and `in_group_size`; ignoring "
+                    f"`bits={bits_value}` and using `bits={derived}`."
+                )
+        return derived
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        if layer_dict:
+            raise ValueError(
+                f"AQLMConfig: dynamic overrides for layer `{layer_name}` are unsupported; "
+                "configure codebooks and group sizes globally."
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "num_codebooks": int(self.num_codebooks),
+            "nbits_per_codebook": int(self.nbits_per_codebook),
+            "in_group_size": int(self.in_group_size),
+            "out_group_size": int(self.out_group_size),
+        }
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        return None
+
+    def calculate_bits_per_weight(self):
+        nominal = self._derive_bits()
+        container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
+        index_rate = self.num_codebooks * container_bits / self.in_group_size
+        log.info(
+            f"AQLM nominal rate: {nominal} bpw "
+            f"({self.num_codebooks} x {self.nbits_per_codebook} / {self.in_group_size}); "
+            f"stored code-index width: {index_rate:g} bpw before shared codebooks and row scales"
+        )
+
+    def __post_init__(self):
+        self.num_codebooks = _validate_smooth_int(
+            "AQLMConfig", "num_codebooks", self.num_codebooks
+        )
+        self.nbits_per_codebook = _validate_smooth_int(
+            "AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook
+        )
+        self.in_group_size = _validate_smooth_int(
+            "AQLMConfig", "in_group_size", self.in_group_size
+        )
+        self.out_group_size = _validate_smooth_int(
+            "AQLMConfig", "out_group_size", self.out_group_size
+        )
+        self.scale_nbits = _validate_smooth_int(
+            "AQLMConfig", "scale_nbits", self.scale_nbits
+        )
+        self.codebook_value_nbits = _validate_smooth_int(
+            "AQLMConfig", "codebook_value_nbits", self.codebook_value_nbits
+        )
+        self.beam_size = _validate_smooth_int("AQLMConfig", "beam_size", self.beam_size)
+        self.steps_per_epoch = _validate_smooth_int(
+            "AQLMConfig", "steps_per_epoch", self.steps_per_epoch
+        )
+        self.epochs = _validate_smooth_int("AQLMConfig", "epochs", self.epochs)
+        self.kmeans_iters = _validate_smooth_int(
+            "AQLMConfig", "kmeans_iters", self.kmeans_iters
+        )
+        self.kmeans_seed = _validate_smooth_int(
+            "AQLMConfig",
+            "kmeans_seed",
+            self.kmeans_seed,
+        )
+        self.kmeans_sample_limit = _validate_smooth_int(
+            "AQLMConfig",
+            "kmeans_sample_limit",
+            self.kmeans_sample_limit,
+        )
+
+        if self.nbits_per_codebook not in AQLM_CODEBOOK_BITS:
+            raise ValueError(
+                f"AQLMConfig: `nbits_per_codebook` must be one of {AQLM_CODEBOOK_BITS}."
+            )
+        if (self.num_codebooks, self.nbits_per_codebook) not in AQLM_CODEBOOK_RECIPES:
+            raise ValueError(
+                "AQLMConfig: supported `(num_codebooks, nbits_per_codebook)` recipes are "
+                f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
+                f"({self.num_codebooks}, {self.nbits_per_codebook})."
+            )
+        if self.in_group_size not in AQLM_GROUP_SIZES:
+            raise ValueError(
+                f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
+                f"got {self.in_group_size}."
+            )
+        self._derive_bits()
+        if self.out_group_size != 1:
+            raise ValueError("AQLMConfig: only `out_group_size=1` is supported.")
+        if self.scale_nbits != 0:
+            raise ValueError("AQLMConfig: only `scale_nbits=0` is supported.")
+        if self.codebook_value_nbits != 16:
+            raise ValueError("AQLMConfig: only `codebook_value_nbits=16` is supported.")
+        if self.beam_size < 1:
+            raise ValueError("AQLMConfig: `beam_size` must be at least 1.")
+        if not isinstance(self.amsgrad, bool):
+            raise ValueError("AQLMConfig: `amsgrad` must be a boolean.")
+        if self.steps_per_epoch < 0 or self.epochs < 0:
+            raise ValueError("AQLMConfig: `steps_per_epoch` and `epochs` must be non-negative.")
+        self.learning_rate = _validate_finite_float(
+            "AQLM", "learning_rate", self.learning_rate, minimum=0.0
+        )
+        if self.learning_rate <= 0:
+            raise ValueError("AQLMConfig: `learning_rate` must be positive.")
+        self.beta1 = _validate_finite_float("AQLM", "beta1", self.beta1, minimum=0.0)
+        self.beta2 = _validate_finite_float("AQLM", "beta2", self.beta2, minimum=0.0)
+        if not (0.0 <= self.beta1 < 1.0 and 0.0 <= self.beta2 < 1.0):
+            raise ValueError("AQLMConfig: `beta1` and `beta2` must be in [0, 1).")
+        if self.optimizer_profile not in AQLM_OPTIMIZER_PROFILES:
+            raise ValueError(
+                f"AQLMConfig: `optimizer_profile` must be one of {AQLM_OPTIMIZER_PROFILES}."
+            )
+        if self.optimizer_profile == "reference":
+            self.beta1 = 0.0
+            self.beta2 = 0.95
+            self.amsgrad = True
+        if self.desc_act:
+            raise ValueError("AQLMConfig: `desc_act=True` is not supported.")
+        if not self.sym:
+            raise ValueError("AQLMConfig: `sym=False` is not supported.")
+        if self.group_size not in (-1, self.in_group_size):
+            raise ValueError(
+                "AQLMConfig: `group_size` must be -1 or equal to `in_group_size`."
+            )
+        self.group_size = self.in_group_size
+        if self.damp_percent is None:
+            self.damp_percent = 0.0
+        self.damp_auto_increment = 0.0
         super().__post_init__()
 
 
@@ -16462,6 +16741,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
+    (METHOD.AQLM, FORMAT.AQLM, AQLMConfig),
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
@@ -16579,7 +16859,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
