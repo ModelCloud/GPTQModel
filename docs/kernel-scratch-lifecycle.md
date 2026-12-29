@@ -1714,6 +1714,66 @@ and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
 0.19 ms, and the Triton paths are untouched.
 [Tests](../tests/kernels/test_macaq_memory_scratch.py)
 
+## BitsAndBytes INT8 FP32 activation and epilogue scratch
+
+`BitsAndBytesLinear` handles BF16/FP32 activations through a portable INT8
+quantizer (`_int8_vectorwise_quant_fp32`) and an FP32 scale epilogue
+(`_int8_chunked_fp32_epilogue`). The activation quantizer used to materialize
+several full-width FP32 tensors, and the epilogue materialized the INT32 dot
+product plus four full-width FP32 output tiles before its single output
+rounding. On prefill shapes that scratch exceeded the packed weights.
+
+The quantizer now visits rows in bounded chunks (or takes a small, launch-light
+expression for activations at or below 2**22 elements), computes each row
+absmax in the source dtype, and scales one FP32 work tile in place. The
+epilogue visits bounded row chunks and applies the mantissa and `ldexp`
+factors in place on one FP32 tile; outputs at or below 2**22 elements stay in a
+single chunk to avoid extra launches. Both paths still perform the exact same
+elementwise operations in the same order, so every code, row absmax and output
+element is bitwise identical to the unchunked expression. No scratch is
+retained after the forward.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-width FP32 scratch"]
+        X1["x (BF16/FP32)"] --> Q1["_int8_vectorwise_quant_fp32<br/>full FP32 copies: x, abs, div, mul, round"]
+        Q1 --> C1["codes + row absmax"]
+        C1 --> M1["int8_linear_matmul"]
+        M1 --> E1["FP32 epilogue<br/>full scaled, exponent-sum and ldexp tiles"]
+        E1 --> O1["output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row chunks"]
+        X2["x (BF16/FP32)"] --> Q2["_int8_vectorwise_quant_fp32<br/>chunk rows, one FP32 work tile in place"]
+        Q2 --> C2["codes + row absmax"]
+        C2 --> M2["int8_linear_matmul"]
+        M2 --> E2["_int8_chunked_fp32_epilogue<br/>chunk rows, in-place mantissa and ldexp"]
+        E2 --> O2["output"]
+    end
+```
+
+Measured on an RTX 4090 (sm_89), bitsandbytes 0.50.2, torch 2.15.0+cu132,
+FP16-free INT8 layer (`pack_original`), one warmup and `empty_cache`, median of
+30 forwards:
+
+| Shape (M x K x N) | Activation | Peak before | Peak after | Change |
+| --- | --- | --- | --- | --- |
+| 2048 x 4096 x 4096 | BF16 | 136.1 MiB | 80.0 MiB | -56.1 MiB (-41%) |
+| 2048 x 4096 x 4096 | FP32 | 136.1 MiB | 96.0 MiB | -40.1 MiB (-30%) |
+| 2048 x 4096 x 11008 | BF16 | 352.1 MiB | 161.0 MiB | -191.1 MiB (-54%) |
+| 2048 x 4096 x 11008 | FP32 | 352.1 MiB | 204.0 MiB | -148.1 MiB (-42%) |
+
+The 4096x4096 median latency was 0.583 ms -> 0.519 ms (BF16) and
+0.567 ms -> 0.573 ms (FP32, within the run-to-run noise); the 11008-wide layer
+was 1.868 ms -> 1.205 ms (BF16) and 1.730 ms -> 1.281 ms (FP32). Decode-sized
+rows stay on the original compact quantizer and single-chunk epilogue, with
+latency differences within noise. Reproduce with
+`scripts/bench_bitsandbytes_int8_memory.py` and
+[`tests/test_bitsandbytes_int8_scratch.py`](../tests/test_bitsandbytes_int8_scratch.py).
+
 ## GPU linear algebra scratch
 
 The native CUDA/HIP Cholesky inverse and one-sided Jacobi SVD allocate only
@@ -1861,6 +1921,9 @@ plane before the change and are equal afterwards; the negated output matches
   Humming's post-init conversion peak is bounded in the section above.
 - FP8 W8A8 activation quantization keeps at most one bounded FP32 row chunk in
   eager execution; no per-call scratch survives the forward.
+- BitsAndBytes INT8 activation quantization and its FP32 epilogue keep at most
+  one bounded row chunk of FP32 scratch; no per-call scratch or dense weight
+  survives the forward.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.
