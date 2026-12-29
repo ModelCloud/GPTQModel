@@ -448,6 +448,7 @@ class ReCastLinear(WeightOnlyQuantLinear):
             mode=self.recast_mode,
             dtype=torch.float32,
             out_features=stop - start,
+            validate=False,
         )
 
     # ------------------------------------------------------------------ forward
@@ -464,7 +465,20 @@ class ReCastLinear(WeightOnlyQuantLinear):
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features).to(torch.float32)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        chunks = []
+        if self.out_features <= rows_per_tile:
+            with fp32_epilogue_context(x.device.type):
+                weight = self._decoded_rows(0, self.out_features)
+                out = torch.nn.functional.linear(flat, weight)
+                if self.bias is not None:
+                    out = out + self.bias
+                del weight
+            del flat
+            return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        # Stage each wide tile directly into the visible output instead of
+        # retaining every tile for a second full-size concatenation.
+        out = torch.empty(
+            (rows, self.out_features), dtype=dtype, device=x.device
+        )
         with fp32_epilogue_context(x.device.type):
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
@@ -472,15 +486,10 @@ class ReCastLinear(WeightOnlyQuantLinear):
                 y = torch.nn.functional.linear(flat, weight)
                 if self.bias is not None:
                     y = y + self.bias[start:stop]
-                chunks.append(y)
-                del weight
+                out[:, start:stop].copy_(y)
+                del weight, y
         del flat
-        if len(chunks) == 1:
-            out = chunks[0]
-        else:
-            out = torch.cat(chunks, dim=-1)
-        del chunks
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (

@@ -421,8 +421,13 @@ def decode_cdquant_weight(
     bits: int,
     out_features: int | None = None,
     dtype: torch.dtype = torch.float32,
+    validate: bool = True,
 ) -> torch.Tensor:
-    """Decode ``scale * code + offset`` in wide precision."""
+    """Decode ``scale * code + offset`` in wide precision.
+
+    ``validate=False`` skips the finite, positive-scale and padding checks for
+    callers whose immutable packed buffers were already validated at load time.
+    """
 
     if not isinstance(packed, torch.Tensor) or packed.ndim != 2:
         raise ValueError("packed codes must be a two-dimensional torch.Tensor.")
@@ -451,13 +456,14 @@ def decode_cdquant_weight(
             f"packed codes must have shape {(rows, packed_bytes(in_features, bits))}, "
             f"got {tuple(packed.shape)}."
         )
-    groups = num_groups(in_features, group_size)
-    _validate_scale_offset_tensors(
-        scales, offsets, rows, groups, packed.device,
-        allowed_dtypes=(torch.float16, torch.float32, torch.float64),
-    )
+    if validate:
+        groups = num_groups(in_features, group_size)
+        _validate_scale_offset_tensors(
+            scales, offsets, rows, groups, packed.device,
+            allowed_dtypes=(torch.float16, torch.float32, torch.float64),
+        )
     codes = unpack_codes(
-        packed, rows, in_features, bits, check_padding=True
+        packed, rows, in_features, bits, check_padding=validate
     )
     effective = _effective_group_size(in_features, group_size)
     group_of_col = torch.arange(

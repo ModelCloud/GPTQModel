@@ -326,3 +326,22 @@ def test_linear_forward_matches_decoded_weight_on_device(device, mode):
     decoded = module.dequantize_weight(torch.float32)
     expected = torch.nn.functional.linear(sample, decoded, linear.bias)
     torch.testing.assert_close(module(sample), expected, rtol=1e-5, atol=1e-5)
+
+
+def test_post_init_and_decode_reject_corrupted_scales():
+    module = ReCastLinear(
+        bits=2,
+        in_features=4,
+        out_features=2,
+        group_size=-1,
+        sym=True,
+        recast_mode="signed",
+        bias=False,
+        format=FORMAT.RECAST,
+    )
+    module.post_init()
+    module.recast_scales[0, 0] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        module.post_init()
+    with pytest.raises(ValueError, match="non-finite"):
+        module.dequantize_weight()

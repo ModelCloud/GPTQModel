@@ -500,8 +500,13 @@ def decode_recast_weight(
     mode: str,
     dtype: torch.dtype = torch.float32,
     out_features: int | None = None,
+    validate: bool = True,
 ) -> torch.Tensor:
-    """Decode packed codes into ``dtype`` weights ``[rows, in_features]``."""
+    """Decode packed codes into ``dtype`` weights ``[rows, in_features]``.
+
+    ``validate=False`` skips the redundant packed-shape and grid checks for
+    callers whose immutable packed buffers were already validated at load time.
+    """
 
     mode, bits = _validate_mode_bits(mode, bits)
     if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
@@ -515,9 +520,10 @@ def decode_recast_weight(
         )
     in_features = _validate_positive_int(in_features, "in_features")
     _validate_group_size(group_size)
-    _validate_packed(packed, rows, in_features, bits, mode)
-    groups = recast_group_count(in_features, group_size)
-    _validate_grid_tensors(scales, zeros, rows, groups, bits, mode)
+    if validate:
+        _validate_packed(packed, rows, in_features, bits, mode)
+        groups = recast_group_count(in_features, group_size)
+        _validate_grid_tensors(scales, zeros, rows, groups, bits, mode)
     if mode == "asymmetric" and zeros is None:
         raise ValueError("ReCast asymmetric decode requires zero points.")
     codes = unpack_recast_codes(
