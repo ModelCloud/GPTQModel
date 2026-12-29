@@ -215,3 +215,24 @@ def test_awq_canonical_fold_preserves_shared_norm_with_conv1d_reader(conv1d_type
     declared = [AWQFoldDeclaration("norm", ("branch.linear",))]
     with pytest.raises(ValueError, match=r"branch\.other.*\[in, out\]"):
         canonical_awq_folds(plan, layer, blocks, declared=declared)
+
+
+def test_dense_conv1d_in_later_tagged_block_blocks_shared_fold(conv1d_type):
+    layer = torch.nn.Module()
+    layer.norm = torch.nn.LayerNorm(8)
+    layer.linear = torch.nn.Linear(8, 8)
+    layer.other = conv1d_type(nx=8, nf=16)
+    specs = {
+        "norm": SimpleNamespace(quantize=False, flags=(), roles=()),
+        "linear": SimpleNamespace(quantize=True, flags=("in=shared",), roles=()),
+        "other": SimpleNamespace(quantize=False, flags=("in=other",), roles=()),
+    }
+    plan = SimpleNamespace(find=specs.get, is_moe=lambda path: False, moe_roots=lambda: ())
+    blocks = [["norm:!"], ["linear"], ["other:!"]]
+    fold, = canonical_awq_folds(plan, layer, blocks)
+    assert fold.source == "norm"
+
+    specs["other"].flags = ("in=shared",)
+    assert canonical_awq_folds(plan, layer, blocks) == []
+    with pytest.raises(ValueError, match=r"other.*\[in, out\]"):
+        canonical_awq_folds(plan, layer, blocks, declared=[AWQFoldDeclaration("norm", ("linear",))])

@@ -276,6 +276,15 @@ def canonical_awq_folds(
     for block in blocks:
         entries = _block_entries(plan, modules, block)
         members = [path for path, _, quantized in entries if quantized]
+        # A dense sibling can follow its tagged producer in a separate
+        # block with no quantized members to trigger the norm search.
+        for path, spec, quantized in entries:
+            if quantized or spec is None or {"noconsumer", "postnorm"} & set(spec.flags):
+                continue
+            for tag in _in_tags(spec):
+                shared = norm_by_tag.get(tag)
+                if shared is not None and is_transformers_conv1d(modules[path]) and _input_width(modules[path]) == shared[1]:
+                    blocked_sources.setdefault(shared[0], path)
         if members:
             tags = {tag for path in members for tag in _in_tags(plan.find(path))}
             moe_gate_up = any(
