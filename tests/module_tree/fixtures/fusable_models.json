@@ -5586,6 +5586,10 @@
       "definition": "AriaTextQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "audioflamingo3": {
+      "definition": "AudioFlamingo3QModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder. Fusion has not been qualified."
+    },
     "axk1": {
       "definition": "AXK1QModel",
       "reason": "Definition does not opt this model type into projection fusion."
