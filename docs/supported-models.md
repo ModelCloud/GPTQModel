@@ -1479,8 +1479,8 @@ uses the repository's published safetensors and processor assets.
 
 The processor accepts text, images, or one video per prompt. Use one visual
 modality per batch. Tokenicer renders the released chat template and handles
-text encoding and decoding. The model returns generated text, including
-coordinate tokens when prompted for pointing or tracking.
+text encoding and decoding. The public generation interface returns token
+sequences from the released template and task prompt.
 
 GPTQ and plain AWQ pack the seven decoder projections per layer. The vision
 tower, visual pooling and projection, token embeddings, and output head remain
