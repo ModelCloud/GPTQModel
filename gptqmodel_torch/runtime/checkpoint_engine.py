@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import traceback
 from bisect import bisect_right, insort_right
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
@@ -794,6 +794,12 @@ def _checkpoint_load_entries(
     yield from ordered_entries
 
 
+def _drain_checkpoint_entries(entries):
+    """Release each buffered reference as collection takes ownership."""
+    while entries:
+        yield entries.popleft()
+
+
 def _storage_dtype_inputs(state_dict, entries):
     """Reuse checkpoint metadata unless a direct rename changes a lookup key."""
     for original, target, pattern, _ in entries:
@@ -865,9 +871,9 @@ def convert_and_load_state_dict_in_model(
     if plan_dtypes:
         if replay:
             # Stateful transforms must run once. Replay the resolved entries.
-            entries = list(load_entries)
+            entries = deque(load_entries)
             storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, entries))
-            load_entries = iter(entries)
+            load_entries = _drain_checkpoint_entries(entries)
             del entries
         else:
             storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)

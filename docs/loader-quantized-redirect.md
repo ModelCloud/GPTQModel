@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Releasing buffered entries during replay
+
+Dense dtype planning can require every transformed entry up front. Replay drains
+the buffer in order so it stops holding discarded tensors as collection advances.
+The checkpoint or a pending conversion can still own a tensor.
+
+```mermaid
+flowchart LR
+    A[Plan dtypes] -->|Before| B[Keep full list through replay]
+    A -->|Now| C[Remove next entry from queue]
+    C --> D[Collect or discard]
+    D -->|More entries| C
+```
+
 #### Dense dtype planning with a declared base prefix
 
 For prefix-only loads, the planner compares naturally ordered source and destination
