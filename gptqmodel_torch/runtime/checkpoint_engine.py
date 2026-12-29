@@ -737,6 +737,13 @@ def convert_and_load_state_dict_in_model(
     load_entries = _checkpoint_load_entries(
         state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
     )
+    if getattr(load_config, "dense_dtypes", None) is not None:
+        # Resolve names once: renamings may be stateful. Keep lazy tensor
+        # handles and preserve original keys for converter inputs.
+        load_entries = list(load_entries)
+        storage_dtypes = load_config.resolve_storage_dtypes(
+            model, {target if pattern is None else original: tensor for original, target, pattern, tensor in load_entries}
+        )
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)
