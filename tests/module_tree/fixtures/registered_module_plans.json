@@ -22,6 +22,7 @@
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "vit_msn": "ViTMSNQModel",
+    "pvt": "PvtQModel",
     "pvt_v2": "PvtV2QModel",
     "segformer": "SegformerQModel",
     "depth_anything": "DepthAnythingQModel",
@@ -1356,6 +1357,17 @@
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.position_bias.up:!", "self_attn.position_bias.down:!"],
         ["self_attn.out"],
         ["post_feedforward_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PvtQModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

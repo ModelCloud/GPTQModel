@@ -200,6 +200,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [DPT Large](#dpt-large) | `dpt` |
@@ -1287,6 +1288,22 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### PVT Tiny
+
+[Zetatech PVT Tiny](https://huggingface.co/Zetatech/pvt-tiny-224/tree/6a44ba96dda6a6f3e2b6913682acfa0071482e83)
+uses learned positions on a fixed 224 × 224 image grid. The final stage
+prepends a class token for ImageNet classification.
+
+Load the classifier with `model = GPTQModel.load("Zetatech/pvt-tiny-224", device="cpu")`.
+Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
+Set `output_hidden_states=True` to collect all eight block outputs and the
+final normalized sequence.
+
+For calibration, pass a list of `model.processor(image)` batches. GPTQ and
+plain AWQ pack the 12 attention and MLP projections in the last stage.
+The earlier stages, patch embeddings, class token, normalization and
+classifier stay dense.
 
 ### PVTv2 B0
 
