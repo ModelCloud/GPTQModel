@@ -1861,3 +1861,35 @@ def test_checkpoint_fan_in_copies_converter_once_per_destination(monkeypatch, mo
     assert first.layer_targets is not second.layer_targets
     if module is checkpoint:
         assert first.compiled_sources is second.compiled_sources is converter.compiled_sources
+
+
+def test_native_converter_prepares_empty_collections_before_deepcopy(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    converter = checkpoint.WeightConverter("packed", ["a", "b"], operations=[checkpoint.Chunk(dim=0)])
+    original = engine.deepcopy
+
+    def track(obj, memo):
+        for table in (converter.collected_tensors, converter.layer_targets):
+            assert id(table) in memo
+            assert memo[id(table)] is not table
+            assert memo[id(table)].default_factory is table.default_factory
+        return original(obj, memo)
+
+    monkeypatch.setattr(engine, "deepcopy", track)
+    clone = engine._copy_converter_for_load(converter)
+    clone.add_tensor("a", "packed", "packed", torch.ones(2))
+    assert not converter.collected_tensors and not converter.layer_targets
+
+
+def test_native_converter_preserves_populated_collection_state():
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    converter = checkpoint.WeightConverter("packed", ["a", "b"], operations=[checkpoint.Chunk(dim=0)])
+    converter.add_tensor("a", "packed", "packed", torch.ones(2))
+    clone = engine._copy_converter_for_load(converter)
+    clone.collected_tensors["packed"][0].zero_()
+    assert clone.layer_targets["a"] == {"packed"}
+    clone.layer_targets["a"].clear()
+    torch.testing.assert_close(converter.collected_tensors["packed"][0], torch.ones(2))
+    assert converter.layer_targets["a"] == {"packed"}

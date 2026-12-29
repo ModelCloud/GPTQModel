@@ -530,7 +530,12 @@ def _copy_converter_for_load(converter):
         # Matching has finished for this destination. Only the compiled pattern
         # is shared, so operations and collection state stay local to the copy.
         pattern = converter.compiled_sources
-        return deepcopy(converter, {id(pattern): pattern})
+        memo = {id(pattern): pattern}
+        # Empty built-in collections have no nested state to copy recursively.
+        for table in (converter.collected_tensors, converter.layer_targets):
+            if type(table) is defaultdict and not table and (table.default_factory is list or table.default_factory is set):
+                memo[id(table)] = table.copy()
+        return deepcopy(converter, memo)
     return deepcopy(converter)
 
 
