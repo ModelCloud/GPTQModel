@@ -59,7 +59,7 @@ flowchart TD
     R --> Q["Fit grids, excluding dead columns in partially observed projections"]
     C --> L["Score initial soft weights with _evaluate_block_loss"]
     Q --> L
-    L --> D["Restore source weights and fit FP32 block copy"]
+    L --> D["Restore masked source weights and fit FP32 block copy"]
     D --> E["Harden codes, fold scales and offload each projection"]
     E --> P["Score final weights with _evaluate_block_loss"]
     L & P --> Z["Reject missing tokens or non-finite loss"]

@@ -492,6 +492,7 @@ class TesseraQProcessor(GPTQProcessor):
                 {
                     "task": task,
                     "local_name": local_name,
+                    "dead_columns": dead_columns,
                     "wrapper": wrapper,
                     "grid": grid,
                     "state": state,
@@ -685,6 +686,8 @@ class TesseraQProcessor(GPTQProcessor):
                 for spec in specs:
                     wrapper = spec["wrapper"]
                     wrapper.source_weight.copy_(pristine.get_submodule(spec["local_name"]).weight)
+                    if spec["dead_columns"] is not None:
+                        wrapper.source_weight.masked_fill_(spec["dead_columns"].unsqueeze(0), 0.0)
                     wrapper.use_fixed_weight = False
 
             for threshold in thresholds:
