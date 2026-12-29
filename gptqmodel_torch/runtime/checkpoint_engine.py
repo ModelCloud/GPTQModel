@@ -84,20 +84,21 @@ def _is_env_variable_true(name: str) -> bool:
 
 
 def _expand_device_map(device_map: dict | None, param_names: list[str]) -> dict:
-    if device_map is None:
-        return dict.fromkeys(param_names, "cpu")
-
-    keys = sorted(device_map.keys(), key=lambda key: (key.count("."), len(key)), reverse=True)
-    device_map_regex = pcre.compile("|".join(f"({key})" for key in keys)) if keys else None
-    expanded = {}
-    for param in param_names:
-        device_match = device_map_regex.match(param) if device_map_regex is not None else None
-        expanded[param] = device_map[device_match.group()] if device_match else device_map.get("", "cpu")
-    return expanded
+    return {name: _get_device(device_map, name) for name in param_names}
 
 
 def _get_device(device_map: dict | None, param_name: str, valid_torch_device: bool = False):
-    device = _expand_device_map(device_map, [param_name])[param_name]
+    """Resolve the exact parameter or its closest mapped parent module."""
+    if not device_map:
+        return "cpu"
+    device = device_map.get("", "cpu")
+    if len(device_map) != 1 or "" not in device_map:
+        path = param_name
+        while path:
+            if path in device_map:
+                device = device_map[path]
+                break
+            path = path.rpartition(".")[0]
     if valid_torch_device and device == "disk":
         return "cpu"
     return device

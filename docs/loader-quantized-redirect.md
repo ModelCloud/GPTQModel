@@ -180,6 +180,21 @@ flowchart TD
     G --> H
 ```
 
+#### Checkpoint device placement
+
+The loader checks the exact parameter name and then its parent modules,
+nearest first. A mapping for `layers.1` does not affect `layers.10`.
+Unmatched names use the empty-string entry or CPU. Disk placements stage
+tensors on CPU before offloading.
+
+```mermaid
+flowchart LR
+    A[Parameter] -->|Before| B[Sort map and match a pattern]
+    A -->|Now| C[Check exact name]
+    C -->|Missing| D[Walk dotted parents]
+    D -->|Missing| E[Root placement or CPU]
+```
+
 #### Checkpoint names
 
 Without renaming rules, converters, or a base prefix, the loader uses
