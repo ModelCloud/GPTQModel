@@ -124,6 +124,18 @@ Source leaves retain their original GPTQ checkpoint buffers. The fused executor
 uses its concatenated runtime codes; a direct leaf forward rebuilds from that
 leaf's source only when its source signature changed.
 
+### Forward activation and bias scratch
+
+The CPU forward never retains activation, output or decoded weight scratch
+between calls.  For a batch whose FP32 activation is larger than 256 KiB it
+fills one reusable `[rows, group_width]` FP32 scratch with one group at a time;
+smaller batches keep a single full-width cast so decode latency is unchanged.
+Symmetric groups call `aten::_weight_int8pack_mm` directly; asymmetric groups
+decode one bounded output-channel tile at a time into the single FP32
+accumulator.  The bias is added in place to that accumulator before the one
+cast to the activation dtype.  The full lifecycle and measurements are in
+[Torch INT8 activation and bias scratch](kernel-scratch-lifecycle.md#torch-int8-activation-and-bias-scratch).
+
 ## Measured CPU fixture
 
 For a 512-input, 64-output 8-bit GPTQ layer with group size 128 (4 groups) and
