@@ -1670,6 +1670,26 @@ def test_short_unordered_tail_reuses_sorted_prefix(monkeypatch):
     assert keys[5:] == list(state)[3:100]
 
 
+def test_distant_checkpoint_tail_moves_as_one_stable_block(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A tail that fits in one gap should move together")
+
+    monkeypatch.setattr(engine, "insort_right", unexpected)
+    state = {f"layer.{i}": i for i in (0, *range(10, 110))}
+    state.update({"layer.3": 3, "layer.00": 0, "layer.03": 3, "layer.2": 2})
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
+
+
+def test_distant_checkpoint_tail_keeps_equal_upper_bound_after_prefix():
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    state = {f"layer.{i}": i for i in range(10, 110)}
+    state.update({"layer.3": 3, "layer.010": 10, "layer.03": 3, "layer.2": 2})
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
+
+
 def test_short_local_tail_avoids_repeated_prefix_probes(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
