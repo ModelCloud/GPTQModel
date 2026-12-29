@@ -8,8 +8,12 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.deit import DeiTQModel
 from gptqmodel.models.definitions.vit import ViTQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
+from gptqmodel.models.ports.deit.configuration import DeiTConfig
+from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
@@ -28,6 +32,21 @@ _TINY = {
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
+def test_deit_released_projection_plan():
+    config = DeiTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "deit")
+    with torch.device("meta"):
+        model = DeiTForImageClassificationWithTeacher(config)
+    assert len(model.state_dict()) == 203
+    assert model.cls_classifier.weight.shape == model.distillation_classifier.weight.shape == (1000, 192)
+    assert model.deit.embedder.position_embedding.shape == (1, 198, 192)
+    plan = ModulePlan.from_tree(DeiTQModel.module_tree)
+    for layer in model.deit.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+    with pytest.raises(ValueError, match="both prediction heads"):
+        DeiTConfig(architectures=["DeiTForImageClassification"])
+
+
 def test_vit_released_projection_plan():
     config = ViTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "vit")
     with torch.device("meta"):
@@ -41,13 +60,20 @@ def test_vit_released_projection_plan():
         assert owners - _PROJECTIONS == {"input_layernorm", "post_attention_layernorm"}
 
 
+@pytest.mark.parametrize("distilled", [False, True], ids=["vit", "deit"])
 @torch.inference_mode()
-def test_vit_classifier_matches_reference():
+def test_vit_classifier_matches_reference(distilled):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    reference = oracle.ViTForImageClassification(oracle.ViTConfig(**opts)).eval()
-    native = ViTForImageClassification(ViTConfig(**opts)).eval()
-    weights = {checkpoint_key(key): value for key, value in reference.state_dict().items()}
+    if distilled:
+        reference = oracle.DeiTForImageClassificationWithTeacher(oracle.DeiTConfig(**opts)).eval()
+        native = DeiTForImageClassificationWithTeacher(DeiTConfig(**opts)).eval()
+        translate = deit_key
+    else:
+        reference = oracle.ViTForImageClassification(oracle.ViTConfig(**opts)).eval()
+        native = ViTForImageClassification(ViTConfig(**opts)).eval()
+        translate = checkpoint_key
+    weights = {translate(key): value for key, value in reference.state_dict().items()}
     native.load_state_dict(weights, strict=True)
     for width in (16, 24):
         inputs = {
@@ -57,21 +83,31 @@ def test_vit_classifier_matches_reference():
             "output_attentions": True,
         }
         actual, expected = native(**inputs), reference(**inputs)
+        if distilled:
+            torch.testing.assert_close(actual.cls_logits, expected.cls_logits)
+            torch.testing.assert_close(actual.distillation_logits, expected.distillation_logits)
         for field in ("logits", "hidden_states", "attentions"):
             torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
 
 
+@pytest.mark.parametrize("prefix", ["vit", "deit"])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, prefix):
     source = tmp_path / "variants/base"
-    dense = ViTForImageClassification(ViTConfig(**_TINY)).eval().bfloat16()
+    if prefix == "deit":
+        dense = DeiTForImageClassificationWithTeacher(DeiTConfig(**_TINY))
+    else:
+        dense = ViTForImageClassification(ViTConfig(**_TINY))
+    dense = dense.eval().bfloat16()
     state = dense.state_dict()
-    state["vit.embeddings.cls_token"] = state.pop("vit.embedder.class_embedding")
-    state["vit.encoder.layer.0.attention.attention.query.weight"] = state.pop(
-        "vit.encoder.layers.0.self_attn.q.weight"
+    state[f"{prefix}.embeddings.cls_token"] = state.pop(f"{prefix}.embedder.class_embedding")
+    state[f"{prefix}.encoder.layer.0.attention.attention.query.weight"] = state.pop(
+        f"{prefix}.encoder.layers.0.self_attn.q.weight"
     )
+    if prefix == "deit":
+        state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
     dense.save(source, state_dict=state)
-    (source / "preprocessor_config.json").write_text(json.dumps({"size": 16}), encoding="utf-8")
+    (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
     working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
@@ -81,7 +117,7 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
-    paths = {f"vit.encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
+    paths = {f"{prefix}.encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
     with safe_open(dest / "model.safetensors", framework="pt") as tensors:
         assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
         for key, weight in dense.state_dict().items():

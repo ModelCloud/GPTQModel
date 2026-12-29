@@ -114,6 +114,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
     "audio-spectrogram-transformer": {"default": _released("ast/config.json")},
     "swin": {"default": _released("swin/config.json")},
+    "deit": {"default": _released("deit/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "dinov2": {"default": _released("dinov2/config.json")},
