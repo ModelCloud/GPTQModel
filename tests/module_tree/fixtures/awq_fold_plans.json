@@ -798,6 +798,16 @@
       }
     }
   },
+  "levit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/levit/config.json"},
+      "layers": {
+        "stages.2.layers": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "cvt": {
     "default": {
       "spec": {"fixture": "fixtures/ports/cvt/config.json"},

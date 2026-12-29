@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
+| [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
@@ -1135,6 +1136,14 @@ patch_features = tokens[:, 1:]
 For calibration, pass a list of processor outputs containing `pixel_values`.
 GPTQ and plain AWQ pack all 72 attention and MLP projections. Embeddings and
 normalization stay dense. This release extracts features without a classification head.
+
+### LeViT-128S
+
+[LeViT-128S](https://huggingface.co/facebook/levit-128S/tree/46576b0c1bead4e89d89eb42e0a1ad4cb236fb20)
+uses a fixed 224-pixel crop. Pass RGB images through the loaded processor and use the resulting
+`pixel_values` batches for calibration. GPTQ and plain AWQ (4 bits, group size 32) pack the
+16 final-stage attention and MLP projections. Batch normalization, both earlier stages, the
+convolutional stem and the two classifier heads stay dense. Inference averages both logits.
 
 ### CvT-13
 

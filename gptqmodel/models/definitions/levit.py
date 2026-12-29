@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.levit.checkpoint import checkpoint_key
+from .vit import ViTQModel
+
+
+class LevitQModel(ViTQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.levit.configuration.LevitConfig",
+        model_class="gptqmodel.models.ports.levit.modeling.LevitForImageClassificationWithTeacher",
+        processor_class="gptqmodel.models.ports.convnext.processing.ConvNextProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_device_modules = ("embedder", "stages.0", "stages.1")
+    module_tree = ["stages", "2", "layers", "#", {
+        "self_attn": ("fused_qkv:0", "qkv_norm:!", "out:1", "out_norm:!"),
+        "mlp": ("up:2", "up_norm:!", "down:3", "down_norm:!"),
+    }]

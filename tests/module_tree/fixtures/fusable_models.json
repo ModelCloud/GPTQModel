@@ -160,6 +160,10 @@
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."
     },
+    "levit": {
+      "definition": "LevitQModel",
+      "reason": "Levit patch attention has no qualified fusion profile."
+    },
     "cvt": {
       "definition": "CvtQModel",
       "reason": "Cvt patch attention has no qualified fusion profile."
