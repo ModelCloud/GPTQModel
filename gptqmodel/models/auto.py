@@ -454,7 +454,7 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
-from .definitions.rt_detr_v2 import RTDetrV2QModel  # noqa: E402
+from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
@@ -568,6 +568,7 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "rt_detr": RTDetrQModel,
     "rt_detr_v2": RTDetrV2QModel,
     "d_fine": DFineQModel,
     "fsmt": FSMTQModel,

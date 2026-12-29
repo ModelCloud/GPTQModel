@@ -190,6 +190,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
     "d_fine": "d_fine.configuration.DFineConfig",
     "fsmt": "fsmt.configuration.FSMTConfig",
@@ -480,6 +481,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
     "d_fine": "d_fine.processing.DFineProcessor",
     "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
@@ -564,6 +566,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
+    "rt_detr",
     "rt_detr_v2",
     "apertus1p5", "canary", "d_fine", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "granite4_vision", "grounding-dino", "kyutai_speech_to_text",
@@ -621,6 +624,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
+    "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "d_fine": "d_fine.processing.DFineImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",

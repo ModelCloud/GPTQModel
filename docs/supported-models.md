@@ -190,6 +190,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
@@ -1040,6 +1041,14 @@ in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
 and iterative box-refinement decoder stay dense. Pass each processor output
 as a calibration row with `batch_size=1`. The port supports inference and
 image calibration for the released Nano layout.
+
+### RT-DETR R18
+
+Load [PekingU/rtdetr_r18vd](https://huggingface.co/PekingU/rtdetr_r18vd/tree/ac77a11ff0170a41b771c03264987f8ce2b0d753)
+with the [RT-DETRv2 example](#rt-detrv2-r18) below by setting the checkpoint
+to `"PekingU/rtdetr_r18vd"`. The original detector divides sampling offsets
+by the fixed point count per feature level. GPTQ and plain AWQ pack the same
+six encoder projections and keep the decoder and detection heads dense.
 
 ### RT-DETRv2 R18
 

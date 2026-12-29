@@ -22,7 +22,7 @@ from ..d_fine.encoder import (
 from ..d_fine.modeling import DFineDetectionOutput, encoder_anchors
 from ..model_entry import TypedModelBase
 from ..runtime import can_return_tuple, merge_with_config_defaults
-from .configuration import RTDetrV2Config
+from .configuration import RTDetrConfig, RTDetrV2Config
 
 
 def _frozen_conv(config, inputs, outputs, kernel, *, stride=1, activation=None):
@@ -111,7 +111,8 @@ class RTDetrV2HybridEncoder(DFineHybridEncoder):
 
 class RTDetrV2CrossAttention(DFineCrossAttention):
     def __init__(self, config):
-        super().__init__(config)
+        fixed_points = config.decoder_n_points if isinstance(config, RTDetrConfig) else None
+        super().__init__(config, fixed_points=fixed_points)
         width = config.hidden_size
         self.v = nn.Linear(width, width)
         self.out = nn.Linear(width, width)
@@ -242,7 +243,11 @@ class RTDetrV2ForObjectDetection(TypedModelBase):
     @merge_with_config_defaults
     def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
         if labels is not None:
-            raise ValueError("RT-DETRv2 supports object detection inference and activation calibration")
+            raise ValueError("RT-DETR supports object detection inference and activation calibration")
         if pixel_values.ndim != 4 or not pixel_values.numel() or any(dim % 32 for dim in pixel_values.shape[-2:]):
-            raise ValueError("RT-DETRv2 requires nonempty BCHW images with height and width divisible by 32")
+            raise ValueError("RT-DETR requires nonempty BCHW images with height and width divisible by 32")
         return self.model(pixel_values)
+
+
+class RTDetrForObjectDetection(RTDetrV2ForObjectDetection):
+    config_class = RTDetrConfig

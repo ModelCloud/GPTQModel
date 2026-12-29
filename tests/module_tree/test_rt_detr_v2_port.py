@@ -14,15 +14,15 @@ from packaging.version import Version
 from PIL import Image, ImageDraw
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
-from gptqmodel.models.definitions.rt_detr_v2 import RTDetrV2QModel
+from gptqmodel.models.definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.rt_detr_v2.checkpoint import checkpoint_key
-from gptqmodel.models.ports.rt_detr_v2.configuration import RTDetrV2Config
-from gptqmodel.models.ports.rt_detr_v2.modeling import RTDetrV2ForObjectDetection
+from gptqmodel.models.ports.rt_detr_v2.modeling import RTDetrForObjectDetection, RTDetrV2ForObjectDetection
 from gptqmodel.weight_loader import safe_open
 
 
-_CONFIG = Path(__file__).parents[1] / "fixtures" / "ports" / "rt_detr_v2" / "r18vd.json"
+_CONFIGS = Path(__file__).parents[1] / "fixtures" / "ports"
+_DETECTORS = (RTDetrForObjectDetection, RTDetrV2ForObjectDetection)
 _TINY = {
     "num_labels": 5,
     "num_queries": 9,
@@ -53,24 +53,29 @@ _FIELDS = ("logits", "pred_boxes", "enc_topk_logits", "enc_topk_bboxes",
            "intermediate_logits", "intermediate_reference_points")
 
 
-def test_published_r18_owner_inventory_and_native_plan():
-    config = RTDetrV2Config.from_dict(json.loads(_CONFIG.read_text()))
+@pytest.mark.parametrize(("detector", "definition", "count", "expected_digest"), [
+    (RTDetrForObjectDetection, RTDetrQModel, 526, "00b2626ae1ddd35c90fd79ab9188b300268f5f48739e3e92e88bf6718163f3dd"),
+    (RTDetrV2ForObjectDetection, RTDetrV2QModel, 529, "c3f3e1dea4f391e0e64a671039ff6448ad67e1b69fb3e9e747fcd4867565ea11"),
+])
+def test_published_r18_owner_inventory_and_native_plan(detector, definition, count, expected_digest):
+    path = _CONFIGS / detector.config_class.model_type / "r18vd.json"
+    config = detector.config_class.from_dict(json.loads(path.read_text()))
     with torch.device("meta"):
-        native = RTDetrV2ForObjectDetection(config)
+        native = detector(config)
     shapes = {key: list(value.shape) for key, value in native.state_dict().items()}
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
-    assert len(shapes) == 529
-    assert digest == "c3f3e1dea4f391e0e64a671039ff6448ad67e1b69fb3e9e747fcd4867565ea11"
-    plan = ModulePlan.from_tree(RTDetrV2QModel.module_tree)
+    assert len(shapes) == count
+    assert digest == expected_digest
+    plan = ModulePlan.from_tree(definition.module_tree)
     for layer in native.model.encoder.layers:
         owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
         assert all(plan.find(name).quantize or "!" in plan.find(name).flags for name in owners)
-        assert RTDetrV2QModel.awq_fold_declarations(None, layer) == []
+        assert definition.awq_fold_declarations(None, layer) == []
 
 
-@pytest.fixture(scope="module")
-def rectangular_reference(tmp_path_factory):
+@pytest.fixture(scope="module", params=_DETECTORS)
+def rectangular_reference(tmp_path_factory, request):
     try:
         version = importlib.metadata.version("transformers")
     except importlib.metadata.PackageNotFoundError:
@@ -82,25 +87,26 @@ def rectangular_reference(tmp_path_factory):
 import json
 import sys
 import torch
-from transformers import RTDetrV2Config, RTDetrV2ForObjectDetection
+import transformers
 
-config, fields = json.load(sys.stdin)
+config, fields, name = json.load(sys.stdin)
+detector = getattr(transformers, name)
 torch.manual_seed(20)
-model = RTDetrV2ForObjectDetection(RTDetrV2Config(**config)).eval()
+model = detector(detector.config_class(**config)).eval()
 pixels = torch.rand(2, 3, 64, 96, generator=torch.Generator().manual_seed(41))
 with torch.inference_mode():
     output = model(pixel_values=pixels)
 state = {name: value for name, value in model.state_dict().items() if name.startswith("model.")}
 torch.save((state, pixels, {name: output[name] for name in fields}), sys.argv[1])
-""", str(destination)], input=json.dumps((_TINY, _FIELDS)), text=True, check=True)
-    return torch.load(destination, weights_only=True)
+""", str(destination)], input=json.dumps((_TINY, _FIELDS, request.param.__name__)), text=True, check=True)
+    return request.param, torch.load(destination, weights_only=True)
 
 
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 @torch.inference_mode()
 def test_rectangular_detector_and_iterative_boxes_match_reference(attention, rectangular_reference):
-    state, pixels, expected = rectangular_reference
-    native = RTDetrV2ForObjectDetection(RTDetrV2Config(**{**_TINY, "attn_implementation": attention})).eval()
+    detector, (state, pixels, expected) = rectangular_reference
+    native = detector(detector.config_class(**{**_TINY, "attn_implementation": attention})).eval()
     source = {checkpoint_key(key): tensor for key, tensor in state.items()}
     native.load_state_dict(source, strict=True)
     result = native(pixel_values=pixels)
@@ -111,8 +117,9 @@ def test_rectangular_detector_and_iterative_boxes_match_reference(attention, rec
         native(pixel_values=pixels[..., :-1])
 
 
-@pytest.fixture
-def nested_checkpoint(tmp_path):
+@pytest.fixture(params=_DETECTORS)
+def nested_checkpoint(tmp_path, request):
+    detector = request.param
     subfolder = "vision/rt_detr"
     root = tmp_path / subfolder
     root.mkdir(parents=True)
@@ -122,15 +129,17 @@ def nested_checkpoint(tmp_path):
     }), encoding="utf-8")
     with torch.random.fork_rng():
         torch.manual_seed(72)
-        native = RTDetrV2ForObjectDetection(RTDetrV2Config(**_TINY)).eval()
+        native = detector(detector.config_class(**_TINY)).eval()
     state = native.state_dict()
     for name in (
         "model.backbone.model.embedder.embedder.0.convolution.weight",
         "model.encoder.encoder.0.layers.0.self_attn.out_proj.weight",
-        "model.decoder.layers.0.encoder_attn.n_points_scale",
         "model.decoder.layers.0.encoder_attn.value_proj.weight",
     ):
         state[name] = state.pop(checkpoint_key(name))
+    if detector is RTDetrV2ForObjectDetection:
+        scale = "model.decoder.layers.0.encoder_attn.n_points_scale"
+        state[scale] = state.pop(checkpoint_key(scale))
     native.save(root, state_dict=state)
     return subfolder, native
 
@@ -154,6 +163,7 @@ def test_packed_detector_reloads_processor_scores_and_boxes(tmp_path, nested_che
         for name in ("model.backbone.stem.0.conv.weight", "model.decoder.layers.0.cross_attn.v.weight"):
             torch.testing.assert_close(checkpoint.get_tensor(name), dense.state_dict()[name].to(torch.bfloat16))
     reloaded = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
+    assert type(reloaded.model) is type(dense)
     assert type(model.processor) is type(reloaded.processor)
     fresh = reloaded.processor(images[0])
     torch.testing.assert_close(fresh.pixel_values, rows[0].pixel_values, atol=0, rtol=0)
