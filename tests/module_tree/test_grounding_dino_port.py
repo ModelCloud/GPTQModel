@@ -60,7 +60,7 @@ def test_released_owners_and_plan():
             if isinstance(module, torch.nn.Linear) and plan.find(name) and plan.find(name).quantize
         }
         assert projections == TEXT_PROJECTIONS
-    assert model.model.decoder.reference_points_head.layers[0].weight is not model.box_head.layers[0].weight
+    assert model.model.decoder.query_position_mlp.layers[0].weight is not model.box_head.layers[0].weight
     assert not hasattr(model.model.decoder, "bbox_embed")
 
 

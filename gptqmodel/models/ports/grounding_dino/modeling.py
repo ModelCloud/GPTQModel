@@ -17,6 +17,7 @@ from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder
 from ..runtime import ModelOutput, can_return_tuple
 from ..runtime import initialization as init
+from ..runtime.vision import deformable_bilinear_sample
 from .configuration import GroundingDinoConfig, GroundingDinoVisionConfig
 
 
@@ -73,26 +74,6 @@ def _feature_centers(shape, like):
 
 def _valid_sizes(mask):
     return torch.stack((mask[:, 0].sum(1), mask[:, :, 0].sum(1)), dim=-1)
-
-
-def _sample_levels(value, grids, weights, shapes):
-    batch, _, heads, channels = value.shape
-    query_count, points = grids.size(1), grids.size(-2)
-    sampled = []
-    for level, (part, (height, width)) in enumerate(zip(
-        value.split(tuple(h * w for h, w in shapes), dim=1), shapes, strict=True,
-    )):
-        maps = part.permute(0, 2, 3, 1).reshape(batch * heads, channels, height, width)
-        locations = grids[:, :, :, level].transpose(1, 2).reshape(batch * heads, query_count, points, 2)
-        locations = 2 * locations - 1
-        # CPU grid sampling requires single precision for half and bfloat16 feature maps.
-        if maps.device.type == "cpu" and maps.dtype in (torch.float16, torch.bfloat16):
-            maps = maps.float()
-        samples = F.grid_sample(maps, locations.to(maps.dtype), align_corners=False)
-        sampled.append(samples.to(value.dtype))
-    weighted = torch.stack(sampled, dim=-2).flatten(-2)
-    weights = weights.transpose(1, 2).reshape(batch * heads, 1, query_count, -1)
-    return (weighted * weights).sum(-1).reshape(batch, heads * channels, query_count).transpose(1, 2).contiguous()
 
 
 class GroundingDinoSwin(DonutVisionEncoder):
@@ -164,6 +145,7 @@ class _DeformableAttention(nn.Module):
         self.depth = width // heads
         self.levels = config.feature_levels
         self.points = points
+        self.sample_counts = (points,) * self.levels
         self.v = nn.Linear(width, width)
         self.out = nn.Linear(width, width)
         self.offset_projection = nn.Linear(width, heads * self.levels * points * 2)
@@ -173,7 +155,7 @@ class _DeformableAttention(nn.Module):
         values = self.v(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.heads, self.depth))
         offsets = self.offset_projection(queries).unflatten(-1, (self.heads, self.levels, self.points, 2))
         weights = self.weight_projection(queries).unflatten(-1, (self.heads, self.levels * self.points))
-        weights = weights.softmax(-1).unflatten(-1, (self.levels, self.points))
+        weights = weights.softmax(-1)
         if anchors.size(-1) == 4:
             grids = anchors[:, :, None, :, None, :2] + (
                 offsets / self.points * anchors[:, :, None, :, None, 2:] * 0.5
@@ -181,7 +163,8 @@ class _DeformableAttention(nn.Module):
         else:
             scale = offsets.new_tensor([(width, height) for height, width in shapes])
             grids = anchors[:, :, None, :, None] + offsets / scale[None, None, None, :, None]
-        return self.out(_sample_levels(values, grids, weights, shapes))
+        sampled = deformable_bilinear_sample(values, shapes, grids.flatten(3, 4), weights, self.sample_counts)
+        return self.out(sampled)
 
 
 class _FeedForward(nn.Module):
