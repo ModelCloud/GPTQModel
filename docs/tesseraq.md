@@ -123,7 +123,10 @@ weights, the diagnostic always uses the full capture.
 
 The initial and final evaluations reuse the projection weight buffers on
 the training copy. Finalization copies each projection's export tensors to
-CPU before processing the next projection.
+CPU before processing the next projection. Quantization-time scale/zero and
+soft-dequant intermediates use bounded group-chunk scratch instead of full
+expanded FP32 planes, and training releases each sampled batch graph before
+the next; see [TesseraQ quantization scratch](kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
 
 ## Defaults and differences from the reference
 

@@ -228,6 +228,8 @@ QQQ quantization reuses its working FP32 plane for the quantized output and SINQ
 
 AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, bounds solver FP64 and greedy-search planes, and writes bounded decode tiles into one output; see [AQLM quantization scratch](docs/kernel-scratch-lifecycle.md#aqlm-quantization-scratch).
 
+TesseraQ quantization broadcasts per-group scale and zero metadata over bounded group chunks, recomputes backward chunks from saved tensor references, uses CPU order statistics for hardening, and backpropagates processor training one sampled batch at a time; see [TesseraQ quantization scratch](docs/kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
+
 GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch).
 
 ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, reusing iteration buffers and double-buffering the discrete iterate, and scoring PairSwap in bounded chunks; see [ADMM-Q solve scratch](docs/kernel-scratch-lifecycle.md#admm-q-solve-scratch).
