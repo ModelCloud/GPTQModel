@@ -666,6 +666,8 @@ class StandaloneOpenAIGPT(_ClassicGPT):
     def configure(self, config):
         config["activation_function"] = "gelu_new" if config["afn"] == "gelu" else config["afn"]
         config["n_inner"] = 4 * config["n_embd"]
+        config["_attn_implementation"] = "eager"
+        config["_divide_attention_scale"] = True
 
 
 class StandaloneCTRL(_ClassicGPT):
