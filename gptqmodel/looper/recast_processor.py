@@ -605,7 +605,8 @@ class ReCastProcessor(GPTQProcessor):
         step_counter = [0]
 
         def loss_fn(penalty_weight: float) -> torch.Tensor:
-            loss_sum = torch.zeros((), dtype=torch.float32, device=device)
+            # The weighted sum can exceed FP32 even when its mean fits.
+            loss_sum = torch.zeros((), dtype=torch.float64, device=device)
             token_total = 0
             start = (step_counter[0] * micro_batch) % len(start_inputs)
             step_counter[0] += 1
@@ -717,7 +718,8 @@ class ReCastProcessor(GPTQProcessor):
                     target,
                     keep_mask=keep_mask,
                     token_floor=token_floor,
-                ) * float(batch_tokens)
+                    keep_accumulation_dtype=True,
+                ).to(dtype=loss_sum.dtype) * float(batch_tokens)
                 token_total += batch_tokens
             if token_total <= 0:
                 raise RuntimeError("ReCast shaping batch has no valid tokens.")
