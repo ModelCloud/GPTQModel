@@ -135,6 +135,8 @@ CONFIG = vendored.CONFIG | _entries({
     "idefics": "idefics.configuration.IdeficsConfig",
     "idefics_vision": "idefics.configuration.IdeficsVisionConfig",
     "idefics_perceiver": "idefics.configuration.IdeficsPerceiverConfig",
+    "janus": "janus.configuration.JanusConfig",
+    "janus_vision_model": "janus.configuration.JanusVisionConfig",
     "kosmos-2": "kosmos2.configuration.Kosmos2Config",
     "kosmos-2.5": "kosmos25.configuration.Kosmos25Config",
     "kosmos_2_text_model": "kosmos2.configuration.Kosmos2TextConfig",
@@ -243,6 +245,8 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
+    "janus": "janus.modeling.JanusModel",
+    "janus_vision_model": "janus.modeling.JanusVisionModel",
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
     "fast_vlm": "fastvlm.modeling.FastVlmModel",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.modeling.DeepseekVLHybridModel",
@@ -349,6 +353,7 @@ _CONDITIONAL = _entries({
     "granite4_vision": "granite4_vision.modeling.Granite4VisionForConditionalGeneration",
     "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
+    "janus": "janus.modeling.JanusForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
@@ -417,6 +422,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
+    "janus": "janus.processing.JanusProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
@@ -505,6 +511,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
+    "janus": "janus.processing.JanusImageProcessor",
     "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrImageProcessor",

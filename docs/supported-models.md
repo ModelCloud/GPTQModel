@@ -99,6 +99,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | IQuest-Q1 | `iquest_q1` |
+| [Janus-Pro-1B](#janus-pro-1b) | `janus` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
@@ -765,6 +766,33 @@ inputs = model.processor.apply_chat_template(
 output = model.generate(**inputs, max_new_tokens=64, do_sample=False)
 print(model.processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0])
 ```
+
+### Janus-Pro-1B
+
+GPT-QModel supports image understanding and text generation with the [typed
+Janus-Pro-1B safetensors checkpoint](https://huggingface.co/deepseek-community/Janus-Pro-1B).
+Four-bit GPTQ and plain AWQ pack the Llama decoder projections. The vision
+tower, image alignment layers, token embedding, and language head stay dense.
+Tokenicer supplies the tokenizer and chat template.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/Janus-Pro-1B", device="cuda:0")
+messages = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+).to("cuda:0")
+tokens = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(tokens[:, inputs.input_ids.shape[1]:], skip_special_tokens=True))
+```
+
+The image synthesis mode raises a clear error. Packed checkpoints omit the
+source's VQ and image synthesis weights.
 
 ### FastVLM 0.5B
 
