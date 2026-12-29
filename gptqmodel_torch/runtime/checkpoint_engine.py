@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import traceback
-from bisect import insort_right
+from bisect import bisect_right, insort_right
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -688,6 +688,20 @@ def _direct_checkpoint_keys(state_dict):
                 del names[index:]
                 for item in tail:
                     insort_right(names, item, key=key)
+                return names
+            # Limit the extra minimum scan to the final eighth. Equal keys
+            # in the verified prefix precede all equal keys in the tail.
+            if (len(state_dict) - index) * 8 <= len(state_dict):
+                names = list(state_dict)
+                smallest = min(map(key, names[index:]))
+                start = bisect_right(names, smallest, hi=index, key=key)
+                if start == 0:
+                    names.sort(key=key)
+                else:
+                    suffix = names[start:]
+                    del names[start:]
+                    suffix.sort(key=key)
+                    names.extend(suffix)
                 return names
             return sorted(state_dict, key=key)
         previous = current
