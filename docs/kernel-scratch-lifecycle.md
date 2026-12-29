@@ -3197,6 +3197,130 @@ to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
 measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
 not run.
 
+## GPTQ quantization block scratch
+
+Plain GPTQ quantizes one working projection at a time, but the block pass used
+to keep two full FP32 weight matrices: the working `W` and a separate
+`zeros_like(W)` output `Q`. Each 128-column block also cloned its `W1` slice and
+allocated an `Err1` slice beside the loss scratch. On a 14336 x 4096 FP16
+projection, `W` and `Q` are 224 MiB each, so the block pass peaked above the
+Hessian inverse it had just finished. `desc_act` and `act_group_aware` then
+allocated a second full `Q` for `Q[:, invperm]`.
+
+The block pass now writes each processed column's quantized value back into the
+working `W`; the processed column is never read again, and the block error is
+still propagated to trailing columns through the reused error scratch. The
+fused CUDA kernel accepts `quantized` aliasing `work` and suppresses its
+trailing work store so the last column keeps its quantized value. On CPU, the
+eager block keeps one contiguous `W1` copy for cache locality while writing the
+quantized result into `W`. The per-block `W1`/`Err1` pair no longer survives as
+two separate W-shaped block allocations; only a bounded rows x block scratch is
+reused. Activation-order un-permutation reuses `_permutation_scratch` and
+`_apply_column_permutation`, so it is bounded by `_PERMUTE_CHUNK_VALUES` rather
+than allocating another full projection. `clone_module` widens directly to
+FP32 in the transfer instead of holding an intermediate module-dtype copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full output copy plus block staging"]
+        direction TB
+        M0["module weight FP16"] --> C0["clone FP16"]
+        C0 --> W0["float cast W FP32"]
+        W0 --> Q0["zeros_like Q FP32"]
+        W0 --> B0["W1 block clone"]
+        B0 --> E0["Err1 block scratch"]
+        B0 --> L0["Losses1 block scratch"]
+        Q0 --> O0["un-permute copy"]
+        O0 --> R0["narrow replay copy"]
+    end
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style O0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: quantized columns overwrite W in place"]
+        direction TB
+        M1["module weight FP16"] --> W1["safe_move_to dtype FP32"]
+        W1 --> Q1["quantized columns replace processed W columns"]
+        W1 --> E1["reused rows x block error scratch"]
+        W1 --> L1["reused rows x block loss scratch"]
+        Q1 --> P1["chunked in-place un-permute"]
+        P1 --> R1["narrow replay copy"]
+    end
+    style Q1 fill:#d9f7be,stroke:#237804
+    style P1 fill:#d9f7be,stroke:#237804
+```
+
+| Tensor | Before | After |
+| --- | --- | --- |
+| Working weight `W` | FP32 clone | FP32 clone, unchanged lifetime |
+| Quantized output `Q` | Separate FP32 `zeros_like(W)` through the block pass | Processed columns overwrite `W` in place |
+| Per-block work `W1` | Full rows x block clone every block | View of `W` on GPU; one contiguous CPU cache copy |
+| Per-block errors `Err1` | `empty_like(W1)` every block | One reused rows x min(blocksize, columns) scratch |
+| Loss scratch | One rows x block scratch | Unchanged size, released before finalization |
+| `desc_act` / `act_group_aware` output | Full `Q[:, perm]` gather copy | Chunked in-place permutation through bounded scratch |
+| Module clone | Module-dtype clone, then FP32 cast | One transfer/cast directly to FP32 |
+| Fused CUDA `work` / `quantized` | Separate tensors | Alias supported; trailing work store suppressed |
+
+Measured on an NVIDIA RTX 4090 (`CUDA_VISIBLE_DEVICES=3`, CUDA 13.0, Torch
+2.16.0.dev20261102) with FP16 weights, 4-bit group 128, synchronized repeated
+`quantize(blocksize=128)` calls. Peak values are the median of
+`max_memory_allocated - baseline` over five fresh tasks; latency is the median
+wall time. The host was shared with other workers, but device 3 was idle and
+every arm was repeated on the same commit pair.
+
+| Case (14336 x 4096 unless noted) | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fused, natural order, `mse=0` | 480.74 MiB | **352.02 MiB** | -128.72 MiB (-26.8%) | 50.6 ms | 49.4 ms | -2.4% |
+| Fused, `desc_act`, `mse=0` | 480.80 MiB | **352.08 MiB** | -128.72 MiB (-26.8%) | 52.5 ms | 51.5 ms | -1.9% |
+| Fused, natural order, default MSE | 747.96 MiB | **516.96 MiB** | -231.00 MiB (-30.9%) | 475.6 ms | 474.5 ms | -0.2% |
+| Eager, natural order, `mse=0` | 486.67 MiB | **352.02 MiB** | -134.65 MiB (-27.7%) | 343.9 ms | 327.4 ms | -4.8% |
+| 8192 x 2048, fused, `mse=0` | 149.19 MiB | **96.01 MiB** | -53.18 MiB (-35.6%) | 19.4 ms | 17.5 ms | -9.8% |
+| 4096 x 4096, fused, `mse=0` | 192.02 MiB | 192.02 MiB | 0 | 29.8 ms | 31.3 ms | +5.0% |
+
+The square `4096 x 4096` case is unchanged because its peak is set by the
+FP32 Hessian inverse, not the block scratch; the small timing difference is
+within the observed host noise. For the wide output projection, the quantized
+output checksum, scale sum, zero sum and reported loss were bitwise identical
+between the two commits in every row. The measured quantized outputs were
+unchanged on `8192 x 2048` as well.
+
+On CPU (AMD Eng Sample 100-000001458-01, 8 Torch threads), a 2048 x 1024 FP16
+layer, 4-bit group 128, `mse=0`, median of eight fresh-process runs:
+RSS delta fell from 45.52 MiB to 34.82 MiB (-10.70 MiB, -23.5%), while median
+latency stayed 0.2073 s versus 0.2078 s (+0.2%, within run-to-run noise). The
+CPU memory probe samples process RSS every 2 ms around one quantization call.
+
+```bash
+# GPU peak + latency, repeated on the base commit and this branch:
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=<tree> /opt/venvs/cu130t/bin/python \
+  /tmp/bench_gptq_quant.py --device cuda:0 --rows 14336 --cols 4096 \
+  --dtype float16 --fused --repeat 5 --ordering none --mse 0
+
+# CPU RSS delta + latency:
+PYTHONPATH=<tree> /opt/venvs/cu130t/bin/python \
+  /tmp/bench_cpu_gptq.py --rows 2048 --cols 1024 --threads 8
+```
+
+The regression tests are
+[tests/test_gptq_inplace_block_memory.py](../tests/test_gptq_inplace_block_memory.py).
+They pin the absence of a full W-shaped `zeros_like` allocation across
+FP32/FP16/BF16 dtypes, odd/ragged and full-block shapes, 2/4/8-bit grids,
+static groups and all three column orderings; FP64-oracle parity for the
+in-place arithmetic; a CUDA peak budget for FP16/BF16/FP32 and fused/eager
+paths; and the fused kernel's aliased output contract. On unmodified base
+`9af52cb0e`, 34 of 46 new tests fail at their intended assertions: the 15
+allocation-contract cases see the W-shaped zero-fill, the 18 peak cases exceed
+the 1.8x budget (for example 149.17 MiB against 115.20 MiB), and the aliased
+kernel case sees the trailing work store overwrite the quantized column.
+
+Limitations: the CPU eager block still uses one rows x block contiguous copy
+for cache locality; the fused kernel alias is validated on SM89 (RTX 4090) and
+not on ROCm or other architectures; GPTAQ and FOEM retain their own block
+implementations outside this change. The peak budget test covers CUDA only.
+
 ## GSQ staged-training and fused-relaxation scratch
 
 Staged GSQ trains a decoder block by replaying captured microbatches through
