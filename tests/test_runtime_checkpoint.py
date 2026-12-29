@@ -912,3 +912,23 @@ def test_ordered_converter_sorts_again_only_after_rename(monkeypatch):
     assert values([]) == [0, 2, 10]
     assert len(calls) == len(state)
     assert values([Rename()]) == [0, 10, 2]
+
+
+def test_ordered_converter_preserves_entries_with_colliding_renames():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Rename:
+        def rename_source_key(self, key):
+            return ("expert.2" if key == "expert.10" else key), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {"expert.10": 10, "expert.3": 3, "expert.2": 2}
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert list(entries) == [
+        ("expert.2", "packed", "expert", 2),
+        ("expert.10", "packed", "expert", 10),
+        ("expert.3", "packed", "expert", 3),
+    ]
