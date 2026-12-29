@@ -524,12 +524,25 @@ def test_unique_prefix_targets_skip_rename_allocation(monkeypatch, plan, source)
     torch.testing.assert_close(model.first, state[source])
 
 
-def test_prefix_collision_keeps_first_natural_source():
+@pytest.mark.parametrize("synchronous", [False, True])
+def test_prefix_collision_groups_only_repeated_targets(monkeypatch, synchronous):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    monkeypatch.setenv("HF_DEACTIVATE_ASYNC_LOAD", "1" if synchronous else "0")
+    groups = []
+
+    def record(source, target, **kwargs):
+        groups.append(target)
+        return checkpoint.WeightRenaming(source, target, **kwargs)
+
+    monkeypatch.setattr(engine, "WeightRenaming", record)
     model = _engine_model()
     model.base_model_prefix = "model"
-    state = {"model.first": torch.zeros(2, 2), "first": torch.ones(2, 2)}
+    state = {"model.first": torch.zeros(2, 2), "first": torch.ones(2, 2), "model.second": torch.full((2, 2), 2.0)}
     checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([]))
+    assert groups == ["first"]
     torch.testing.assert_close(model.first, state["first"])
+    torch.testing.assert_close(model.second, state["model.second"])
 
 
 def test_single_device_load_resolves_root_once(monkeypatch):
