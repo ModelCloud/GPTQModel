@@ -101,6 +101,10 @@ _FP16_MAX = 65504.0
 #: Smallest positive scale the GPTQ checkpoint layout can store.
 _STORAGE_FLOOR = SCALE_STORAGE_FLOOR
 
+#: Row tile for elementwise full-width tensors. Operations inside a tile are
+#: elementwise or row-independent, so the tile width does not change results.
+_SCRATCH_ROWS = 512
+
 
 def paper_regularization(
     bits: int,
@@ -176,10 +180,7 @@ def _build_group_plan(g_idx: torch.Tensor, num_groups: int) -> _GroupPlan:
     minimum = int(g_idx_cpu.min())
     maximum = int(g_idx_cpu.max())
     if minimum < 0 or maximum >= num_groups:
-        raise ValueError(
-            f"JointQ: `g_idx` values must lie in [0, {num_groups}); "
-            f"observed [{minimum}, {maximum}]."
-        )
+        raise ValueError(f"JointQ: `g_idx` values must lie in [0, {num_groups}); observed [{minimum}, {maximum}].")
     counts = torch.bincount(g_idx_cpu, minlength=num_groups)
     counts_list = tuple(int(count) for count in counts.tolist())
     if sum(counts_list) != g_idx_cpu.numel():
@@ -193,10 +194,7 @@ def _build_group_plan(g_idx: torch.Tensor, num_groups: int) -> _GroupPlan:
         running += count
     order_cpu = torch.argsort(g_idx_cpu, stable=True)
     order = order_cpu.to(g_idx.device)
-    columns = tuple(
-        order[offset: offset + count]
-        for offset, count in zip(offsets_list, counts_list)
-    )
+    columns = tuple(order[offset : offset + count] for offset, count in zip(offsets_list, counts_list))
     return _GroupPlan(
         columns=columns,
         g_idx=g_idx,
@@ -225,7 +223,7 @@ def _group_hessian_block(
     if plan.identity_order:
         offset = plan.offsets[group_index]
         count = plan.counts[group_index]
-        return hessian[offset: offset + count, offset: offset + count]
+        return hessian[offset : offset + count, offset : offset + count]
     columns = plan.columns[group_index]
     return hessian.index_select(0, columns).index_select(1, columns)
 
@@ -234,10 +232,7 @@ def _group_hessian_blocks(
     hessian: torch.Tensor,
     plan: _GroupPlan,
 ) -> Tuple[torch.Tensor, ...]:
-    return tuple(
-        _group_hessian_block(hessian, plan, group_index)
-        for group_index in range(plan.num_groups)
-    )
+    return tuple(_group_hessian_block(hessian, plan, group_index) for group_index in range(plan.num_groups))
 
 
 def _select_group_columns(
@@ -248,7 +243,7 @@ def _select_group_columns(
     if plan.identity_order:
         offset = plan.offsets[group_index]
         count = plan.counts[group_index]
-        return tensor[:, offset: offset + count]
+        return tensor[:, offset : offset + count]
     return tensor.index_select(1, plan.columns[group_index])
 
 
@@ -265,20 +260,22 @@ def _codes_from_reconstruction(
     scale table in FP32. Use the same arithmetic to read the GPTQ warm start.
     """
 
-    scale_cols = plan.expand(scales.float())
-    # A zero scale carries no information; pin its lane to the fixed zero
-    # point so the reconstruction stays exactly zero.
-    zero_scale = scale_cols == 0
-    safe_scale = torch.where(zero_scale, torch.ones_like(scale_cols), scale_cols)
-    # The packer rebuilds integers from ``(W + zero * scale) / scale`` in
-    # FP32, not from ``W / scale + zero``. Mirror that arithmetic so a value
-    # sitting on a rounding boundary cannot land on a different code in the
-    # checkpoint than in the replay weight.
-    codes = torch.round(
-        (reconstruction.float() + zero * safe_scale) / safe_scale
-    )
-    codes = codes.clamp_(0, max_code).to(torch.int64)
-    return torch.where(zero_scale, torch.full_like(codes, int(zero)), codes)
+    out = torch.empty(reconstruction.shape, dtype=torch.int64, device=reconstruction.device)
+    for start in range(0, reconstruction.shape[0], _SCRATCH_ROWS):
+        stop = min(start + _SCRATCH_ROWS, reconstruction.shape[0])
+        scale_cols = plan.expand(scales[start:stop].float())
+        # A zero scale carries no information; pin its lane to the fixed zero
+        # point so the reconstruction stays exactly zero.
+        zero_scale = scale_cols == 0
+        scale_cols.masked_fill_(zero_scale, 1.0)
+        # The packer rebuilds integers from ``(W + zero * scale) / scale`` in
+        # FP32, not from ``W / scale + zero``. Mirror that arithmetic so a value
+        # sitting on a rounding boundary cannot land on a different code in the
+        # checkpoint than in the replay weight.
+        codes = torch.round((reconstruction[start:stop].float() + zero * scale_cols) / scale_cols)
+        codes = codes.clamp_(0, max_code).to(torch.int64)
+        out[start:stop] = codes.masked_fill_(zero_scale, int(zero))
+    return out
 
 
 def _dequantize(
@@ -287,8 +284,14 @@ def _dequantize(
     zero: float,
     plan: _GroupPlan,
 ) -> torch.Tensor:
-    centered = codes.to(scales.dtype) - zero
-    return centered * plan.expand(scales)
+    out = torch.empty(codes.shape, dtype=scales.dtype, device=codes.device)
+    for start in range(0, codes.shape[0], _SCRATCH_ROWS):
+        stop = min(start + _SCRATCH_ROWS, codes.shape[0])
+        chunk = out[start:stop]
+        chunk.copy_(codes[start:stop])
+        chunk.sub_(zero)
+        chunk.mul_(plan.expand(scales[start:stop]))
+    return out
 
 
 def _row_objectives(
@@ -298,6 +301,7 @@ def _row_objectives(
     *,
     rows: Optional[torch.Tensor] = None,
     chunk_rows: int = 512,
+    reconstruction_dtype: Optional[torch.dtype] = None,
 ) -> torch.Tensor:
     """Return ``phi_i = (w_i - w_hat_i) H (w_i - w_hat_i)^T`` per row."""
 
@@ -308,8 +312,12 @@ def _row_objectives(
     out = torch.empty(total, dtype=weight.dtype, device=weight.device)
     for start in range(0, total, chunk_rows):
         stop = min(start + chunk_rows, total)
-        diff = weight[start:stop] - reconstruction[start:stop]
+        reconstruction_chunk = reconstruction[start:stop]
+        if reconstruction_dtype is not None:
+            reconstruction_chunk = reconstruction_chunk.to(reconstruction_dtype)
+        diff = weight[start:stop] - reconstruction_chunk
         out[start:stop] = (diff @ hessian).mul_(diff).sum(dim=1)
+        del diff
     return out
 
 
@@ -372,14 +380,10 @@ def _integer_search_step(
     stopped = stopped | stalled | (~move.any())
     move = move & ~stopped
     index = torch.where(take_plus, index_plus, index_minus)
-    step = torch.where(
-        take_plus, torch.ones_like(index), -torch.ones_like(index)
-    ) * move.to(index.dtype)
+    step = torch.where(take_plus, torch.ones_like(index), -torch.ones_like(index)) * move.to(index.dtype)
     # A dense scatter keeps the update shape-static, so torch.compile can fuse
     # the round without re-tracing on the number of rows that actually move.
-    codes = codes + torch.zeros_like(codes).scatter(
-        1, index.unsqueeze(1), step.unsqueeze(1)
-    )
+    codes = codes + torch.zeros_like(codes).scatter(1, index.unsqueeze(1), step.unsqueeze(1))
     chosen_beta = torch.where(
         take_plus,
         beta_plus.gather(1, index_plus.unsqueeze(1)).squeeze(1),
@@ -402,9 +406,7 @@ def _integer_search_step(
     # for every row with a zero step for rows that do not move. Selecting the
     # column (not the row) keeps the arithmetic identical for a Hessian block
     # that is not exactly symmetric in floating point.
-    cache = cache + step.to(cache.dtype).unsqueeze(1) * hessian_block.index_select(
-        1, index
-    ).T
+    cache = cache + step.to(cache.dtype).unsqueeze(1) * hessian_block.index_select(1, index).T
     return codes, beta, gamma, kappa, cache, stopped
 
 
@@ -454,9 +456,7 @@ def _integer_search_block():
                 try:
                     from ..utils.torch import torch_compile
 
-                    _integer_search_compiled = torch_compile(
-                        _integer_search_block_body
-                    )
+                    _integer_search_compiled = torch_compile(_integer_search_block_body)
                 except Exception:
                     _integer_search_compile_unavailable = True
                     return None
@@ -645,21 +645,15 @@ def _joint_scale_solve(
         codes_chunk = codes[start:stop]
         scale_chunk = scales[start:stop]
         centered = codes_chunk.to(dtype) - zero
-        centered_grouped = (
-            centered if identity_order else centered.index_select(1, order)
-        )
+        centered_grouped = centered if identity_order else centered.index_select(1, order)
         centered_groups = tuple(
-            centered_grouped[:, offset: offset + count]
-            for offset, count in zip(plan.offsets, plan.counts)
+            centered_grouped[:, offset : offset + count] for offset, count in zip(plan.offsets, plan.counts)
         )
         reconstruction = _dequantize(codes_chunk, scale_chunk, zero, plan)
         phi_old = _row_objectives(weight_chunk, reconstruction, hessian)
+        del reconstruction
         hessian_weight = weight_chunk @ hessian  # [rows, p]
-        hessian_weight_grouped = (
-            hessian_weight
-            if identity_order
-            else hessian_weight.index_select(1, order)
-        )
+        hessian_weight_grouped = hessian_weight if identity_order else hessian_weight.index_select(1, order)
         if uniform:
             group_size = plan.size
             centered_3d = centered_grouped.view(rows, num_groups, group_size)
@@ -669,54 +663,44 @@ def _joint_scale_solve(
             centered_3d = None
             rhs = torch.stack(
                 [
-                    (
-                        centered_groups[group_index]
-                        * hessian_weight_grouped[:, offset: offset + count]
-                    ).sum(dim=1)
-                    for group_index, (offset, count) in enumerate(
-                        zip(plan.offsets, plan.counts)
-                    )
+                    (centered_groups[group_index] * hessian_weight_grouped[:, offset : offset + count]).sum(dim=1)
+                    for group_index, (offset, count) in enumerate(zip(plan.offsets, plan.counts))
                 ],
                 dim=1,
             )
-        gram = torch.empty(
-            (rows, num_groups, num_groups), dtype=dtype, device=weight.device
-        )
+        gram = torch.empty((rows, num_groups, num_groups), dtype=dtype, device=weight.device)
         if uniform:
             for group_index, group_columns in enumerate(columns):
                 if identity_order:
                     offset = plan.offsets[group_index]
-                    hessian_rows = hessian[offset: offset + plan.size]
+                    hessian_rows = hessian[offset : offset + plan.size]
                 else:
                     hessian_rows = hessian.index_select(0, group_columns)
                 projection = centered_groups[group_index] @ hessian_rows
                 if not identity_order:
                     projection = projection.index_select(1, order)
-                gram[:, group_index, :] = (
-                    projection.view(rows, num_groups, plan.size) * centered_3d
-                ).sum(dim=2)
+                gram[:, group_index, :] = (projection.view(rows, num_groups, plan.size) * centered_3d).sum(dim=2)
             active = centered_3d.ne(0).any(dim=2)
         else:
             for group_index, group_columns in enumerate(columns):
                 if identity_order:
                     offset = plan.offsets[group_index]
                     count = plan.counts[group_index]
-                    hessian_rows = hessian[offset: offset + count]
+                    hessian_rows = hessian[offset : offset + count]
                 else:
                     hessian_rows = hessian.index_select(0, group_columns)
                 projection = centered_groups[group_index] @ hessian_rows
                 if not identity_order:
                     projection = projection.index_select(1, order)
-                for other_index, (offset, count) in enumerate(
-                    zip(plan.offsets, plan.counts)
-                ):
+                for other_index, (offset, count) in enumerate(zip(plan.offsets, plan.counts)):
                     gram[:, group_index, other_index] = (
-                        projection[:, offset: offset + count]
-                        * centered_groups[other_index]
+                        projection[:, offset : offset + count] * centered_groups[other_index]
                     ).sum(dim=1)
-            active = torch.stack(
-                [group.ne(0).any(dim=1) for group in centered_groups], dim=1
-            )
+            active = torch.stack([group.ne(0).any(dim=1) for group in centered_groups], dim=1)
+        del centered, centered_grouped, centered_groups, centered_3d
+        del hessian_weight, hessian_weight_grouped, hessian_rows, projection
+        if uniform:
+            del weighted_3d
         gram = gram * active.unsqueeze(2) * active.unsqueeze(1)
         gram = gram + torch.diag_embed((~active).to(dtype))
         rhs = rhs * active.to(dtype)
@@ -726,13 +710,16 @@ def _joint_scale_solve(
             scale_bound=scale_bound,
             active=active,
         )
+        del gram, rhs
         candidate = torch.where(active & solved.unsqueeze(1), solution, scale_chunk)
         # An all-zero group has no reconstruction regardless of its scale;
         # zero it here and let the storage pass install the representable
         # placeholder.
         candidate = torch.where(active, candidate, torch.zeros_like(candidate))
+        del solution, solved, active
         candidate_reconstruction = _dequantize(codes_chunk, candidate, zero, plan)
         phi_new = _row_objectives(weight_chunk, candidate_reconstruction, hessian)
+        del candidate_reconstruction
         accept = phi_new < phi_old - nsamples * tolerance
         out_scales[start:stop] = torch.where(accept.unsqueeze(1), candidate, scale_chunk)
         out_phi[start:stop] = torch.where(accept, phi_new, phi_old)
@@ -776,6 +763,7 @@ def _clip_candidate(
         )
         codes[:, group_columns] = group_codes
         scales[:, group_index] = group_scale
+        del energy, group_codes, group_scale, initial, group_weight, hessian_block
     return codes, scales
 
 
@@ -817,11 +805,8 @@ def _local_search(
             hessian_block = hessian_blocks[group_index]
             difference = weight - reconstruction
             energy = difference @ _select_group_columns(hessian, plan, group_index)
-            energy = (
-                energy
-                + _select_group_columns(reconstruction, plan, group_index)
-                @ hessian_block
-            )
+            del difference
+            energy = energy + _select_group_columns(reconstruction, plan, group_index) @ hessian_block
             current = _select_group_columns(codes, plan, group_index)
             group_codes, group_scale = _integer_search(
                 energy,
@@ -833,12 +818,11 @@ def _local_search(
                 stall_fraction=stall_fraction,
                 iteration_cap=iteration_cap,
             )
+            del energy
             moved = (group_codes != current).any(dim=1)
             # Algorithm 1 installs group proposals only if an integer moved
             # in at least one row. Otherwise the joint refit owns scale updates.
-            changed = moved | (
-                (group_scale != scales[:, group_index]) & moved.any()
-            )
+            changed = moved | ((group_scale != scales[:, group_index]) & moved.any())
             changed_rows = changed.nonzero(as_tuple=False).squeeze(1)
             if changed_rows.numel():
                 changed_current = current.index_select(0, changed_rows)
@@ -847,36 +831,25 @@ def _local_search(
                 updated = reconstruction.index_select(0, changed_rows)
                 group_values = (changed_codes.to(weight.dtype) - zero) * changed_scale
                 updated[:, group_columns] = group_values
-                updated_phi = _row_objectives(
-                    weight.index_select(0, changed_rows), updated, hessian
-                )
+                updated_phi = _row_objectives(weight.index_select(0, changed_rows), updated, hessian)
+                del updated
                 # The curvature guard can return a zero scale for a
                 # nonzero group. Check the true objective before committing.
                 accept = updated_phi <= phi.index_select(0, changed_rows)
                 row_index = changed_rows.unsqueeze(1)
                 column_index = group_columns.unsqueeze(0)
-                codes[row_index, column_index] = torch.where(
-                    accept.unsqueeze(1), changed_codes, changed_current
-                )
+                codes[row_index, column_index] = torch.where(accept.unsqueeze(1), changed_codes, changed_current)
                 current_scales = scales[changed_rows, group_index]
-                scales[changed_rows, group_index] = torch.where(
-                    accept, changed_scale.squeeze(1), current_scales
-                )
-                mu[changed_rows] = (
-                    mu.index_select(0, changed_rows) + accept.to(mu.dtype)
-                )
-                phi[changed_rows] = torch.where(
-                    accept, updated_phi, phi.index_select(0, changed_rows)
-                )
-                old_group_values = reconstruction.index_select(
-                    0, changed_rows
-                ).index_select(1, group_columns)
+                scales[changed_rows, group_index] = torch.where(accept, changed_scale.squeeze(1), current_scales)
+                mu[changed_rows] = mu.index_select(0, changed_rows) + accept.to(mu.dtype)
+                phi[changed_rows] = torch.where(accept, updated_phi, phi.index_select(0, changed_rows))
+                old_group_values = reconstruction.index_select(0, changed_rows).index_select(1, group_columns)
                 reconstruction[row_index, column_index] = torch.where(
                     accept.unsqueeze(1), group_values, old_group_values
                 )
-        selected = active & (
-            (mu > re_solve_high * num_groups) | (mu < re_solve_low * num_groups)
-        )
+                del old_group_values
+            del group_codes, group_scale, current, moved, changed
+        selected = active & ((mu > re_solve_high * num_groups) | (mu < re_solve_low * num_groups))
         selected_rows = selected.nonzero(as_tuple=False).squeeze(1)
         has_selected_rows = selected_rows.numel() > 0
         if has_selected_rows:
@@ -899,9 +872,7 @@ def _local_search(
         if has_selected_rows:
             # Decode with the new scales so a large decrease cannot lose the
             # refitted value through cancellation in a scale-delta update.
-            reconstruction[selected_rows] = _dequantize(
-                codes.index_select(0, selected_rows), new_scales, zero, plan
-            )
+            reconstruction[selected_rows] = _dequantize(codes.index_select(0, selected_rows), new_scales, zero, plan)
     return codes, scales, phi, passes
 
 
@@ -920,11 +891,7 @@ class JointQ(GPTQ):
         config = self.qcfg.jointq
         if config is None:
             raise ValueError("JointQ requires `jointq` in the quantization config.")
-        if (
-            self.qcfg.gptaq is not None
-            or self.qcfg.foem is not None
-            or self.qcfg.rescomp is not None
-        ):
+        if self.qcfg.gptaq is not None or self.qcfg.foem is not None or self.qcfg.rescomp is not None:
             raise ValueError("JointQ cannot be combined with GPTAQ, FOEM or ResComp.")
         if isinstance(self.module, nn.Embedding):
             raise ValueError("JointQ supports linear projections only.")
@@ -991,9 +958,7 @@ class JointQ(GPTQ):
         config = self.qcfg.jointq
         start = time.time()
         self.jointq_diagnostics.clear()
-        if self.nsamples == 0 or should_use_fallback(
-            self.fallback, float(self.nsamples), self.expected_nsamples
-        ):
+        if self.nsamples == 0 or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
             return super().quantize(blocksize=blocksize)
 
         target_device = getattr(self.module, "target_device", None)
@@ -1002,8 +967,7 @@ class JointQ(GPTQ):
         if dead_columns is None or bool(dead_columns.all()):
             strategy = resolve_fallback_strategy(self.fallback)
             log.warn(
-                "Quantization: Module `%s` -> JointQ has no usable Hessian; "
-                "using `%s` fallback quantization.",
+                "Quantization: Module `%s` -> JointQ has no usable Hessian; using `%s` fallback quantization.",
                 self.name,
                 strategy.value,
             )
@@ -1025,22 +989,19 @@ class JointQ(GPTQ):
             self.jointq_diagnostics["relative_error"] = relative_error
             if relative_error >= config.retry_ratio:
                 log.info(
-                    "Quantization: Module `%s` -> JointQ retry with regularization %s "
-                    "(relative weight error %.4f).",
+                    "Quantization: Module `%s` -> JointQ retry with regularization %s (relative weight error %.4f).",
                     self.name,
                     config.retry_regularization,
                     relative_error,
                 )
-                result = self._run(
-                    weight, hessian, config.retry_regularization, blocksize, solver_device, work_dtype
-                )
+                result = self._run(weight, hessian, config.retry_regularization, blocksize, solver_device, work_dtype)
                 self.jointq_diagnostics["retried"] = True
 
         quantized, scales, zeros, g_idx, damp, nsamples = result
         # The capture already holds 2 X^T X / n. Keep the reported loss in
         # per-token squared output-error units.
         with native_correction_precision(hessian.device):
-            phi = _row_objectives(weight, quantized.float(), hessian)
+            phi = _row_objectives(weight, quantized, hessian, reconstruction_dtype=torch.float32)
         avg_loss = 0.5 * phi.sum().item()
         self.jointq_diagnostics.update(dead_columns=int(dead_columns.sum()), avg_loss=avg_loss)
 
@@ -1078,6 +1039,9 @@ class JointQ(GPTQ):
         # Hessian units. The warm start above uses GPTQ's normalized units.
         solver_hessian.mul_(self.nsamples / 2.0)
         solver_weight = safe_move_to(weight, solver_device, dtype=work_dtype)
+        # The refinement releases the GPTQ reconstruction as soon as it has
+        # recovered the warm-start codes, so hand it an owned list.
+        candidate = list(candidate)
         # An explicit FP32 solver (including an FP64 fallback) still needs
         # the same quadratic objective when called under model autocast.
         with native_correction_precision(hessian.device, solver_device):
@@ -1114,6 +1078,8 @@ class JointQ(GPTQ):
     ):
         config = self.qcfg.jointq
         reconstruction_gptq, scales_gptq, zeros, g_idx, _, _, damp, nsamples = candidate
+        if isinstance(candidate, list):
+            candidate.clear()
         bits = int(self.qcfg.bits)
         max_code = (1 << bits) - 1
         zero = float(1 << (bits - 1))
@@ -1135,6 +1101,7 @@ class JointQ(GPTQ):
         # keeps GPTQ's computed scales and merely verifies that they can be
         # stored.
         stored_gptq = safe_move_to(scales_gptq, device, dtype=torch.float32)
+        del scales_gptq
         gptq_stored_fp16 = stored_gptq.to(torch.float16)
         if (
             not bool(torch.isfinite(stored_gptq).all())
@@ -1146,16 +1113,11 @@ class JointQ(GPTQ):
                 f"JointQ: module `{self.name}` returned GPTQ scales that are not "
                 "finite and strictly positive in the FP16 checkpoint layout."
             )
-        codes_gptq = _codes_from_reconstruction(
-            reconstruction_gptq, stored_gptq, zero, plan, max_code
-        )
+        codes_gptq = _codes_from_reconstruction(reconstruction_gptq, stored_gptq, zero, plan, max_code)
+        del reconstruction_gptq
 
         tolerance = float(config.tolerance)
-        iteration_cap = (
-            int(config.max_iterations_per_group)
-            if config.max_iterations_per_group
-            else 10 * plan.size
-        )
+        iteration_cap = int(config.max_iterations_per_group) if config.max_iterations_per_group else 10 * plan.size
         scale_bound = _FP16_MAX / zero
 
         codes_clip, scales_clip = _clip_candidate(
@@ -1192,7 +1154,8 @@ class JointQ(GPTQ):
         )
         # Prefer the clipping candidate on ties, as the paper does.
         choose_clip = phi_clip <= phi_gptq
-        codes = torch.where(choose_clip.unsqueeze(1), codes_clip, codes_gptq)
+        torch.where(choose_clip.unsqueeze(1), codes_clip, codes_gptq, out=codes_clip)
+        codes = codes_clip
         scales = torch.where(choose_clip.unsqueeze(1), scales_clip, scales_gptq)
 
         codes, scales, _, passes = _local_search(
@@ -1224,7 +1187,12 @@ class JointQ(GPTQ):
             bound_for_fp16=self.module.weight.dtype == torch.float16,
         )
 
-        quantized = _dequantize(codes, final_scales, zero, plan).to(self.module.weight.dtype)
+        quantized = torch.empty(codes.shape, dtype=self.module.weight.dtype, device=codes.device)
+        for start in range(0, codes.shape[0], _SCRATCH_ROWS):
+            stop = min(start + _SCRATCH_ROWS, codes.shape[0])
+            quantized[start:stop] = _dequantize(codes[start:stop], final_scales[start:stop], zero, plan).to(
+                self.module.weight.dtype
+            )
         if not bool(torch.isfinite(quantized).all()):
             raise ValueError(
                 f"JointQ: module `{self.name}` produced a reconstruction that is not "
@@ -1253,31 +1221,37 @@ class JointQ(GPTQ):
 
         stored = scales.float().half()
         zero_scale = scales == 0
-        bad = (
-            ~torch.isfinite(scales)
-            | (scales < 0)
-            | ~torch.isfinite(stored)
-            | ((stored == 0) & ~zero_scale)
-        )
-        if bool(bad.any()):
+        bad = ~torch.isfinite(scales) | (scales < 0) | ~torch.isfinite(stored) | ((stored == 0) & ~zero_scale)
+        has_bad = bool(bad.any())
+        has_zero_scale = bool(zero_scale.any())
+        if has_bad:
             fallback = fallback_scales.float()
             fallback_stored = fallback.half()
             fallback_valid = (
-                torch.isfinite(fallback)
-                & (fallback > 0)
-                & torch.isfinite(fallback_stored)
-                & (fallback_stored > 0)
+                torch.isfinite(fallback) & (fallback > 0) & torch.isfinite(fallback_stored) & (fallback_stored > 0)
             )
             if not bool(fallback_valid.all()):
                 raise ValueError(
-                    "JointQ: fallback scales must be finite, strictly positive, "
-                    "and representable in FP16."
+                    "JointQ: fallback scales must be finite, strictly positive, and representable in FP16."
                 )
             stored = torch.where(bad, fallback_stored, stored)
-            codes = torch.where(plan.expand(bad), fallback_codes, codes)
-        if bool(zero_scale.any()):
+        if has_zero_scale:
             stored.masked_fill_(zero_scale, _STORAGE_FLOOR)
-            codes = codes.masked_fill(plan.expand(zero_scale), int(zero))
+        if has_bad or has_zero_scale:
+            out_codes = torch.empty(codes.shape, dtype=codes.dtype, device=codes.device)
+            for start in range(0, codes.shape[0], _SCRATCH_ROWS):
+                stop = min(start + _SCRATCH_ROWS, codes.shape[0])
+                chunk = codes[start:stop]
+                if has_bad:
+                    chunk = torch.where(
+                        plan.expand(bad[start:stop]),
+                        fallback_codes[start:stop],
+                        chunk,
+                    )
+                if has_zero_scale:
+                    chunk = chunk.masked_fill(plan.expand(zero_scale[start:stop]), int(zero))
+                out_codes[start:stop] = chunk
+            codes = out_codes
 
         if bound_for_fp16 and bool((stored > _FP16_MAX / zero).any()):
             for group_index, group_columns in enumerate(plan.columns):
@@ -1299,12 +1273,35 @@ class JointQ(GPTQ):
     def _relative_weight_error(quantized: torch.Tensor, weight: torch.Tensor) -> float:
         # The ratio is invariant to a common scale. Normalize before squaring
         # so small weights retain their relative error in FP32.
-        weight = weight.float()
-        peak = weight.abs().amax()
+        dtype = torch.float32
+        if not (weight.is_contiguous() and quantized.is_contiguous()):
+            # Preserve the full-plane layout and reduction order for unusual
+            # non-contiguous views.
+            weight_f = weight.float()
+            peak = weight_f.abs().amax()
+            zero_peak = peak == 0
+            safe_peak = torch.where(zero_peak, torch.ones_like(peak), peak)
+            difference = quantized.float() - weight_f
+            numerator = difference.div_(safe_peak).square_().sum()
+            denominator = (weight_f / safe_peak).square_().sum()
+            ratio = torch.where(zero_peak, torch.zeros_like(numerator), numerator / denominator)
+            return float(ratio.item())
+        peak = torch.zeros((), dtype=dtype, device=weight.device)
+        for start in range(0, weight.shape[0], _SCRATCH_ROWS):
+            stop = min(start + _SCRATCH_ROWS, weight.shape[0])
+            chunk_peak = weight[start:stop].to(dtype).abs().amax()
+            peak = torch.maximum(peak, chunk_peak)
         zero_peak = peak == 0
         safe_peak = torch.where(zero_peak, torch.ones_like(peak), peak)
-        difference = quantized.float() - weight
-        numerator = difference.div_(safe_peak).square_().sum()
-        denominator = (weight / safe_peak).square_().sum()
+        terms = torch.empty_like(weight, dtype=dtype)
+        for start in range(0, weight.shape[0], _SCRATCH_ROWS):
+            stop = min(start + _SCRATCH_ROWS, weight.shape[0])
+            difference = quantized[start:stop].to(dtype) - weight[start:stop].to(dtype)
+            terms[start:stop] = difference.div_(safe_peak).square_()
+        numerator = terms.sum()
+        for start in range(0, weight.shape[0], _SCRATCH_ROWS):
+            stop = min(start + _SCRATCH_ROWS, weight.shape[0])
+            terms[start:stop] = (weight[start:stop].to(dtype) / safe_peak).square_()
+        denominator = terms.sum()
         ratio = torch.where(zero_peak, torch.zeros_like(numerator), numerator / denominator)
         return float(ratio.item())

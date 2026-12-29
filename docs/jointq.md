@@ -263,6 +263,31 @@ flowchart TD
     M --> L
 ```
 
+### Memory and scratch
+
+JointQ's refinement runs once per layer, but its elementwise full-width planes
+used to coexist with the working weight, reconstruction and Hessian. The solver
+now writes those planes in `_SCRATCH_ROWS = 512` row tiles and releases full
+temporaries as soon as their consumer finishes. The tile width does not change
+results: each operation inside a tile is elementwise or row-independent, and
+GEMM shapes (`row_chunk=512` in `_joint_scale_solve`, `chunk_rows=512` in
+`_row_objectives`) are unchanged.
+
+| Area | Before | After |
+| --- | --- | --- |
+| Code recovery (`_codes_from_reconstruction`) | Full FP32 reconstruction cast, expanded scale, zero mask, safe scale and final `torch.where` planes | Allocates only the INT64 output; processes 512-row tiles and pins zero-scale lanes in place |
+| Dequantization (`_dequantize`) | Full centered and expanded-scale planes beside the result | Fills the output plane in place, one 512-row tile at a time |
+| Local search | Full `difference` plane retained through the integer search; full `updated` plane retained after the row objective | Releases each plane after its consumer; keeps the working reconstruction |
+| Joint scale solve | Chunk projection and reconstruction planes live through the solve and candidate check | Releases chunk temporaries after the Gram and solve, before the candidate reconstruction |
+| Warm start and replay (`_refine`) | GPTQ reconstruction held for the whole refinement; full FP64 reconstruction allocated before casting to the module dtype | Clears the warm-start candidate list, releases the GPTQ reconstruction after code recovery, and fills the module-dtype reconstruction in tiles |
+| Storage finalization (`_finalize_storage`) | Full boolean masks and replacement code planes | One output code plane with per-tile fallback and zero-scale masks; inputs are not mutated |
+| Relative error and loss (`_relative_weight_error`, `_row_objectives`) | Full FP32 casts and normalized/difference planes | One FP32 terms plane with tiled casts; optional per-chunk reconstruction cast for the final loss |
+
+The full before/after flowcharts, measured peaks and scratch contract are in
+[JointQ solver scratch](kernel-scratch-lifecycle.md#jointq-solver-scratch).
+The regression in [tests/test_jointq_memory.py](../tests/test_jointq_memory.py)
+checks the peak bounds and bitwise parity with a 2- or 3-row tile.
+
 ## Flow
 
 The module looper passes the compiled projection roles to the JointQ task.
@@ -367,9 +392,12 @@ ratio once, instead of synchronizing separately for the peak and the ratio.
   weight-only formats, and the DeepSeek V4.1 projection port. Sequential
   checkpoint continuation also rejects JointQ enabled by a dynamic rule.
 - **Memory:** the solver keeps an FP64 `p x p` Hessian (twice the FP32 copy)
-  plus FP64 `m x p` reconstruction and difference tensors. This is intended
-  for 7B–14B-class layers; `device="cpu"` and `dtype="float32"` trade speed for
-  memory on very wide projections.
+  plus FP64 `m x p` reconstruction and per-group difference tensors. Elementwise
+  code recovery, dequantization, storage finalization, relative-error scoring
+  and the final module-dtype cast are bounded to 512-row tiles; see
+  [memory and scratch](#memory-and-scratch). This is intended for 7B–14B-class
+  layers; `device="cpu"` and `dtype="float32"` trade speed for memory on very
+  wide projections.
 - **Search quality:** the local search maintains or lowers the row objective
   on the working grid. Rounding scales to the checkpoint grid can change the
   realized loss. The solver tests reproduce the paper's separation example
