@@ -181,8 +181,14 @@ choices. The paper gives the default subset sizes and the sparse-expert policy.
 The solve uses the configured precision even under autocast. MPS runs the
 linear algebra on the host and returns the reconstruction to the source device.
 
-For matrices with `min(rows, cols) <= 256`, DRQ computes an exact SVD. For
-larger matrices it uses a deterministic Lanczos estimate from two fixed starts
+For matrices with `min(rows, cols) <= 256`, DRQ computes an exact SVD.
+On CPU, consecutive identical rows are combined before calling LAPACK.
+A run of `n` copies of a row `r` becomes one row `sqrt(n) * r`. This preserves
+the contribution to the Gram matrix and avoids a process abort observed in
+LAPACK on repeated rows during packed-code replay. The tie tolerance still
+uses the original matrix dimensions.
+
+For larger matrices it uses a deterministic Lanczos estimate from two fixed starts
 (the first nonzero matrix row and a seeded random vector), with up to 48
 steps per start. Repeated singular values use a deterministic tie break: the first
 nonzero coordinate basis vector is projected onto the maximum right-singular
