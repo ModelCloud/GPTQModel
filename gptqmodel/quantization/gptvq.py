@@ -19,7 +19,6 @@ from typing import Any, Dict, Optional
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from gptqmodel_torch.conv1d import Conv1D
 from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
@@ -53,6 +52,51 @@ from .quantizer import _neutralize_dead_columns
 log = setup_logger()
 
 _COVARIANCE_RIDGES = (1e-6, 1e-4, 1e-2, 1.0)
+_LOSS_CHUNK_ELEMENTS = 2 << 20
+_SELECT_DIRECT_ELEMENTS = 1 << 18
+_DISTANCE_WEIGHT_CHUNK_ELEMENTS = 2 << 20
+
+
+def _work_copy(tensor: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Return a private work-dtype copy with at most one allocation."""
+
+    detached = tensor.detach()
+    if detached.device == device and detached.dtype == dtype:
+        return detached.clone()
+    return detached.to(device=device, dtype=dtype)
+
+
+def _gptvq_loss(
+    weight: torch.Tensor,
+    decoded: torch.Tensor,
+    hessian: torch.Tensor,
+    *,
+    chunk_elements: int = _LOSS_CHUNK_ELEMENTS,
+) -> float:
+    """Return ``0.5 * sum((W - D) * ((W - D) @ H.T))`` in bounded FP64 chunks."""
+
+    rows, columns = weight.shape
+    if chunk_elements <= 0:
+        raise ValueError("GPTVQ loss chunk_elements must be positive.")
+    row_chunk = max(1, min(rows, chunk_elements // max(1, columns)))
+    column_chunk = max(1, min(columns, chunk_elements // max(1, columns)))
+    total = torch.zeros((), dtype=torch.float64, device=weight.device)
+    for row_start in range(0, rows, row_chunk):
+        row_stop = min(row_start + row_chunk, rows)
+        residual = weight[row_start:row_stop].to(torch.float64)
+        residual.sub_(decoded[row_start:row_stop])
+        row_total = torch.zeros((), dtype=torch.float64, device=weight.device)
+        for column_start in range(0, columns, column_chunk):
+            column_stop = min(column_start + column_chunk, columns)
+            # Column block of H.T is the transposed row block of H.
+            hessian_block = (
+                hessian[column_start:column_stop].transpose(0, 1).to(torch.float64)
+            )
+            product = residual @ hessian_block
+            product.mul_(residual[:, column_start:column_stop])
+            row_total.add_(product.sum())
+        total.add_(row_total)
+    return float((0.5 * total).item())
 
 
 @dataclass
@@ -93,7 +137,17 @@ def gptvq_distance_weights(u_factor: torch.Tensor) -> torch.Tensor:
         )
     if not bool(torch.isfinite(u_factor).all()):
         raise ValueError("GPTVQ distance factor contains non-finite values.")
-    p_diag = (u_factor * u_factor).sum(dim=0)
+    columns = u_factor.shape[1]
+    p_diag = torch.empty(
+        (columns,), dtype=u_factor.dtype, device=u_factor.device
+    )
+    column_chunk = max(
+        1, _DISTANCE_WEIGHT_CHUNK_ELEMENTS // max(1, u_factor.shape[0])
+    )
+    for start in range(0, columns, column_chunk):
+        stop = min(start + column_chunk, columns)
+        block = u_factor[:, start:stop]
+        p_diag[start:stop] = (block * block).sum(dim=0)
     if not bool(torch.isfinite(p_diag).all()):
         raise ValueError("GPTVQ inverse-Hessian diagonal is non-finite.")
     if bool((p_diag <= 0).any()):
@@ -129,24 +183,56 @@ def select_gptvq_indices(
         raise ValueError(
             "GPTVQ selection weight last dimension must match the vector dimension."
         )
+    dims = int(vectors.shape[-1])
+    centroids_count = int(centroids.shape[-2])
     try:
-        diff = vectors.unsqueeze(-2) - centroids.unsqueeze(-3)
-        weighted_diff = diff * diff * weights.unsqueeze(-2)
+        diff_shape = torch.broadcast_shapes(
+            vectors.unsqueeze(-2).shape,
+            centroids.unsqueeze(-3).shape,
+            weights.unsqueeze(-2).shape,
+        )
+        direct = math.prod(diff_shape) <= _SELECT_DIRECT_ELEMENTS
+        if direct:
+            diff = vectors.unsqueeze(-2) - centroids.unsqueeze(-3)
+            distances = (diff * diff * weights.unsqueeze(-2)).sum(dim=-1)
+        else:
+            # Accumulate one coordinate at a time so the [..., N, K, d]
+            # weighted difference never materializes.
+            delta = (
+                vectors[..., 0].unsqueeze(-1) - centroids[..., 0].unsqueeze(-2)
+            )
+            distances = (delta * delta) * weights[..., 0].unsqueeze(-1)
+            for dim in range(1, dims):
+                delta = (
+                    vectors[..., dim].unsqueeze(-1)
+                    - centroids[..., dim].unsqueeze(-2)
+                )
+                distances.add_(
+                    (delta * delta) * weights[..., dim].unsqueeze(-1)
+                )
     except RuntimeError as exc:
         raise ValueError(f"GPTVQ selection shapes are not broadcastable: {exc}") from exc
-    distances = weighted_diff.sum(dim=-1)
     min_value = distances.amin(dim=-1)
     matches = distances == min_value.unsqueeze(-1)
-    centroids_count = distances.shape[-1]
+    if direct:
+        positions_dtype = torch.int64
+    else:
+        positions_dtype = (
+            torch.int32
+            if centroids_count <= torch.iinfo(torch.int32).max - 1
+            else torch.int64
+        )
     positions = torch.arange(
-        centroids_count, device=distances.device, dtype=torch.int64
+        centroids_count, device=distances.device, dtype=positions_dtype
     )
     shape = [1] * distances.ndim
     shape[-1] = centroids_count
     positions = positions.view(shape).expand_as(distances)
-    big = torch.iinfo(torch.int64).max
-    candidate = torch.where(matches, positions, torch.full_like(positions, big))
+    big = torch.iinfo(positions_dtype).max
+    candidate = torch.where(matches, positions, big)
     indices = candidate.amin(dim=-1)
+    if indices.dtype != torch.int64:
+        indices = indices.to(torch.int64)
     return indices, min_value
 
 
@@ -304,7 +390,12 @@ def gptvq_weighted_mean_update(
     vector_work = vectors.to(work_dtype)
     weights_work = weights_b.to(work_dtype)
     weighted_vectors = vector_work * weights_work
-    one_hot = F.one_hot(assignments.long(), n_centroids).to(work_dtype)
+    # Build the boolean assignment mask directly instead of an int64 one-hot
+    # plane; the promoted values are identical.
+    centroids = torch.arange(n_centroids, device=assignments.device)
+    one_hot = (
+        assignments.unsqueeze(-1) == centroids
+    ).to(work_dtype)
     numerator = torch.einsum("...nk,...nd->...kd", one_hot, weighted_vectors)
     denominator = torch.einsum("...nk,...nd->...kd", one_hot, weights_work)
     # The diagonal pseudoinverse maps unobserved coordinates to zero.
@@ -394,8 +485,14 @@ def solve_gptvq_weight(
     work_dtype: Optional[torch.dtype] = None,
     name: str = "",
     module_name: str = "",
+    owns_hessian: bool = False,
 ) -> GPTVQQuantResult:
-    """Quantize one ``[out, in]`` weight matrix against a calibration Hessian."""
+    """Quantize one ``[out, in]`` weight matrix against a calibration Hessian.
+
+    When ``owns_hessian`` is true and the Hessian already matches the work
+    device and dtype, the solver may neutralize dead columns in place instead
+    of copying the full matrix; the caller must not reuse that tensor.
+    """
 
     if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
         raise ValueError("GPTVQ weight must be a 2-D torch.Tensor.")
@@ -459,16 +556,33 @@ def solve_gptvq_weight(
         if weight.dtype == torch.float64 or hessian.dtype == torch.float64:
             work_dtype = torch.float64
     device = weight.device
-    hessian = hessian.to(device=device)
-    weight_work = weight.detach().to(device=device, dtype=work_dtype).clone()
-    hessian_work = hessian.detach().to(device=device, dtype=work_dtype).clone()
-    _neutralize_dead_columns(hessian_work, weight_work)
+    reuse_hessian = (
+        owns_hessian
+        and hessian.device == device
+        and hessian.dtype == work_dtype
+    )
+    if reuse_hessian:
+        hessian_work = hessian.detach()
+        original_diagonal = hessian_work.diagonal().clone()
+    else:
+        hessian_work = _work_copy(hessian, device, work_dtype)
+        original_diagonal = None
+    # Neutralize dead Hessian columns before factoring; the weight copy is
+    # delayed until the factor is released so the two full planes never
+    # coexist with the factorization temporary.
+    dead_columns = _neutralize_dead_columns(
+        hessian_work,
+        torch.empty((1, in_features), dtype=work_dtype, device=device),
+    )
     u_factor, used_damp = recover_damped_hessian_factor(
         hessian_work,
         damp_percent=damp_percent,
         damp_auto_increment=damp_auto_increment,
         name=name,
     )
+    if original_diagonal is not None:
+        hessian_work.diagonal().copy_(original_diagonal)
+    del hessian_work, original_diagonal
     if u_factor is None:
         raise ValueError(
             f"GPTVQ: Hessian factorization failed for `{name or module_name or '<unnamed>'}`."
@@ -483,6 +597,9 @@ def solve_gptvq_weight(
     u_diag = torch.diagonal(u_factor)
     if not bool(torch.isfinite(u_diag).all()) or bool((u_diag <= 0).any()):
         raise ValueError("GPTVQ: Hessian factor diagonal must be finite and positive.")
+    weight_work = _work_copy(weight, device, work_dtype)
+    weight_work.masked_fill_(dead_columns.unsqueeze(0), 0.0)
+    del dead_columns
     column_weights = gptvq_distance_weights(u_factor)
     row_blocks = out_features // rows_per_group
     col_blocks = in_features // cols_per_group
@@ -492,7 +609,7 @@ def solve_gptvq_weight(
         raise ValueError("GPTVQ: inconsistent group geometry.")
     indices_blocks = torch.empty(
         (row_blocks, col_blocks, rows_per_group, vectors_per_row),
-        dtype=torch.int64,
+        dtype=torch.uint8,
         device=device,
     )
     tables = torch.empty(
@@ -584,10 +701,35 @@ def solve_gptvq_weight(
             block_end,
             in_features,
         )
+    # Release the mutable work plane, factor and block scratch before packing
+    # and decoding; views keep the work storage alive if left bound.
+    del (
+        work,
+        u_factor,
+        error_block,
+        block,
+        block_vectors,
+        pair,
+        pair_weights,
+        vector_weights,
+        decoded_codebooks,
+        column_weights,
+        u_diag,
+        chunk_vectors,
+        centroids,
+        table_chunk,
+        scale_chunk,
+        gather_index,
+        selected,
+        residual,
+        error_pair,
+        pair_assignments,
+    )
     indices = indices_blocks.reshape(
         groups, rows_per_group, vectors_per_row
     )
     packed = pack_gptvq_indices(indices)
+    del indices, indices_blocks
     table_flat = tables.reshape(groups, centroids_count, vector_dims)
     scale_flat = scales.reshape(groups)
     decoded = decode_gptvq_weight(
@@ -604,13 +746,7 @@ def solve_gptvq_weight(
     )
     if not bool(torch.isfinite(decoded).all()):
         raise ValueError("GPTVQ: decoded weight contains non-finite values.")
-    residual_f64 = (
-        weight.detach().to(dtype=torch.float64)
-        - decoded.to(torch.float64)
-    )
-    hessian_f64 = hessian.detach().to(dtype=torch.float64)
-    loss_value = 0.5 * (residual_f64 * (residual_f64 @ hessian_f64.transpose(0, 1))).sum()
-    loss = float(loss_value.item())
+    loss = _gptvq_loss(weight.detach(), decoded, hessian.detach())
     if not math.isfinite(loss):
         raise ValueError("GPTVQ: computed loss is non-finite.")
     group_bytes = gptvq_group_bytes(
@@ -786,22 +922,38 @@ class GPTVQ:
             return torch.zeros(
                 (self.columns, self.columns), dtype=torch.float32, device=target
             )
-        raw_new = torch.zeros(
-            (self.columns, self.columns), dtype=torch.float32, device=target
-        )
-        for device in sorted(self._hess_chunks, key=_device_reduction_key):
-            raw_new.add_(
-                safe_move_to(self._hess_chunks[device], target, dtype=torch.float32)
-            )
+        chunks = [
+            safe_move_to(self._hess_chunks[device], target, dtype=torch.float32)
+            for device in sorted(self._hess_chunks, key=_device_reduction_key)
+        ]
         old_samples = self._merged_samples
         if self.H is not None and old_samples > 0:
             combined = safe_move_to(self.H, target, dtype=torch.float32, copy=True)
             combined.mul_(float(old_samples))
-            combined.add_(raw_new, alpha=2.0)
+            if len(chunks) == 1:
+                combined.add_(chunks[0], alpha=2.0)
+            else:
+                raw_new = torch.zeros(
+                    (self.columns, self.columns),
+                    dtype=torch.float32,
+                    device=target,
+                )
+                for chunk in chunks:
+                    raw_new.add_(chunk)
+                combined.add_(raw_new, alpha=2.0)
             combined.div_(float(old_samples + pending))
+            return combined
+        if len(chunks) == 1:
+            raw_new = safe_move_to(
+                chunks[0], target, dtype=torch.float32, copy=True
+            )
         else:
-            combined = raw_new.mul_(2.0 / float(pending))
-        return combined
+            raw_new = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target
+            )
+            for chunk in chunks:
+                raw_new.add_(chunk)
+        return raw_new.mul_(2.0 / float(pending))
 
     def _merge_locked(self, target: torch.device) -> torch.Tensor:
         pending = sum(self._chunk_counts.values())
@@ -811,8 +963,31 @@ class GPTVQ:
             return torch.zeros(
                 (self.columns, self.columns), dtype=torch.float32, device=target
             )
-        merged = self._snapshot_locked(target)
-        self.H = merged
+        chunks = [
+            safe_move_to(self._hess_chunks[device], target, dtype=torch.float32)
+            for device in sorted(self._hess_chunks, key=_device_reduction_key)
+        ]
+        if len(chunks) == 1:
+            # The chunk is consumed below, so it can become the merged plane.
+            raw_new = chunks[0]
+        else:
+            raw_new = torch.zeros(
+                (self.columns, self.columns), dtype=torch.float32, device=target
+            )
+            for chunk in chunks:
+                raw_new.add_(chunk)
+        old_samples = self._merged_samples
+        if self.H is not None and old_samples > 0:
+            combined = safe_move_to(
+                self.H, target, dtype=torch.float32, copy=True
+            )
+            combined.mul_(float(old_samples))
+            combined.add_(raw_new, alpha=2.0)
+            combined.div_(float(old_samples + pending))
+        else:
+            raw_new.mul_(2.0 / float(pending))
+            combined = raw_new
+        self.H = combined
         self._merged_samples += pending
         self._hess_chunks.clear()
         self._chunk_counts.clear()
@@ -917,7 +1092,6 @@ class GPTVQ:
     ) -> tuple[GPTVQQuantResult, float]:
         """Quantize one ``[out, in]`` weight with an optional calibration Hessian."""
 
-        del owns_hessian
         target_dtype = self._target_dtype() if target_dtype is None else target_dtype
         if target_dtype not in (
             torch.float16,
@@ -951,7 +1125,7 @@ class GPTVQ:
                 raise ValueError("GPTVQ requires a calibration Hessian.")
             if not isinstance(hessian, torch.Tensor) or hessian.ndim != 2:
                 raise ValueError("GPTVQ Hessian must be a 2-D tensor.")
-            hessian = hessian.detach().to(device=device)
+            hessian = hessian.detach()
             if not bool(torch.isfinite(hessian).all()):
                 raise ValueError(
                     f"GPTVQ: `{self.name}` has a non-finite Hessian; refusing to "
@@ -1008,6 +1182,7 @@ class GPTVQ:
                 work_dtype=None,
                 name=str(self.name),
                 module_name=str(getattr(self.module, "name", None) or self.name),
+                owns_hessian=owns_hessian,
             )
         result.stats["fallback"] = bool(self.fallback_used)
         decoded = result.quantized_weight

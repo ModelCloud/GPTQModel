@@ -26,6 +26,7 @@ GPTVQ_CODEBOOK_BITS = 8
 GPTVQ_GROUP_BYTES = 512
 GPTVQ_CODEBOOK_BYTES = 32
 GPTVQ_SCALE_BYTES = 4
+_DECODE_DIRECT_ELEMENTS = 1 << 20
 
 __all__ = [
     "GPTVQ_LAYOUT_VERSION",
@@ -237,13 +238,26 @@ def pack_gptvq_indices(indices: torch.Tensor) -> torch.Tensor:
         raise ValueError(
             f"GPTVQ indices must be an integer tensor, got {indices.dtype}."
         )
-    if bool(((indices < 0) | (indices >= (1 << GPTVQ_INDEX_BITS))).any()):
+    limit = 1 << GPTVQ_INDEX_BITS
+    minimum, maximum = torch.aminmax(indices)
+    if bool((minimum < 0) | (maximum >= limit)):
         raise ValueError("GPTVQ index out of range [0, 15].")
-    flat = indices.to(torch.int64)
-    low = flat[..., 0::2]
-    high = flat[..., 1::2]
-    packed = (low | (high << 4)).to(torch.uint8)
-    return packed.reshape(groups, GPTVQ_GROUP_BYTES)
+    # Pack bounded group chunks so no full-size uint8 copy or intermediate
+    # nibble plane coexists with the packed bytes.
+    packed = torch.empty(
+        (groups, GPTVQ_GROUP_BYTES), dtype=torch.uint8, device=indices.device
+    )
+    chunk_groups = max(1, (2 << 20) // max(1, rows * vectors))
+    for start in range(0, groups, chunk_groups):
+        stop = min(start + chunk_groups, groups)
+        chunk = indices[start:stop]
+        flat = chunk.to(torch.uint8)
+        low = flat[..., 0::2]
+        high = flat[..., 1::2]
+        packed[start:stop] = (low | (high << 4)).reshape(
+            stop - start, GPTVQ_GROUP_BYTES
+        )
+    return packed
 
 
 def unpack_gptvq_indices(
@@ -478,22 +492,76 @@ def decode_gptvq_weight(
         vector_size=vector_size,
         index_bits=index_bits,
     )
-    unpacked = unpack_gptvq_indices(
-        packed,
-        group_rows=group_rows,
-        group_columns=group_columns,
-        vector_size=vector_size,
-        index_bits=index_bits,
-    )
     decoded_table = decode_gptvq_codebook(table, scale, dtype=dtype)
-    flat_indices = unpacked.reshape(groups, group_rows * (group_columns // vector_size))
-    gather_indices = flat_indices.unsqueeze(-1).expand(
-        -1, -1, vector_size
-    )
-    values = torch.gather(decoded_table, 1, gather_indices)
-    values = values.reshape(groups, group_rows, group_columns)
     row_blocks = out_features // group_rows
     col_blocks = in_features // group_columns
-    blocks = values.view(row_blocks, col_blocks, group_rows, group_columns)
-    weight = blocks.permute(0, 2, 1, 3).reshape(out_features, in_features)
-    return weight.contiguous()
+    vectors = group_rows * (group_columns // vector_size)
+    if out_features * in_features <= _DECODE_DIRECT_ELEMENTS:
+        # Inference row tiles stay on the original single-pass decode path.
+        unpacked = unpack_gptvq_indices(
+            packed,
+            group_rows=group_rows,
+            group_columns=group_columns,
+            vector_size=vector_size,
+            index_bits=index_bits,
+        )
+        flat_indices = unpacked.reshape(groups, vectors)
+        gather_indices = flat_indices.unsqueeze(-1).expand(
+            -1, -1, vector_size
+        )
+        values = torch.gather(decoded_table, 1, gather_indices)
+        values = values.reshape(groups, group_rows, group_columns)
+        blocks = values.view(row_blocks, col_blocks, group_rows, group_columns)
+        weight = blocks.permute(0, 2, 1, 3).reshape(
+            out_features, in_features
+        )
+        return weight.contiguous()
+    # Unpack and gather bounded row-block chunks directly into the output so
+    # neither an int64 index plane nor a second decoded-weight copy spans the
+    # whole layer.  One group's unpacked int64 plane is vectors*8 bytes;
+    # budget 4 MiB per chunk.
+    groups_per_chunk = max(1, (4 << 20) // (vectors * 8))
+    row_blocks_per_chunk = max(1, groups_per_chunk // col_blocks)
+    weight = torch.empty(
+        (out_features, in_features), dtype=dtype, device=decoded_table.device
+    )
+    # [row_blocks, group_rows, colblocks, group_columns] is the same row-major
+    # layout as [out_features, in_features]; copying a permuted block view
+    # avoids materializing a second contiguous decoded plane.
+    weight_view = weight.view(
+        row_blocks, group_rows, col_blocks, group_columns
+    )
+    for row_block_start in range(0, row_blocks, row_blocks_per_chunk):
+        row_block_stop = min(
+            row_block_start + row_blocks_per_chunk, row_blocks
+        )
+        group_start = row_block_start * col_blocks
+        group_stop = row_block_stop * col_blocks
+        chunk_unpacked = unpack_gptvq_indices(
+            packed[group_start:group_stop],
+            group_rows=group_rows,
+            group_columns=group_columns,
+            vector_size=vector_size,
+            index_bits=index_bits,
+        )
+        flat_indices = chunk_unpacked.reshape(group_stop - group_start, vectors)
+        gather_indices = flat_indices.unsqueeze(-1).expand(
+            -1, -1, vector_size
+        )
+        values = torch.gather(
+            decoded_table[group_start:group_stop], 1, gather_indices
+        )
+        values = values.reshape(
+            group_stop - group_start, group_rows, group_columns
+        )
+        blocks = values.view(
+            row_block_stop - row_block_start,
+            col_blocks,
+            group_rows,
+            group_columns,
+        )
+        weight_view[row_block_start:row_block_stop].copy_(
+            blocks.permute(0, 2, 1, 3)
+        )
+        del chunk_unpacked, flat_indices, gather_indices, values, blocks
+    return weight
