@@ -106,11 +106,11 @@ and labels, with a separate sum and count per centroid.
 `ceil(numel / vector_dim)`; a smaller `vector_dim` or a larger layer raises
 that limit.
 
-On CPU, CUDA and ROCm, assignment widens centers and one vector block at a
-time before subtraction. FP32 squares could overflow to infinity or underflow
-to zero, creating false ties. When assignment widens FP32 to FP64, it charges
+On CPU, CUDA and ROCm, assignment widens centers and casts vector components
+one at a time before subtraction. FP32 squares could overflow to infinity or
+underflow to zero, creating false ties. When assignment widens FP32 to FP64, it charges
 two FP32 elements per FP64 element. The row budget accounts for one distance
-tile and any vector block cast, with a minimum of one row. The codebook and
+tile and any vector component cast, with a minimum of one row. The codebook and
 the per-component difference tile are separate allocations.
 
 ```mermaid

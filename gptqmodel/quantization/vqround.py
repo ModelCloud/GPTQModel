@@ -265,10 +265,10 @@ def nearest_centroid_labels(
     # smallest FP32 differences have representable squared distances.
     distance_dtype = torch.float64 if device.type in {"cpu", "cuda"} else dtype
     work_centers = centers.to(dtype=distance_dtype, device=device)
-    # A cast allocates a vector block in addition to the distance tile.
+    # Cast one vector component at a time so wide vectors do not shrink the tile.
     tile_width = count
     if vectors.dtype != distance_dtype:
-        tile_width += dim
+        tile_width += 1
     if distance_dtype != dtype:
         tile_width *= 2
     chunk = _chunk_size(
@@ -279,12 +279,12 @@ def nearest_centroid_labels(
     labels = torch.empty(length, dtype=torch.long, device=device)
     for start in range(0, length, chunk):
         end = min(length, start + chunk)
-        block = vectors[start:end].to(dtype=distance_dtype)
+        block = vectors[start:end]
         # Subtract the vectors before squaring. The norm/dot-product
         # expansion can round a nonzero distance down to zero near a center.
-        distances = (block[:, :1] - work_centers[:, 0]).square_()
+        distances = (block[:, :1].to(dtype=distance_dtype) - work_centers[:, 0]).square_()
         for component in range(1, dim):
-            difference = block[:, component : component + 1] - work_centers[:, component]
+            difference = block[:, component : component + 1].to(dtype=distance_dtype) - work_centers[:, component]
             distances.addcmul_(difference, difference)
             # Free the tile before allocating the next component's differences.
             del difference
