@@ -489,6 +489,8 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         )
 
     # ------------------------------------------------------------------ forward
+    # This inference backend must release decoded tiles even in grad mode.
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:

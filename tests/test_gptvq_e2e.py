@@ -11,13 +11,16 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel
 from gptqmodel.nn_modules.qlinear.gptvq import GPTVQLinear
 from gptqmodel.quantization.config import GPTVQConfig
 from gptqmodel.quantization.gptvq_codec import GPTVQ_GROUP_BYTES, GPTVQ_GROUP_SIZE
 
 
-pytestmark = [pytest.mark.cpu]
+DEVICES = [
+    pytest.param("cpu", marks=pytest.mark.cpu),
+    pytest.param("cuda:0", marks=pytest.mark.gpu),
+]
 
 
 def _tiny_model_dir(tmp_path):
@@ -41,7 +44,7 @@ def _tiny_model_dir(tmp_path):
         max_position_embeddings=64,
     )
     torch.manual_seed(0)
-    Qwen2ForCausalLM(config).save_pretrained(source_dir)
+    Qwen2ForCausalLM(config).to(torch.bfloat16).save_pretrained(source_dir)
     build_wordlevel_tokenizer().save(source_dir)
     return source_dir
 
@@ -56,21 +59,26 @@ def _calibration():
     ]
 
 
-def test_gptvq_tiny_model_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize("device", DEVICES)
+def test_gptvq_tiny_model_quantize_save_reload(tmp_path, device):
+    if device != "cpu" and not torch.cuda.is_available():
+        pytest.skip("GPTVQ accelerator round trip requires CUDA or ROCm")
+    dtypes = DtypeConfig(compute=torch.bfloat16)
     source_dir = _tiny_model_dir(tmp_path)
     qcfg = GPTVQConfig(
         kmeans_iters=2,
         block_size=64,
         offload_to_disk=False,
-        device="cpu",
+        device=device,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtypes=dtypes)
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.GPTVQ_TORCH,
     )
+    model.model.to(device)
 
-    input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
+    input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]], device=device)
     with torch.inference_mode():
         before = model.model(input_ids).logits.clone()
 
@@ -99,13 +107,14 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path):
     assert sidecar["format"] == "gptvq"
     assert sidecar["layout_version"] == "gptvq-d2-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtypes=dtypes, device=device)
     modules = {
         name: module
         for name, module in reloaded.model.named_modules()
         if isinstance(module, GPTVQLinear)
     }
     assert len(modules) == 7
+    assert all(module.gptvq_indices.device == torch.device(device) for module in modules.values())
 
     checkpoint_path = output_dir / "model.safetensors"
     resave_dir = tmp_path / "resaved"
@@ -137,7 +146,7 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path):
                 ):
                     key = f"{name}.{suffix}"
                     stored = checkpoint.get_tensor(key)
-                    assert torch.equal(getattr(module, suffix), stored)
+                    assert torch.equal(getattr(module, suffix).cpu(), stored)
                     assert torch.equal(resaved.get_tensor(key), stored)
                     payload_bytes += stored.numel() * stored.element_size()
                 assert f"{name}.weight" not in checkpoint.keys()
@@ -153,14 +162,14 @@ def test_gptvq_tiny_model_quantize_save_reload(tmp_path):
                     bias_key = f"{name}.bias"
                     stored_bias = checkpoint.get_tensor(bias_key)
                     assert stored_bias.dtype == torch.float32
-                    assert torch.equal(module.bias, stored_bias)
+                    assert torch.equal(module.bias.cpu(), stored_bias)
                     assert torch.equal(resaved.get_tensor(bias_key), stored_bias)
 
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
     resaved_model = GPTQModel.load(
-        str(resave_dir), dtype=torch.bfloat16, device="cpu"
+        str(resave_dir), dtypes=dtypes, device=device
     )
     with torch.inference_mode():
         torch.testing.assert_close(

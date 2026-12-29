@@ -20,9 +20,13 @@ layerwise output error with `H = 2XX^T/T`:
 1. Neutralize calibration-dead columns, damp `H` by `damp_percent`, and form
    the upper triangular factor `U` with `U^T U = (H + lambda I)^-1`.
 2. For each group, initialize 16 centroids from evenly spaced Mahalanobis
-   ranks of the group's vectors. Fit them with 100 weighted EM iterations.
+   ranks of the group's vectors. Covariance inversion uses the validated LU
+   path where available, with a CPU fallback for the small covariance batch.
+   Fit the centroids with 100 weighted EM iterations by default.
    The assignment and centroid weights use the paper's
-   `D = diag(1 / P_jj)` convention, where `P = (H + lambda I)^-1`.
+   `D = diag(1 / P_jj)` convention, where `P = (H + lambda I)^-1`. The
+   M-step divides each coordinate by its positive weight sum and uses zero
+   for coordinates with zero total weight.
 3. Quantize each group's centroids to an INT8 table with one FP32 scale per
    group. A zero table stores scale 1 and zero codes; non-finite or
    underflowed scales are rejected.
@@ -33,6 +37,20 @@ layerwise output error with `H = 2XX^T/T`:
 
 Codebook fine-tuning, blockwise normalization and SVD compression are out of
 scope for this first version.
+
+## Quantization and load flow
+
+```mermaid
+flowchart LR
+    A[GPTQModel.quantize] --> B[GPTVQProcessor captures input rows]
+    B --> R[ModuleLooper materializes and binds the source]
+    R --> C[GPTVQ fits and packs codebooks]
+    C --> D[GPTVQProcessor replays decoded weights]
+    D --> E[GPTVQLinear owns packed buffers]
+    E --> F[GPTQModel.save]
+    F --> G[GPTQModel.load validates packed buffers]
+    G --> H[GPTVQLinear decodes and reduces row tiles]
+```
 
 ## Storage and decode
 
@@ -58,7 +76,8 @@ The paper's formula `log2(k)/d + k*d*8/group_size` gives 2.125; the extra
 row tiles in FP32 on the current Torch stream, performs the reduction in FP32,
 adds the FP32 bias once, and casts back to the input dtype. The first eager
 forward fixes the activation dtype; graph capture, compilation and training are
-not supported. No dense dequantized weight is retained between calls.
+not supported. Forward runs with gradient recording disabled and releases
+its decoded tiles after use.
 
 | Kernel contract | `GPTVQLinear` |
 | --- | --- |
@@ -91,8 +110,8 @@ GPTVQConfig(
 `bits` is the nominal bits per weight; `index_bits` is the width of one vector
 index. `block_size` bounds the number of 8-row group blocks fitted in one
 batched EM pass; it does not change storage geometry or the left-to-right
-GPTQ update order. The first version accepts only the values shown. `desc_act` must be
-false, `sym` must be true, `lm_head` quantization is rejected, and shared
+GPTQ update order. `block_size` and `kmeans_iters` accept positive integers.
+The checkpoint geometry is fixed. `desc_act` must be false, `sym` must be true, `lm_head` quantization is rejected, and shared
 calibration options that GPTVQ does not run (`static_groups`,
 `damp_auto_increment`, `act_group_aware`, GPTAQ, FOEM, G2PTQ, JointQ,
 MoEQuant and GSQ) are rejected at config construction. Per-layer `dynamic`

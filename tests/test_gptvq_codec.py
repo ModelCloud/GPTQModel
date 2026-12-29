@@ -287,7 +287,7 @@ def test_validate_tensors_accepts_valid_and_rejects_bad_shapes_dtypes():
         )
 
 
-def test_safetensors_byte_roundtrip_and_payload_bytes():
+def test_safetensors_byte_roundtrip_and_payload_bytes(tmp_path):
     from safetensors.torch import load_file, save_file
 
     packed, table, scale = _valid_stored("cpu", 8, 256)
@@ -300,20 +300,16 @@ def test_safetensors_byte_roundtrip_and_payload_bytes():
         + scale.numel() * scale.element_size()
         == codec.gptvq_payload_bytes(8, 256)
     )
-    import tempfile
-    from pathlib import Path
-
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "payload.safetensors"
-        save_file(
-            {
-                "gptvq_indices": packed,
-                "gptvq_codebook": table,
-                "gptvq_codebook_scale": scale,
-            },
-            str(path),
-        )
-        loaded = load_file(str(path))
+    path = tmp_path / "payload.safetensors"
+    save_file(
+        {
+            "gptvq_indices": packed,
+            "gptvq_codebook": table,
+            "gptvq_codebook_scale": scale,
+        },
+        str(path),
+    )
+    loaded = load_file(str(path))
     for key, original in (
         ("gptvq_indices", packed),
         ("gptvq_codebook", table),

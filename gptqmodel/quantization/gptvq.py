@@ -22,6 +22,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from gptqmodel_torch.conv1d import Conv1D
+from gptqmodel_torch.linalg._gpu_dispatch import try_gpu
 
 from ..looper.named_module import NamedModule
 from ..utils.fallback import should_use_fallback
@@ -51,7 +52,6 @@ from .quantizer import _neutralize_dead_columns
 
 log = setup_logger()
 
-_GPTVQ_M_STEP_FLOOR = 1e-10
 _COVARIANCE_RIDGES = (1e-6, 1e-4, 1e-2, 1.0)
 
 
@@ -150,13 +150,24 @@ def select_gptvq_indices(
     return indices, min_value
 
 
+def _covariance_inv_ex(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    if matrix.device.type != "cuda":
+        return torch.linalg.inv_ex(matrix)
+    result = try_gpu("inv_ex", matrix)
+    if result is not None:
+        return result
+    # Keep the small covariance fallback off the unqualified concurrent GPU path.
+    inverse, info = torch.linalg.inv_ex(matrix.cpu())
+    return inverse.to(matrix.device), info.to(matrix.device)
+
+
 def _invert_covariance(sigma: torch.Tensor) -> torch.Tensor:
     """Invert batched covariance matrices with a deterministic ridge fallback."""
 
     batches, dims, _ = sigma.shape
     eye = torch.eye(dims, dtype=sigma.dtype, device=sigma.device)
     try:
-        inverse, info = torch.linalg.inv_ex(sigma)
+        inverse, info = _covariance_inv_ex(sigma)
     except RuntimeError:
         inverse = torch.zeros_like(sigma)
         info = torch.ones(batches, dtype=torch.int32, device=sigma.device)
@@ -176,7 +187,7 @@ def _invert_covariance(sigma: torch.Tensor) -> torch.Tensor:
         for ridge in _COVARIANCE_RIDGES:
             candidate = matrix + eye * (float(ridge) * scale)
             try:
-                candidate_inverse, candidate_info = torch.linalg.inv_ex(candidate)
+                candidate_inverse, candidate_info = _covariance_inv_ex(candidate)
             except RuntimeError:
                 continue
             if int(candidate_info.item()) == 0 and bool(
@@ -296,8 +307,9 @@ def gptvq_weighted_mean_update(
     one_hot = F.one_hot(assignments.long(), n_centroids).to(work_dtype)
     numerator = torch.einsum("...nk,...nd->...kd", one_hot, weighted_vectors)
     denominator = torch.einsum("...nk,...nd->...kd", one_hot, weights_work)
-    denominator = denominator.clamp_min(_GPTVQ_M_STEP_FLOOR)
-    return numerator / denominator
+    # The diagonal pseudoinverse maps unobserved coordinates to zero.
+    # Every positive weight sum must retain its scale in the weighted mean.
+    return numerator / torch.where(denominator == 0, 1.0, denominator)
 
 
 def gptvq_apply_compensation(
@@ -666,16 +678,15 @@ class GPTVQ:
             qcfg = GPTVQConfig()
         self.qcfg = qcfg
         if isinstance(module, NamedModule):
-            self._named_module = module
-            self.layer = module.module
+            self.module = module.module
             self.name = module.name
         else:
-            self._named_module = None
-            self.layer = module
+            self.module = module
             self.name = getattr(module, "name", module.__class__.__name__)
-        self._validate_module(self.layer)
-        weight = self.layer.weight
-        if isinstance(self.layer, Conv1D):
+        # The looper rebinds module when it materializes the quantization source.
+        self._validate_module(self.module)
+        weight = self.module.weight
+        if isinstance(self.module, Conv1D):
             self.rows, self.columns = weight.shape[1], weight.shape[0]
         else:
             self.rows, self.columns = weight.shape[0], weight.shape[1]
@@ -696,13 +707,9 @@ class GPTVQ:
     def _validate_module(module: nn.Module) -> None:
         if not isinstance(module, (nn.Linear, Conv1D)):
             raise ValueError(
-                "GPTVQ supports only `nn.Linear` and `transformers.Conv1D` layers, got "
+                "GPTVQ supports only `nn.Linear` and `gptqmodel_torch.conv1d.Conv1D` layers, got "
                 f"`{module.__class__.__name__}`."
             )
-
-    @property
-    def module(self) -> nn.Module:
-        return self.layer
 
     def free(self) -> None:
         with self.lock:
@@ -863,13 +870,13 @@ class GPTVQ:
             self._chunk_counts.clear()
 
     def _layer_weight(self) -> torch.Tensor:
-        weight = self.layer.weight.detach()
-        if isinstance(self.layer, Conv1D):
+        weight = self.module.weight.detach()
+        if isinstance(self.module, Conv1D):
             weight = weight.t()
         return weight
 
     def _target_dtype(self) -> torch.dtype:
-        dtype = self.layer.weight.dtype
+        dtype = self.module.weight.dtype
         if dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
             return dtype
         return torch.float32
@@ -1000,7 +1007,7 @@ class GPTVQ:
                 block_size=int(block_size),
                 work_dtype=None,
                 name=str(self.name),
-                module_name=str(getattr(self.layer, "name", None) or self.name),
+                module_name=str(getattr(self.module, "name", None) or self.name),
             )
         result.stats["fallback"] = bool(self.fallback_used)
         decoded = result.quantized_weight

@@ -12,6 +12,7 @@ import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.quantization import gptvq as solver
 from gptqmodel.quantization import gptvq_codec as codec
 from gptqmodel.quantization.gptvq import (
     GPTVQ,
@@ -189,6 +190,18 @@ def test_select_weighted_assignment_and_tie_order(device):
     assert batch_dist.tolist() == [[1.0], [1.0]]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator covariance fallback")
+def test_covariance_inverse_fallback_preserves_device_and_precision(monkeypatch):
+    monkeypatch.setattr(solver, "try_gpu", lambda *args: None)
+    matrix = torch.tensor([[2, 1], [1, 1]], dtype=torch.float64, device="cuda")
+    inverse, info = solver._covariance_inv_ex(matrix)
+    assert inverse.device == info.device == matrix.device
+    assert inverse.dtype == matrix.dtype
+    assert info.item() == 0
+    expected = matrix.new_tensor([[1, -1], [-1, 2]])
+    assert torch.equal(inverse, expected)
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_mahalanobis_initialize_stable_ties_and_singular_covariance(device):
     # All four cardinal points have equal Mahalanobis distance.  Stable
@@ -249,7 +262,7 @@ def test_mahalanobis_initialize_stable_ties_and_singular_covariance(device):
         mahalanobis_initialize(vectors, 0)
 
 
-def test_weighted_mean_update_components_floor_and_empty_clusters():
+def test_weighted_mean_update_components_and_empty_clusters():
     vectors = torch.tensor(
         [[[0.0, 0.0], [2.0, 2.0]]], dtype=torch.float64
     )
@@ -280,15 +293,15 @@ def test_weighted_mean_update_components_floor_and_empty_clusters():
     assert torch.equal(broadcast[0], centroids[0])
     assert torch.equal(broadcast[1], centroids[0])
 
-    # Denominator floor 1e-10.
+    # Small positive weights retain their exact mean; zero-weight coordinates are zero.
     tiny = gptvq_weighted_mean_update(
         torch.tensor([[[1.0, 1.0]]], dtype=torch.float64),
         torch.tensor([[0]], dtype=torch.int64),
-        torch.tensor([[[1e-12, 1e-12]]], dtype=torch.float64),
+        torch.tensor([[[1e-12, 0.0]]], dtype=torch.float64),
         n_centroids=4,
     )
     assert torch.allclose(
-        tiny[0, 0], torch.tensor([0.01, 0.01], dtype=torch.float64), atol=1e-12
+        tiny[0, 0], torch.tensor([1.0, 0.0], dtype=torch.float64), atol=0.0, rtol=0.0
     )
     assert torch.equal(tiny[0, 1:], torch.zeros((3, 2), dtype=torch.float64))
 
@@ -429,6 +442,20 @@ def test_solve_single_group_low_error_fixture(device):
         + result.codebook_scale.numel() * result.codebook_scale.element_size()
     )
     assert payload == 548
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_solve_preserves_codebook_under_calibration_rescaling(device):
+    weight = _exact_weight(device)
+    hessian = torch.eye(256, dtype=torch.float32, device=device)
+    control = solve_gptvq_weight(weight, hessian, kmeans_iters=1, damp_percent=0.0)
+    small = solve_gptvq_weight(weight, hessian * 2.0**-50, kmeans_iters=1, damp_percent=0.0)
+
+    assert torch.equal(control.quantized_weight, weight)
+    assert torch.equal(small.indices, control.indices)
+    assert torch.equal(small.codebook, control.codebook)
+    assert torch.equal(small.codebook_scale, control.codebook_scale)
+    assert torch.equal(small.quantized_weight, weight)
 
 
 @pytest.mark.parametrize("device", DEVICES)

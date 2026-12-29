@@ -243,12 +243,13 @@ def test_pack_and_forward_match_oracle(dtype, out_features, in_features):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_pack_and_forward_match_oracle_on_device(device):
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_pack_and_forward_match_oracle_on_device(device, dtype):
     module, linear, result = _packed_module(
         out_features=16, in_features=256, device=device
     )
     torch.manual_seed(11)
-    x = torch.randn(2, 3, 256, device=device)
+    x = torch.randn(2, 3, 256, device=device).to(dtype)
     decoded = _oracle_decode(
         result.indices,
         result.codebook,
@@ -257,11 +258,9 @@ def test_pack_and_forward_match_oracle_on_device(device):
         256,
         torch.float32,
     )
-    expected = (
-        torch.nn.functional.linear(x, decoded) + linear.bias
-    )
+    expected = (torch.nn.functional.linear(x.float(), decoded) + linear.bias).to(dtype)
     out = module(x)
-    assert out.dtype == torch.float32
+    assert out.dtype == dtype
     torch.testing.assert_close(out, expected, rtol=1e-5, atol=1e-5)
 
 
@@ -346,6 +345,26 @@ def test_no_dense_weight_retained_after_pack_and_forward():
             assert tuple(value.shape) != (16, 512), f"dense weight leaked into {name}"
     assert not hasattr(module, "weight")
     assert module.clear_weight_cache() is None
+
+
+@pytest.mark.parametrize("tile_values", [8 * 256, 16 * 256])
+def test_forward_does_not_save_decoded_weights_for_backward(monkeypatch, tile_values):
+    monkeypatch.setattr(GPTVQLinear, "DECODE_TILE_VALUES", tile_values)
+    module, _, _ = _packed_module(out_features=16, in_features=256)
+    x = torch.randn(2, 256, requires_grad=True)
+    with torch.no_grad():
+        expected = module(x)
+    saved_tensors = []
+
+    def collect(tensor):
+        saved_tensors.append(tensor.shape)
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(collect, lambda tensor: tensor):
+        actual = module(x)
+    assert not saved_tensors
+    assert actual.grad_fn is None
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_dequantize_weight_and_model_frame_weight_export():
