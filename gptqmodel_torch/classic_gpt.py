@@ -14,7 +14,7 @@ from .gptj import StandaloneGPTJ, _rotate_prefix
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 
 
-def _attend(query, key, value, index, mask, cache, scale=None):
+def _attend(query, key, value, index, mask, cache, scale=None, dropout=0.0, training=False):
     if cache is not None:
         key, value = cache.update(key, value, index)
     mixed = F.scaled_dot_product_attention(
@@ -24,12 +24,13 @@ def _attend(query, key, value, index, mask, cache, scale=None):
         attn_mask=mask,
         is_causal=mask is None and query.size(2) > 1,
         scale=scale,
+        dropout_p=dropout if training else 0.0,
         enable_gqa=query.size(1) != key.size(1),
     )
     return mixed.transpose(1, 2).flatten(2)
 
 
-def _attend_fp32(query, key, value, index, mask, cache, scale=None):
+def _attend_fp32(query, key, value, index, mask, cache, scale=None, dropout=0.0, training=False):
     if cache is not None:
         key, value = cache.update(key, value, index)
     scores = query.float() @ key.float().transpose(-1, -2)
@@ -47,7 +48,27 @@ def _attend_fp32(query, key, value, index, mask, cache, scale=None):
     else:
         scores = scores + mask
     weights = scores.softmax(dim=-1).to(value.dtype)
+    weights = F.dropout(weights, p=dropout, training=training)
     return (weights @ value).transpose(1, 2).flatten(2)
+
+
+def _attend_softmax_fp32(query, key, value, index, mask, cache, scale=None, dropout=0.0, training=False):
+    if cache is not None:
+        key, value = cache.update(key, value, index)
+    scores = (query @ key.transpose(-1, -2)) * scale
+    if mask is not None:
+        if mask.dtype == torch.bool:
+            scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
+        else:
+            scores = scores + mask
+    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
+    weights = F.dropout(weights, p=dropout, training=training)
+    return (weights @ value).transpose(1, 2).flatten(2)
+
+
+def _backend_name(config):
+    implementation = config.get("_attn_implementation") or config.get("attn_implementation")
+    return "sdpa" if implementation is None else implementation
 
 
 class _SplitAttn(nn.Module):
@@ -100,6 +121,8 @@ class _BigCodeAttn(nn.Module):
         self.multi_query = config.get("multi_query", True)
         kv_width = self.head_dim if self.multi_query else width
         self.scale = self.head_dim**-0.5 if config.get("scale_attn_weights", True) else 1.0
+        self.eager_attention = _backend_name(config) == "eager"
+        self.attn_dropout = config.get("attn_pdrop", 0.0)
         self.fused_qkv = packed_linear(config, width, width + 2 * kv_width, group, True)
         self.out = packed_linear(config, width, width, group, True)
 
@@ -110,7 +133,13 @@ class _BigCodeAttn(nn.Module):
             q, k, v = (p.unflatten(-1, (-1, self.head_dim)).transpose(1, 2) for p in parts)
         else:
             q, k, v = packed.unflatten(-1, (-1, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
-        return self.out(_attend(q, k, v, self.index, mask, cache, self.scale))
+        attend = _attend_softmax_fp32 if self.eager_attention else _attend
+        return self.out(
+            attend(
+                q, k, v, self.index, mask, cache, self.scale,
+                dropout=self.attn_dropout, training=self.training,
+            )
+        )
 
 
 class _CodeGenAttn(nn.Module):
@@ -120,6 +149,8 @@ class _CodeGenAttn(nn.Module):
         self.index = index
         self.partitions = config["partitions"]
         self.head_dim = width // config["attention_heads"]
+        self.eager_attention = _backend_name(config) == "eager"
+        self.attn_dropout = config.get("attn_pdrop", 0.0)
         self.fused_qkv = packed_linear(config, width, 3 * width, group, False)
         self.out = packed_linear(config, width, width, group, False)
 
@@ -131,7 +162,11 @@ class _CodeGenAttn(nn.Module):
         return self.out(self.attend(q, k, v, mask, cache))
 
     def attend(self, q, k, v, mask, cache):
-        return _attend(q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache)
+        attend = _attend_fp32 if self.eager_attention else _attend
+        return attend(
+            q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache, self.head_dim**-0.5,
+            dropout=self.attn_dropout, training=self.training,
+        )
 
 
 class _MossAttn(_CodeGenAttn):
@@ -151,7 +186,10 @@ class _MossAttn(_CodeGenAttn):
                     scores.masked_fill_(~mask, minimum)
                 else:
                     scores = scores + mask
-            return (scores.softmax(-1).to(v.dtype) @ v).transpose(1, 2).flatten(2)
+            probabilities = F.dropout(
+                scores.softmax(-1).to(v.dtype), p=self.attn_dropout, training=self.training
+            )
+            return (probabilities @ v).transpose(1, 2).flatten(2)
 
 
 def _activation(config):
