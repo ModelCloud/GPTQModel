@@ -229,3 +229,102 @@ def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm)
         torch.testing.assert_close(restored.model(**reparsed, use_cache=False).logits, original, atol=0, rtol=0)
     assert torch.isfinite(original).all()
     assert index_path.read_text() == stale_index
+
+
+@pytest.mark.parametrize(
+    ("dtype", "atol", "rtol"),
+    [
+        (torch.float32, 1e-5, 1e-5),
+        (torch.float16, 5e-4, 5e-4),
+        (torch.bfloat16, 2e-3, 2e-3),
+    ],
+)
+def test_qianfan_ocr_vision_attention_qk_norm_matches_reference(dtype, atol, rtol):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.qianfan_ocr.modeling_qianfan_ocr import (
+        QianfanOCRVisionAttention as ReferenceAttention,
+    )
+
+    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttention as LocalAttention
+
+    options = {
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "intermediate_size": 64,
+        "hidden_act": "gelu",
+        "attention_bias": True,
+        "attention_dropout": 0.0,
+        "projection_dropout": 0.0,
+        "use_qk_norm": True,
+    }
+    torch.manual_seed(21)
+    reference = ReferenceAttention(transformers.QianfanOCRVisionConfig(**options)).to(dtype).eval()
+    torch.manual_seed(21)
+    local = LocalAttention(QianfanOCRVisionConfig(**options)).to(dtype).eval()
+    with torch.no_grad():
+        local.fused_qkv.weight.copy_(
+            torch.cat((reference.q_proj.weight, reference.k_proj.weight, reference.v_proj.weight))
+        )
+        local.fused_qkv.bias.copy_(
+            torch.cat((reference.q_proj.bias, reference.k_proj.bias, reference.v_proj.bias))
+        )
+        local.out.weight.copy_(reference.projection_layer.weight)
+        local.out.bias.copy_(reference.projection_layer.bias)
+        q_weight = torch.linspace(0.5, 2.0, 32)
+        k_weight = torch.linspace(2.0, 0.5, 32)
+        reference.q_norm.weight.copy_(q_weight)
+        reference.k_norm.weight.copy_(k_weight)
+        local.q_norm.weight.copy_(q_weight)
+        local.k_norm.weight.copy_(k_weight)
+
+    x = torch.randn(2, 7, 32, dtype=dtype)
+    with torch.inference_mode():
+        expected, _ = reference(x)
+        actual, _ = local(x)
+    torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+    assert checkpoint_key("vision_model.encoder.layers.0.attn.q_norm.weight") == (
+        "model.vision_tower.encoder.layer.0.self_attn.q_norm.weight"
+    )
+    assert checkpoint_key("vision_model.encoder.layers.0.attn.k_norm.weight") == (
+        "model.vision_tower.encoder.layer.0.self_attn.k_norm.weight"
+    )
+
+
+def test_qianfan_ocr_vision_attention_projection_dropout_matches_reference():
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.qianfan_ocr.modeling_qianfan_ocr import (
+        QianfanOCRVisionAttention as ReferenceAttention,
+    )
+
+    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttention as LocalAttention
+
+    options = {
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "intermediate_size": 64,
+        "hidden_act": "gelu",
+        "attention_bias": True,
+        "attention_dropout": 0.0,
+        "projection_dropout": 0.5,
+        "use_qk_norm": False,
+    }
+    torch.manual_seed(21)
+    reference = ReferenceAttention(transformers.QianfanOCRVisionConfig(**options)).train()
+    torch.manual_seed(21)
+    local = LocalAttention(QianfanOCRVisionConfig(**options)).train()
+    with torch.no_grad():
+        local.fused_qkv.weight.copy_(
+            torch.cat((reference.q_proj.weight, reference.k_proj.weight, reference.v_proj.weight))
+        )
+        local.fused_qkv.bias.copy_(
+            torch.cat((reference.q_proj.bias, reference.k_proj.bias, reference.v_proj.bias))
+        )
+        local.out.weight.copy_(reference.projection_layer.weight)
+        local.out.bias.copy_(reference.projection_layer.bias)
+
+    x = torch.randn(2, 7, 32)
+    torch.manual_seed(123)
+    expected, _ = reference(x)
+    torch.manual_seed(123)
+    actual, _ = local(x)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
