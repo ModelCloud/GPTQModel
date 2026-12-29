@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Distributed checkpoint assignments
+
+Each assignment checks the destination once. Plain PyTorch tensors and
+parameters skip the optional distributed import. Tensor subclasses still
+use the DTensor check to select the local shape and restore sharding.
+
+```mermaid
+flowchart LR
+    A[Destination] -->|Before| B[Repeat distribution checks]
+    A -->|Now| C[Classify once]
+    C --> D[Wrap parameter and check shape]
+    D --> E[Restore sharding if distributed]
+```
+
 #### Checkpoint device placement
 
 The loader checks the exact parameter name and then its parent modules,

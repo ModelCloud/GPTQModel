@@ -1195,3 +1195,52 @@ def test_checkpoint_device_paths_are_literal_and_component_bounded():
         assert _get_device(devices, name) == device
     assert _get_device(devices, "layers.1.weight", valid_torch_device=True) == "cpu"
     assert _get_device(None, "weight") == _get_device({}, "weight") == "cpu"
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_checkpoint_assignment_checks_distribution_once(monkeypatch, distributed):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    model = nn.Linear(3, 2, bias=False)
+    ref = model.weight
+    calls = []
+
+    def classify(value):
+        assert value is ref
+        calls.append(value)
+        return distributed
+
+    monkeypatch.setattr(engine, "_is_dtensor", classify)
+    if distributed:
+        ref._local_tensor = torch.zeros(1, 3)
+        ref.requires_grad_(False)
+        monkeypatch.setattr(engine, "_dtensor_from_local_like", lambda local, _: local)
+    value = torch.ones(1 if distributed else 2, 3)
+    info = SimpleNamespace(missing_keys={"weight"}, mismatched_keys=set())
+    engine.set_param_for_module(model, "weight", value, info, None)
+    assert len(calls) == 1
+    assert not info.missing_keys and not info.mismatched_keys
+    assert model.weight.requires_grad == (not distributed)
+    torch.testing.assert_close(model.weight, value)
+
+
+def test_plain_checkpoint_tensors_skip_distributed_import(monkeypatch):
+    import builtins
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _is_dtensor
+
+    imports = []
+    original = builtins.__import__
+
+    def track(name, *args, **kwargs):
+        if name == "torch.distributed.tensor":
+            imports.append(name)
+        return original(name, *args, **kwargs)
+
+    tensor = torch.ones(1)
+    parameter = nn.Parameter(tensor)
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", track)
+        assert not _is_dtensor(tensor)
+        assert not _is_dtensor(parameter)
+    assert not imports
