@@ -199,6 +199,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [MobileViT XX-Small](#mobilevit-xx-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
@@ -1058,6 +1059,21 @@ patch_features = tokens[:, 1:]
 For calibration, pass a list of processor outputs containing `pixel_values`.
 GPTQ and plain AWQ pack all 72 attention and MLP projections. Embeddings and
 normalization stay dense. This release extracts features without a classification head.
+
+### MobileViT XX-Small
+
+[Apple MobileViT XX-Small](https://huggingface.co/apple/mobilevit-xx-small/tree/6703997f9e940e312a04b8b7c26463d631c0d1f8)
+classifies RGB images. The processor resizes the short edge to 288 pixels,
+takes a 256 × 256 center crop, rescales values to [0, 1] and switches to BGR.
+Load the released PyTorch ZIP through DataShoal with
+`model = GPTQModel.load("apple/mobilevit-xx-small", device="cpu", convert_bin=True)`.
+The conversion is cached. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+For calibration, supply a list of processor outputs containing `pixel_values`.
+GPTQ and plain AWQ pack the 18 attention and MLP projections in the final
+three transformer blocks. Earlier stages, convolutions, normalization layers
+and the classification head stay dense. CPU validation used 4 bits and group size 32.
 
 ### Swin Tiny
 

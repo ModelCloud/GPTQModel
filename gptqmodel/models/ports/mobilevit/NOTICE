@@ -1,0 +1,5 @@
+GPT-QModel independently implements MobileViT image classification.
+Behavior references
+- Mehta and Rastegari, MobileViT, https://arxiv.org/abs/2110.02178
+- https://huggingface.co/apple/mobilevit-xx-small/tree/6703997f9e940e312a04b8b7c26463d631c0d1f8
+- Transformers 5.26 MobileViTForImageClassification and MobileViTImageProcessor outputs
