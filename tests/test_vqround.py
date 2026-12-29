@@ -38,6 +38,7 @@ from gptqmodel.quantization.vqround import (
     rectified_sigmoid,
     rtn_residual_init,
     vector_quantize_rounding,
+    vqround_solve,
 )
 
 
@@ -693,6 +694,48 @@ def _run_vqround(weight, x, qcfg):
     solver.quantizer.configure(perchannel=True)
     solver.add_batch(x, None)
     return solver, solver.quantize()
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("block_size", [1, 2])
+def test_vqround_solver_codes_are_scale_invariant(device, block_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    weight = torch.tensor([[39 / 128, -77 / 256]], device=device)
+    factor = torch.tensor([[0.5, 0.25], [0.0, 2.0]], device=device)
+    # The first quotient is 2 + 7/16. Its weight-space feedback subtracts
+    # 7/256 from the next weight, making the second quotient -2 + 11/16.
+    # The corrected residuals are 0 and 27/32. With one shared centroid and
+    # symmetric sigmoid bounds, their mean logit is negative, so both round down.
+    expected_codes = torch.tensor([[4.0, 1.0]], device=device)
+    expected_weight = torch.tensor([[0.25, -0.5]], device=device)
+    for multiplier in (1.0, 4.0):
+        grids = [
+            _grid(
+                0, 1,
+                scale=torch.tensor([0.125 * multiplier], device=device),
+                zero=torch.tensor([2.0], device=device),
+                maxq=7,
+            ),
+            _grid(
+                1, 2,
+                scale=torch.tensor([0.25 * multiplier], device=device),
+                zero=torch.tensor([3.0], device=device),
+                maxq=7,
+            ),
+        ]
+        result = vqround_solve(
+            weight * multiplier,
+            grids=grids,
+            factor=factor,
+            block_size=block_size,
+            vector_dim=1,
+            codebook_size=1,
+            kmeans_iters=4,
+        )
+        torch.testing.assert_close(result.codes, expected_codes, rtol=0, atol=0)
+        torch.testing.assert_close(result.quantized, expected_weight * multiplier, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
