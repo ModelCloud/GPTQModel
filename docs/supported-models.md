@@ -244,6 +244,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
+| [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -2357,3 +2358,31 @@ with `tokenizer.tokenizer.get_lang_id("fr")`.
 GPTQ and plain AWQ pack ten linears per decoder block. The encoder and
 shared embeddings stay in floating point. Use paired source and target
 calibration rows as for T5.
+
+
+### NVIDIA Nemotron ASR Streaming
+
+The [English 0.6B release](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
+takes 16 kHz mono speech. GPTQ and AWQ pack the acoustic encoder's attention
+and feed-forward projections. The subsampler, relative-key projections,
+convolutions, LSTM predictor, and joint network stay dense. Calibrate with
+batches from the processor. Transcripts are optional.
+
+```python
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("nvidia/nemotron-speech-streaming-en-0.6b", attn=SDPAttn())
+batch = model.processor(waveform, sampling_rate=16000, return_tensors="pt").to(model.model.device)
+result = model.generate(**batch)
+texts = model.processor.batch_decode(result.sequences, skip_special_tokens=True)
+```
+
+For streaming, supply an iterator of mel tensors with shape
+`[batch, mel_frames, 128]` and pass the matching `num_lookahead_tokens` to
+`model.generate`. The released lookaheads are 13, 6, 1, and 0 encoder frames.
+The first chunk requires `1 + 8 * lookahead` mel frames. Later chunks require
+`8 * (lookahead + 1)` mel frames each. Pad the final chunk to the same size.
+The processor exposes the chunk sizes in both frames and samples. Use a
+centered first chunk and overlap subsequent raw audio windows by
+`n_fft - hop_length` samples. Generation processes each chunk as the iterator
+supplies it. The acoustic K/V and convolution states retain bounded context.

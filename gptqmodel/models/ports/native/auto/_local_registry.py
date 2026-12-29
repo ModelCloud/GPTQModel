@@ -130,6 +130,8 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "nemotron_asr_streaming": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
+    "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingEncoderConfig",
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
     "minicpm_ocr_vision": "minicpm_ocr.configuration.MiniCPMOcrVisionConfig",
     "minicpmv4_7": "minicpmv4_7.configuration.MiniCPMV4_7Config",
@@ -258,6 +260,8 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "nemotron_asr_streaming": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingForRNNT",
+    "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingEncoder",
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
     "minicpmv4_7": "minicpmv4_7.modeling.MiniCPMV4_7Model",
     "janus": "janus.modeling.JanusModel",
@@ -445,6 +449,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
@@ -588,6 +593,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
+    "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingFeatureExtractor",
     "canary": "native.parakeet.feature_extraction_parakeet.ParakeetFeatureExtractor",
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",

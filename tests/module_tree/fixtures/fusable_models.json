@@ -3465,6 +3465,10 @@
       "definition": "Pix2StructQModel",
       "reason": "The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory."
     },
+    "nemotron_asr_streaming": {
+      "definition": "NemotronAsrStreamingQModel",
+      "reason": "Cache-aware FastConformer retains split projections for relative-position attention."
+    },
     "parakeet_ctc": {
       "definition": "ParakeetCTCQModel",
       "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."

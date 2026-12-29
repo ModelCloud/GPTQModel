@@ -3303,6 +3303,15 @@
       }
     }
   },
+  "nemotron_asr_streaming": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "parakeet_ctc": {
     "default": {
       "layers": {
