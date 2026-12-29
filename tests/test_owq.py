@@ -327,7 +327,7 @@ def test_feedback_actually_updates_weak_columns_with_multiple_ordinary_columns()
     assert result.codes[0, weak].item() == result.zeros[0].item()
 
 
-def test_dead_calibration_column_is_neutralized_after_grid_fit():
+def test_dead_calibration_column_is_neutralized_before_grid_fit():
     linear = torch.nn.Linear(2, 1, bias=False)
     with torch.no_grad():
         linear.weight.copy_(torch.tensor([[8.0, 0.4]], dtype=torch.float32))
@@ -429,3 +429,15 @@ def test_rtn_weak_selection_preserves_mixed_energy_and_exact_ties(device):
     result, _, _ = task.quantize()
 
     assert result.weak_indices.tolist() == [1, 2]
+
+
+def test_dead_outlier_does_not_set_live_column_grid():
+    linear = torch.nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor([[1000.0, 1.0]]))
+    task = OWQ(linear, OWQConfig(weak_columns=0, offload_to_disk=False))
+    task.add_batch(torch.tensor([[0.0, 1.0], [0.0, -2.0]]), None)
+
+    result, _, _ = task.quantize()
+
+    torch.testing.assert_close(result.quantized_weight, torch.tensor([[0.0, 1.0]]))

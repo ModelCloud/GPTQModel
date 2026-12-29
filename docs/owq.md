@@ -20,7 +20,7 @@ flowchart TD
     B --> C["OWQ.add_batch"]
     C --> D{"Samples above threshold and usable Hessian?"}
     D -->|No| E["RTN grid fit; weight-energy weak columns"]
-    D -->|Yes| F["Fit trial grid and score H[j,j] * column error"]
+    D -->|Yes| F["Mask dead columns, fit trial grid and score H[j,j] * column error"]
     F --> G["Select weak columns by stable score order"]
     G --> H["Move weak columns to tail; neutralize dead columns"]
     H --> I["Fit ordinary-column row grid"]

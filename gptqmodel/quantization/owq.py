@@ -412,14 +412,16 @@ class OWQ(GPTQ):
                 self.columns, dtype=torch.int32, device=target_device
             )
         else:
+            # Dead outliers must not set the trial range for live columns.
+            trial_weight = weight64.masked_fill(hessian.diagonal() == 0, 0)
             trial_scales, trial_zeros, trial_codes, trial_decoded = fit_owq_row_grid(
-                weight, bits, selection_steps, source_dtype
+                trial_weight, bits, selection_steps, source_dtype
             )
             del trial_scales, trial_zeros, trial_codes
             column_error = (
-                (weight64 - trial_decoded.to(device=target_device)) ** 2
+                (trial_weight - trial_decoded.to(device=target_device)) ** 2
             ).sum(dim=0)
-            del trial_decoded
+            del trial_decoded, trial_weight
             scores = torch.diagonal(hessian).to(torch.float64) * column_error
             weak_indices = _select_weak_indices(scores, weak_count)
 
@@ -440,10 +442,10 @@ class OWQ(GPTQ):
             .contiguous()
         )
         if ordinary_count:
+            _neutralize_dead_columns(permuted_hessian, permuted_weight)
             scales, zeros = fit_owq_row_grid(
                 permuted_weight[:, :ordinary_count], bits, search_steps, source_dtype
             )[:2]
-            _neutralize_dead_columns(permuted_hessian, permuted_weight)
             hessian_inverse, damp = self.hessian_inverse(permuted_hessian)
             if hessian_inverse is None:
                 return None
