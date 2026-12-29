@@ -445,21 +445,21 @@ class TesseraQProcessor(GPTQProcessor):
                 "TesseraQ student output does not match its pristine target: "
                 f"{tuple(produced.shape)} vs {tuple(target.shape)}."
             )
-        per_token = (produced.to(torch.float32) - target.to(torch.float32)).square().sum(dim=-1)
+        residual = produced.to(torch.float32) - target.to(torch.float32)
         if (
             torch.is_tensor(keep_mask)
             and keep_mask.dtype == torch.bool
-            and tuple(keep_mask.shape) == tuple(per_token.shape)
+            and tuple(keep_mask.shape) == tuple(residual.shape[:-1])
         ):
             # The captured keep mask was created under the looper's inference
             # mode. Indexing an autograd tensor with an inference tensor is
             # rejected, so materialize a normal index tensor for the loss.
-            keep_mask = keep_mask.to(device=per_token.device, copy=keep_mask.is_inference())
-            selected = per_token[keep_mask]
-            if selected.numel() == 0:
+            keep_mask = keep_mask.to(device=residual.device, copy=keep_mask.is_inference())
+            # Select before squaring so backward never multiplies a masked NaN by zero.
+            residual = residual[keep_mask]
+            if residual.numel() == 0:
                 return None
-            return selected.mean()
-        return per_token.mean()
+        return residual.square().sum(dim=-1).mean()
 
     def _optimize_layer(
         self,

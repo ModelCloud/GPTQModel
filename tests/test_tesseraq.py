@@ -170,6 +170,17 @@ def test_tesseraq_batch_loss_accepts_inference_mode_keep_mask():
     assert loss.item() == 0.0
 
 
+def test_tesseraq_padding_does_not_poison_gradients():
+    with torch.inference_mode():
+        keep_mask = torch.tensor([[True, False]])
+    target = torch.tensor([[[1.0], [float("nan")]]])
+    produced = torch.tensor([[[3.0], [0.0]]], requires_grad=True)
+    loss = TesseraQProcessor._batch_loss(produced, target, keep_mask)
+    assert loss.item() == 4.0
+    loss.backward()
+    torch.testing.assert_close(produced.grad, torch.tensor([[[4.0], [0.0]]]))
+
+
 def test_tesseraq_processor_capabilities():
     assert TesseraQProcessor.name() == "tesseraq"
     assert TesseraQProcessor.method is METHOD.TESSERAQ
