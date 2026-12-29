@@ -230,6 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [Table Transformer](#table-transformer) | `table-transformer` |
+| [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50) | `detr` |
@@ -1794,6 +1795,29 @@ flowchart LR
     B --> C[Pre-normalized encoder]
     C --> D[15 object queries in the decoder]
     D --> E[Table labels and boxes]
+```
+
+### Deformable DETR ResNet-50
+
+Load [SenseTime Deformable DETR](https://huggingface.co/SenseTime/deformable-detr/tree/83ecd26945199939cb82806f988debdb71e6f43e)
+with `model = GPTQModel.load("SenseTime/deformable-detr", device="cpu")`.
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with both `pixel_values` and
+`pixel_mask` from the processor. The mask determines the valid region at
+each resolution. This port covers the four-level single-stage release
+without iterative box refinement.
+
+GPTQ and plain AWQ pack 24 encoder projections across six layers. The
+value, output and two feed-forward projections are independent targets.
+The learned sampling offsets and weights stay dense, as do the backbone,
+decoder and detection heads.
+
+```mermaid
+flowchart LR
+    Image --> ResNet --> Pyramid[Four feature resolutions]
+    Mask --> Centers[Valid pixel centers] --> Encoder
+    Pyramid --> Encoder[Deformable encoder]
+    Encoder --> Decoder[Object query decoder]
+    Decoder --> Detections[Class scores and boxes]
 ```
 
 ### Conditional DETR ResNet-50

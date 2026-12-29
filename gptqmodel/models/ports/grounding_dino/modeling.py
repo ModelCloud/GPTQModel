@@ -17,7 +17,7 @@ from ..model_entry import TypedModelBase
 from ..native.roberta.modeling_roberta import RobertaEmbeddings, RobertaEncoder
 from ..runtime import ModelOutput, can_return_tuple
 from ..runtime import initialization as init
-from ..runtime.vision import deformable_bilinear_sample
+from ..runtime.deformable import DeformableAttn, feature_centers, valid_sizes
 from .configuration import GroundingDinoConfig, GroundingDinoVisionConfig
 
 
@@ -60,20 +60,6 @@ def _image_positions(mask, width, temperature):
     rows = rows / (rows[:, -1:, :] + 1e-6) * (2 * pi)
     columns = columns / (columns[:, :, -1:] + 1e-6) * (2 * pi)
     return _sinusoid(torch.stack((rows, columns), dim=-1), width // 2, temperature).flatten(-2).flatten(1, 2)
-
-
-def _feature_centers(shape, like):
-    height, width = shape
-    row, col = torch.meshgrid(
-        torch.arange(height, dtype=like.dtype, device=like.device),
-        torch.arange(width, dtype=like.dtype, device=like.device),
-        indexing="ij",
-    )
-    return torch.stack((col, row), dim=-1).flatten(0, 1) + 0.5
-
-
-def _valid_sizes(mask):
-    return torch.stack((mask[:, 0].sum(1), mask[:, :, 0].sum(1)), dim=-1)
 
 
 class GroundingDinoSwin(DonutVisionEncoder):
@@ -135,36 +121,6 @@ class _Attn(nn.Module):
             logits = logits.masked_fill(~allowed, torch.finfo(logits.dtype).min)
         output = self.dropout(logits.softmax(-1)) @ value
         return self.out(output.transpose(1, 2).flatten(-2))
-
-
-class _DeformableAttn(nn.Module):
-    def __init__(self, config, heads, points):
-        super().__init__()
-        width = config.hidden_size
-        self.heads = heads
-        self.depth = width // heads
-        self.levels = config.feature_levels
-        self.points = points
-        self.sample_counts = (points,) * self.levels
-        self.v = nn.Linear(width, width)
-        self.out = nn.Linear(width, width)
-        self.offset_projection = nn.Linear(width, heads * self.levels * points * 2)
-        self.weight_projection = nn.Linear(width, heads * self.levels * points)
-
-    def forward(self, queries, memory, visible, anchors, shapes):
-        values = self.v(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.heads, self.depth))
-        offsets = self.offset_projection(queries).unflatten(-1, (self.heads, self.levels, self.points, 2))
-        weights = self.weight_projection(queries).unflatten(-1, (self.heads, self.levels * self.points))
-        weights = weights.softmax(-1)
-        if anchors.size(-1) == 4:
-            grids = anchors[:, :, None, :, None, :2] + (
-                offsets / self.points * anchors[:, :, None, :, None, 2:] * 0.5
-            )
-        else:
-            scale = offsets.new_tensor([(width, height) for height, width in shapes])
-            grids = anchors[:, :, None, :, None] + offsets / scale[None, None, None, :, None]
-        sampled = deformable_bilinear_sample(values, shapes, grids.flatten(3, 4), weights, self.sample_counts)
-        return self.out(sampled)
 
 
 class _FeedForward(nn.Module):
@@ -263,7 +219,7 @@ class _VisionEnhancer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = _DeformableAttn(config, config.encoder_attention_heads, config.encoder_sampling_points)
+        self.self_attn = DeformableAttn(config, config.encoder_attention_heads, config.encoder_sampling_points)
         self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = _FeedForward(width, config.encoder_intermediate_size, config.activation_function, config.activation_dropout)
@@ -307,7 +263,7 @@ class _DecoderLayer(nn.Module):
         width, heads = config.hidden_size, config.decoder_attention_heads
         self.self_attn = _Attn(width, heads, config.attention_dropout)
         self.cross_attn_text = _Attn(width, heads, config.attention_dropout)
-        self.cross_attn_vision = _DeformableAttn(config, heads, config.decoder_sampling_points)
+        self.cross_attn_vision = DeformableAttn(config, heads, config.decoder_sampling_points)
         self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_cross_attn_text_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_cross_attn_vision_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -391,8 +347,8 @@ class _Detector(nn.Module):
             source = projection(source)
             height, width = source.shape[-2:]
             level_mask = F.interpolate(mask[:, None].float(), size=(height, width))[:, 0].bool()
-            level_size = _valid_sizes(level_mask)
-            grid = _feature_centers((height, width), source)
+            level_size = valid_sizes(level_mask)
+            grid = feature_centers((height, width), source)
             geometry = level_size.clamp_min(1)[:, None]
             normalized = grid[None] / geometry
             reference = grid[None] / geometry.to(source.dtype)

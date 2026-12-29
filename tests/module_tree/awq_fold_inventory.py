@@ -100,6 +100,7 @@ _STEP5_VL_OVERRIDES = {
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "table-transformer": {"default": _released("table_transformer/config.json")},
+    "deformable_detr": {"default": _released("deformable_detr/config.json")},
     "conditional_detr": {"default": _released("conditional_detr/config.json")},
     "dab-detr": {"default": _released("dab_detr/config.json")},
     "detr": {"default": _released("detr/config.json")},

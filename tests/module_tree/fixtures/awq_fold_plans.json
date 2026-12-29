@@ -4464,6 +4464,16 @@
       }
     }
   },
+  "deformable_detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/deformable_detr/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "conditional_detr": {
     "default": {
       "spec": {"fixture": "fixtures/ports/conditional_detr/config.json"},
