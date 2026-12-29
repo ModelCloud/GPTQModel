@@ -41,7 +41,7 @@ class Qwen2RotaryEmbedding(DecoderRotaryEmbedding):
 
 
 class Qwen2Attention(nn.Module):
-    def __init__(self, config, layer_idx):
+    def __init__(self, config, layer_idx, *, qkv_bias=True):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -54,9 +54,9 @@ class Qwen2Attention(nn.Module):
         self.is_causal = True
         query_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
-        self.q = nn.Linear(config.hidden_size, query_width, bias=True)
-        self.k = nn.Linear(config.hidden_size, kv_width, bias=True)
-        self.v = nn.Linear(config.hidden_size, kv_width, bias=True)
+        self.q = nn.Linear(config.hidden_size, query_width, bias=qkv_bias)
+        self.k = nn.Linear(config.hidden_size, kv_width, bias=qkv_bias)
+        self.v = nn.Linear(config.hidden_size, kv_width, bias=qkv_bias)
         self.out = nn.Linear(query_width, config.hidden_size, bias=False)
 
     @lpcd_gqa()
