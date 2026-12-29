@@ -96,7 +96,7 @@ from ..quantization.fallback_smooth import affine_range_with_zero, symmetric_ran
 from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
-    exclude_attention_sinks,
+    exclude_attn_sinks,
     is_compression_count_mask,
     normalize_seq_mask,
 )
@@ -977,7 +977,7 @@ def _forward_accepts_var_kwargs(module: nn.Module) -> bool:
     )
 
 
-def _is_recurrent_attention_layer_type(layer_type: Optional[str]) -> bool:
+def _is_recurrent_attn_layer_type(layer_type: Optional[str]) -> bool:
     """Whether ``layer_type`` is a recurrent / convolution mixer, not attention.
 
     ``transformers`` 5 maps each declared layer type to the function that builds
@@ -2765,7 +2765,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         lengths = []
         for b, batch_inputs in enumerate(layer_inputs):
             mask = masks[b] if b < len(masks) else None
-            sink_positions = self.attention_sink_positions_for_batch(b)
+            sink_positions = self.attn_sink_positions_for_batch(b)
             if torch.is_tensor(mask):
                 form = self._captured_mask_form(mask)
                 m = mask.detach().to(device="cpu")
@@ -2786,7 +2786,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                         keep = None
                 if keep is not None:
                     if exclude_sinks:
-                        keep = exclude_attention_sinks(keep, sink_positions)
+                        keep = exclude_attn_sinks(keep, sink_positions)
                     lengths.append(int(keep.sum().item()))
                     continue
             if batch_inputs:
@@ -3292,7 +3292,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         return packed
 
     @staticmethod
-    def _pack_attention_mask_for_feature(
+    def _pack_attn_mask_for_feature(
         attention_mask: torch.Tensor,
         keep_mask: torch.Tensor,
     ) -> torch.Tensor:
@@ -3396,7 +3396,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if not torch.is_tensor(sink_positions) or sink_positions.dim() != 2:
                 return None
             batch, seq_len = int(sink_positions.shape[0]), int(sink_positions.shape[1])
-            keep = exclude_attention_sinks(None, sink_positions, batch=batch, seq_len=seq_len, device="cpu")
+            keep = exclude_attn_sinks(None, sink_positions, batch=batch, seq_len=seq_len, device="cpu")
             if keep is None or int(keep.sum().item()) != row_count:
                 return None
             flat_index = torch.nonzero(keep.reshape(-1), as_tuple=False).reshape(-1)
@@ -3443,7 +3443,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if keep is None or keep.dim() != 2:
             return None
         if exclude_sinks:
-            keep = exclude_attention_sinks(keep, sink_positions)
+            keep = exclude_attn_sinks(keep, sink_positions)
 
         seq_len = int(keep.shape[-1])
         if seq_len <= 0:
@@ -3544,7 +3544,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         structure = self._token_row_source_structure(
             mask,
             row_count,
-            self.attention_sink_positions_for_batch(batch_index),
+            self.attn_sink_positions_for_batch(batch_index),
             exclude_sinks=bool(
                 getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
             ),
@@ -3763,7 +3763,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             structure = self._token_row_source_structure(
                 mask,
                 row_count,
-                self.attention_sink_positions_for_batch(batch_index),
+                self.attn_sink_positions_for_batch(batch_index),
                 exclude_sinks=bool(
                     getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
                 ),
@@ -3957,7 +3957,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 aligned_kwargs["position_ids"] = position_ids[..., :input_seq]
             return aligned_kwargs
 
-        aligned_kwargs["attention_mask"] = self._pack_attention_mask_for_feature(attention_mask, keep_mask)
+        aligned_kwargs["attention_mask"] = self._pack_attn_mask_for_feature(attention_mask, keep_mask)
 
         position_ids = aligned_kwargs.get("position_ids")
         if torch.is_tensor(position_ids):
@@ -4178,7 +4178,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                         view.provenance,
                         cat_tensor.dtype,
                         mask_overrides=type_masks,
-                        recurrent=_is_recurrent_attention_layer_type(replay_layer_type),
+                        recurrent=_is_recurrent_attn_layer_type(replay_layer_type),
                         row_counts=view.row_counts,
                     )
                     self._sibling_capture_put(

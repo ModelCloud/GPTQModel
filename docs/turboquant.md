@@ -411,7 +411,7 @@ successful dispatch, and beam reordering discards the reserved storage.
 
 ```mermaid
 flowchart TD
-    A[SealKVLayer._decode_attention] --> B{Eligible non-sealing grouped step?}
+    A[SealKVLayer._decode_attn] --> B{Eligible non-sealing grouped step?}
     B -- Yes --> C[Reuse reserved tail or allocate the batch-one destination]
     B -- No --> Q{Batched CUDA append fits window?}
     Q -- Yes --> R[Reserve bounded tail and copy the incoming slice]

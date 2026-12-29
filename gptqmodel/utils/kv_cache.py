@@ -621,21 +621,21 @@ def _per_layer_layout(source: Any, index: Optional[int]) -> _LayerLayout:
     if isinstance(block_configs, (list, tuple)) and block_configs:
         if index >= len(block_configs):
             return _LayerLayout(partial="block_configs is shorter than the stack")
-        attention = _field(block_configs[index], "attention")
-        if attention is None:
+        attn = _field(block_configs[index], "attention")
+        if attn is None:
             return _LayerLayout(
                 partial=f"block_configs[{index}] declares no attention block")
-        if _field(attention, "no_op"):
+        if _field(attn, "no_op"):
             return _LayerLayout(skip="no-op attention")
-        if _field(attention, "replace_with_linear"):
+        if _field(attn, "replace_with_linear"):
             return _LayerLayout(skip="linear attention replacement")
         partial = None
-        if (_field(attention, "window_length")
-                or _field(attention, "num_sink_tokens")
-                or _field(attention, "sparsify")):
+        if (_field(attn, "window_length")
+                or _field(attn, "num_sink_tokens")
+                or _field(attn, "sparsify")):
             partial = "block_configs attention options are not modelled"
         heads = _positive_int(_safe_get(source, "num_attention_heads"))
-        in_group = _positive_int(_field(attention, "n_heads_in_group"))
+        in_group = _positive_int(_field(attn, "n_heads_in_group"))
         if in_group is None:
             return _LayerLayout(
                 partial=partial or "block_configs attention does not declare n_heads_in_group")

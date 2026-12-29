@@ -170,3 +170,18 @@ def test_nested_attn_load_and_lazy_candidates(wrapper):
     assert canonicalize_container_key(published) == runtime
     assert canonicalize_container_key(runtime) == runtime
     assert published in checkpoint_container_candidates(runtime)
+
+
+def test_post_attn_layernorm_resolves_native_and_external_owners():
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
+
+    native, external = object(), object()
+    layer = SimpleNamespace(post_attention_layernorm=external)
+    assert resolve_post_attn_layernorm(layer) is external
+    assert not hasattr(layer, "post_attn_layernorm")
+    layer.post_attn_layernorm = native
+    assert resolve_post_attn_layernorm(layer) is native
+    del layer.post_attention_layernorm
+    assert resolve_post_attn_layernorm(layer) is native

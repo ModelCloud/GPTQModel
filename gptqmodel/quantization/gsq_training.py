@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
@@ -179,12 +180,12 @@ def staged_projection_names(layer):
     """
     from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
-    attention = layer.self_attn
+    attn = layer.self_attn
     mlp = layer.mlp
     names = []
     for role in ("q", "k", "v", "out"):
         names.append(
-            f"self_attn.{resolve_projection_name(attention, role) or PROJECTION_ROLE_NAMES[role][-1]}"
+            f"self_attn.{resolve_projection_name(attn, role) or PROJECTION_ROLE_NAMES[role][-1]}"
         )
     for role in ("gate", "up", "down"):
         names.append(
@@ -446,10 +447,10 @@ def reconstruction_cached_llama_mlp_loss(layer, batch, student_weights, *, activ
     residual, teacher = batch
     from .gsq_cuda_relaxation import cuda_rms_norm
 
-    norm_input = cuda_rms_norm(residual, layer.post_attn_layernorm.weight,
-                               layer.post_attn_layernorm.variance_epsilon)
+    norm = resolve_post_attn_layernorm(layer)
+    norm_input = cuda_rms_norm(residual, norm.weight, norm.variance_epsilon)
     if norm_input is None:
-        norm_input = layer.post_attn_layernorm(residual)
+        norm_input = norm(residual)
     from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
 
     names = tuple(
@@ -493,7 +494,7 @@ def cache_llama_stage_targets(stage, batches, teacher_weights, *, mode, director
             raise ValueError('GSQ fixed-target teacher replacement does not match the stage')
         parameter = parameters[name]
         parameters[name] = value.detach().to(device=parameter.device, dtype=parameter.dtype)
-    attention = LlamaGSQAttentionStage(stage) if mode == 'mlp' else None
+    attn = LlamaGSQAttnStage(stage) if mode == 'mlp' else None
     files = []
     with torch.no_grad():
         for batch_index in range(len(batches)):
@@ -511,7 +512,7 @@ def cache_llama_stage_targets(stage, batches, teacher_weights, *, mode, director
                         torch.save(payload, path)
                     microbatch_files.append(path)
                 else:
-                    residual = attention(inputs, **kwargs)
+                    residual = attn(inputs, **kwargs)
                     payload = torch.stack((residual, teacher)).detach().to(cache_device)
                     packed_batch.append(payload)
             if mode == 'attention':
@@ -671,7 +672,7 @@ def evaluate_hard_stage(quantizers, batches, objective, *, weights=None, distrib
     return value if distributed is None else distributed.mean_loss(value, elements)
 
 
-class LlamaGSQAttentionStage(torch.nn.Module):
+class LlamaGSQAttnStage(torch.nn.Module):
     """Llama author objective: residual plus attention, before post-attention norm."""
 
     def __init__(self, decoder_layer):
@@ -691,7 +692,7 @@ class LlamaGSQMLPStage(torch.nn.Module):
 
     def __init__(self, decoder_layer):
         super().__init__()
-        self.post_attn_layernorm = decoder_layer.post_attn_layernorm
+        self.post_attn_layernorm = resolve_post_attn_layernorm(decoder_layer)
         self.mlp = decoder_layer.mlp
 
     def forward(self, hidden_states):
@@ -1138,12 +1139,12 @@ def fit_llama_stages(layer, initializers, batches, *, bits, group_size, epochs, 
     validation_stage_batches = prepare_stage_batches(validation_batches) if validation_batches else None
     # The reference trainer retains the original attention weights as the
     # reconstruction target. Its student uses fitted Q/K and learns V/O.
-    dense_attention = {
+    dense_attn = {
         f'{name}.weight': layer.get_submodule(name).weight.detach()
         for name in attention_projections
     }
-    run('attention', LlamaGSQAttentionStage(fitted), attention_projections[2:], staged_batches,
-        teacher=dense_attention, validation_stage_batches=validation_stage_batches)
+    run('attention', LlamaGSQAttnStage(fitted), attention_projections[2:], staged_batches,
+        teacher=dense_attn, validation_stage_batches=validation_stage_batches)
     mlp_metadata = None
     if reinitialize_mlp:
         def refresh_mlp():
@@ -1157,7 +1158,7 @@ def fit_llama_stages(layer, initializers, batches, *, bits, group_size, epochs, 
         initializers.update(refreshed)
     # The block target also uses original dense attention and dense MLP;
     # the student uses fitted attention and learns the three MLP projections.
-    run('mlp', fitted, mlp_projections, staged_batches, teacher=dense_attention,
+    run('mlp', fitted, mlp_projections, staged_batches, teacher=dense_attn,
         validation_stage_batches=validation_stage_batches)
     records['mlp']['initializer_timing'] = 'after_attention' if reinitialize_mlp else 'before_attention'
     records['mlp']['initializer_metadata'] = mlp_metadata
@@ -1386,11 +1387,11 @@ def pack_llama_staged_block(fitted, records, *, bits, group_size, projections=No
 
     exported = copy.deepcopy(fitted).cpu()
     names = tuple(projections or staged_projection_names(fitted))
-    attention = tuple(attention_projections or names[:4])
+    attn = tuple(attention_projections or names[:4])
     width = resolve_projection_bits(bits, names)
     for name in names:
         nbits = width[name]
-        stage = name if name in records else ('attention' if name in attention else 'mlp')
+        stage = name if name in records else ('attention' if name in attn else 'mlp')
         key = 'weight' if stage == name else name+'.weight'
         scales = records[stage]['scales'][key].detach().cpu()
         if not torch.isfinite(scales).all() or (scales == 0).any():

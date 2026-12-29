@@ -20,7 +20,7 @@ def _category(caller: str, module_name: str | None) -> str:
         return "decoder_input"
     if caller == "_norm_forward":
         return "rmsnorm_output"
-    if caller == "_attention_forward":
+    if caller == "_attn_forward":
         return "attention_to_o_proj"
     if caller == "_mlp_forward":
         return "mlp_product_to_down_proj"
@@ -82,7 +82,7 @@ def profile(checkpoint: Path, prompt_result: Path, output: Path) -> dict:
                 if isinstance(owner, boundary_module.NVFP4BoundaryQuantizer):
                     module_name = owner.key
                     if module_name.endswith("self_attn.o_proj.input"):
-                        caller = "_attention_forward"
+                        caller = "_attn_forward"
                     elif module_name.endswith("mlp.down_proj.input"):
                         caller = "_mlp_forward"
                     elif module_name.endswith(".input"):

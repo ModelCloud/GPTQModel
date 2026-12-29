@@ -32,7 +32,7 @@ from ..quantization.omniquant import (
 )
 from ..utils.logger import setup_logger
 from .gptq_processor import GPTQProcessor, clone_gptq_config_for_module
-from .input_cache import CapturedAttentionMasks
+from .input_cache import CapturedAttnMasks
 from .loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -120,7 +120,7 @@ class OmniQuantProcessor(GPTQProcessor):
     heavy_finalize = True
     offloads_finalized_modules = False
     reuses_native_capture = False
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
     checkpoint_subset_boundaries = False
     calibration_dataset_owner = "OmniQuantProcessor"
 
@@ -357,7 +357,7 @@ class OmniQuantProcessor(GPTQProcessor):
                         for tensor in batch
                     ]
                     current_keep[0] = (
-                        CapturedAttentionMasks.keep_for_batch(attention_masks, index)
+                        CapturedAttnMasks.keep_for_batch(attention_masks, index)
                         if attention_masks is not None
                         else None
                     )

@@ -39,7 +39,7 @@ def _make_looper():
             moe=None,
         ),
     )
-    looper._is_attention_module_name.return_value = False
+    looper._is_attn_module_name.return_value = False
     looper._extract_moe_group_key.return_value = None
     looper._moe_subset_threshold = 2
     looper._quant_devices = [torch.device("cpu")]
@@ -355,7 +355,7 @@ def test_build_subset_plan_dense_balanced_keeps_qkv_group_together():
         return ".".join(parts[:expert_index + 2])
 
     looper._extract_moe_group_key.side_effect = _group_key
-    looper._is_attention_module_name.side_effect = lambda name: name.startswith("self_attn.")
+    looper._is_attn_module_name.side_effect = lambda name: name.startswith("self_attn.")
 
     processor = _StubProcessor(
         ForwardConfig(
@@ -489,7 +489,7 @@ def test_build_subset_plan_split_pools_pin_dense_subset_and_balance_experts():
         return ".".join(parts[:expert_index + 2])
 
     looper._extract_moe_group_key.side_effect = _group_key
-    looper._is_attention_module_name.side_effect = lambda name: name.startswith("self_attn.")
+    looper._is_attn_module_name.side_effect = lambda name: name.startswith("self_attn.")
 
     processor = _StubProcessor(
         ForwardConfig(

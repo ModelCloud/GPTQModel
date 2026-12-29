@@ -95,7 +95,7 @@ raised GPTQ wikitext-2 perplexity from 21.17 to 23.26 (issue #4459).
 ```mermaid
 flowchart TD
     Q["BaseQModel.quantize(CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]))"] --> C["BaseQModel._quantize_with_calibration<br/>CalibrationConfig.bind(prepare_dataset)"]
-    C --> P["LoopProcessor.__init__<br/>_compute_attention_sink_positions: per-batch [B,S] BOS positions<br/>total_calibration_tokens -= excluded"]
+    C --> P["LoopProcessor.__init__<br/>_compute_attn_sink_positions: per-batch [B,S] BOS positions<br/>total_calibration_tokens -= excluded"]
     P --> F["ForwardExecutor / forward_batch_worker<br/>keep_mask = normalize_seq_mask(attention_mask)"]
     F --> K["LoopProcessor.calibration_keep_mask<br/>utils.attn_mask.exclude_attention_sinks"]
     K --> T["ModuleLooper._set_processor_mask<br/>_mask_tls.value = calibration mask<br/>_mask_tls.padding_value = padding mask"]
@@ -212,7 +212,7 @@ flowchart TD
     B -- yes --> C{"resolve_calibration_attn_sinks:<br/>calibrated METHOD.GPTQ, not staged GSQ?"}
     C -- no --> X2["ValueError"]
     C -- yes --> D["exclude: None resolves to False"]
-    D --> E{"processor.supports_attention_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}
+    D --> E{"processor.supports_attn_sink_weight?<br/>(GPTQProcessor only; not MoEQuant AGQ)"}
     E -- no --> X3["ValueError at construction"]
     E -- yes --> P{"GPTQProcessor.preprocess:<br/>task is plain GPTQ?"}
     P -- no --> X4["ValueError (GPTAQ, FOEM, JointQ)"]

@@ -220,7 +220,7 @@ def _prepare_batches(layer, rotary, chunks, args, device):
     storage = torch.device('cpu') if args.cached_targets == 'cpu' else device
     dtype = getattr(torch, args.dtype)
     batches = []
-    attention = stage.LlamaGSQAttentionStage(layer)
+    attention = stage.LlamaGSQAttnStage(layer)
     mlp = stage.LlamaGSQMLPStage(layer)
     with torch.no_grad():
         for global_index, start, end in chunks:

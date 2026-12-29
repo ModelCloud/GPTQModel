@@ -86,7 +86,7 @@ def _expected_weights() -> torch.Tensor:
 
 
 class _Supported(LoopProcessor):
-    supports_attention_sink_weight = True
+    supports_attn_sink_weight = True
 
     def name(self) -> str:
         return "sink-weight-test"
@@ -371,7 +371,7 @@ def test_unpadded_weighted_batch_gets_the_full_grid_mask():
 
 def test_no_row_weights_without_the_option_or_a_bos_token():
     off = _loop_processor(weight=None)
-    assert off.attention_sink_positions is None
+    assert off.attn_sink_positions is None
     assert off.calibration_row_weights(0) is None
     no_bos = _loop_processor(bos_token_id=None)
     assert no_bos.total_calibration_tokens == 15
@@ -420,11 +420,11 @@ def _gptq_processor(task: GPTQ, weight=WEIGHT) -> GPTQProcessor:
     )
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
-    masks = processor._compute_attention_sink_positions(
+    masks = processor._compute_attn_sink_positions(
         [{"input_ids": input_ids, "attention_mask": attention_mask}], BOS
     )[0]
-    processor.attention_sink_positions = None
-    processor.attention_sink_weight_specs = [(masks, float(weight))] if weight is not None else None
+    processor.attn_sink_positions = None
+    processor.attn_sink_weight_specs = [(masks, float(weight))] if weight is not None else None
     processor._batch_tls = SimpleNamespace(index=0)
     processor._routed_sink_weight_warned = False
     processor.lock = threading.Lock()

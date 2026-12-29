@@ -61,8 +61,22 @@ def test_attention_module_vocabulary():
     assert not violations
 
 
-def _long_attention_symbols(tree, *, bert_container=False):
+def _long_attention_symbols(tree, *, bert_container=False, activation_config=False):
+    # The activation schema has a serialized field called "attention".
+    schema_fields = set()
+    if activation_config:
+        for cls in tree.body:
+            if isinstance(cls, ast.ClassDef) and cls.name == "ActivationConfig":
+                schema_fields.update(
+                    item.target for item in cls.body if isinstance(item, ast.AnnAssign)
+                    and isinstance(item.target, ast.Name) and item.target.id == "attention"
+                )
+                schema_fields.update(item for item in ast.walk(cls) if isinstance(item, ast.Attribute)
+                                     and item.attr == "attention" and isinstance(item.value, ast.Name)
+                                     and item.value.id == "self")
     for node in ast.walk(tree):
+        if node in schema_fields:
+            continue
         if isinstance(node, ast.ClassDef):
             if "attention" in node.name.lower():
                 yield node
@@ -104,6 +118,9 @@ def _long_attention_symbols(tree, *, bert_container=False):
                 name = node.arg if isinstance(node, ast.arg) else node.id
             if name in {"attention_class", "attention_cls", "attention_fn", "attention_name", "attention_module"}:
                 yield node
+            if name in {"attention_sink_positions", "attention_sink_weight_specs", "supports_attention_sink_weight",
+                        "_attention_workspace", "_attention_ptrs", "_attention_plan", "_attention_codec"}:
+                yield node
             if isinstance(node, ast.Name) and name in {
                 "attention_input", "attention_output", "attention_scores", "attention_probs", "attention_weights",
                 "attention_proj", "key_for_attention", "value_for_attention", "vision_eager_attention_forward",
@@ -117,7 +134,11 @@ def _long_attention_symbols(tree, *, bert_container=False):
 def test_model_attn_symbols():
     root = Path(__file__).resolve().parents[1]
     violations = []
-    for directory in (root / "gptqmodel/models", root / "gptqmodel_torch"):
+    package = root / "gptqmodel"
+    for directory in (
+        package / "models", root / "gptqmodel_torch", package / "looper",
+        package / "quantization", package / "nn_modules", package / "utils",
+    ):
         for path in directory.rglob("*.py"):
             # The framework integration supplies its own public class and method names.
             if "runtime" in path.relative_to(directory).parts:
@@ -129,7 +150,9 @@ def test_model_attn_symbols():
                 "bert.py", "ports/bert_decoders/adapters.py", "ports/bert_decoders/prenorm.py",
                 "ports/native/roberta/modeling_roberta.py",
             }
-            for node in _long_attention_symbols(ast.parse(source), bert_container=bert_container):
+            for node in _long_attention_symbols(
+                ast.parse(source), bert_container=bert_container, activation_config=path == package / "quantization/config.py"
+            ):
                 violations.append((str(path.relative_to(root)), node.lineno, source.splitlines()[node.lineno - 1]))
     assert not violations
 
@@ -147,3 +170,18 @@ class SampleAttention:
         attention_output = self.attention_dropout(self.attn_input)
 """)
     assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9, 10, 10]
+
+
+def test_activation_schema_exception_does_not_allow_long_object_names():
+    tree = ast.parse("""
+class ActivationConfig:
+    attention: object
+    def export(self):
+        attention = self.attention
+        return {"attention": attention}
+class Stage:
+    def capture(self):
+        self.attention = {}
+        self.attention_sink_positions = []
+""")
+    assert sorted(n.lineno for n in _long_attention_symbols(tree, activation_config=True)) == [5, 6, 9, 10]

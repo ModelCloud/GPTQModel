@@ -256,7 +256,7 @@ class _StageLooperDouble:
     def _check_loop_stop(self):
         return False
 
-    def _is_attention_module_name(self, _name):
+    def _is_attn_module_name(self, _name):
         return False
 
     def _extract_moe_group_key(self, _name):

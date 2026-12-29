@@ -26,6 +26,11 @@ operation names.
   in functions, methods, local objects and factories, for example
   `eager_attn_forward`, `get_attn`, `attn_context` and `attn_class`.
   Use the same spelling in imports, output recorders and class-name lookups.
+  Model execution helpers follow this rule during calibration, quantization,
+  replay and decoding. Examples include `CapturedAttnMasks`, `AttnRows`,
+  `LlamaGSQAttnStage`, `rotate_attn_inputs` and `attn_scores`.
+  Keep the GSQ stage label `"attention"` and serialized configuration keys
+  unchanged when renaming the Python objects that use them.
   Keep framework signatures, output fields, configuration properties and
   published checkpoint keys in their required spelling. Examples include
   `attention_mask`, `output_attentions`, `attention_heads` and `full_attention`.

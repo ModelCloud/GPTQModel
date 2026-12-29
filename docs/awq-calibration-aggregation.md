@@ -288,7 +288,7 @@ needs:
   `[1, 1, T, T]` grid, which raised on the first scale-search replay for every
   Mamba/conv hybrid (Granite-4.0-H, LFM2, Nemotron-H, OLMo-Hybrid). The replay
   now resolves the layer type, detects the recurrent builders through
-  `_is_recurrent_attention_layer_type`, and emits a planar `[1, retained]` keep
+  `_is_recurrent_attn_layer_type`, and emits a planar `[1, retained]` keep
   mask instead. `_pack_token_rows` emits rows in source order, so each document
   stays contiguous and the recurrent state only crosses a document boundary --
   the same limitation the padded `batch_size>1` path already has.

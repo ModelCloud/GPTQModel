@@ -14,7 +14,7 @@ from test_checkpoint_quantization import _tiny_native
 
 import gptqmodel.utils.attn_mask as attn_mask_mod
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
-from gptqmodel.looper.input_cache import CapturedAttentionMasks
+from gptqmodel.looper.input_cache import CapturedAttnMasks
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models.base import _calibration_tokens_per_row
 from gptqmodel.quantization.config import GPTQConfig
@@ -213,7 +213,7 @@ def test_user_prefix_count_mask_rejected_while_replay_preserves_layer_arg():
     assert keep.dtype is torch.bool
     assert keep.tolist() == [[True, False, True]]
 
-    captured = CapturedAttentionMasks()
+    captured = CapturedAttnMasks()
     captured.capture(counts, keep)
     assert captured[0] is counts
     assert torch.equal(captured[0], counts)

@@ -338,7 +338,7 @@ def resolve_calibration_mask_kind(rows: Sequence[Any]) -> Optional[MaskKind]:
         masks.append(mask)
     if not has_float_mask:
         return None
-    if _columnar_attention_mask_is_binary(masks):
+    if _columnar_attn_mask_is_binary(masks):
         return MaskKind.KEEP
     present = [m for m in masks if m is not None]
     if present and all(
@@ -772,7 +772,7 @@ def _to_python_containers(value: Any) -> Any:
     return value
 
 
-def _columnar_attention_mask_is_binary(column) -> bool:
+def _columnar_attn_mask_is_binary(column) -> bool:
     """Return whether a columnar attention mask uses the 0/1 convention.
 
     A floating-point all-zero row on its own is read as an additive mask that
@@ -1031,7 +1031,7 @@ def _chat_calibration_row_tokens(qmodel, row) -> int:
     return 0
 
 
-def _calibration_attention_span(row_mask, *, strip_edges=False):
+def _calibration_attn_span(row_mask, *, strip_edges=False):
     first = None
     last = None
     attended = 0
@@ -1074,7 +1074,7 @@ def calibration_masked_input_width(
         return None
     if keep is None:
         return None
-    return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
+    return max((stop - start for start, stop in map(_calibration_attn_span, keep.tolist())), default=0)
 
 
 def calibration_position_budget(model_config: Any) -> tuple[int | None, str | None]:
@@ -1239,7 +1239,7 @@ def prepare_calibration_dataset(
             )
         return tensor
 
-    def _normalize_attention_mask(
+    def _normalize_attn_mask(
         mask_value: Any,
         ids_tensor: torch.Tensor,
         idx: int,
@@ -1300,7 +1300,7 @@ def prepare_calibration_dataset(
         if mask_value is None:
             mask_tensor = torch.ones_like(ids_tensor, dtype=torch.long)
         else:
-            mask_tensor = _normalize_attention_mask(
+            mask_tensor = _normalize_attn_mask(
                 mask_value, ids_tensor, idx, row_mask_kind=row_mask_kind
             )
 
@@ -1516,7 +1516,7 @@ def prepare_calibration_dataset(
             over_budget = not concat_mode and max_positions is not None and row_len > max_positions
             # Edge padding does not spend the position budget. Keep interior
             # positions in the caller's mask.
-            start, stop = _calibration_attention_span(row_mask, strip_edges=over_budget)
+            start, stop = _calibration_attn_span(row_mask, strip_edges=over_budget)
             if start != 0 or stop != row_len:
                 row_ids = row_ids[start:stop]
                 row_mask = row_mask[start:stop]

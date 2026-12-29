@@ -13,7 +13,7 @@ from types import MethodType
 
 import torch
 
-from gptqmodel_torch.attention_keys import resolve_projection_name
+from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm, resolve_projection_name
 
 from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
 from .w4a_boundary import (
@@ -57,7 +57,7 @@ def _refresh_headroom_consumers(layer: torch.nn.Module) -> None:
     """
     for norm, module in (
         (layer.input_layernorm, layer.self_attn),
-        (layer.post_attn_layernorm, layer.mlp),
+        (resolve_post_attn_layernorm(layer), layer.mlp),
     ):
         if hasattr(norm, "_w4a_output_scale_consumers"):
             norm._w4a_output_scale_consumers = _projections(module, module._w4a_projection_names[:-1])
@@ -188,7 +188,7 @@ def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> to
     return self.weight * y.to(output_dtype)
 
 
-def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=None,
+def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
                        attention_mask=None, cache=None, **kwargs):
     from gptqmodel.models.ports.native.llama.modeling_llama import (
         ALL_ATTENTION_FUNCTIONS,
@@ -266,7 +266,7 @@ def _layer_forward(self, hidden_states: torch.Tensor | W4AActivation,
     )
     x = _add_stream(residual, x, owner=self, boundary="attention_residual")
     residual = x
-    x = self.post_attn_layernorm(x)
+    x = resolve_post_attn_layernorm(self)(x)
     x = self.mlp(x)
     return _add_stream(residual, x, owner=self, boundary="output")
 
@@ -448,12 +448,12 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
     projection_names = []
     headroom_norms = []
     for index, layer in enumerate(layers):
-        attention_names = _resolve_projection_names(layer.self_attn, _ATTENTION_ROLES)
+        attn_names = _resolve_projection_names(layer.self_attn, _ATTENTION_ROLES)
         mlp_names = _resolve_projection_names(layer.mlp, _MLP_ROLES)
-        projection_names.append((attention_names, mlp_names))
-        attention = _projections(layer.self_attn, attention_names)
+        projection_names.append((attn_names, mlp_names))
+        attn = _projections(layer.self_attn, attn_names)
         mlp = _projections(layer.mlp, mlp_names)
-        modules = attention + mlp
+        modules = attn + mlp
         present = [isinstance(m, W4ANVFP4Linear) if mode == "w4a_nvfp4"
                    else isinstance(m, W4AFP8Linear) and not isinstance(m, W4ANVFP4Linear)
                    for m in modules]
@@ -462,7 +462,7 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
         if all(present) and any(module.out_features % 128 for module in modules):
             raise ValueError("W4A activation transport requires every selected projection output width divisible by 128.")
         if all(present) and fused_norms:
-            for norm in (layer.input_layernorm, layer.post_attn_layernorm):
+            for norm in (layer.input_layernorm, resolve_post_attn_layernorm(layer)):
                 if not norm_codes_fused(norm):
                     raise ValueError(
                         "NVFP4 RMSNorm code reuse requires RMSNorm weights fused into the "
@@ -475,9 +475,9 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
             # check the current buffers after a checkpoint replacement too.
             for norm, consumers, label, norm_mode, norm_recipe in (
                 (layer.input_layernorm,
-                 attention[:-1],
+                 attn[:-1],
                  "Q/K/V", attention_mode, attention_recipe),
-                (layer.post_attn_layernorm, mlp[:-1],
+                (resolve_post_attn_layernorm(layer), mlp[:-1],
                  "gate/up", layer_mlp_mode, layer_mlp_recipe),
             ):
                 if (norm_mode == "w4a_nvfp4"
@@ -529,9 +529,9 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
         if not enabled:
             continue
         layer_mlp_mode, layer_mlp_recipe = mlp_policy(index)
-        attention_names, mlp_names = projection_names[index]
+        attn_names, mlp_names = projection_names[index]
         for module, names, consumer_recipe in (
-            (layer.self_attn, attention_names, attention_recipe),
+            (layer.self_attn, attn_names, attention_recipe),
             (layer.mlp, mlp_names, layer_mlp_recipe),
         ):
             module._w4a_projection_names = names
@@ -547,7 +547,8 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
         _set_boundary_policy(layer.self_attn, "output", attention_mode, attention_recipe)
         _set_boundary_policy(layer.mlp, "product", layer_mlp_mode, layer_mlp_recipe)
         _set_boundary_policy(layer.input_layernorm, "norm", attention_mode, attention_recipe)
-        _set_boundary_policy(layer.post_attn_layernorm, "norm", layer_mlp_mode, layer_mlp_recipe)
+        post_attn_norm = resolve_post_attn_layernorm(layer)
+        _set_boundary_policy(post_attn_norm, "norm", layer_mlp_mode, layer_mlp_recipe)
         layer._w4a_stream_mode = mode
         layer._w4a_stream_recipe = recipe
         layer._w4a_stream_require_input = index > 0 and selected[index - 1]
@@ -560,7 +561,7 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
             and layer_mlp_recipe in {"nvidia_headroom", "least_squares_headroom"}
         )
         _bind_forward(layer, _layer_forward)
-        _bind_forward(layer.self_attn, _attention_forward)
+        _bind_forward(layer.self_attn, _attn_forward)
         _bind_forward(layer.mlp, _mlp_forward)
         # Headroom probes calibrate the normalized operand. Even fused norms
         # must pack that value with the frozen scale rather than reuse the
@@ -569,12 +570,12 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
             fused_norms and attention_mode == "w4a_nvfp4" and not attention_headroom
             and norm_codes_fused(layer.input_layernorm)
         )
-        layer.post_attn_layernorm._w4a_preserve_norm_codes = (
+        post_attn_norm._w4a_preserve_norm_codes = (
             fused_norms and layer_mlp_mode == "w4a_nvfp4" and not mlp_headroom
-            and norm_codes_fused(layer.post_attn_layernorm)
+            and norm_codes_fused(post_attn_norm)
         )
         _bind_forward(layer.input_layernorm, _norm_forward)
-        _bind_forward(layer.post_attn_layernorm, _norm_forward)
+        _bind_forward(post_attn_norm, _norm_forward)
 
     handles = []
     for layer, enabled in zip(layers, selected):

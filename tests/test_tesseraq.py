@@ -11,7 +11,7 @@ import torch
 
 from gptqmodel.looper import tesseraq_processor
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
-from gptqmodel.looper.input_cache import CapturedAttentionMasks, InputCache
+from gptqmodel.looper.input_cache import CapturedAttnMasks, InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.tesseraq_processor import TesseraQProcessor, _TesseraQLinear
@@ -533,7 +533,7 @@ def test_tesseraq_diagnostics_report_full_block_losses(monkeypatch):
         [torch.tensor([[[-0.2, 1.7, 0.1, -0.9]]])],
     ]
     clean_inputs = [[torch.zeros_like(batch[0])] for batch in noisy_inputs]
-    masks = CapturedAttentionMasks()
+    masks = CapturedAttnMasks()
     with torch.inference_mode():
         for keep in ([[True, False]], [[True, True]], [[False]]):
             masks.capture(None, torch.tensor(keep))

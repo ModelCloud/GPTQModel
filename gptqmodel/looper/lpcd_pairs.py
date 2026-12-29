@@ -17,9 +17,9 @@ from ..models.ports.native.dense_mlp import ActivatedGatedMLP
 from ..quantization.lpcd import (
     GPTQGrid,
     alternating_projection,
-    attention_context,
-    attention_probabilities,
-    attention_scores,
+    attn_context,
+    attn_probabilities,
+    attn_scores,
 )
 from ..utils.logger import setup_logger
 from .loop_processor import active_padding_mask
@@ -36,7 +36,7 @@ log = setup_logger()
 
 
 @dataclass
-class AttentionRows:
+class AttnRows:
     cosine: torch.Tensor | None
     sine: torch.Tensor | None
     allowed: torch.Tensor
@@ -52,7 +52,7 @@ class ScopeRows:
     keep: torch.Tensor
     residual: torch.Tensor
     target: torch.Tensor | None
-    attention: AttentionRows | None = None
+    attn: AttnRows | None = None
 
 
 @dataclass(frozen=True)
@@ -61,9 +61,9 @@ class Projection:
     rows: slice | torch.Tensor = field(default_factory=lambda: slice(None))
 
 
-def _attention_layout(layer):
-    attention = getattr(layer, "self_attn", None)
-    return getattr(getattr(attention, "forward", None), "lpcd_gqa", None)
+def _attn_layout(layer):
+    attn = getattr(layer, "self_attn", None)
+    return getattr(getattr(attn, "forward", None), "lpcd_gqa", None)
 
 
 def _residual_paths(layer):
@@ -75,16 +75,16 @@ def _projections(layer, layout):
     refs = {name: Projection(name) for names in PAIRS.values() for name in names}
     refs["mlp.gate"] = Projection("mlp.gate")
     if layout is not None and layout.fused_qkv is not None:
-        attention = layer.self_attn
-        q_width = attention.out.in_features
+        attn = layer.self_attn
+        q_width = attn.out.in_features
         fused = f"self_attn.{layout.fused_qkv}"
         fused_width = layer.get_submodule(fused).out_features
         qk_end = (q_width + fused_width) // 2
         for name, start, end in (("q", 0, q_width), ("k", q_width, qk_end), ("v", qk_end, fused_width)):
             refs[f"self_attn.{name}"] = Projection(fused, slice(start, end))
     if layout is not None and layout.gated_query:
-        attention = layer.self_attn
-        rows = torch.arange(attention.q.out_features).reshape(-1, 2, attention.head_dim)
+        attn = layer.self_attn
+        rows = torch.arange(attn.q.out_features).reshape(-1, 2, attn.head_dim)
         refs["self_attn.q"] = Projection("self_attn.q", rows[:, 0].flatten())
         refs["self_attn.gate"] = Projection("self_attn.q", rows[:, 1].flatten())
     return refs
@@ -93,7 +93,7 @@ def _projections(layer, layout):
 def available_pairs(layer, subset, config):
     if layer.training:
         return ()
-    layout = _attention_layout(layer)
+    layout = _attn_layout(layer)
     paths = _residual_paths(layer)
     mlp = getattr(layer, "mlp", None)
     supports = {
@@ -124,7 +124,7 @@ def _sample_tokens(values, row, tokens, *, unbatched_dims):
     return values[min(row, values.shape[0] - 1), tokens]
 
 
-def _attention_mask(mask, padding, row, tokens, window, causal):
+def _attn_mask(mask, padding, row, tokens, window, causal):
     indices = torch.arange(tokens.stop - tokens.start)
     distance = indices[:, None] - indices
     allowed = (distance >= 0) if causal else torch.ones_like(distance, dtype=torch.bool)
@@ -151,7 +151,7 @@ class PairCapture:
         self.config = config
         self.modes = modes
         self.teacher = teacher
-        self.attention = {}
+        self.attn = {}
         self.mlp = {}
         self._residuals = ResidualCapture()
         self._projection_outputs = local()
@@ -159,7 +159,7 @@ class PairCapture:
 
     def install(self, processor, layer, handles):
         self.paths = _residual_paths(layer)
-        self.layout = _attention_layout(layer)
+        self.layout = _attn_layout(layer)
         self.projections = _projections(layer, self.layout)
         attn = "qk" in self.modes or "vo" in self.modes
         targets = []
@@ -179,11 +179,11 @@ class PairCapture:
                             setattr(self._projection_outputs, name, output)
                     handles.append(layer.get_submodule(name).register_forward_hook(record))
             handles.append(layer.self_attn.register_forward_hook(
-                self._hook(processor, self.paths.get("self_attn.out"), attention=True), with_kwargs=True
+                self._hook(processor, self.paths.get("self_attn.out"), attn=True), with_kwargs=True
             ))
         if "ud" in self.modes:
             handles.append(layer.mlp.register_forward_hook(
-                self._hook(processor, self.paths["mlp.down"], attention=False), with_kwargs=True
+                self._hook(processor, self.paths["mlp.down"], attn=False), with_kwargs=True
             ))
         handles.append(layer.register_forward_hook(self._clear_projection_refs, always_call=True))
 
@@ -198,7 +198,7 @@ class PairCapture:
         values = getattr(self._projection_outputs, projection.name, None)
         return _capture_tensor(values[row, tokens][..., projection.rows]) if values is not None else None
 
-    def _hook(self, processor, path, *, attention):
+    def _hook(self, processor, path, *, attn):
         def capture(module, args, kwargs, output):
             batch = processor.current_batch_index()
             if batch is None or batch >= self.config.gd_batches:
@@ -206,9 +206,9 @@ class PairCapture:
             inputs = args[0] if args else kwargs.get("hidden_states", kwargs.get("x"))
             if inputs.ndim != 3:
                 raise ValueError("LPCD pairs require a batched token-by-feature branch input.")
-            with_residual = not attention or "vo" in self.modes
+            with_residual = not attn or "vo" in self.modes
             residual = self._residuals.take(path) if with_residual else None
-            if attention:
+            if attn:
                 bound = inspect.signature(module.forward).bind_partial(*args, **kwargs).arguments
                 rotary = bound.get("position_embeddings")
                 rotary_enabled = self.layout.rotary_enabled
@@ -236,12 +236,12 @@ class PairCapture:
                 if not bool(selected.any()):
                     continue
                 present = None
-                if attention:
-                    allowed, bias = _attention_mask(mask, pad_row, row, tokens, window, getattr(module, "is_causal", True))
+                if attn:
+                    allowed, bias = _attn_mask(mask, pad_row, row, tokens, window, getattr(module, "is_causal", True))
                     cosine = _sample_tokens(cos, row, tokens, unbatched_dims=2)
                     sine = _sample_tokens(sin, row, tokens, unbatched_dims=2)
                     position_ids = _sample_tokens(positions, row, tokens, unbatched_dims=1)
-                    present = AttentionRows(
+                    present = AttnRows(
                         _capture_tensor(cosine) if cosine is not None else None,
                         _capture_tensor(sine) if sine is not None else None,
                         allowed, bias, self._qk_rows("q", row, tokens), self._qk_rows("k", row, tokens),
@@ -256,7 +256,7 @@ class PairCapture:
                     _capture_tensor(inputs[row, tokens]), selected, delta, target, present,
                 )
             with self._lock:
-                (self.attention if attention else self.mlp).update(gathered)
+                (self.attn if attn else self.mlp).update(gathered)
         return capture
 
     @contextmanager
@@ -271,19 +271,19 @@ class PairCapture:
 
 
 def _on_device(rows, device):
-    attention = rows.attention
-    local_attention = None if attention is None else AttentionRows(
-        *(_capture_tensor(item, device) if item is not None else None for item in (attention.cosine, attention.sine)),
-        attention.allowed.to(device=device, copy=True),
-        _capture_tensor(attention.bias, device),
-        _capture_tensor(attention.q, device) if attention.q is not None else None,
-        _capture_tensor(attention.k, device) if attention.k is not None else None,
-        attention.positions.to(device=device, copy=True) if attention.positions is not None else None,
+    attn = rows.attn
+    local_attn = None if attn is None else AttnRows(
+        *(_capture_tensor(item, device) if item is not None else None for item in (attn.cosine, attn.sine)),
+        attn.allowed.to(device=device, copy=True),
+        _capture_tensor(attn.bias, device),
+        _capture_tensor(attn.q, device) if attn.q is not None else None,
+        _capture_tensor(attn.k, device) if attn.k is not None else None,
+        attn.positions.to(device=device, copy=True) if attn.positions is not None else None,
     )
     return ScopeRows(
         _capture_tensor(rows.inputs, device), rows.keep.to(device=device, copy=True),
         _capture_tensor(rows.residual, device), _capture_tensor(rows.target, device) if rows.target is not None else None,
-        local_attention,
+        local_attn,
     )
 
 
@@ -294,7 +294,7 @@ def _paired_rows(teacher, replay, device):
         dense, live = _on_device(teacher[key], device), _on_device(replay[key], device)
         if not torch.equal(dense.keep, live.keep) or dense.inputs.shape != live.inputs.shape:
             raise ValueError("LPCD pairs require matching dense and replay calibration rows.")
-        if live.attention is not None and not torch.equal(dense.attention.allowed, live.attention.allowed):
+        if live.attn is not None and not torch.equal(dense.attn.allowed, live.attn.allowed):
             raise ValueError("LPCD pairs require matching dense and replay attention masks.")
         yield dense, live
 
@@ -318,23 +318,23 @@ def _projection_inputs(layer, processed, device, refs, names, refined):
     return weights, biases, grids
 
 
-def _attention_losses(mode, layer, weights, biases, pairs, device, layout, postprocess):
-    attention = layer.self_attn
+def _attn_losses(mode, layer, weights, biases, pairs, device, layout, postprocess):
+    attn = layer.self_attn
     norms = tuple(
         copy.deepcopy(norm).to(device=device, dtype=torch.float32).requires_grad_(False) if norm is not None else None
-        for norm in (getattr(attention, "q_norm", None), getattr(attention, "k_norm", None))
+        for norm in (getattr(attn, "q_norm", None), getattr(attn, "k_norm", None))
     )
-    head_dim, scaling = attention.head_dim, attention.scaling
-    clip = attention.config.clip_qkv if layout.clip_qkv else None
-    softcap = getattr(attention, "attn_logit_softcapping", None)
+    head_dim, scaling = attn.head_dim, attn.scaling
+    clip = attn.config.clip_qkv if layout.clip_qkv else None
+    softcap = getattr(attn, "attn_logit_softcapping", None)
 
     def scores(q, k, rows):
         if clip is not None:
             q, k = q.clamp(-clip, clip), k.clamp(-clip, clip)
-        logits = attention_scores(
+        logits = attn_scores(
             q, k, rows.cosine, rows.sine, head_dim, scaling, *norms,
             norm_layout=layout.norm_layout, interleaved=layout.interleaved,
-            scale_queries=getattr(attention, "scale_queries", None), positions=rows.positions,
+            scale_queries=getattr(attn, "scale_queries", None), positions=rows.positions,
         )
         return logits if softcap is None else (logits / softcap).tanh() * softcap
 
@@ -342,17 +342,17 @@ def _attention_losses(mode, layer, weights, biases, pairs, device, layout, postp
         return F.linear(inputs, weight[name], biases[name])
 
     def qk_loss(dense, live):
-        selected = live.attention.allowed & live.keep[:, None]
+        selected = live.attn.allowed & live.keep[:, None]
         if not bool(selected.any()):
             return None
-        target = scores(dense.attention.q, dense.attention.k, dense.attention)
+        target = scores(dense.attn.q, dense.attn.k, dense.attn)
         selected = selected.expand_as(target)
         count = int(selected.sum())
 
         def loss(current):
             prediction = scores(
                 projected(current, live.inputs, "self_attn.q"),
-                projected(current, live.inputs, "self_attn.k"), live.attention,
+                projected(current, live.inputs, "self_attn.k"), live.attn,
             )
             return (prediction - target).masked_fill(~selected, 0).square().sum() / count
         return loss
@@ -360,9 +360,9 @@ def _attention_losses(mode, layer, weights, biases, pairs, device, layout, postp
     def vo_loss(dense, live):
         fixed_scores = scores(
             projected(weights, live.inputs, "self_attn.q"),
-            projected(weights, live.inputs, "self_attn.k"), live.attention,
+            projected(weights, live.inputs, "self_attn.k"), live.attn,
         )
-        probabilities = attention_probabilities(fixed_scores, live.attention.allowed, live.attention.bias)
+        probabilities = attn_probabilities(fixed_scores, live.attn.allowed, live.attn.bias)
         gate = projected(weights, live.inputs, "self_attn.gate").sigmoid() if layout.gated_query else None
         target = postprocess(dense.target[live.keep]) + dense.residual[live.keep] - live.residual[live.keep]
 
@@ -370,7 +370,7 @@ def _attention_losses(mode, layer, weights, biases, pairs, device, layout, postp
             values = projected(current, live.inputs, "self_attn.v")
             if clip is not None:
                 values = values.clamp(-clip, clip)
-            context = attention_context(probabilities, values, head_dim)
+            context = attn_context(probabilities, values, head_dim)
             if gate is not None:
                 context = context * gate
             prediction = postprocess(projected(current, context[live.keep], "self_attn.out"))
@@ -431,8 +431,8 @@ def refine_pairs(layer, processed, teacher, replay, config):
                     weight_names += ("self_attn.gate",)
                 weights, biases, grids = _projection_inputs(layer, processed, device, refs, weight_names, names)
                 weights.update({name: value for name, value in changed.items() if name in weights})
-                pairs = _paired_rows(teacher.attention, replay.attention, device)
-                losses = _attention_losses(mode, layer, weights, biases, pairs, device, replay.layout, postprocess)
+                pairs = _paired_rows(teacher.attn, replay.attn, device)
+                losses = _attn_losses(mode, layer, weights, biases, pairs, device, replay.layout, postprocess)
             if not losses:
                 continue
             accepts, baseline, final = alternating_projection(weights, grids, names, losses, config)

@@ -995,7 +995,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         return unwrap_hooked_linears(module)
 
     @staticmethod
-    def _force_layer_eager_attention(layer: torch.nn.Module) -> list[tuple[object, str, object]]:
+    def _force_layer_eager_attn(layer: torch.nn.Module) -> list[tuple[object, str, object]]:
         """Temporarily force live-layer grouped optimization onto eager attention kernels."""
         overrides: list[tuple[object, str, object]] = []
         seen_configs: set[int] = set()
@@ -1021,7 +1021,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         return overrides
 
     @staticmethod
-    def _restore_layer_attention_impl(overrides: list[tuple[object, str, object]]) -> None:
+    def _restore_layer_attn_impl(overrides: list[tuple[object, str, object]]) -> None:
         """Restore any attention implementation overrides after live-layer grouped optimization."""
         for config, attr, original_value in reversed(overrides):
             setattr(config, attr, original_value)
@@ -2409,7 +2409,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         target_device = group_modules[0].weight.device
         layer = copy.deepcopy(state.layer_module).to(device=target_device, dtype=torch.float32)
         self._strip_hooked_linear_wrappers(layer)
-        attn_impl_overrides = self._force_layer_eager_attention(layer)
+        attn_impl_overrides = self._force_layer_eager_attn(layer)
         replay_batches_train, replay_batches_val = self._replay_batches_from_state(state)
         metadata_cache: dict[tuple[int, str], torch.Tensor] = {}
         optim_modules: dict[str, _ParoOptimLinear] = {}
@@ -2475,7 +2475,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                 )
             return results, val_loss
         finally:
-            self._restore_layer_attention_impl(attn_impl_overrides)
+            self._restore_layer_attn_impl(attn_impl_overrides)
             del layer
 
     @staticmethod

@@ -26,7 +26,7 @@ class QESCProcessor(GPTQProcessor):
 
     method = METHOD.QESC
     format = FORMAT.GPTQ
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
 
     def __init__(self, *args, teacher_cache=None, **kwargs):
         super().__init__(*args, **kwargs)

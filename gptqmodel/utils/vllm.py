@@ -215,7 +215,7 @@ def _coerce_token_batch(value: Any) -> list[list[int]]:
     return rows
 
 
-def _apply_attention_mask(token_batch: list[list[int]], attention_mask: Any) -> list[list[int]]:
+def _apply_attn_mask(token_batch: list[list[int]], attention_mask: Any) -> list[list[int]]:
     if attention_mask is None:
         return token_batch
     if torch.is_tensor(attention_mask):
@@ -275,7 +275,7 @@ def _normalize_vllm_inputs(prompts: Any, input_ids: Any, attention_mask: Any):
         return list(value), None
 
     token_batch = _coerce_token_batch(value)
-    return None, _apply_attention_mask(token_batch, attention_mask)
+    return None, _apply_attn_mask(token_batch, attention_mask)
 
 
 def _original_token_rows(prompts: Any, input_ids: Any):

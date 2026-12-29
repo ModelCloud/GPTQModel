@@ -436,7 +436,7 @@ flowchart LR
 A decoder may receive a full square attention mask even when calibration
 statistics only need a row of valid token positions for each sample.
 `StageInputsCapture` derives these compact rows once from each captured layer
-mask. `CapturedAttentionMasks` stores them alongside the original attention
+mask. `CapturedAttnMasks` stores them alongside the original attention
 masks, without adding arguments to model forwards. Continuation stores only
 the original masks, preserving the existing checkpoint layout and calibration
 identity. A resumed cache can derive the compact mask from its original masks.
@@ -450,7 +450,7 @@ identity. A resumed cache can derive the compact mask from its original masks.
 ```mermaid
 flowchart TD
     A["StageInputsCapture captures the decoder mask"] --> B["normalize_replay_keep_mask"]
-    B --> C["CapturedAttentionMasks records full and compact masks"]
+    B --> C["CapturedAttnMasks records full and compact masks"]
     C --> D{"replay_keep_mask finds the same token grid"}
     D -- "yes" --> E["Move the compact mask to the replay device"]
     D -- "no or missing compact mask" --> F["normalize_replay_keep_mask derives the vector"]

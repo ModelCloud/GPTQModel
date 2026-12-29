@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence
 import torch
 
 from .. import DEVICE_THREAD_POOL
-from ..looper.input_cache import CapturedAttentionMasks, InputCache, spill_writer
+from ..looper.input_cache import CapturedAttnMasks, InputCache, spill_writer
 from ..nn_modules.hooked_linear import StopForward
 from ..quantization.config import QuantizeEmbed
 from ..utils.ctx import ctx
@@ -213,7 +213,7 @@ class StageInputsCapture:
 
         src_inputs: List[List[torch.Tensor]] = []
         layer_inputs: List[List[torch.Tensor]] = []
-        attention_masks = CapturedAttentionMasks()
+        attention_masks = CapturedAttnMasks()
         position_ids: List[Optional[torch.Tensor]] = []
         layer_input_kwargs: List[Dict[str, Any]] = []
         branch_first_indices = _branch_first_layer_indices(layer_names)
@@ -486,7 +486,7 @@ class StageInputsCapture:
                     "layer_inputs": [],
                     "layer_input_kwargs": [],
                     "position_ids": [],
-                    "attention_masks": CapturedAttentionMasks(),
+                    "attention_masks": CapturedAttnMasks(),
                 }
 
             def _make_branch_hook(branch_index: int):

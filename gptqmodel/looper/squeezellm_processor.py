@@ -42,7 +42,7 @@ class SqueezeLLMProcessor(LoopProcessor):
     linear_cls = SqueezeLLMLinear
     method = METHOD.SQUEEZELLM
     format = FORMAT.SQUEEZELLM
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(required=False, replay_after_process=False),

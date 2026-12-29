@@ -35,7 +35,7 @@ class TestMoEExpertBatching(unittest.TestCase):
         self.looper.gptq_model.quantize_config.auto_forward_data_parallel = False
 
         # Setup mocks
-        self.looper._is_attention_module_name.return_value = False
+        self.looper._is_attn_module_name.return_value = False
         self.looper._extract_moe_group_key.return_value = "moe.experts"
         self.looper._moe_subset_threshold = 2
         # Mock device preparation to return proper torch.device

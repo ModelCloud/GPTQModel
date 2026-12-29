@@ -229,7 +229,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
     reuses_native_capture = True
     offloads_finalized_modules = True
     preprocess_receives_loop_fallback = True
-    supports_attention_sink_weight = True
+    supports_attn_sink_weight = True
 
     lifecycle = ProcessorLifecycleConfig(
         forward=ForwardConfig(

@@ -280,7 +280,7 @@ def _packed_tile_kernel(matrix, storage_tile):
     )
 
 
-def packed_attention(query, chunks, book, signs, key_bits, scale):
+def packed_attn(query, chunks, book, signs, key_bits, scale):
     """Compute attention in the SealKV basis and rotate the merged result."""
     batch, qheads, _, width = query.shape
     sink, *spans, tail = chunks

@@ -109,9 +109,9 @@ def pack_llama_affine_stages(fitted, records, *, group_size, scale_dtype=torch.f
 
     exported = copy.deepcopy(fitted).cpu()
     names = tuple(projections or staged_projection_names(fitted))
-    attention = tuple(attention_projections or names[:4])
+    attn = tuple(attention_projections or names[:4])
     for name in names:
-        stage = name if name in records else ('attention' if name in attention else 'mlp')
+        stage = name if name in records else ('attention' if name in attn else 'mlp')
         key = 'weight' if stage == name else name+'.weight'
         record = records[stage]
         linear = exported.get_submodule(name)

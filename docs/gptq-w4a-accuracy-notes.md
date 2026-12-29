@@ -2536,7 +2536,7 @@ The fix separates the two roles a carrier plays:
   quantization error it was written to measure.
 
 Pack sites now attach the exact source value: `_as_stream` (layer entry),
-`_add_stream` (both residual adds), `_norm_forward`, `_attention_forward`
+`_add_stream` (both residual adds), `_norm_forward`, `_attn_forward`
 (o_proj operand), and `_mlp_forward` (down_proj operand). `rescale_tokens`
 scales the reference alongside the token multiplier so the version-4 fused
 RMSNorm stays consistent.

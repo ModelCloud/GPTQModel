@@ -663,7 +663,7 @@ output contract.
 
 ```mermaid
 flowchart TD
-    A["packed_attention"] --> B{"BF16, four query heads per KV head, and at least 32,384 packed tokens?"}
+    A["packed_attn"] --> B{"BF16, four query heads per KV head, and at least 32,384 packed tokens?"}
     B -->|Yes| C["96-token matrix tile"]
     B -->|No| D["48-token scalar tile with FP32 value scratch"]
     C --> E["FP32 merge of tile outputs and normalizers"]

@@ -1403,7 +1403,7 @@ if tl is not None:
         ).to(tl.float32, bitcast=True)
 
     @jit
-    def _attention_tile(
+    def _attn_tile(
         SK,
         SV,
         TK,
@@ -1578,7 +1578,7 @@ if tl is not None:
         return m, total, accum
 
     @jit
-    def _attention_split_body(
+    def _attn_split_body(
         Q,
         QR,
         SK,
@@ -1645,7 +1645,7 @@ if tl is not None:
             q = _hadamard_vector(q, col, LOG_D) * (D**-0.5) * tl.load(SIGNS + col)
         if WIDE_DOT:
             q = _round_tf32(q)
-        m, total, accum = _attention_tile(
+        m, total, accum = _attn_tile(
             SK,
             SV,
             TK,
@@ -1690,7 +1690,7 @@ if tl is not None:
         )
         if STRIP > 1 and split >= 384 // T:
             for sub in range(1, STRIP):
-                tile_m, tile_sum, tile_v = _attention_tile(
+                tile_m, tile_sum, tile_v = _attn_tile(
                     SK,
                     SV,
                     TK,
@@ -1759,7 +1759,7 @@ if tl is not None:
             tl.store(LSE + 2 * out_row + 1, total)
 
     @jit(do_not_specialize=["tail_stride", "blocks"])
-    def _attention_split(
+    def _attn_split(
         Q,
         QR,
         SK,
@@ -1802,7 +1802,7 @@ if tl is not None:
         STRIP: tl.constexpr,
         APPEND,
     ):
-        _attention_split_body(
+        _attn_split_body(
             Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
             MASK, PART, LSE, blocks, tail, tail_stride,
             BH, QH, GROUP, D, LOG_D, KB, VB, SM_B, SM_H, SM_T,
@@ -1811,7 +1811,7 @@ if tl is not None:
         )
 
     @jit(do_not_specialize=["tail_stride", "blocks"])
-    def _attention_split_nomask(
+    def _attn_split_nomask(
         Q,
         QR,
         SK,
@@ -1849,7 +1849,7 @@ if tl is not None:
         STRIP: tl.constexpr,
         APPEND,
     ):
-        _attention_split_body(
+        _attn_split_body(
             Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
             Q, PART, LSE, blocks, tail, tail_stride,
             BH, QH, GROUP, D, LOG_D, KB, VB, 0, 0, 0,
@@ -1858,7 +1858,7 @@ if tl is not None:
         )
 
     @jit(do_not_specialize=["splits"])
-    def _attention_merge(
+    def _attn_merge(
         PART, LSE, OUT, SIGNS, splits, D: tl.constexpr, S: tl.constexpr, C: tl.constexpr,
         LOG_D: tl.constexpr, ROTATE: tl.constexpr,
     ):
@@ -2012,7 +2012,7 @@ def uses_grouped_tiles(query, heads):
     return query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and query.shape[-1] >= 16
 
 
-def _attention_strip(batch, qheads, dim, context, blocks, dtype, output_only, key_bits, value_bits):
+def _attn_strip(batch, qheads, dim, context, blocks, dtype, output_only, key_bits, value_bits):
     # More independent CTAs hide the two wider dots at batch one.
     if output_only and dtype == torch.bfloat16:
         return 1
@@ -2258,7 +2258,7 @@ def _launch(kernel, grid, args, key, stream, device, *, direct_ready=None, direc
     return runner(*args, stream=stream)
 
 
-def _attention_plan(query, sink, blocks, kb, vb):
+def _attn_plan(query, sink, blocks, kb, vb):
     """Cache the geometry-only part of the packed attention launch."""
     batch, qheads, _, dim = query.shape
     heads = sink["k"].shape[1]
@@ -2267,7 +2267,7 @@ def _attention_plan(query, sink, blocks, kb, vb):
     grouped = query.dtype in (torch.bfloat16, torch.float16) and 1 < group <= 16 and dim >= 16
     head_merge = grouped and dim == 128 and qheads >= 16
     output_only = head_merge and batch == 1 and 4096 <= context <= 6144
-    strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
+    strip = _attn_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
     splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
     rotated = context >= 8192 or (batch >= 8 and grouped and qheads >= 16 and dim == 128 and context >= 4096)
     merge_rotates = head_merge and splits <= 128 and (rotated or output_only)
@@ -2294,7 +2294,7 @@ def _attention_plan(query, sink, blocks, kb, vb):
     )
 
 
-def _packed_attention(
+def _packed_attn(
     query, sink, tail, arena, blocks, book, signs, kb, vb, mask, scale, *,
     workspace=None, strip=None, append=(), internal_aligned=False,
     tail_storage=None, tail_length=None, plan=None, pointer_cache=None,
@@ -2348,7 +2348,7 @@ def _packed_attention(
         head_merge = grouped and dim == 128 and qheads >= 16
         output_only = head_merge and batch == 1 and 4096 <= context <= 6144
         if strip is None:
-            strip = _attention_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
+            strip = _attn_strip(batch, qheads, dim, context, blocks, query.dtype, output_only, kb, vb)
         splits = 6 + (blocks + 4 * strip - 1) // (4 * strip)
         mask_kind = 0 if mask is None else (1 if mask.dtype == torch.bool else 2)
         strides = (
@@ -2709,7 +2709,7 @@ def _packed_attention(
                     strip,
                     append_ptr,
                 )
-            split_kernel = _attention_split_nomask
+            split_kernel = _attn_split_nomask
             split_key = (
                 "split",
                 split_signature,
@@ -2831,7 +2831,7 @@ def _packed_attention(
                     strip,
                     append_ptr,
                 )
-            split_kernel = _attention_split
+            split_kernel = _attn_split
             split_key = (
                 "split",
                 split_signature,
@@ -2884,7 +2884,7 @@ def _packed_attention(
             merged_ptr = None
             merge_ptr_args = None
         _launch(
-            _attention_merge,
+            _attn_merge,
             (batch * qheads, dim // columns),
             (partials, lse, merged, signs, splits, dim, split_width, columns, log_dim, merge_rotates),
             (

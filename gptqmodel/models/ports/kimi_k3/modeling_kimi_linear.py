@@ -34,7 +34,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ....utils.leapquant import (
     LeapQuantCacheMixin,
     LeapQuantConfig,
-    LeapQuantLinearAttentionLayer,
+    LeapQuantLinearAttnLayer,
     validate_leapquant_inputs,
 )
 from ..model_entry import TypedModelBase
@@ -111,7 +111,7 @@ def pad_input(
     return out.view(batch_size, seq_len, *hidden_states.shape[1:])
 
 
-class KimiDeltaCacheLayer(LeapQuantLinearAttentionLayer):
+class KimiDeltaCacheLayer(LeapQuantLinearAttnLayer):
     """KDA cache layer: q/k/v short-convolution states plus the delta-rule recurrent state.
 
     The states are the eager FLA kernels' own final states, stored as-is when

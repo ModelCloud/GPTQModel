@@ -40,7 +40,7 @@ from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.torch import CPU
 from .gptq_processor import GPTQProcessor
-from .input_cache import CapturedAttentionMasks
+from .input_cache import CapturedAttnMasks
 from .loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -136,7 +136,7 @@ class ReCastProcessor(GPTQProcessor):
 
     heavy_finalize = True
     offloads_finalized_modules = False
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
     checkpoint_subset_boundaries = False
 
     calibration_dataset_owner = "ReCastProcessor"
@@ -403,7 +403,7 @@ class ReCastProcessor(GPTQProcessor):
                         if torch.is_tensor(item) and item.ndim >= 2
                     ]
                     keep = (
-                        CapturedAttentionMasks.keep_for_batch(
+                        CapturedAttnMasks.keep_for_batch(
                             attention_masks, index
                         )
                         if attention_masks is not None
@@ -700,7 +700,7 @@ class ReCastProcessor(GPTQProcessor):
                     )
                 attention_masks = state.get("attention_masks")
                 keep = (
-                    CapturedAttentionMasks.keep_for_batch(
+                    CapturedAttnMasks.keep_for_batch(
                         attention_masks, source_index
                     )
                     if attention_masks is not None

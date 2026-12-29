@@ -332,7 +332,7 @@ flowchart TD
     C -->|Missing| D["Raise before forward binding"]
     C -->|Complete| E["Validate width and packed policy"]
     E --> F["Bind forward to the resolved child names"]
-    F --> G["_attention_forward and _mlp_forward"]
+    F --> G["_attn_forward and _mlp_forward"]
     F --> H["_refresh_headroom_consumers"]
 ```
 
@@ -486,7 +486,7 @@ qcfg = GPTQConfig(
 | --- | --- | --- | --- |
 | `mode` | `str` | `"w4afp8"` | Default activation format for both projection groups. `w4afp8` or `w4a_nvfp4`. |
 | `recipe` | `str \| None` | `None` | NVFP4 block-scale recipe. Only valid when `mode="w4a_nvfp4"`. |
-| `attention` | `ActivationAttentionConfig \| None` | `None` | Override for the attention projection group. |
+| `attention` | `ActivationAttnConfig \| None` | `None` | Override for the attention projection group. |
 | `mlp` | `ActivationMlpConfig \| None` | `None` | Per-layer override for the MLP projection group. |
 | `global_scales` | `dict[str, float] \| None` | `None` | Calibrated producer-to-scale map. Requires NVFP4. |
 

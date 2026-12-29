@@ -1042,7 +1042,7 @@ def _mlx_prompt_list(prompt):
     raise TypeError(f"MLX prompt must be a string, token list, or tensor: {type(prompt).__name__}")
 
 
-def _mlx_attention_mask_rows(attention_mask):
+def _mlx_attn_mask_rows(attention_mask):
     if attention_mask is None:
         return None
     if torch.is_tensor(attention_mask):
@@ -1061,7 +1061,7 @@ def _mlx_strip_padding(prompts, attention_mask, pad_token_id):
     trims leading and trailing pad ids.
     """
 
-    rows = _mlx_attention_mask_rows(attention_mask)
+    rows = _mlx_attn_mask_rows(attention_mask)
     if rows is not None:
         if rows and not isinstance(rows[0], (list, tuple)):
             rows = [rows]
