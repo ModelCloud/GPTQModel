@@ -44,6 +44,11 @@ These changes are on `main`. For a working 7.15 installation, start with the
 
 ### Calibration and numerical behavior
 
+- [QESC](../qesc.md) calibrates supported MoE routers after attention
+  quantization and before GPTQ quantizes the experts. Set `qesc_top_k`
+  explicitly to choose how many expert scores to keep per calibration token.
+  Saved checkpoints retain dense routers and standard GPTQ packing. Layer
+  checkpoint resume is unavailable. [PR #11186](https://github.com/ModelCloud/GPTQModel/pull/11186)
 - [Dataset mask classification](../attention-mask-keep-classification.md)
   distinguishes all-padding rows from additive masks. Gemma 4 and Gemma 4
   Unified share visibility logic between native execution and layer replay,
