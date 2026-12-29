@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# GPU=-1
 
 """Importing GPT-QModel must preserve caller device-visibility variables.
 
