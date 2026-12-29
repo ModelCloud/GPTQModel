@@ -174,6 +174,7 @@ CONFIG = vendored.CONFIG | _entries({
     "sew": "sew.configuration.SEWConfig",
     "sew-d": "sew_d.configuration.SEWDConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
+    "switch_transformers": "switch_transformers.configuration.SwitchTransformersConfig",
     "t5": "t5.configuration.T5Config",
     "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",

@@ -893,6 +893,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
         "step_robotics"
     ],
+    "gptqmodel.models.ports.switch_transformers.configuration.SwitchTransformersConfig": [
+        "switch_transformers"
+    ],
     "gptqmodel.models.ports.t5.configuration.MT5Config": [
         "mt5"
     ],
