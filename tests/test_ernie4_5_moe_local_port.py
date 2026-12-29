@@ -272,3 +272,66 @@ def test_awq_scales_and_quantizes_every_native_projection_and_preserves_routers(
         torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0, msg=name)
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids).logits, logits, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_router_matches_reference_dtype_rounding(dtype):
+    from transformers.models.ernie4_5_moe.modeling_ernie4_5_moe import (
+        Ernie4_5_MoeTopKRouter as ReferenceRouter,
+    )
+
+    from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeTopKRouter
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    kwargs = {"hidden_size": 8, "moe_num_experts": 4, "moe_k": 2, "moe_norm_min": 1e-12}
+    expected_router = ReferenceRouter(Ernie4_5_MoeConfig(**kwargs)).to(device=device, dtype=dtype)
+    actual_router = Ernie4_5_MoeTopKRouter(VendoredErnie4_5_MoeConfig(**kwargs)).to(
+        device=device, dtype=dtype
+    )
+    torch.manual_seed(0)
+    weight = (torch.randn(4, 8, device=device) * 0.5).to(dtype)
+    bias = torch.tensor([[-0.1, 0.2, 0.0, 0.05]], device=device, dtype=torch.float32)
+    expected_router.weight.data.copy_(weight.float())
+    actual_router.weight.data.copy_(weight.float())
+    expected_router.moe_statics.e_score_correction_bias.data.copy_(bias)
+    actual_router.moe_statics.e_score_correction_bias.data.copy_(bias)
+    inputs = (torch.randn(16, 8, device=device) * 2).to(dtype)
+
+    with torch.no_grad():
+        expected_logits, expected_weights, expected_indices = expected_router(inputs)
+        actual_logits, actual_weights, actual_indices = actual_router(inputs)
+
+    assert actual_weights.dtype == expected_weights.dtype == dtype
+    torch.testing.assert_close(actual_logits, expected_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+    assert torch.equal(actual_indices, expected_indices)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA autocast required")
+def test_router_matches_reference_under_autocast():
+    from transformers.models.ernie4_5_moe.modeling_ernie4_5_moe import (
+        Ernie4_5_MoeTopKRouter as ReferenceRouter,
+    )
+
+    from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeTopKRouter
+
+    kwargs = {"hidden_size": 8, "moe_num_experts": 4, "moe_k": 2, "moe_norm_min": 1e-12}
+    expected_router = ReferenceRouter(Ernie4_5_MoeConfig(**kwargs)).cuda()
+    actual_router = Ernie4_5_MoeTopKRouter(VendoredErnie4_5_MoeConfig(**kwargs)).cuda()
+    torch.manual_seed(0)
+    weight = torch.randn(4, 8, device="cuda") * 0.5
+    bias = torch.tensor([[-0.1, 0.2, 0.0, 0.05]], device="cuda")
+    expected_router.weight.data.copy_(weight)
+    actual_router.weight.data.copy_(weight)
+    expected_router.moe_statics.e_score_correction_bias.data.copy_(bias)
+    actual_router.moe_statics.e_score_correction_bias.data.copy_(bias)
+    inputs = torch.randn(16, 8, device="cuda") * 2
+
+    with torch.autocast("cuda", dtype=torch.bfloat16), torch.no_grad():
+        expected_logits, expected_weights, expected_indices = expected_router(inputs)
+        actual_logits, actual_weights, actual_indices = actual_router(inputs)
+
+    assert actual_logits.dtype == torch.float32
+    torch.testing.assert_close(actual_logits, expected_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+    assert torch.equal(actual_indices, expected_indices)
