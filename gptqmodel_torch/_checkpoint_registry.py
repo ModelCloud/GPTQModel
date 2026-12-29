@@ -240,6 +240,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.gpt_neox_japanese.GPTNeoXJapaneseConfig": [
         "gpt_neox_japanese"
     ],
+    "gptqmodel.models.ports.granite4_vision.configuration.Granite4VisionConfig": [
+        "granite4_vision"
+    ],
     "gptqmodel.models.ports.granite_docling.GraniteDoclingConfig": [
         "granite_docling"
     ],

@@ -158,6 +158,7 @@ from .definitions.gptj import GptJQModel  # noqa: E402
 from .definitions.granitemoe import GraniteMoeQModel
 from .definitions.granitemoehybrid import GraniteMoeHybridQModel
 from .definitions.granitemoe_swa import GraniteMoeSWAQModel
+from .definitions.granite4_vision import Granite4VisionQModel
 from .definitions.granite_speech import GraniteSpeechQModel
 from .definitions.granite_speech_plus import GraniteSpeechPlusQModel
 from .definitions.granite_swa import GraniteSWAQModel
@@ -801,6 +802,7 @@ MODEL_MAP = {
     "mage_vl": MageVLQModel,
     "granite": LlamaQModel, # 100% llama clone
     "granite_swa": GraniteSWAQModel,
+    "granite4_vision": Granite4VisionQModel,
     "granite_speech": GraniteSpeechQModel,
     "granite_speech_plus": GraniteSpeechPlusQModel,
     "granitemoe": GraniteMoeQModel,

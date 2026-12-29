@@ -78,6 +78,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | GPT-OSS | `gpt_oss` |
 | Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
 | Granite Docling | `granite_docling` |
+| [Granite 4.0 3B Vision](#granite-40-3b-vision) | `granite4_vision` |
 | Granite Speech | `granite_speech` |
 | Granite Speech Plus | `granite_speech_plus` |
 | GRIN-MoE | `grinmoe` |
@@ -1190,6 +1191,27 @@ the original resolution and prepares the batch for `model.generate`.
 For GPTQ or AWQ, use processor-prepared calibration rows with representative
 images and text. Quantization targets the language decoder projections and
 keeps the CLIP vision tower, projector, and image newline in floating point.
+
+### Granite 4.0 3B Vision
+
+The model supports text-only and any-resolution image-to-text generation.
+Image requests use the released vision adapter, SigLIP image encoder, and
+Q-Former projectors. GPTQ and AWQ quantize the six base projections in each
+language decoder layer. Saved artifacts carry the adapter safetensors and
+configuration for image inference.
+
+```mermaid
+flowchart LR
+    Text[Prompt] --> Processor[Granite4VisionProcessor]
+    Image[Image] --> Processor
+    Processor -->|Tiles| Vision[SigLIP and Q-Former projectors]
+    Processor -->|Tokenicer IDs| Decoder[Granite4VisionTextModel]
+    Vision -->|Image feature routes| Decoder
+    Adapter[Vision adapter safetensors] -->|Image request rows| Decoder
+    Decoder --> Tokens[Generated tokens]
+```
+
+[Granite 4.0 3B Vision checkpoint](https://huggingface.co/ibm-granite/granite-4.0-3b-vision/tree/bf108f36960fb4df79bf035e506c592f4ee3c2d3)
 
 ### Granite Speech 3.3
 

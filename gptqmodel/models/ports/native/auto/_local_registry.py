@@ -129,6 +129,7 @@ _DECODERS = {
 CONFIG = vendored.CONFIG | _entries({
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
     "minicpm_ocr_vision": "minicpm_ocr.configuration.MiniCPMOcrVisionConfig",
+    "granite4_vision": "granite4_vision.configuration.Granite4VisionConfig",
     "canary": "canary.configuration.CanaryConfig",
     "canary_decoder": "canary.configuration.CanaryDecoderConfig",
     "idefics": "idefics.configuration.IdeficsConfig",
@@ -343,6 +344,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrForConditionalGeneration",
+    "granite4_vision": "granite4_vision.modeling.Granite4VisionForConditionalGeneration",
     "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
@@ -409,6 +411,7 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
+    "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
@@ -472,6 +475,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
+    "granite4_vision",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text",
