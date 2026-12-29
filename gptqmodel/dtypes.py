@@ -49,6 +49,14 @@ class _ComputeLinear(nn.Linear):
         return F.linear(input, self.weight.to(input.dtype), bias)
 
 
+class _ComputeLayerNorm(nn.LayerNorm):
+    """Cast low-precision affine parameters for the current input only."""
+
+    def forward(self, input):
+        bias = self.bias.to(input.dtype) if self.bias is not None else None
+        return F.layer_norm(input, self.normalized_shape, self.weight.to(input.dtype), bias, self.eps)
+
+
 def _cast_output(module, args, output):
     return output.to(module._output_dtype)
 
@@ -122,7 +130,8 @@ class DtypePlan:
                     target = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
                 else:
                     target = getattr(value, "dtype", None)
-            if isinstance(module, nn.LayerNorm) and target not in (None, compute, torch.float32):
+            custom_layer_norm = isinstance(module, nn.LayerNorm) and type(module) is not nn.LayerNorm
+            if custom_layer_norm and target not in (None, compute, torch.float32):
                 raise ValueError(f"{name} requires the compute dtype or FP32 for layer normalization")
             if target not in _DENSE or target == compute:
                 continue
@@ -137,7 +146,7 @@ class DtypePlan:
         return cls(compute, targets)
 
     def install(self, model):
-        """Adapt ordinary projections before placement installs offload hooks."""
+        """Adapt ordinary projections and normalization layers before placement installs offload hooks."""
         for name, dtype in self.parameters.items():
             if not name.endswith(".weight"):
                 continue
@@ -148,12 +157,16 @@ class DtypePlan:
             if type(module) is nn.Linear:
                 replacement = _ComputeLinear(module.in_features, module.out_features, module.bias is not None,
                                              device="meta", dtype=dtype)
-                replacement.weight = module.weight
-                replacement.bias = module.bias
-                replacement.train(module.training)
-                model.set_submodule(path, replacement)
+            elif type(module) is nn.LayerNorm and dtype != torch.float32:
+                replacement = _ComputeLayerNorm(module.normalized_shape, eps=module.eps, bias=module.bias is not None,
+                                                device="meta", dtype=dtype)
             else:
                 module._output_dtype = self.compute
                 module.register_forward_hook(_cast_output)
+                continue
+            replacement.weight = module.weight
+            replacement.bias = module.bias
+            replacement.train(module.training)
+            model.set_submodule(path, replacement)
         model._planned_storage_dtypes = self.parameters
         model.dtypes = self.from_model(model, self.compute)
