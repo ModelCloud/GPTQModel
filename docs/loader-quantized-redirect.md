@@ -188,7 +188,8 @@ dtype planning reads the original mapping before streaming these entries.
 Direct loads compare adjacent natural keys before reading values. If the
 mapping is already ordered, they iterate it without retaining a full set of
 sort keys. For a short unordered tail the loader inserts remaining keys
-into the verified prefix in stable order. For larger tails within the final eighth of the mapping, the loader finds
+into the verified prefix in stable order. For larger tails within the final
+eighth of the mapping, the loader finds
 the smallest remaining key and sorts only the suffix that can change.
 Earlier inversions trigger a full sort. Loads with transforms still retain resolved
 entries to replay them once.
