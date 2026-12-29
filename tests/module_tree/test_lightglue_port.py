@@ -111,11 +111,11 @@ def test_depth_and_width_decisions_restore_original_indices():
 
 @torch.inference_mode()
 def test_attention_uses_opposite_view_and_masks_padding():
-    from gptqmodel.models.ports.lightglue.modeling import Attention
+    from gptqmodel.models.ports.lightglue.modeling import LightGlueAttn
 
     with torch.random.fork_rng():
         torch.manual_seed(17)
-        layer = Attention().eval()
+        layer = LightGlueAttn().eval()
         data = torch.randn(2, 4, 256)
     valid = torch.tensor([[True, True, True, True], [True, False, True, False]])
     actual = layer(data, valid)

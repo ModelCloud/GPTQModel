@@ -26,7 +26,7 @@ def rotate(x, phase):
     return x * phase.cos() + perpendicular * phase.sin()
 
 
-class Attention(nn.Module):
+class LightGlueAttn(nn.Module):
     def __init__(self):
         super().__init__()
         self.q = nn.Linear(256, 256)
@@ -63,9 +63,9 @@ class Update(nn.Module):
 class MatchingLayer(nn.Module):
     def __init__(self):
         super().__init__()
-        self.self_attn = Attention()
+        self.self_attn = LightGlueAttn()
         self.mlp = Update()
-        self.cross_attn = Attention()
+        self.cross_attn = LightGlueAttn()
         self.cross_mlp = Update()
 
     def forward(self, hidden_states, point_mask, phase, **kwargs):
