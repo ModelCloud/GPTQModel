@@ -450,13 +450,33 @@ class FITQLinear(WeightOnlyQuantLinear):
 
         rows_per_tile = max(codec.TILE, self.DECODE_TILE_VALUES // self.in_features)
         tile_rows = (rows_per_tile // codec.TILE) * codec.TILE
-        outputs = []
-        for start in range(0, self.out_features, tile_rows):
+        if self.out_features <= tile_rows:
+            return torch.nn.functional.linear(xr, self._rotated_rows(0, self.out_features))
+        if torch.is_grad_enabled() and xr.requires_grad:
+            outputs = []
+            for start in range(0, self.out_features, tile_rows):
+                end = min(start + tile_rows, self.out_features)
+                weight = self._rotated_rows(start, end)
+                outputs.append(torch.nn.functional.linear(xr, weight))
+                del weight
+            return torch.cat(outputs, dim=-1)
+
+        # Write each rounded tile straight into the visible output instead of
+        # retaining every tile until ``torch.cat`` duplicates the full output.
+        first_end = min(tile_rows, self.out_features)
+        weight = self._rotated_rows(0, first_end)
+        first = torch.nn.functional.linear(xr, weight)
+        del weight
+        output = torch.empty((*xr.shape[:-1], self.out_features), dtype=first.dtype, device=first.device)
+        output[..., :first_end].copy_(first)
+        del first
+        for start in range(first_end, self.out_features, tile_rows):
             end = min(start + tile_rows, self.out_features)
             weight = self._rotated_rows(start, end)
-            outputs.append(torch.nn.functional.linear(xr, weight))
-            del weight
-        return outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=-1)
+            tile = torch.nn.functional.linear(xr, weight)
+            output[..., start:end].copy_(tile)
+            del weight, tile
+        return output
 
     # ------------------------------------------------------------------ forward
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -466,13 +486,39 @@ class FITQLinear(WeightOnlyQuantLinear):
         with fp32_epilogue_context(x.device.type):
             sign_in = self.signs("in")
             sign_out = self.signs("out")
-            xr = codec.rotate(
-                x.to(torch.float32), None if sign_in is None else sign_in.to(x.device), self.rot_in
-            )
+            sign_in = None if sign_in is None else sign_in.to(x.device)
+            sign_out = None if sign_out is None else sign_out.to(x.device)
+            if self.rot_in == 1:
+                xr = x.to(torch.float32)
+            else:
+                # Own one contiguous FP32 copy, then fold the sign multiply
+                # into it before the butterfly instead of materializing a
+                # second full-size activation tensor.
+                xr = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+                xr.copy_(x)
+                if torch.is_grad_enabled() and (
+                    x.requires_grad or (sign_in is not None and sign_in.requires_grad)
+                ):
+                    xr = codec.rotate(xr, sign_in, self.rot_in)
+                else:
+                    xr = codec._rotate_owned(xr, sign_in, self.rot_in)
+            del sign_in
             y = self._linear_rotated(xr)
-            y = codec.unrotate(y, None if sign_out is None else sign_out.to(x.device), self.rot_out)
+            del xr
+            if self.rot_out == 1:
+                pass
+            elif torch.is_grad_enabled() and (
+                y.requires_grad or (sign_out is not None and sign_out.requires_grad)
+            ):
+                y = codec.unrotate(y, sign_out, self.rot_out)
+            else:
+                y = codec._unrotate_owned(y, sign_out, self.rot_out)
+            del sign_out
             if self.bias is not None:
-                y = y + self.bias.float()
+                if torch.is_grad_enabled() and (y.requires_grad or self.bias.requires_grad):
+                    y = y + self.bias.float()
+                else:
+                    y.add_(self.bias.float())
         if self.adapter is not None:
             y = self.adapter.apply(x=x, out=y)
         return y.to(dtype)

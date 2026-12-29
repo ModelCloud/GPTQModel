@@ -79,6 +79,33 @@ def _repair_nonfinite_torch(output, x, weight, bias):
     return repaired.reshape(output.shape)
 
 
+def _mma_narrowing_is_safe(activations, mma_input, dtype, *, chunk_values: int = 1 << 21) -> bool:
+    """Check the YAQA narrow-to-MMA guard in bounded activation chunks.
+
+    The unbounded expression materializes FP32 copies of both ``abs`` and the
+    cast-back comparison beside the full activation and its narrowed copy.
+    Rows are independent, so chunking keeps the same boolean result while
+    bounding the transient masks.
+    """
+
+    tiny = torch.finfo(dtype).tiny
+    width = activations.shape[-1]
+    flat_activations = activations.reshape(-1, width)
+    flat_narrowed = mma_input.reshape(-1, width)
+    rows = flat_activations.shape[0]
+    chunk_rows = max(1, chunk_values // width)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        source = flat_activations[start:stop]
+        narrowed = flat_narrowed[start:stop]
+        if not bool(torch.isfinite(narrowed).all()):
+            return False
+        inexact_subnormal = (source.abs() < tiny) & (narrowed.float() != source)
+        if bool(inexact_subnormal.any()):
+            return False
+    return True
+
+
 def encode_cptc_pack(job: CPTCPackJob) -> CPTCPackResult:
     """Encode one CPTC weight; the process-pool entry point.
 
@@ -450,7 +477,20 @@ class CPTCLinear(WeightOnlyQuantLinear):
             return self.empty_linear_output(x)
         if x.dtype not in self.SUPPORTS_DTYPES:
             raise TypeError(f"CPTCLinear does not support input dtype {x.dtype}")
-        activations = hadamard(x.float() * self.cptc_input_signs.to(x.device)) if self.yaqa else x
+        if self.yaqa:
+            signs = self.cptc_input_signs.to(x.device)
+            activations = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+            activations.copy_(x)
+            if torch.is_grad_enabled() and (x.requires_grad or signs.requires_grad):
+                activations = hadamard(activations * signs)
+            else:
+                # Fold the sign multiply into the owned FP32 copy before the
+                # butterfly instead of materializing a second full activation.
+                activations.mul_(signs)
+                activations = hadamard(activations)
+            del signs
+        else:
+            activations = x
         bias = None if self.yaqa else self.bias
         ops = native_ops(x.device)
         use_mma = (ops is not None and self.cptc_packed.device == x.device
@@ -480,15 +520,17 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     use_mma = not torch.cuda.is_current_stream_capturing()
                     if use_mma:
                         mma_input = activations.to(x.dtype)
-                        inexact_subnormal = (
-                            (activations.abs() < torch.finfo(x.dtype).tiny)
-                            & (mma_input.float() != activations)
-                        )
-                        use_mma = not bool((~torch.isfinite(mma_input) | inexact_subnormal).any())
+                        use_mma = _mma_narrowing_is_safe(activations, mma_input, x.dtype)
+                        if not use_mma:
+                            mma_input = None
         if use_mma:
             if mma_input is None:
                 mma_input = activations.to(x.dtype)
             mma_input = mma_input.reshape(rows, self.in_features).contiguous()
+            if self.yaqa:
+                # ``mma_input`` is the only activation the MMA and repair
+                # kernels read; release the wider rotated tensor before them.
+                del activations
             output = ops.mma(
                 mma_input, self.cptc_packed, self.cptc_table,
                 self.cptc_coeffs, self._scale_values(), self.bits,
@@ -513,6 +555,25 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 and self.cptc_packed.device == x.device
                 and not (torch.is_grad_enabled() and x.requires_grad)
             )
+            track_grad = torch.is_grad_enabled() and (
+                x.requires_grad or (bias is not None and bias.requires_grad)
+            )
+            # YAQA rotations already run the output at FP32. When the visible
+            # output is larger than one decoded weight tile, write every tile
+            # straight into one buffer instead of retaining every tile and a
+            # concatenated copy. Smaller outputs keep the tiled list: the
+            # preallocated buffer would overlap the weight-tile peak. Non-YAQA
+            # keeps the original list because its dtype matches the output.
+            staged = (
+                None
+                if (
+                    track_grad
+                    or not self.yaqa
+                    or self.out_features <= tile_rows
+                    or rows * self.out_features <= tile_rows * self.in_features
+                )
+                else activations.new_empty((*x.shape[:-1], self.out_features))
+            )
             tiles = []
             for start in range(0, self.out_features, tile_rows):
                 end = min(start + tile_rows, self.out_features)
@@ -521,9 +582,16 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 tile = linear_wide_bias(activations, weight, tile_bias)
                 if not native_repair:
                     tile = _repair_nonfinite_torch(tile, activations, weight, tile_bias)
-                tiles.append(tile)
+                if staged is not None:
+                    staged[..., start:end].copy_(tile)
+                    del tile
+                else:
+                    tiles.append(tile)
                 del weight
-            output = tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
+            output = staged if staged is not None else (
+                tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
+            )
+            del tiles, staged
             if native_repair:
                 bias32 = None if bias is None else bias.to(device=x.device, dtype=torch.float32).contiguous()
                 flat_input = activations.reshape(rows, self.in_features).contiguous()
@@ -533,10 +601,19 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     self.cptc_coeffs, self._repair_scales(), bias32, self.bits,
                     self.spec.trellis_depth, self.spec.shift, self.tile_rows,
                 ).reshape(*x.shape[:-1], self.out_features)
+                del flat_input, flat_output
         if self.yaqa:
-            output = hadamard(output.float(), transpose=True) * self.cptc_output_signs.to(x.device)
-            if self.bias is not None:
-                output = output + self.bias.float().to(x.device)
+            signs = self.cptc_output_signs.to(x.device)
+            if torch.is_grad_enabled() and (output.requires_grad or signs.requires_grad):
+                output = hadamard(output.float(), transpose=True) * signs
+                if self.bias is not None:
+                    output = output + self.bias.float().to(x.device)
+            else:
+                output = hadamard(output.float(), transpose=True)
+                output.mul_(signs)
+                if self.bias is not None:
+                    output.add_(self.bias.float().to(x.device))
+            del signs
         output = output.to(x.dtype)
         if self.adapter is not None:
             output = self.adapter.apply(x=x, out=output)
