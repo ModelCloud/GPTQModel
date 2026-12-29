@@ -6665,6 +6665,205 @@ remain full-size by design; only their duplicate planes and intermediate
 copies are bounded.
 
 
+## QEP, LPCD and QESC quantization scratch
+
+QEP and residual LPCD correct a layer weight before the GPTQ or JointQ
+projection ([qep.py](../gptqmodel/quantization/qep.py)), and QESC calibrates a
+router copy against frozen-teacher Top-K targets before the routed-expert
+capture ([qesc.py](../gptqmodel/quantization/qesc.py)). Both are
+quantization-time paths: their scratch is local to the call and no dequantized
+or expanded weight cache is retained.
+
+### QEP and LPCD
+
+`corrected_weight` solves `(H + λI) ΔWᵀ = α Cᵀ Wᵀ + β Γ` for `[out, in]`
+weights. The old path cloned the damped Gram, materialized a full
+`[in, out]` RHS and correction, added a full result plane, then scanned the
+whole result with a full `isfinite` mask. `QEP._prepare_target` also allocated
+a second `[in, out]` residual plane to sum the per-device
+`_residual_products` before the solve.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full residual and solve planes"]
+        A0["QEP._prepare_target"] --> B0["residual = new_zeros(in, out)"]
+        B0 --> C0["add each _residual_products entry"]
+        C0 --> D0["clone_module to solve_device"]
+        D0 --> E0["corrected_weight"]
+        E0 --> F0["damped = gram.clone and Cholesky factor"]
+        F0 --> G0["full rhs = C^T W^T"]
+        G0 --> H0["full correction = cholesky_solve"]
+        H0 --> I0["full result = weight + correction"]
+        I0 --> J0["full isfinite(result) mask"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    J0 -. "non-finite result" .-> X0["raise ValueError"]
+    class X0 failure
+```
+
+The solve now streams output rows through `_corrected_weight_into`. Chunk
+geometry comes from `_CORRECTION_CHUNK_ELEMENTS` (16M elements), and large
+layers are forced to at least two chunks so a single-chunk call cannot exceed
+the previous full-plane peak. `QEP._prepare_target` writes the result into its
+own `clone_module` weight via `out=weight`, reuses the first per-device
+residual product in place, and preserves the deterministic device order. The
+public `corrected_weight` still returns a new tensor and leaves all caller
+inputs untouched.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: residual reuse and row-chunked solve"]
+        A1["QEP._prepare_target"] --> B1["pop first _residual_products device"]
+        B1 --> C1["scale product in place"]
+        C1 --> D1["add remaining devices in order"]
+        D1 --> E1["clone_module to solve_device"]
+        E1 --> F1["_corrected_weight_into out=weight"]
+        F1 --> G1["Cholesky factor from damped gram"]
+        G1 --> H1["output-row chunk budget"]
+        H1 --> I1["chunk rhs and cholesky_solve"]
+        I1 --> J1["torch.add into weight chunk"]
+        J1 --> K1{"chunk finite?"}
+        K1 -- Yes --> L1{"more chunks?"}
+        L1 -- Yes --> I1
+        L1 -- No --> M1["module_copy is the owned weight"]
+        K1 -- No --> X1["raise ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    class X1 failure
+```
+
+### QESC router calibration
+
+`qesc_calibrate_router` previously widened full `[tokens, features]` student
+and teacher inputs, formed a full `design` plane, evaluated a full
+`[tokens, experts]` student logits plane, allocated a second full
+`zeros_like(student)` delta plane every step, and checked finiteness with full
+size masks. `qesc_teacher_mask` likewise cast and sorted whole `[tokens,
+experts]` logits, while `_extract_logits` materialized a full projected plane
+and masked copies, and the frozen capture path copied `inputs[valid]` even
+though frozen payloads store only Top-K targets.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-batch optimizer, mask and capture copies"]
+        A0["qesc_calibrate_router"] --> B0["full isfinite masks and full casts"]
+        B0 --> C0["full design = student - teacher"]
+        C0 --> D0["full student = design @ W^T"]
+        D0 --> E0["delta = zeros_like(student)"]
+        E0 --> F0["full grad = delta.T @ design"]
+        F0 --> G0["weight = weight - alpha * grad"]
+        G0 --> H0["qesc_teacher_mask full cast or sort"]
+        H0 --> I0["_extract_logits full projection and allclose"]
+        I0 --> J0["frozen capture copies inputs[valid]"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    B0 -. "non-finite" .-> X0["raise ValueError"]
+    I0 -. "no matching projection" .-> X1["raise TypeError"]
+    class X0 failure
+    class X1 failure
+```
+
+The optimizer now streams token rows through `_QESC_INPUT_CHUNK_ELEMENTS`
+(8M elements), reuses the `student` buffer for the sparse `delta`, and
+accumulates the gradient into one weight-sized plane before the in-place
+`weight.sub_(grad)` update. `_isfinite_all` bounds finiteness masks,
+`_teacher_mask_from_logits` and `qesc_teacher_mask` stream Top-K rows with
+`_QESC_MASK_CHUNK_ELEMENTS` (1M elements) while keeping stable sort and
+`deterministic_topk` tie order, and `_extract_logits` verifies projections in
+row chunks. The frozen capture path no longer copies masked inputs.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: token-row streaming and bounded masks"]
+        A1["qesc_calibrate_router"] --> B1["_isfinite_all bounded chunks"]
+        B1 --> C1["_teacher_mask_from_logits streamed top-k"]
+        C1 --> D1["for each token chunk"]
+        D1 --> E1["cast student chunk and optional teacher subtraction"]
+        E1 --> F1["chunk student = design @ W^T"]
+        F1 --> G1["student.zero_ then scatter diff"]
+        G1 --> H1["grad.addmm_(delta.T, design)"]
+        H1 --> I1{"more token chunks?"}
+        I1 -- Yes --> D1
+        I1 -- No --> J1["grad scaled and weight.sub_(grad)"]
+        J1 --> K1["_isfinite_all updated"]
+        K1 --> L1["qesc_teacher_mask row chunks"]
+        L1 --> M1["_extract_logits chunked projection"]
+        M1 --> N1["frozen capture keeps inputs unmasked"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d;
+    B1 -. "non-finite" .-> X1["raise ValueError"]
+    K1 -. "non-finite" .-> X1
+    M1 -. "no matching projection" .-> X2["raise TypeError"]
+    class X1 failure
+    class X2 failure
+```
+
+### Measurement and contract
+
+Measured on 2026-12-29 on a shared host (`load average` about 248 while
+sampling). `CUDA_VISIBLE_DEVICES=4` resolved to an idle NVIDIA GeForce RTX
+5090 (32 GiB, SM120); torch 2.15.0+cu132, Triton 3.9.0. CUDA peak is the delta
+of `torch.cuda.max_memory_allocated()` after two warmups,
+`torch.cuda.empty_cache()`, and `reset_peak_memory_stats()`; CUDA latency is
+the median of three runs after two warmups. CPU peak is the RSS delta of one
+un-warmed call after `malloc_trim(0)` (allocator overhead included); CPU
+latency is single-thread (`torch.set_num_threads(1)`) process CPU time, median
+of three runs. Command:
+
+```bash
+python scripts/bench_qep_qesc_scratch.py --repo <tree> --mode <mode> \
+    --device <cpu|cuda> --shape <shape> --warmups 2 --repeats 3
+```
+
+| Device | Case | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| CUDA | QEP `_prepare_target` 4096x11008 FP32 | 817.0 MiB | 428.0 MiB | 22.9 ms | 24.8 ms |
+| CUDA | QEP `_prepare_target` 4096x4096 FP32 | 384.0 MiB | 256.0 MiB | 10.0 ms | 11.7 ms |
+| CUDA | QESC calibrate frozen 4096x4096, E=64, K=8, 1 step | 112.0 MiB | 34.9 MiB | 0.83 ms | 1.33 ms |
+| CUDA | QESC calibrate `shared_w`, same shape | 130.5 MiB | 66.9 MiB | 0.93 ms | 1.43 ms |
+| CUDA | QESC teacher mask FP64 8192x256, K=20 | 32.0 MiB | 18.5 MiB | 0.30 ms | 0.37 ms |
+| CPU | QEP `_prepare_target` 4096x11008 FP32 | 1441.6 MiB | 869.1 MiB | 9963.7 ms | 9708.6 ms |
+| CPU | QEP `_prepare_target` 4096x4096 FP32 | 821.7 MiB | 695.3 MiB | 3877.8 ms | 4089.3 ms |
+| CPU | QESC calibrate frozen 4096x4096, E=64, K=8, 1 step | 123.8 MiB | 88.4 MiB | 160.0 ms | 118.3 ms |
+| CPU | QESC calibrate `shared_w`, same shape | 163.6 MiB | 121.3 MiB | 199.3 ms | 135.3 ms |
+| CPU | QESC teacher mask FP64 8192x256, K=20 | 41.2 MiB | 29.4 MiB | 104.7 ms | 102.1 ms |
+| CPU | QESC frozen capture 2x1024x2048, E=64, K=4 | 35.5 MiB | 21.6 MiB | 14.8 ms | 14.0 ms |
+
+The largest gains come from eliminating the duplicate residual plane and the
+full RHS/correction planes in QEP, and from streaming the QESC optimizer,
+finiteness masks, teacher Top-K and teacher capture instead of materializing
+full `[tokens, features]` or `[tokens, experts]` planes. CUDA QESC capture peak
+is unchanged at about 33 MiB because the router's cuBLAS workspace dominates
+that fixture; CPU capture peak still falls as shown.
+
+Contracts:
+
+- QEP `corrected_weight` leaves caller inputs unchanged; `QEP._prepare_target`
+  writes the solve into its own cloned weight through the private `out=weight`
+  path, and both paths check finiteness per output chunk rather than with a
+  full-size mask.
+- LPCD residual accumulation reuses the first per-device
+  `_residual_products` buffer in place, adds remaining devices in
+  `ordered_partial_devices` order, and clears the product map before packing.
+- QESC calibration streams token rows with one bounded `design`/`student`
+  chunk, reuses `student` for the sparse delta, keeps one weight-sized
+  gradient plane, and updates the weight in place only after all chunks.
+- QESC finiteness checks, teacher Top-K, and projection verification stream
+  row chunks; ties still resolve by stable sort / `deterministic_topk` on every
+  device, and frozen teacher capture no longer materializes masked inputs.
+- No scratch survives the call: `QEP.free` and the calibration processor clear
+  residual products and teacher caches, and QESC keeps no expanded weight or
+  router cache.
+
+The regressions live in
+[tests/test_qep_qesc_memory.py](../tests/test_qep_qesc_memory.py). On the
+unmodified base commit `13c98f46c`, the QEP residual-reuse tests and all peak
+bounds fail (11 failures: QEP CPU 38.0 MiB vs 30 MiB and CUDA 160.0 MiB vs
+128 MiB; QESC calibration 112.0/130.5 MiB vs 60/95 MiB on CPU and CUDA; QESC
+teacher mask 32.0 MiB vs 24 MiB on CPU and CUDA; frozen capture 9.7 MiB vs
+5 MiB), while the 24 oracle, tie, finiteness and capture-parity tests pass.
+With the change all 35 tests pass.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

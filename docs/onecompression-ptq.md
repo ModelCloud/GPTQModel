@@ -103,6 +103,15 @@ flowchart LR
     projector --> pack["Existing GPTQ replay and packing"]
 ```
 
+## QEP and LPCD scratch
+
+`corrected_weight` streams output-row chunks of the damped Gram solve so full
+`[in, out]` RHS and correction planes do not coexist, and checks finiteness per
+chunk. `QEP._prepare_target` writes the correction into its owned weight clone
+and reuses the first LPCD residual product instead of allocating a second full
+residual plane; caller inputs to `corrected_weight` remain unchanged. See
+[QEP, LPCD and QESC quantization scratch](kernel-scratch-lifecycle.md#qep-lpcd-and-qesc-quantization-scratch).
+
 ## Alternating LPCD
 
 Enable the scopes individually or together. `enable_residual` defaults to

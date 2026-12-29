@@ -90,6 +90,15 @@ flowchart TD
 Each router's teacher tensors are released after calibration. Checkpoints
 contain the calibrated router weights and the QESC configuration.
 
+## Calibration scratch
+
+Router calibration streams token rows through bounded chunks instead of
+widening the full calibration matrix, reuses one `[tokens, experts]` buffer for
+the sparse gradient mask, and checks finiteness in bounded chunks. Teacher
+Top-K masks and projection verification are also row-chunked; frozen-teacher
+capture no longer copies padded inputs. See
+[QEP, LPCD and QESC quantization scratch](kernel-scratch-lifecycle.md#qep-lpcd-and-qesc-quantization-scratch).
+
 ## Router support
 
 QESC accepts routers whose selection is plain Top-K over logits derived from
