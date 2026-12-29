@@ -9,10 +9,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..d_fine.decoder import RegressionHead
-from ..d_fine.encoder import DFineFeedForward, DFineSelfAttention, FrozenBatchNorm
+from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn, FrozenBatchNorm
 from ..d_fine.modeling import DFineDetectionOutput
 from ..model_entry import TypedModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
@@ -44,12 +44,12 @@ class DetrBackbone(nn.Module):
         return self.layer4(self.layer3(self.layer2(self.layer1(stem))))
 
 
-class DetrAttention(DFineSelfAttention):
+class DetrAttn(DFineSelfAttn):
     def forward(self, query, key, value, mask=None):
         def split(x):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         output, _ = attend(
             self,
             split(self.q(query)),
@@ -67,10 +67,10 @@ class DetrLayer(nn.Module):
         super().__init__()
         width = config.hidden_size
         heads = config.decoder_attention_heads if decoder else config.attention_heads
-        self.self_attn = DetrAttention(config, width, heads, config.attention_dropout)
+        self.self_attn = DetrAttn(config, width, heads, config.attention_dropout)
         self.input_layernorm = nn.LayerNorm(width)
         if decoder:
-            self.cross_attn = DetrAttention(config, width, heads, config.attention_dropout)
+            self.cross_attn = DetrAttn(config, width, heads, config.attention_dropout)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.mlp = DFineFeedForward(
             width, config.decoder_ffn_dim if decoder else config.intermediate_size, config.activation_function
