@@ -2791,6 +2791,115 @@ noise floor.  The regression is
 On the unmodified base both new FP16/BF16 bounds and both tiled epilogue
 bounds fail (six failures, with the FP32 control passing).
 
+## GGUF Triton biased forward scratch
+
+The biased GGUF Triton path used to hold two full activation/output planes
+beside the packed weights:
+
+- BF16 activations were widened to an FP32 copy before the matmul, even when
+  the matmul could widen the activation in-register.
+- Every biased matmul wrote an FP32 output plane, and the bias epilogue
+  allocated a second public-dtype output plane.
+
+`GGUFTritonKernel.forward` now selects a bias mode from the qtype, activation
+dtype and row count. The packed block cache and its compact scale/min planes
+are unchanged; no dense or expanded weight copy is introduced.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: two full planes beside packed weights"]
+        X1["x: activation dtype"] --> C1["optional FP32 activation copy for BF16"]
+        C1 --> MM1["GGUF Triton matmul"]
+        B1["bias"] --> E1["bias epilogue"]
+        MM1 --> D1["FP32 matmul output: M x N"]
+        D1 --> E1
+        E1 --> O1["second output: M x N public dtype"]
+    end
+```
+
+```mermaid
+flowchart TD
+    X2["x: activation dtype"] --> M2["_gguf_triton_bias_mode(qtype, dtype, rows)"]
+    B2["bias"] --> M2
+    M2 -- "fused" --> F2["matmul store adds bias in FP32"]
+    F2 --> FO2["public-dtype output: M x N"]
+    FO2 --> R2["repair non-finite entries in FP64"]
+    M2 -- "in_place" --> I2["matmul output: FP32 M x N"]
+    I2 --> IE2["add bias into the same tensor"]
+    IE2 --> IO2["public-dtype output: M x N"]
+    M2 -- "two_stage" --> T2["FP32 activation and FP32 matmul output"]
+    T2 --> TE2["epilogue allocates public-dtype output"]
+    TE2 --> TO2["output: M x N public dtype"]
+```
+
+| Tensor | Before lifetime | After lifetime |
+| --- | --- | --- |
+| BF16 FP32 activation copy | Allocated before every biased matmul and held through the epilogue | Removed on fused paths; retained only on measured-faster two-stage BF16 cells |
+| FP32 matmul output | Held beside the second output through the bias epilogue | Eliminated by fused stores; reused in place for Q6_K/Q1_0 FP32 inputs |
+| Public-dtype output | Allocated by the epilogue after the matmul | Written directly by the fused matmul store or by the in-place FP32 epilogue |
+
+The measured dispatch is:
+
+| Regime | Bias path | Reason |
+| --- | --- | --- |
+| Q5_K, all dtypes | Fused matmul store | Bitwise equal; neutral or faster across decode and prefill |
+| Q4_K BF16 and FP32 | Fused matmul store | Bitwise equal; neutral or faster across decode and prefill |
+| Q4_K FP16 | Two-stage FP32 epilogue | Fused store regressed mid-size prefill rows on SM120 |
+| Q1_0 BF16, rows >= 128 | Fused matmul store | Faster and lower peak on prefill; decode rows keep the original path |
+| Q1_0 BF16, rows < 128 | Two-stage FP32 epilogue | Fused matmul regressed decode rows |
+| Q6_K FP16/BF16, Q1_0 FP16 | Two-stage FP32 epilogue | Fused matmul regressed decode or prefill |
+| Q6_K FP32 and Q1_0 FP32 | Two-stage epilogue in place | Reuses the FP32 matmul output; no second full plane |
+
+Measured with `scripts/bench_gguf_triton_bias_memory.py` on RTX 4090
+(SM89) and RTX 5090 (SM120), torch 2.15.0+cu132, Triton 3.9.0. Each arm ran
+in one process through `scripts/bench_ab.py` with five alternating rounds,
+ten iterations per round, and a 0.5 s GPU warm-up; the 3% noise floor is
+reported by the harness. The baseline subclasses `GGUFTritonKernel` with the
+pre-change `forward`, so both arms share the packed module and allocator.
+Every tested cell was bitwise equal (`torch.equal`) between arms. Peaks are
+allocator deltas in MiB; latencies are medians in microseconds.
+
+| GPU | Qtype | Dtype | M | Peak before | Peak after | Before | After | Speedup |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | Q4_K | BF16 | 1 | 0.04 | 0.01 | 101.8 | 98.9 | 1.03x |
+| RTX 4090 | Q4_K | BF16 | 256 | 10.00 | 2.00 | 456.4 | 423.8 | 1.08x |
+| RTX 4090 | Q4_K | BF16 | 2048 | 80.00 | 16.00 | 3356.7 | 3076.7 | 1.09x |
+| RTX 4090 | Q4_K | FP32 | 2048 | 64.00 | 32.00 | 3367.0 | 3315.8 | 1.02x |
+| RTX 4090 | Q4_K | FP16 | 2048 | 48.00 | 48.00 | 927.0 | 925.7 | 1.00x |
+| RTX 4090 | Q5_K | BF16 | 2048 | 80.00 | 16.00 | 3468.1 | 3135.1 | 1.11x |
+| RTX 4090 | Q5_K | FP16 | 2048 | 48.00 | 16.00 | 1110.8 | 1103.3 | 1.01x |
+| RTX 4090 | Q6_K | FP32 | 2048 | 64.00 | 32.00 | 3385.7 | 3417.0 | 0.99x |
+| RTX 4090 | Q6_K | BF16 | 2048 | 80.00 | 80.00 | 3442.5 | 3424.7 | 1.01x |
+| RTX 4090 | Q1_0 | BF16 | 128 | 5.00 | 1.00 | 239.3 | 230.7 | 1.04x |
+| RTX 4090 | Q1_0 | BF16 | 2048 | 80.00 | 16.00 | 3330.1 | 2575.8 | 1.29x |
+| RTX 4090 | Q1_0 | FP32 | 2048 | 64.00 | 32.00 | 3191.9 | 3018.0 | 1.06x |
+| RTX 5090 | Q4_K | BF16 | 1 | 0.04 | 0.01 | 100.9 | 97.8 | 1.03x |
+| RTX 5090 | Q4_K | BF16 | 256 | 10.00 | 2.00 | 464.2 | 422.7 | 1.10x |
+| RTX 5090 | Q4_K | BF16 | 2048 | 80.00 | 16.00 | 3327.5 | 3043.8 | 1.09x |
+| RTX 5090 | Q4_K | FP32 | 2048 | 64.00 | 32.00 | 3328.8 | 3305.4 | 1.01x |
+| RTX 5090 | Q4_K | FP16 | 2048 | 48.00 | 48.00 | 909.4 | 907.7 | 1.00x |
+| RTX 5090 | Q5_K | BF16 | 2048 | 80.00 | 16.00 | 3469.0 | 3065.6 | 1.13x |
+| RTX 5090 | Q5_K | FP16 | 2048 | 48.00 | 16.00 | 1116.9 | 1108.3 | 1.01x |
+| RTX 5090 | Q6_K | FP32 | 2048 | 64.00 | 32.00 | 3417.0 | 3404.4 | 1.00x |
+| RTX 5090 | Q1_0 | BF16 | 128 | 5.00 | 1.00 | 242.2 | 233.0 | 1.04x |
+| RTX 5090 | Q1_0 | BF16 | 256 | 10.00 | 2.00 | 424.2 | 390.9 | 1.09x |
+| RTX 5090 | Q1_0 | BF16 | 2048 | 80.00 | 16.00 | 3295.0 | 2574.3 | 1.28x |
+| RTX 5090 | Q1_0 | FP32 | 2048 | 64.00 | 32.00 | 3190.2 | 2998.5 | 1.06x |
+
+Q4_K FP16 was kept on the two-stage path after fused-store measurements
+regressed 3-4% at M=256/512/1024 on SM120; its peak therefore stays 48 MiB
+at M=2048. The Q1_0 BF16 fused threshold is M=128; M=64 remains on the
+two-stage path and measured 0.99x. The SM80 Q1_0 u32 layout was exercised by
+forcing the capability on SM89 hardware; no native SM80 device was available.
+ROCm was not measured.
+
+The regression is
+[tests/kernels/test_gguf_triton_biased_forward_memory.py](../tests/kernels/test_gguf_triton_biased_forward_memory.py).
+It pins one output plane for Q4_K BF16/FP32 and Q5_K FP16, in-place FP32 bias
+for Q6_K/Q1_0, and the forced SM80 u32 BF16 prefill path, each against an
+independent NumPy GGUF decode plus FP64 Torch dot product. The benchmark is
+[scripts/bench_gguf_triton_bias_memory.py](../scripts/bench_gguf_triton_bias_memory.py).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2875,3 +2984,6 @@ bounds fail (six failures, with the FP32 control passing).
   bounded input-row chunks; only one chunk's unpack and affine planes are live
   beside it. Canonical contiguous-group and multi-iteration decodes keep their
   existing layouts.
+- GGUF Triton biased forwards fold bias into Q5_K, Q4_K BF16/FP32 and Q1_0
+  BF16 prefill; Q6_K/Q1_0 FP32 add bias in place; the remaining cells retain
+  the measured-faster two-stage path. No dense weight copy is retained.
