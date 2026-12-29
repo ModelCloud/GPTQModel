@@ -301,6 +301,7 @@
     "paligemma": "PaliGemmaQModel",
     "pix2struct": "Pix2StructQModel",
     "donut": "DonutQModel",
+    "nemotron_asr_streaming": "NemotronAsrStreamingQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
     "parakeet_tdt": "ParakeetTDTQModel",
@@ -5218,6 +5219,26 @@
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "NemotronAsrStreamingQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["conv_layernorm:!"],
+        ["conv:!"],
+        ["conv.up_conv:!", "conv.depth_conv:!", "conv.norm:!", "conv.down_conv:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "ParakeetCTCQModel/gptq": {

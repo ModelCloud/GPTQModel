@@ -664,6 +664,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
+        "nemotron_asr_streaming"
+    ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
         "parakeet_ctc"
     ],

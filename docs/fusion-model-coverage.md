@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **419 registered model types**: **75 qualified** and **344 not
+accounts for all **420 registered model types**: **75 qualified** and **345 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -407,6 +407,7 @@ layout alone does not authorize it.
 | `nanochat` | `NanoChatQModel` | Definition does not opt this model type into projection fusion. |
 | `nemotron` | `NemotronQModel` | Definition does not opt this model type into projection fusion. |
 | `nemotron-nas` | `DeciLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `nemotron_asr_streaming` | `NemotronAsrStreamingQModel` | Cache-aware FastConformer retains split projections for relative-position attention. |
 | `nemotron_h` | `NemotronHQModel` | Native Transformers 5 Nemotron-H hybrid Mamba/attention/dense or routed/shared latent MoE; fusion executor has not been qualified. |
 | `nemotron_h_puzzle` | `NemotronHPuzzleQModel` | Package-owned Nemotron-H Puzzle heterogeneous Mamba/attention/latent-MoE decoder; fusion executor has not been qualified. |
 | `nemotron_labs_diffusion` | `NemotronLabsDiffusionQModel` | Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified. |
