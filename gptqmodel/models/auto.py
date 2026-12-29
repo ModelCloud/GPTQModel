@@ -418,7 +418,7 @@ from .definitions.levit import LevitQModel  # noqa: E402
 from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
-from .definitions.beit import BeitQModel  # noqa: E402
+from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
@@ -1280,6 +1280,9 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
+
+    if model_type == "beit":
+        return beit_definition(getattr(config, "architectures", None))
 
     if model_type == "mbart":
         return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)

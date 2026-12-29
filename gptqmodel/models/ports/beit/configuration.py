@@ -13,6 +13,13 @@ class BeitConfig(ViTConfig):
     use_mean_pooling: bool = True
     layer_scale_init_value: float = 0.1
 
+    segmentation_indices: list[int] | tuple[int, ...] = (3, 5, 7, 11)
+    pool_scales: list[int] | tuple[int, ...] = (1, 2, 3, 6)
+    auxiliary_channels: int = 256
+    auxiliary_num_convs: int = 1
+    auxiliary_concat_input: bool = False
+    use_auxiliary_head: bool = True
+
     classifier_architecture = "BeitForImageClassification"
 
     @property
@@ -21,7 +28,19 @@ class BeitConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.classifier_architecture not in self.architectures:
+        if self.model_type == "beit" and self.architectures == ["BeitForSemanticSegmentation"]:
+            if min(self.pool_scales, default=0) < 1 or self.image_size < 2 * self.patch_size:
+                raise ValueError("BEiT segmentation requires positive pooling scales and at least a 2x2 grid")
+            indices = tuple(self.segmentation_indices)
+            if (
+                len(indices) != 4
+                or indices != tuple(sorted(set(indices)))
+                or not 1 <= indices[0] <= indices[-1] <= self.layers_hidden + 1
+            ):
+                raise ValueError("BEiT segmentation requires four ordered, one-based hidden state indices")
+            if self.use_auxiliary_head and (self.auxiliary_num_convs != 1 or self.auxiliary_concat_input):
+                raise ValueError("BEiT segmentation requires a single auxiliary convolution")
+        elif self.architectures and self.classifier_architecture not in self.architectures:
             raise ValueError(f"{self.model_type} requires an image classification checkpoint")
         if self.use_mask_token or self.use_absolute_position_embeddings or not self.use_mean_pooling:
             raise ValueError(f"{self.model_type} requires mean pooling without absolute positions or a mask token")

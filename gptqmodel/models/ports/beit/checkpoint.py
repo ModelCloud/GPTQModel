@@ -25,6 +25,25 @@ def checkpoint_key(name):
         return "beit.final_layernorm." + name.removeprefix("beit.pooler.layernorm.")
     if name.startswith("beit."):
         return "beit." + vit_key("vit." + name.removeprefix("beit.")).removeprefix("vit.")
+    if name.startswith("fpn."):
+        for source, owner in (
+            ("fpn.fpn1.conv_transpose1.", "fpn1.0."),
+            ("fpn.fpn1.normalization.", "fpn1.1."),
+            ("fpn.fpn1.conv_transpose2.", "fpn1.3."),
+            ("fpn.fpn2.", "fpn2.0."),
+        ):
+            if name.startswith(source):
+                return owner + name.removeprefix(source)
+    if name.startswith("decode_head.psp_modules.blocks."):
+        level, _, leaf = name.removeprefix("decode_head.psp_modules.blocks.").partition(".conv.")
+        name = f"decode_head.psp_modules.{level}.1.{leaf}"
+    if name.startswith(("decode_head.", "auxiliary_head.")):
+        name = (
+            name.replace(".psp_bottleneck.", ".bottleneck.")
+            .replace(".convolution.", ".conv.")
+            .replace(".normalization.", ".batch_norm.")
+        )
+        return name.replace(".bn.", ".batch_norm.")
     return name
 
 

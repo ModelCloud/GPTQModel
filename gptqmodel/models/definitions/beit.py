@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize Beit classifier encoder blocks."""
 
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.beit.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -18,3 +19,20 @@ class BeitQModel(ViTQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("beit.embedder",)
     module_tree = ["beit", *ViTQModel.module_tree[1:]]
+
+
+class BeitSegmentationQModel(BeitQModel):
+    loader = LocalModelLoader(
+        config_class=BeitQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.beit.segmentation.BeitForSemanticSegmentation",
+        processor_class="gptqmodel.models.ports.segformer.processing.SegformerProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    modality = [MODALITY.SEMANTIC_SEGMENTATION]
+    lm_head = "decode_head.classifier"
+
+
+def beit_definition(architectures):
+    if architectures == ["BeitForSemanticSegmentation"]:
+        return BeitSegmentationQModel
+    return BeitQModel

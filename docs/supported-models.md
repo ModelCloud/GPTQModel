@@ -1258,6 +1258,24 @@ Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
 normalization and the classifier stay dense.
 
+### BEiT Base ADE20K
+
+The [Microsoft BEiT segmentation release](https://huggingface.co/microsoft/beit-base-finetuned-ade-640-640/tree/a8b6f5ef4acb2ea55d882989deaa02d39401e2b2)
+uses the same `beit` type as the classifier. Its `BeitForSemanticSegmentation`
+architecture selects a pyramid decoder and the segmentation processor.
+Load with `model = GPTQModel.load("microsoft/beit-base-finetuned-ade-640-640", convert_bin=True)`
+to convert the legacy checkpoint once through DataShoal.
+
+For an RGB PIL image, run `output = model(**model.processor(image))`.
+The model predicts 150 class scores at each position in a 160 × 160 grid.
+Restore the label map with
+`model.processor.post_process_semantic_segmentation(output, [(image.height, image.width)])[0]`.
+
+Use processed 640 × 640 pixel batches for calibration. GPTQ and plain AWQ
+pack the 72 attention and MLP projections across all 12 BEiT blocks. Relative
+position biases, residual scales, the feature pyramid, segmentation decoder
+and auxiliary training head stay dense.
+
 ### Hiera Tiny
 
 [Hiera Tiny 224 IN1K](https://huggingface.co/facebook/hiera-tiny-224-in1k-hf/tree/338416869b968d22be84f4f70c3bc8a118df9fa7)

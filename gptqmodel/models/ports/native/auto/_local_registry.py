@@ -519,6 +519,7 @@ CTC = _entries({
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
 SEMANTIC_SEGMENTATION = _entries({
+    "beit": "beit.segmentation.BeitForSemanticSegmentation",
     "segformer": "segformer.modeling.SegformerForSemanticSegmentation",
     "upernet": "upernet.modeling.UperNetForSemanticSegmentation",
 })
