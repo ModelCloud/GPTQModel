@@ -37,20 +37,20 @@ def test_cross_attention_container_spellings_collapse_to_cross_attn(spelling):
     assert canonicalize_container_key(key) == "model.layers.0.cross_attn.q.weight"
 
 
-def test_nested_family_wrapper_keeps_its_name():
+def test_nested_family_wrapper_uses_attn():
     key = "transformer.h.0.attn.attention.q.weight"
-    assert canonicalize_container_key(key) == "transformer.h.0.self_attn.attention.q.weight"
+    assert canonicalize_container_key(key) == "transformer.h.0.self_attn.attn.q.weight"
 
 
-def test_nested_attn_attention_collapses_outer_container_only():
+def test_nested_attn_attention_resolves_registered_names():
     key = "transformer.h.0.attn.attention.q_proj.weight"
 
     def exists(path):
-        return path in {"transformer.h.0.self_attn", "transformer.h.0.self_attn.attention"}
+        return path in {"transformer.h.0.self_attn", "transformer.h.0.self_attn.attn"}
 
     container = canonicalize_container_key(key, exists=exists)
-    assert container == "transformer.h.0.self_attn.attention.q_proj.weight"
-    assert canonicalize_attn_key(container) == "transformer.h.0.self_attn.attention.q.weight"
+    assert container == "transformer.h.0.self_attn.attn.q_proj.weight"
+    assert canonicalize_attn_key(container) == "transformer.h.0.self_attn.attn.q.weight"
 
 
 def test_bert_attention_container_survives_when_runtime_keeps_it():
@@ -159,3 +159,14 @@ def test_cross_attn_layers_projection_round_trip():
         assert published_key in attn_checkpoint_key_candidates(runtime_key)
         assert default_checkpoint_attn_key(runtime_key) == published_key
         assert canonicalize_attn_key(published_key) == runtime_key
+
+
+@pytest.mark.parametrize("wrapper", ["self_attn.attention", "attn.attention", "attention.self_attention", "self_att.self_attention"])
+def test_nested_attn_load_and_lazy_candidates(wrapper):
+    from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
+
+    published = f"model.layers.0.{wrapper}.q.weight"
+    runtime = "model.layers.0.self_attn.attn.q.weight"
+    assert canonicalize_container_key(published) == runtime
+    assert canonicalize_container_key(runtime) == runtime
+    assert published in checkpoint_container_candidates(runtime)

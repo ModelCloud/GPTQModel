@@ -163,7 +163,7 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
     for index in range(config.num_layers):
         prefix = f"transformer.h.{index}."
         x = norm(hidden, prefix + "input_layernorm")
-        q, k, v = [linear(x, prefix + "self_attn.attention." + name).view(batch, length, count, dim).transpose(1, 2)
+        q, k, v = [linear(x, prefix + "self_attn.attn." + name).view(batch, length, count, dim).transpose(1, 2)
                    for name, count in [("q", heads), ("k", kv_heads), ("v", kv_heads)]]
         q, k = rotate(q), rotate(k)
         if past is not None:
@@ -178,7 +178,7 @@ def upstream_computation(weights, config, tokens, positions, padding=None, past=
             allowed = allowed & padding[:, None, None, :].bool()
         scores = (q @ key.transpose(-1, -2) / dim ** .5).masked_fill(~allowed, torch.finfo(q.dtype).min)
         attended = scores.float().softmax(-1).to(q.dtype) @ value
-        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.attention.out")
+        hidden = hidden + linear(attended.transpose(1, 2).reshape(batch, length, -1), prefix + "self_attn.attn.out")
         x = norm(hidden, prefix + "post_attn_layernorm")
         hidden = hidden + linear(F.silu(linear(x, prefix + "mlp.gate")) * linear(x, prefix + "mlp.up"), prefix + "mlp.down")
     return linear(norm(hidden, "transformer.final_layernorm"), "lm_head").float(), new_cache
@@ -352,7 +352,7 @@ def test_gradient_checkpointing_backward_disables_cache():
     output = model(ids, labels=ids, use_cache=True)
     assert output.cache is None and torch.isfinite(output.loss)
     output.loss.backward()
-    assert model.transformer.h[0].self_attn.attention.q.weight.grad.abs().sum() > 0
+    assert model.transformer.h[0].self_attn.attn.q.weight.grad.abs().sum() > 0
 
 
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
@@ -570,7 +570,7 @@ def test_failure_after_cache_writes_rolls_back_and_retries(
             from gptqmodel.models.ports.runtime import CausalLMOutputWithPast
             patch.setattr(CausalLMOutputWithPast, "to_tuple", fail_after_write)
         else:
-            target = {"decoder": model.transformer.h[1].self_attn.attention.out,
+            target = {"decoder": model.transformer.h[1].self_attn.attn.out,
                       "norm": model.transformer.final_layernorm, "head": model.lm_head}[failure_site]
             handles.append(target.register_forward_hook(fail_after_write))
         with pytest.raises(RuntimeError, match="injected after cache write"):
@@ -618,7 +618,7 @@ def test_cache_rollback_after_attention_write(device, static):
         assert cache.layers[0].get_seq_length() == 4
         raise RuntimeError("injected after cache write")
 
-    handle = model.transformer.h[1].self_attn.attention.out.register_forward_hook(fail_after_write)
+    handle = model.transformer.h[1].self_attn.attn.out.register_forward_hook(fail_after_write)
     try:
         with pytest.raises(RuntimeError, match="injected after cache write"):
             model(ids[:, 2:], cache=cache, return_dict=False)

@@ -33,12 +33,12 @@ class _ReleasedBlock(nn.Module):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.self_attn = nn.Module()
-        self.self_attn.attention = _Attn(config, index, heads, kv, dim, group)
+        self.self_attn.attn = _Attn(config, index, heads, kv, dim, group)
         self.post_attn_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _MLP(config, group)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.self_attn.attention(self.input_layernorm(x), rotations, mask, cache)
+        x = x + self.self_attn.attn(self.input_layernorm(x), rotations, mask, cache)
         return x + self.mlp(self.post_attn_layernorm(x))
 
 
@@ -139,7 +139,7 @@ class StandaloneExaone(_StandaloneDecoder):
                 name.replace(".mlp.c_fc_0.", ".mlp.gate.")
                 .replace(".mlp.c_fc_1.", ".mlp.up.")
                 .replace(".mlp.c_proj.", ".mlp.down.")
-                .replace(".attn.attention.", ".self_attn.attention.")
+                .replace(".attn.attention.", ".self_attn.attn.")
             )
 
         return rename_checkpoint_keys(index, rename, "EXAONE")

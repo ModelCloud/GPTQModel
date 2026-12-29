@@ -300,9 +300,10 @@ _CONTAINER_FALLBACK_ALIASES = {
 
 # Released inner wrapper spellings that follow an already-renamed attention
 # container. Reformer publishes ``attention.self_attention`` for runtime
-# ``self_attn.attention``.
+# ``self_attn.attn``.
 _NESTED_CONTAINER_ALIASES = {
-    "self_attention": "attention",
+    "self_attention": "attn",
+    "attention": "attn",
 }
 
 # Released MoE container spellings that map to ``mlp`` only when the runtime
@@ -334,6 +335,9 @@ def checkpoint_container_candidates(name):
     parts = name.split(".")
     candidates: list[str] = []
     for index, part in enumerate(parts):
+        if part == "self_attn" and parts[index + 1:index + 2] == ["attn"]:
+            for wrapper in ("self_attn.attention", "attn.attention", "attention.self_attention", "self_att.self_attention"):
+                candidates.append(".".join((*parts[:index], wrapper, *parts[index + 2:])))
         aliases = _CONTAINER_CANONICAL_TO_ALIASES.get(part)
         if not aliases:
             continue
@@ -352,8 +356,8 @@ def canonicalize_container_key(name, exists=None):
     """Map external attention/FFN container segments onto ``self_attn``/``mlp``.
 
     The first container of each role is the block-level module and becomes
-    canonical; a nested family-specific wrapper keeps its own name, so
-    ``attn.attention.q`` becomes ``self_attn.attention.q``. The loader
+    canonical. An inner attention module uses the short name, so
+    ``attn.attention.q`` becomes ``self_attn.attn.q``. The loader
     passes ``exists`` to validate each rename against the runtime tree, so a
     container that is a different concept keeps its name.
     """
@@ -408,7 +412,7 @@ def canonicalize_checkpoint_key(name):
 
     Composes the container, attention, MoE-router, and embedding/FFN/norm leaf
     tables in the order the loader applies them. The container rename runs
-    first so a released ``attn.attention`` collapses to ``self_attn``. The
+    first so a released ``attn.attention`` maps to ``self_attn.attn``. The
     router rename runs before the leaf table so a released ``mlp.gate_proj``
     FFN projection is not mistaken for a router ``mlp.gate``.
     """

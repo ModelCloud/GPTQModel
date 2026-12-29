@@ -85,10 +85,10 @@ class _NeoProjectionAttn(_SplitAttn):
 class _NeoAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.attention = _NeoProjectionAttn(config, index, group)
+        self.attn = _NeoProjectionAttn(config, index, group)
 
     def forward(self, x, mask, cache):
-        return self.attention(x, mask, cache)
+        return self.attn(x, mask, cache)
 
 
 class _BigCodeAttn(nn.Module):

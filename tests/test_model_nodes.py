@@ -71,3 +71,54 @@ def test_attention_module_vocabulary():
                         if isinstance(key, ast.Constant) and key.value in legacy_names:
                             violations.append((str(path.relative_to(root)), key.lineno, key.value))
     assert not violations
+
+
+def _long_attention_symbols(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            if "Attention" in node.name:
+                yield node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Configuration properties retain the names of their serialized fields.
+            if any(isinstance(d, ast.Name) and d.id == "property" or
+                   isinstance(d, ast.Attribute) and d.attr in {"setter", "deleter"} for d in node.decorator_list):
+                continue
+            if "attention" in node.name.lower():
+                yield node
+        elif isinstance(node, (ast.Name, ast.arg, ast.Attribute)):
+            if isinstance(node, ast.Attribute):
+                if not isinstance(node.ctx, ast.Store):
+                    continue
+                name = node.attr
+            else:
+                name = node.arg if isinstance(node, ast.arg) else node.id
+            if name in {"attention_class", "attention_cls", "attention_fn", "attention_name", "attention_module"}:
+                yield node
+            if name == "attention" and not isinstance(node, ast.Attribute):
+                yield node
+
+
+def test_model_attn_symbols():
+    root = Path(__file__).resolve().parents[1]
+    violations = []
+    for directory in (root / "gptqmodel/models/ports", root / "gptqmodel_torch"):
+        for path in directory.rglob("*.py"):
+            # The framework integration supplies its own public class and method names.
+            if "runtime" in path.relative_to(directory).parts:
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "attention" not in source.lower():
+                continue
+            for node in _long_attention_symbols(ast.parse(source)):
+                violations.append((str(path.relative_to(root)), node.lineno, source.splitlines()[node.lineno - 1]))
+    assert not violations
+
+
+def test_attn_symbol_scan_distinguishes_api_fields():
+    tree = ast.parse("""
+class SampleAttention:
+    def get_attention(self, attention_mask):
+        attention = self.self_attn
+        self.attention_class = type(self.self_attn)
+""")
+    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5]

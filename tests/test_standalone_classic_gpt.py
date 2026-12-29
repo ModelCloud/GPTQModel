@@ -228,11 +228,11 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
         None,
     ).eval()
     with torch.no_grad():
-        local.attention.q.weight.copy_(reference.attention.q_proj.weight)
-        local.attention.k.weight.copy_(reference.attention.k_proj.weight)
-        local.attention.v.weight.copy_(reference.attention.v_proj.weight)
-        local.attention.out.weight.copy_(reference.attention.out_proj.weight)
-        local.attention.out.bias.copy_(reference.attention.out_proj.bias)
+        local.attn.q.weight.copy_(reference.attention.q_proj.weight)
+        local.attn.k.weight.copy_(reference.attention.k_proj.weight)
+        local.attn.v.weight.copy_(reference.attention.v_proj.weight)
+        local.attn.out.weight.copy_(reference.attention.out_proj.weight)
+        local.attn.out.bias.copy_(reference.attention.out_proj.bias)
 
     reference = reference.to(dtype)
     local = local.to(dtype)

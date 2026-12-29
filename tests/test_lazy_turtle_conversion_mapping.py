@@ -1558,7 +1558,7 @@ _DECLARED_LAZY_ALIASES = {
             "transformer.encoder.layers.1.mlp.dense_h_to_4h.weight",
     },
     "cpmant": {
-        "model.layers.1.self_attn.attention.weight": "model.layers.1.self_att.self_attention.weight",
+        "model.layers.1.self_attn.attn.weight": "model.layers.1.self_att.self_attention.weight",
     },
     "mistral3": {
         "model.transformer.layers.1.self_attn.q.weight": "model.transformer.layers.1.attention.q.weight",

@@ -38,15 +38,15 @@ def _tiny_config():
 
 def test_cpmant_runtime_registers_canonical_attention_projections():
     model = CpmAntForCausalLM(_tiny_config()).eval()
-    attention = model.cpmant.encoder.layers[0].self_attn.attention
+    attention = model.cpmant.encoder.layers[0].self_attn.attn
 
     for role in ("q", "k", "v", "out"):
         assert getattr(attention, role) is not None
         assert resolve_projection_name(attention, role) == role
 
-    attention_keys = {key for key in model.state_dict() if ".self_attn.attention." in key}
+    attention_keys = {key for key in model.state_dict() if ".self_attn.attn." in key}
     expected = {
-        f"cpmant.encoder.layers.{layer}.self_attn.attention.{role}.weight"
+        f"cpmant.encoder.layers.{layer}.self_attn.attn.{role}.weight"
         for layer in range(2)
         for role in ("q", "k", "v", "out")
     }
@@ -62,15 +62,15 @@ def test_cpmant_released_projection_names_map_to_canonical_runtime():
         ("attention_out", "out"),
     ):
         released_key = f"cpmant.encoder.layers.0.self_att.self_attention.{released}.weight"
-        canonical_key = f"cpmant.encoder.layers.0.self_attn.attention.{canonical}.weight"
+        canonical_key = f"cpmant.encoder.layers.0.self_attn.attn.{canonical}.weight"
         assert definition.checkpoint_key_for_load(released_key) == canonical_key
         assert definition.checkpoint_key_for_save(canonical_key) == released_key
         assert StandaloneCpmAnt.checkpoint_export_key(canonical_key) == released_key
         assert canonicalize_attn_key(
-            f"cpmant.encoder.layers.0.self_attn.attention.{released}.weight"
+            f"cpmant.encoder.layers.0.self_attn.attn.{released}.weight"
         ) == canonical_key
         assert (
-            f"cpmant.encoder.layers.0.self_attn.attention.{released}.weight"
+            f"cpmant.encoder.layers.0.self_attn.attn.{released}.weight"
             in attn_checkpoint_key_candidates(canonical_key)
         )
 
@@ -112,7 +112,7 @@ def test_cpmant_released_checkpoint_round_trip(tmp_path):
     state = local.state_dict()
     for layer in range(2):
         for role in ("q", "k", "v", "out"):
-            assert f"cpmant.encoder.layers.{layer}.self_attn.attention.{role}.weight" in state
+            assert f"cpmant.encoder.layers.{layer}.self_attn.attn.{role}.weight" in state
     assert not any(".project_q." in name or ".attention_out." in name for name in state)
 
     ids = torch.tensor([[2, 5, 7, 9], [0, 0, 4, 11]])

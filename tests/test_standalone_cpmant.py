@@ -71,11 +71,11 @@ def _reference(weights, config, kind, device):
         dense["lm_head.weight"] = dense["cpmant.input_embedding.weight"][:config.vocab_size]
     reference = CpmAntForCausalLM(config).eval()
     dense = {
-        key.replace(".self_attn.attention.q.", ".self_att.self_attention.project_q.")
-        .replace(".self_attn.attention.k.", ".self_att.self_attention.project_k.")
-        .replace(".self_attn.attention.v.", ".self_att.self_attention.project_v.")
-        .replace(".self_attn.attention.out.", ".self_att.self_attention.attention_out.")
-        .replace(".self_attn.attention.", ".self_att.self_attention.")
+        key.replace(".self_attn.attn.q.", ".self_att.self_attention.project_q.")
+        .replace(".self_attn.attn.k.", ".self_att.self_attention.project_k.")
+        .replace(".self_attn.attn.v.", ".self_att.self_attention.project_v.")
+        .replace(".self_attn.attn.out.", ".self_att.self_attention.attention_out.")
+        .replace(".self_attn.attn.", ".self_att.self_attention.")
         .replace(".self_attn.", ".self_att.")
         .replace(".mlp.", ".ffn."): value
         for key, value in dense.items()
@@ -161,7 +161,7 @@ def test_cpmant_release_geometry_and_missing_head_policy():
         model = StandaloneCpmAnt.from_dense_index(config, SimpleNamespace(refs={"lm_head.weight": None}))
     shapes, packed = _source_shapes(model)
     assert len(shapes) == 437 and len(packed) == 336
-    data = json.dumps({key.removeprefix("cpmant."): shape for key, shape in shapes.items()},
+    data = json.dumps({key.removeprefix("cpmant.").replace(".self_attn.attn.", ".self_attn.attention."): shape for key, shape in shapes.items()},
                       sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(data).hexdigest() == "918bc54381eb5419b304f5d096f2d1cb888d9f151ddd7cec6d6345d4997bdb64"
     with pytest.raises(ValueError, match="Missing CPM-Ant lm_head.weight"):

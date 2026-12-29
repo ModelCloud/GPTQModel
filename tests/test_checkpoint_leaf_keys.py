@@ -21,11 +21,11 @@ from gptqmodel_torch.checkpoint_keys import (
         ("transformer.h.0.mlp.c_proj.weight", "transformer.h.0.mlp.down.weight"),
         (
             "transformer.h.0.attn.attention.q_proj.weight",
-            "transformer.h.0.self_attn.attention.q.weight",
+            "transformer.h.0.self_attn.attn.q.weight",
         ),
         (
             "transformer.h.0.attn.attention.out_proj.weight",
-            "transformer.h.0.self_attn.attention.out.weight",
+            "transformer.h.0.self_attn.attn.out.weight",
         ),
         ("model.layers.0.attention.q_proj.weight", "model.layers.0.self_attn.q.weight"),
         ("model.layers.0.encoder_attn.k_proj.weight", "model.layers.0.cross_attn.k.weight"),
@@ -61,7 +61,7 @@ def test_dense_gate_is_not_renamed_without_ffn_context():
     (
         "model.layers.1.self_attn.q.weight",
         "model.layers.1.self_attn.fused_qkv.weight",
-        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.1.self_attn.attn.out.weight",
         "model.layers.1.mlp.router.weight",
         "model.layers.1.mlp.down.weight",
         "model.layers.1.cross_attn.k.weight",
@@ -98,7 +98,7 @@ def test_loader_converter_validates_renames_and_is_idempotent():
     runtime = (
         "model.layers.1.self_attn.q.weight",
         "model.layers.1.self_attn.qkv.weight",
-        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.1.self_attn.attn.out.weight",
         "model.layers.3.mlp.gate.weight",
         "model.layers.3.mlp.down.weight",
         "model.layers.1.cross_attn.k.weight",

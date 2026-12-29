@@ -32,7 +32,7 @@ class ExaOneQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "attention": ("q:0", "k:0", "v:0", "out:1"),
+                "attn": ("q:0", "k:0", "v:0", "out:1"),
             },
             "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
@@ -40,6 +40,6 @@ class ExaOneQModel(BaseQModel):
     ]
     # `up` is the only linear input to the gated product; `down` follows the activation.
     awq_folds = (
-        AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),
+        AWQFoldDeclaration("self_attn.attn.v", "self_attn.attn.out"),
         AWQFoldDeclaration("mlp.up", "mlp.down"),
     )

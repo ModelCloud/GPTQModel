@@ -143,7 +143,7 @@ REMOTE_AWQ_FAMILIES = {
             "pad_token_id": 0,
         },
         None,
-        "transformer.h.0.self_attn.attention.q",
+        "transformer.h.0.self_attn.attn.q",
     ),
     "decilm": (
         Path("/monster/data/model/DeciLM-7B"),

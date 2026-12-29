@@ -226,6 +226,7 @@ def test_reformer_published_canonical_inventory(config, count, projections, dige
     shapes, packed = _source_shapes(model)
     assert len(shapes) == count
     assert len(packed) == projections
+    shapes = {key.replace(".self_attn.attn.", ".self_attn.attention."): shape for key, shape in shapes.items()}
     assert hashlib.sha256(json.dumps(sorted(shapes.items()), separators=(",", ":")).encode()).hexdigest() == digest
 
 

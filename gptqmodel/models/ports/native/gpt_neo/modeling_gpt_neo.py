@@ -100,10 +100,10 @@ class GPTNeoAttn(nn.Module):
         self.layer_id = layer_id
         self.attention_type = config.attention_layers[layer_id]
         attn = GPT_NEO_ATTENTION_CLASSES[config._attn_implementation or "eager"]
-        self.attention = attn(config, self.attention_type, layer_id)
+        self.attn = attn(config, self.attention_type, layer_id)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, use_cache=False, output_attentions=False, **kwargs):
-        return self.attention(hidden_states, attention_mask, layer_past, use_cache, output_attentions, **kwargs)
+        return self.attn(hidden_states, attention_mask, layer_past, use_cache, output_attentions, **kwargs)
 
 
 class GPTNeoMLP(nn.Module):

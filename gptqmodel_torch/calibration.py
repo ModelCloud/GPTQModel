@@ -654,10 +654,10 @@ class _LfmPlan(_HybridPlan):
 
 class _ReformerPlan(CalibrationPlan):
     def layer_groups(self, layer):
-        attn = layer.self_attn.attention
+        attn = layer.self_attn.attn
         projections = ("fused_qk", "v") if attn.kind == "lsh" else ("q", "k", "v")
         return (
-            tuple("self_attn.attention." + path for path in projections),
+            tuple("self_attn.attn." + path for path in projections),
             ("self_attn.output.out",),
             ("mlp.dense.up",),
             ("mlp.output.down",),
@@ -730,12 +730,12 @@ _FUSED_ATTENTION = (("self_attn.fused_qkv",), ("self_attn.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
 _NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
 _NESTED_ATTENTION = (
-    ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
-    ("self_attn.attention.out",),
+    ("self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"),
+    ("self_attn.attn.out",),
 )
 _NESTED_SELF_ATTENTION = (
-    ("self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"),
-    ("self_attn.attention.out",),
+    ("self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"),
+    ("self_attn.attn.out",),
 )
 _GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
 _GPT2_MLP = (("mlp.up",), ("mlp.down",))

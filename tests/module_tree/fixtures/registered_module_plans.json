@@ -765,8 +765,8 @@
       "layers": ["cpmant.encoder.layers"],
       "blocks": [
         ["self_attn.layernorm_before_attention:!"],
-        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-        ["self_attn.attention.out"],
+        ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"],
+        ["self_attn.attn.out"],
         ["mlp.layernorm_before_ffn:!"],
         ["mlp.ffn.w_in.w_0", "mlp.ffn.w_in.w_1"],
         ["mlp.ffn.w_out"]
@@ -2061,7 +2061,7 @@
       "layers": ["reformer.encoder.layers"],
       "blocks": [
         ["self_attn.layer_norm:!"],
-        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.fused_qk", "self_attn.attention.v"],
+        ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.fused_qk", "self_attn.attn.v"],
         ["self_attn.output.out"],
         ["mlp.layer_norm:!"],
         ["mlp.dense.up"],
@@ -2631,8 +2631,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-        ["self_attn.attention.out"],
+        ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"],
+        ["self_attn.attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -4944,8 +4944,8 @@
       "layers": ["transformer.h"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-        ["self_attn.attention.out"],
+        ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"],
+        ["self_attn.attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]

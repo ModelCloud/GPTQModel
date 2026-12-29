@@ -1066,7 +1066,7 @@ def test_resolve_dense_export_key_fn_uses_published_decoder_layouts():
             "transformer.h.0.self_attention.query_key_value.weight",
         ),
         "gpt_neo": (
-            "transformer.h.0.self_attn.attention.q.weight",
+            "transformer.h.0.self_attn.attn.q.weight",
             "transformer.h.0.attn.attention.q_proj.weight",
         ),
         "gpt_bigcode": ("transformer.h.0.mlp.down.weight", "transformer.h.0.mlp.c_proj.weight"),
