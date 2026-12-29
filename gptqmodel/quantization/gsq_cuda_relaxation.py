@@ -26,6 +26,9 @@ is None for W2. W2 therefore always uses the eager path.
 
 ``KernelConfig.gsq_disable_cuda_relaxation`` forces the eager path, and
 ``KernelConfig.gsq_disable_hip_relaxation`` skips only the HIPRTC backend.
+
+Kernel contract: ``docs/gsq-fused-relaxation-precision.md#kernel-contract``.
+Transient scale reduction scratch: ``docs/kernel-scratch-lifecycle.md#gsq-staged-training-and-fused-relaxation-scratch``.
 """
 
 import ctypes
@@ -134,15 +137,12 @@ __global__ void cutlass_gsq_forward(
 
 __global__ void cutlass_gsq_backward(
     const float* grad_output, const float* probability,
-    const float* expected, const float* scales,
-    void* grad_logits, float* scale_terms,
+    const float* scales, void* grad_logits,
     int n, int columns, int groups, int group_size, float temperature, float multiplier, int fp32)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     float grad = grad_output[i];
-    float value = expected[i];
-    scale_terms[i] = grad * value;
     int row = i / columns;
     int group = (i % columns) / group_size;
     float output_grad = grad * scales[row*groups+group];
@@ -162,7 +162,8 @@ __global__ void cutlass_gsq_backward(
 }
 
 __global__ void cutlass_gsq_scale_reduce(
-    const float* terms, float* grad_scales, int rows, int columns, int groups, int group_size)
+    const float* grad_output, const float* expected,
+    float* grad_scales, int rows, int columns, int groups, int group_size)
 {
     int lane = threadIdx.x % warpSize;
     int index = blockIdx.x*(blockDim.x/warpSize) + (threadIdx.x / warpSize);
@@ -173,7 +174,10 @@ __global__ void cutlass_gsq_scale_reduce(
     float sum = 0.0f;
     for (int column = start + lane; column < start+group_size && column < columns;
          column += warpSize) {
-        sum += terms[row*columns+column];
+        int offset = row*columns+column;
+        // Same FP32 product and reduction order as the former per-element
+        // scale_terms buffer, without materializing that full plane.
+        sum += grad_output[offset] * expected[offset];
     }
     for (int offset = warpSize/2; offset > 0; offset >>= 1) {
         sum += __shfl_down_sync(GSQ_REDUCE_MASK, sum, offset, warpSize);
@@ -483,19 +487,19 @@ class _GSQCudaRelaxation(torch.autograd.Function):
         rows, columns, groups, group_size, temperature, multiplier = ctx.geometry
         count = rows*columns
         grad_logits = torch.empty(probability.shape, dtype=ctx.logit_dtype, device=probability.device)
-        scale_terms = torch.empty((rows, columns), dtype=torch.float32, device=scales.device)
         grad_scales = torch.empty_like(scales)
         backend = ctx.backend
         fp32 = int(ctx.logit_dtype == torch.float32)
         block = _warp_multiple_block(_REDUCE_BLOCK, backend.warp_size)
+        grad_output = grad_output.contiguous()
         backend.launch(1, (count+block-1)//block, block,
-                       (grad_output.contiguous(), probability, expected, scales,
-                        grad_logits, scale_terms,
+                       (grad_output, probability, scales,
+                        grad_logits,
                         count, columns, groups, group_size, temperature, multiplier, fp32))
         block = _warp_multiple_block(_REDUCE_BLOCK, backend.warp_size)
         per_block = max(block // backend.warp_size, 1)
         backend.launch(2, (rows*groups+per_block-1)//per_block, block,
-                       (scale_terms, grad_scales, rows, columns, groups, group_size))
+                       (grad_output, expected, grad_scales, rows, columns, groups, group_size))
         return grad_logits, grad_scales, None, None, None, None, None, None
 
 

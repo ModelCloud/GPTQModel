@@ -275,6 +275,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GSQ CUDA empty-geometry dispatch](gsq-cuda-empty-geometry.md)
 - [GSQ fused relaxation precision contract](gsq-fused-relaxation-precision.md)
 - [Per-linear GSQ scalar refinement](gsq-scalar-refinement.md)
+- [GSQ staged-training and fused-relaxation scratch](kernel-scratch-lifecycle.md#gsq-staged-training-and-fused-relaxation-scratch)
 - [RCO discrete budget export](rco-budget-export.md)
 - [RCO weight-interpolation precision](rco-interpolation-precision.md)
 - [Runtime LoRA output composition](lora-runtime-output.md)
