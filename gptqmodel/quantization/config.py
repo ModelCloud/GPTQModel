@@ -9869,7 +9869,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             if not isinstance(self.runtime, RuntimeConfig):
                 raise TypeError("runtime must be a RuntimeConfig or None")
             if self.kernel is not None:
-                raise ValueError("runtime= and legacy kernel= cannot be supplied together")
+                from ..utils.backend_config import resolve_backend_config
+
+                resolve_backend_config(None, self.kernel, self.runtime)
 
 
 @dataclass

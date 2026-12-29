@@ -85,6 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
+from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
@@ -1427,6 +1428,7 @@ class GPTQModel:
             src: Optional[Union[str, os.PathLike[str]]],
             *,
             quant: Optional[QuantizeConfig | Dict] = None,
+            dtypes: Optional[DtypeConfig] = None,
             dtype: Optional[Union[str, torch.dtype]] = None,
             auth: Optional[str] = None,
             placement=None,
@@ -1449,6 +1451,23 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        if dtypes is not None:
+            if not isinstance(dtypes, DtypeConfig):
+                raise TypeError("dtypes must be a DtypeConfig or None")
+            if dtype is not None:
+                raise TypeError("Pass dtypes=DtypeConfig(...) or legacy dtype=, not both")
+            dtype = dtypes.compute
+            if quant is not None and (dtypes.weights is not None or dtypes.dynamic):
+                raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quant=.")
+        elif dtype is not None:
+            import warnings
+
+            warnings.warn(
+                "GPTQModel.load(dtype=...) is deprecated. Use dtypes=DtypeConfig(compute=...) "
+                "and set weights= explicitly to cast dense weights.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
@@ -1462,7 +1481,7 @@ class GPTQModel:
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1611,6 +1630,13 @@ class GPTQModel:
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
+        if dtypes is not None and quantize_config is None:
+            if (is_gptqmodel_quantized or native_floatx_source or get_gguf_load_kwargs(kwargs)
+                    or getattr(definition, "owns_weight_dtypes", False)):
+                if dtypes.weights is not None or dtypes.dynamic:
+                    raise ValueError("Packed checkpoints own weight storage. Use DtypeConfig(compute=...).")
+            else:
+                kwargs["_dense_dtypes"] = dtypes
         kwargs[INTERNAL_CHECKPOINT_SELECTION_KWARG] = selection
         if is_gptqmodel_quantized:
             m = definition._load_quantized(
@@ -1643,6 +1669,13 @@ class GPTQModel:
                 **kwargs,
             )
 
+        if dtypes is not None and not hasattr(m, "dtypes"):
+            model = getattr(m, "model", None)
+            compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
+            if not isinstance(compute, torch.dtype):
+                compute = getattr(model, "dtype", None)
+            if isinstance(model, torch.nn.Module) and isinstance(compute, torch.dtype):
+                m.dtypes = DtypePlan.from_model(model, compute)
         if engram is not None:
             quantize_engrams(m, engram)
         if state is not None:

@@ -699,6 +699,7 @@ def convert_and_load_state_dict_in_model(
     disk_offload_folder = load_config.disk_offload_folder
     offload_buffers = load_config.offload_buffers
     dtype_plan = load_config.dtype_plan or {}
+    storage_dtypes = getattr(load_config, "storage_dtypes", {})
     weight_mapping = load_config.weight_mapping or []
     meta_model_state_dict = model.state_dict()
     model_buffers = {k for k, _ in model.named_buffers()}
@@ -763,6 +764,8 @@ def convert_and_load_state_dict_in_model(
             )
             if matched_dtype_pattern is not None:
                 _dtype = dtype_plan[dtype_policy_by_group_name[matched_dtype_pattern.lastgroup]]
+            elif renamed_key in storage_dtypes and not needs_quantization:
+                _dtype = storage_dtypes[renamed_key]
             elif empty_param is not None and empty_param.dtype != _dtype and not needs_quantization:
                 _dtype = empty_param.dtype
             if hf_quantizer and hf_quantizer.pre_quantized:

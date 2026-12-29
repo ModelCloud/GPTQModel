@@ -690,6 +690,8 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
         return model
 
     class FakeInnerLoader:
+        checkpoint_index_from_shard_headers = False
+
         @staticmethod
         def load(_path, config=None, **_kwargs):
             raise AssertionError("legacy eager turtle load should not run")
@@ -791,6 +793,8 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         return model
 
     class FakeInnerLoader:
+        checkpoint_index_from_shard_headers = False
+
         @staticmethod
         def load(_path, config=None, **_kwargs):
             load_calls.append(config)

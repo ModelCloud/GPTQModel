@@ -139,10 +139,12 @@ class EXL3CUDAConfig(BackendConfig):
         "fp16_gemv": "exl3_fp16_gemv",
         "fused_gemm": "exl3_fused_gemm",
         "int8_gemv": "exl3_int8_gemv",
+        "tile_batch": "exl3_tile_batch",
     }
     fp16_gemv: bool = False
     fused_gemm: bool = False
     int8_gemv: int = 0
+    tile_batch: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -151,10 +153,11 @@ class ParoCUDAConfig(BackendConfig):
     _kernel_fields: ClassVar[dict[str, str]] = {
         "fused_splitk_reduce": "awq_fused_splitk_reduce",
         **{
-        name: f"paro_{name}" for name in (
-            "cache_runtime_dtype", "auto_cache_bf16_runtime_dtype", "cache_rotation_dtype",
-            "auto_cache_bf16_rotation_dtype", "cpu_avx512",
-        )
+            name: f"paro_{name}" for name in (
+                "cache_runtime_dtype", "auto_cache_bf16_runtime_dtype", "cache_rotation_dtype",
+                "auto_cache_bf16_rotation_dtype", "cpu_avx512", "rotate_autotune", "rotate_cta_m",
+                "rotate_row_pad", "autotune_cache", "sym_ste_triton", "affine_ste_triton", "affine_ste_triton_backward",
+            )
         },
     }
     fp32_accum: bool = True
@@ -164,6 +167,13 @@ class ParoCUDAConfig(BackendConfig):
     cache_rotation_dtype: bool = False
     auto_cache_bf16_rotation_dtype: bool = True
     cpu_avx512: bool = True
+    rotate_autotune: bool = True
+    rotate_cta_m: Optional[int] = None
+    rotate_row_pad: Optional[int] = None
+    autotune_cache: bool = True
+    sym_ste_triton: bool = True
+    affine_ste_triton: bool = True
+    affine_ste_triton_backward: bool = False
 
 
 @dataclass(frozen=True)
@@ -231,42 +241,21 @@ class Flash2Attn(AttnConfig):
 
 @dataclass(frozen=True)
 class RuntimeConfig(_KernelSettings):
-    """Shared quantizer, worker and host controls; does not select a backend."""
+    """Worker, host memory, staging and compilation resources."""
 
     cpu_workers: Optional[int] = None
     cuda_workers: Optional[int] = None
     cpu_pack_workers: Optional[int] = None
     pool_intraop_threads: Optional[int] = None
-    gptq_fused_block_update: bool = True
-    npu_cholesky_block_size: int = 64
     floatx_cpu_threads: Optional[int] = None
-    floatx_cpu_native_fp8: bool = False
-    floatx_cpu_simd_level: int = 2
-    cpu_bf16x3_matmul: bool = True
-    disable_bitblas: bool = False
-    bitblas_enable_tuning: Optional[bool] = None
-    # GGUF checkpoint load strategy, shared by every backend that can read a
-    # GGUF checkpoint (see KernelConfig for the semantics).
-    gguf_native_quantized_loader: bool = True
     gguf_dequant_device: Optional[str] = None
     gguf_dequant_chunk_bytes: int = 256 * 1024 * 1024
-    gsq_disable_cuda_relaxation: bool = False
-    gsq_disable_hip_relaxation: bool = False
-    rocm_quant_blas: Optional[str] = None
     # ccache/sccache launcher that torch >= 2.13 prepends to JIT kernel
     # compiles when one is on PATH. ``None`` uses it except sccache < 0.18.0
     # (which breaks CUDA 13.3+ nvcc builds) and retries a failed build
     # without it; ``False`` never uses it; ``True`` always does, with no
     # retry. See docs/jit-kernel-builds.md.
     compiler_cache: Optional[bool] = None
-    paro_sym_ste_triton: bool = True
-    paro_affine_ste_triton: bool = True
-    paro_affine_ste_triton_backward: bool = False
-    paro_rotate_autotune: bool = True
-    paro_rotate_cta_m: Optional[int] = None
-    paro_rotate_row_pad: Optional[int] = None
-    paro_autotune_cache: bool = True
-    exl3_tile_batch: Optional[int] = None
     exl3_host_rss_limit_bytes: int = 0
     exl3_cuda_allocation_limit_bytes: int = 0
     exl3_memory_telemetry_interval_batches: int = 0
@@ -283,31 +272,28 @@ def resolve_backend_config(
     kernel=None,
     runtime: RuntimeConfig | None = None,
 ) -> tuple[BACKEND | None, KernelConfig | None]:
-    """Resolve once at the API boundary, retaining settings separately.
-
-    The explicit legacy policy and a typed selection are mutually exclusive.
-    Internal forwarding uses the returned enum/policy pair, so redirects do
-    not reinterpret or discard a typed selection.
-    """
+    """Compose independent controls into a validated, caller-independent snapshot."""
     if runtime is not None and not isinstance(runtime, RuntimeConfig):
         raise TypeError("runtime must be a RuntimeConfig or None")
-    if isinstance(backend, BackendConfig):
-        if kernel is not None:
-            raise ValueError("backend=BackendConfig(...) and legacy kernel= cannot be supplied together")
-        options = runtime.kernel_options() if runtime is not None else {}
+    typed = isinstance(backend, BackendConfig)
+    selected = normalize_backend(backend.backend if typed else backend)
+    options = runtime.kernel_options() if runtime is not None else {}
+    if typed:
         options.update(backend.kernel_options())
-        return normalize_backend(backend.backend), KernelConfig(**options)
-    resolved = normalize_backend(backend)
-    if runtime is None:
-        if kernel is None:
-            return resolved, None
-        # The legacy kernel object is caller-owned and mutable. Resolution
-        # returns an independent value snapshot, so an in-place edit after the
-        # API boundary cannot retune execution (#4615).
-        return resolved, replace(_coerce_kernel_config(kernel))
-    if kernel is not None:
-        raise ValueError("runtime= and legacy kernel= cannot be supplied together")
-    return resolved, runtime.to_kernel_config()
+    if kernel is None:
+        return selected, KernelConfig(**options) if typed or options else None
+    policy = _coerce_kernel_config(kernel)
+    # Legacy KernelConfig includes defaults for every owner. Only settings
+    # differing from those defaults can express a competing request.
+    defaults = KernelConfig()
+    for key, value in options.items():
+        current = getattr(policy, key)
+        default = getattr(defaults, key)
+        if current != default and current != value:
+            if value != default:
+                raise ValueError(f"Conflicting settings for `{key}` in kernel and typed controls")
+            options[key] = current
+    return selected, replace(policy, **options)
 
 
 def inherited_quantize_backend(qcfg, backend):
@@ -337,10 +323,7 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
     ``qcfg._resolved_kernel``, never written back to ``qcfg.kernel``, so a
     later call cannot mistake it for a caller-supplied legacy policy.
 
-    A legacy kernel conflicts with a typed backend or a runtime wherever each
-    was supplied (argument or config field). ``inherit=True`` lets
-    ``quantize(backend=AUTO)`` keep the dense load's typed or explicit
-    enum/string selection; every other call replaces it.
+    With inherit=True, quantize(backend=AUTO) keeps the dense load's selection.
     """
     if qcfg is None:
         return resolve_backend_config(backend, kernel, runtime)
@@ -356,19 +339,6 @@ def resolve_quantize_backend(backend, qcfg, kernel=None, runtime=None, *, inheri
         raise TypeError("runtime must be a RuntimeConfig or None")
     effective_kernel = kernel if kernel is not None else qcfg.kernel
     effective_runtime = runtime if runtime is not None else qcfg.runtime
-    if effective_kernel is not None:
-        kernel_source = "kernel=" if kernel is not None else "QuantizeConfig.kernel"
-        if isinstance(backend, BackendConfig):
-            raise ValueError(
-                f"backend=BackendConfig(...) and legacy {kernel_source} cannot be supplied together; "
-                "move shared settings to RuntimeConfig"
-            )
-        if effective_runtime is not None:
-            runtime_source = "runtime=" if runtime is not None else "QuantizeConfig.runtime"
-            raise ValueError(
-                f"{runtime_source} and legacy {kernel_source} cannot be supplied together; "
-                "use one policy source"
-            )
     selected, policy = resolve_backend_config(backend, effective_kernel, effective_runtime)
     # Record caller settings only once they validated together.
     if kernel is not None:
