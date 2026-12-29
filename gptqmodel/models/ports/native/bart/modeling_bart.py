@@ -67,6 +67,8 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
 
 
 class BartAttention(nn.Module):
+    eager_attention = staticmethod(_eager_attention)
+
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
                  config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
@@ -116,7 +118,7 @@ class BartAttention(nn.Module):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
         context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))

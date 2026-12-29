@@ -146,6 +146,7 @@ CONFIG = vendored.CONFIG | _entries({
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "seamless_m4t": "seamless_m4t.configuration.SeamlessM4TConfig",
     "seamless_m4t_v2": "seamless_m4t_v2.configuration.SeamlessM4Tv2Config",
+    "speecht5": "speecht5.configuration.SpeechT5Config",
     "data2vec-audio": "data2vec_audio.configuration.Data2VecAudioConfig",
     "unispeech-sat": "unispeech_sat.configuration.UniSpeechSatConfig",
     "hubert": "hubert.configuration.HubertConfig",
@@ -403,6 +404,7 @@ SPEECH_SEQ2SEQ = _entries({
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
     "seamless_m4t": "seamless_m4t.modeling.SeamlessM4TForSpeechToText",
     "seamless_m4t_v2": "seamless_m4t_v2.modeling.SeamlessM4Tv2ForSpeechToText",
+    "speecht5": "speecht5.modeling.SpeechT5ForSpeechToText",
 })
 MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
@@ -455,6 +457,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TProcessor",
     "seamless_m4t_v2": "seamless_m4t_v2.processing.SeamlessM4Tv2Processor",
+    "speecht5": "speecht5.processing.SpeechT5Processor",
     "data2vec-audio": "data2vec_audio.processing.Data2VecAudioProcessor",
     "unispeech-sat": "unispeech_sat.processing.UniSpeechSatProcessor",
     "hubert": "hubert.processing.HubertProcessor",
@@ -503,7 +506,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "granite4_vision",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -567,6 +570,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
     "seamless_m4t": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "seamless_m4t_v2": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
+    "speecht5": "speecht5.processing.SpeechT5FeatureExtractor",
     "data2vec-audio": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "unispeech-sat": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",

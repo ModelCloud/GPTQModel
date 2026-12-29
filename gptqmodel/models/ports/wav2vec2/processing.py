@@ -13,6 +13,7 @@ from .configuration import Wav2Vec2Config
 
 class Wav2Vec2FeatureExtractor(SequenceFeatureExtractor):
     model_input_names = ["input_values", "attention_mask"]
+    audio_model_name = "Wav2Vec2"
 
     def __init__(self, feature_size=1, sampling_rate=16000, padding_value=0.0, return_attention_mask=False,
                  do_normalize=True, **kwargs):
@@ -23,13 +24,13 @@ class Wav2Vec2FeatureExtractor(SequenceFeatureExtractor):
     def __call__(self, audio, sampling_rate=None, padding=True, max_length=None, truncation=False,
                  return_attention_mask=None, return_tensors="pt", **kwargs):
         if sampling_rate is not None and sampling_rate != self.sampling_rate:
-            raise ValueError(f"Wav2Vec2 expects audio at {self.sampling_rate} Hz")
+            raise ValueError(f"{self.audio_model_name} expects audio at {self.sampling_rate} Hz")
         if isinstance(audio, (np.ndarray, torch.Tensor)) and audio.ndim == 2:
             waveforms = list(audio)
         else:
             waveforms = make_list_of_audio_chat_template(audio)
         if not waveforms:
-            raise ValueError("Supply at least one Wav2Vec2 waveform")
+            raise ValueError(f"Supply at least one {self.audio_model_name} waveform")
 
         signals = []
         for waveform in waveforms:
@@ -39,7 +40,7 @@ class Wav2Vec2FeatureExtractor(SequenceFeatureExtractor):
                 waveform = waveform.detach().to(device="cpu", dtype=torch.float32).numpy()
             signal = np.asarray(waveform, dtype=np.float32)
             if signal.ndim != 1 or not signal.size:
-                raise ValueError("Wav2Vec2 expects a nonempty mono waveform")
+                raise ValueError(f"{self.audio_model_name} expects a nonempty mono waveform")
             signals.append(signal)
         padded = self.pad(
             {"input_values": signals}, padding=padding, max_length=max_length, truncation=truncation,

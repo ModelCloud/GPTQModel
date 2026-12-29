@@ -283,6 +283,7 @@
     "seamless_m4t": "SeamlessM4TQModel",
     "seamless_m4t_v2": "SeamlessM4Tv2QModel",
     "speech_to_text": "Speech2TextQModel",
+    "speecht5": "SpeechT5QModel",
     "data2vec-audio": "Data2VecAudioCTCQModel",
     "unispeech-sat": "UniSpeechSatCTCQModel",
     "hubert": "HubertCTCQModel",
@@ -5448,6 +5449,44 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "SpeechT5QModel/gptq": {
+      "layers": [
+        "model.decoder.layers"
+      ],
+      "blocks": [
+        [
+          "self_attn.q",
+          "self_attn.k",
+          "self_attn.v"
+        ],
+        [
+          "self_attn.out"
+        ],
+        [
+          "post_attention_layernorm:!"
+        ],
+        [
+          "cross_attn.q",
+          "cross_attn.k",
+          "cross_attn.v"
+        ],
+        [
+          "cross_attn.out"
+        ],
+        [
+          "cross_attn_layer_norm:!"
+        ],
+        [
+          "mlp.up"
+        ],
+        [
+          "mlp.down"
+        ],
+        [
+          "final_layernorm:!"
+        ]
       ]
     },
     "Speech2TextQModel/gptq": {

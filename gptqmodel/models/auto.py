@@ -414,6 +414,7 @@ from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
+from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
@@ -563,6 +564,7 @@ MODEL_MAP = {
     "canary": CanaryQModel,
     "seamless_m4t": SeamlessM4TQModel,
     "seamless_m4t_v2": SeamlessM4Tv2QModel,
+    "speecht5": SpeechT5QModel,
     "data2vec-audio": Data2VecAudioCTCQModel,
     "unispeech-sat": UniSpeechSatCTCQModel,
     "hubert": HubertCTCQModel,
