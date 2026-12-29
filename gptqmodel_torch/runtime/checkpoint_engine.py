@@ -636,15 +636,13 @@ def rename_source_key(
         renamed_key, converter_source_pattern = apply_converters(source_key, weight_converters)
         renamed_key = apply_renamings(renamed_key, weight_renamings)
 
-    if base_model_prefix is not None and meta_state_dict is not None:
-        pattern = rf"^{base_model_prefix}."
-        if (
-            renamed_key.startswith(base_model_prefix)
-            and meta_state_dict.get(pcre.sub(pattern, "", renamed_key, count=1)) is not None
-        ):
-            renamed_key = pcre.sub(pattern, "", renamed_key, count=1)
-        elif meta_state_dict.get(f"{base_model_prefix}.{renamed_key}") is not None:
-            renamed_key = f"{base_model_prefix}.{renamed_key}"
+    if base_model_prefix and meta_state_dict is not None:
+        prefix = base_model_prefix + "."
+        stripped = renamed_key.removeprefix(prefix)
+        if stripped != renamed_key and meta_state_dict.get(stripped) is not None:
+            renamed_key = stripped
+        elif meta_state_dict.get(prefixed := prefix + renamed_key) is not None:
+            renamed_key = prefixed
 
     return renamed_key, converter_source_pattern
 
