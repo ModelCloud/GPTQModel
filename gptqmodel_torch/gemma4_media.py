@@ -109,8 +109,7 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
         super().__init__()
         self.hidden_size = config.hidden_size
         window = config.attention_window
-        self.left = window.context_left - 1
-        self.right = window.context_right
+        self.context_size = window.chunk_size + window.context_left - 1 + window.context_right
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
 
     def rebuild_non_persistent_buffers(self):
@@ -121,9 +120,10 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
         return (torch.arange(half, device=device) * (-math.log(10000) / max(1, half - 1))).exp().view(1, 1, -1)
 
     def forward(self, x):
-        offsets = torch.arange(self.left, -self.right - 1, -1, device=x.device)
-        pos = offsets[:, None] * self.inv_timescales
-        return torch.cat((pos.sin(), pos.cos()), -1).to(x.dtype)
+        positions = torch.arange(self.context_size // 2, -1, -1, device=x.device)
+        positions = positions[..., None]
+        scaled = positions * self.inv_timescales.to(device=x.device)
+        return torch.cat((scaled.sin(), scaled.cos()), dim=-1).to(x.dtype)
 
 
 class Gemma4AudioAttention(nn.Module):
@@ -133,6 +133,8 @@ class Gemma4AudioAttention(nn.Module):
         self.heads = config.attention_heads
         size = config.hidden_size
         self.head_dim = size // self.heads
+        self.q_scale = self.head_dim**-0.5 / math.log(2)
+        self.k_scale = math.log(1 + math.e) / math.log(2)
         window = config.attention_window
         self.chunk = window.chunk_size
         self.left = window.context_left - 1
@@ -156,20 +158,22 @@ class Gemma4AudioAttention(nn.Module):
         batch, time, size = hidden_states.shape
 
         def heads(proj):
-            return proj(hidden_states).unflatten(-1, (self.heads, self.head_dim))
+            return proj(hidden_states).float().unflatten(-1, (self.heads, self.head_dim))
 
-        q = heads(self.q) * (self.head_dim**-0.5 / math.log(2)) * F.softplus(self.per_dim_scale)
-        k = self.windows(heads(self.k) * 1.8946361239720115)
+        q = heads(self.q) * self.q_scale * F.softplus(self.per_dim_scale)
+        k = self.windows(heads(self.k) * self.k_scale)
         v = self.windows(heads(self.v))
         q = F.pad(q, (0, 0, 0, 0, 0, -time % self.chunk)).unflatten(1, (-1, self.chunk)).permute(0, 3, 1, 2, 4)
         content = q @ k.permute(0, 3, 1, 4, 2)
-        rel = self.relative_k_proj(position_embeddings).reshape(-1, self.heads, self.head_dim)
+        rel = self.relative_k_proj(position_embeddings).reshape(-1, self.heads, self.head_dim).to(q.dtype)
         relative = (q.flatten(2, 3) @ rel.permute(1, 2, 0)).unflatten(2, q.shape[2:4])
         shifted = F.pad(relative, (0, self.chunk)).flatten(-2)[..., : self.chunk * k.shape[2]].reshape_as(content)
         scores = ((content + shifted) / self.softcap).tanh() * self.softcap
-        probs = scores.masked_fill(~attention_mask, max(self.invalid, torch.finfo(scores.dtype).min)).softmax(-1)
+        if attention_mask is not None:
+            scores = scores.masked_fill(~attention_mask, self.invalid)
+        probs = scores.softmax(dim=-1, dtype=torch.float32).to(v.dtype)
         context = (probs @ v.permute(0, 3, 1, 2, 4)).permute(0, 2, 3, 1, 4).reshape(batch, -1, size)[:, :time]
-        return self.post(context), probs
+        return self.post(context.to(hidden_states.dtype)), probs
 
 
 def _clip_audio(x, limit):
