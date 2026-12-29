@@ -415,6 +415,7 @@ from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
+from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
@@ -578,6 +579,7 @@ MODEL_MAP = {
     "deit": DeiTQModel,
     "videomae": VideoMAEQModel,
     "vivit": VivitQModel,
+    "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
     "vit": ViTQModel,
     "vit_msn": ViTMSNQModel,

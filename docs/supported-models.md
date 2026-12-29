@@ -198,6 +198,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
+| [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
@@ -1222,6 +1223,27 @@ and packed 24 projections. Set
 `dynamic={r"-:^videomae[.]encoder[.]layers[.][0-7][.]": {}}` in
 `AWQConfig` to use that scope. Measure accuracy on representative clips
 before choosing a configuration.
+
+### TimeSformer video classification
+
+[TimeSformer Base Kinetics-400](https://huggingface.co/facebook/timesformer-base-finetuned-k400/tree/8aaf40ea7d3d282dcb0a5dea01a198320d15d6c0)
+classifies clips of eight sampled RGB frames. The native processor resizes,
+center crops and normalizes each frame using the checkpoint settings.
+Each block attends across frames at each patch location, then across
+patches within each frame. Frame updates to the class token are averaged.
+
+Load the published PyTorch ZIP checkpoint with
+`GPTQModel.load("facebook/timesformer-base-finetuned-k400", device="cpu", convert_bin=True)`
+to enable one-time DataShoal conversion. Prepare a clip with
+`inputs = model.processor(videos=frames, return_tensors="pt")`.
+Use `model(**inputs).logits` for 400 class scores, or provide a list of
+individual processor output dictionaries for calibration.
+
+GPTQ and plain AWQ pack 84 linear projections across 12 blocks, including
+the fused QKV and output projections in both attention paths, the temporal
+residual projection and both feed-forward projections. The patch embedder,
+learned positions, normalizations and classifier stay dense. Only the
+divided space-time layout is supported.
 
 ### ViViT video classification
 

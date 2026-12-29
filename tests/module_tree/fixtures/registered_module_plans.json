@@ -18,6 +18,7 @@
     "deit": "DeiTQModel",
     "videomae": "VideoMAEQModel",
     "vivit": "VivitQModel",
+    "timesformer": "TimesformerQModel",
     "vit_mae": "ViTMAEQModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
@@ -1509,6 +1510,21 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "TimesformerQModel/gptq": {
+      "layers": ["timesformer.encoder.layers"],
+      "blocks": [
+        ["temporal_layernorm:!"],
+        ["temporal_attn.fused_qkv"],
+        ["temporal_attn.out"],
+        ["temporal_projection"],
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],

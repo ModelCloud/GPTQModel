@@ -792,6 +792,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": ["videomae"],
     "gptqmodel.models.ports.vivit.configuration.VivitConfig": ["vivit"],
+    "gptqmodel.models.ports.timesformer.configuration.TimesformerConfig": ["timesformer"],
     "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": ["vit_mae"],
     "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
     "gptqmodel.models.ports.pvt.configuration.PvtConfig": ["pvt"],
