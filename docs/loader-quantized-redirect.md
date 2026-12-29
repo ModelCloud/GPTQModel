@@ -191,6 +191,15 @@ flowchart LR
     C -->|No| B
 ```
 
+After loading, `model.dtypes` reports storage under every registered name
+for a shared parameter or buffer. These names refer to the same tensor.
+
+```mermaid
+flowchart LR
+    A[Shared FP16 weight] -->|Before| B[Embedding reports FP16, head falls back to compute]
+    A -->|Now| C[Embedding and head both report FP16]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string

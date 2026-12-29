@@ -138,3 +138,24 @@ def test_tied_checkpoint_infers_shared_storage(stored):
     state["head.weight" if stored == "embed.weight" else "embed.weight"] = model.embed.weight
     with pytest.raises(ValueError, match="tied"):
         DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+
+
+def test_installed_plan_reports_all_shared_tensor_names():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Module()
+    model.embed = torch.nn.Embedding(8, 4)
+    model.head = torch.nn.Linear(4, 8, bias=False)
+    model.head.weight = model.embed.weight
+    model.all_tied_weights_keys = {"head.weight": "embed.weight"}
+    shared = torch.arange(4)
+    model.register_buffer("positions", shared)
+    model.register_buffer("positions_alias", shared)
+    plan = DtypePlan.resolve(model, DtypeConfig(weights=torch.float16), torch.float32)
+    model.half()
+    plan.install(model)
+
+    assert model.head.weight is model.embed.weight
+    assert model.dtypes.for_module("head") == model.dtypes.for_module("embed") == torch.float16
+    assert model.dtypes.for_tensor("positions_alias") == model.dtypes.for_tensor("positions") == torch.int64
+    assert model.head(model.embed(torch.tensor([1]))).dtype == torch.float32
