@@ -180,6 +180,21 @@ flowchart TD
     G --> H
 ```
 
+#### Dense dtype planning with a declared base prefix
+
+For prefix-only loads, the planner compares naturally ordered source and destination
+names before reading values. If they match, the planner receives the original mapping.
+Changed names and stateful rules still use buffered entries.
+
+```mermaid
+flowchart LR
+    A[Canonical names] -->|Before| B[Buffer every tensor entry]
+    B --> C[Plan dtypes]
+    A -->|Now| D[Compare names only]
+    D --> C
+    C --> E[Load tensors]
+```
+
 #### Base model prefix without conversion rules
 
 When a checkpoint only needs prefix resolution, the loader prepares the dotted prefix

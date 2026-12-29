@@ -1101,7 +1101,8 @@ def test_prefix_only_entries_skip_empty_transform_lists(monkeypatch):
     ]
 
 
-def test_direct_dtype_planning_precedes_entry_reads():
+@pytest.mark.parametrize("prefix", ["", "model"])
+def test_direct_dtype_planning_precedes_entry_reads(prefix):
     reads = []
 
     class State(dict):
@@ -1119,8 +1120,27 @@ def test_direct_dtype_planning_precedes_entry_reads():
         return {}
 
     config.resolve_storage_dtypes = plan
-    checkpoint.convert_and_load_state_dict_in_model(_engine_model(), state, config)
+    model = _engine_model()
+    model.base_model_prefix = prefix
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
     assert reads == ["first", "second"]
+
+
+def test_prefix_dtype_planning_keeps_late_rename():
+    model = _engine_model()
+    model.base_model_prefix = "model"
+    state = {"first": torch.ones(2, 2), "model.second": torch.full((2, 2), 2.0)}
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert set(tensors) == {"first", "second"}
+        assert tensors["second"] is state["model.second"]
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    torch.testing.assert_close(model.second, state["model.second"])
 
 
 def test_naturally_ordered_direct_load_skips_sort(monkeypatch):

@@ -848,11 +848,22 @@ def convert_and_load_state_dict_in_model(
     pattern_to_converter = {k: converter for converter in converters for k in converter.source_patterns}
 
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
-    load_entries = _checkpoint_load_entries(
-        state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
-    )
-    if getattr(load_config, "dense_dtypes", None) is not None:
-        if renamings or converters or base_model_prefix:
+    plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
+    if plan_dtypes and base_model_prefix and not (renamings or converters):
+        # Resolve names once without reading lazy tensors before planning.
+        prefix = base_model_prefix + "."
+        keys = list(_direct_checkpoint_keys(state_dict))
+        targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
+        load_entries = ((key, target, None, state_dict[key]) for key, target in zip(keys, targets))
+        replay = keys != targets
+        del keys, targets
+    else:
+        load_entries = _checkpoint_load_entries(
+            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
+        )
+        replay = bool(renamings or converters)
+    if plan_dtypes:
+        if replay:
             # Stateful transforms must run once. Replay the resolved entries.
             entries = list(load_entries)
             storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, entries))
