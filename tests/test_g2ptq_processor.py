@@ -1793,3 +1793,45 @@ def test_g2ptq_replaces_zero_fisher_with_finite_live_mean(device):
     for tensor, expected in zip(actual[:4], reference[:4]):
         torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
     assert actual[5] == pytest.approx(2.0**124 * reference[5], rel=5e-7)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_g2ptq_mixed_capture_preserves_live_columns(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    generator = torch.Generator().manual_seed(42)
+    inputs = torch.randn(32, 16, generator=generator).to(device)
+    inputs[:, 0] = 0
+    inputs[8:, 1] = 0
+    inputs[:8, 2] = 0
+    weight = torch.randn(8, 16, generator=generator).to(device)
+    weight[:, :3] = 1
+    gram = inputs.T @ inputs
+
+    def solve(split):
+        module = nn.Linear(16, 8, bias=False, device=device)
+        module.weight.data.copy_(weight)
+        task = G2PTQ(module, qcfg=QuantizeConfig(
+            bits=4, group_size=8, g2ptq=G2PTQConfig(num_groups=2), offload_to_disk=False,
+        ))
+        task.quantizer.configure(perchannel=True)
+        if split:
+            task.add_batch(inputs[:8], None)
+            task.materialize_global_hessian(target_device=torch.device("cpu"))
+            task.add_batch(inputs[8:], None)
+        else:
+            task.add_batch(inputs, None)
+        task.set_block_statistics(
+            group_hessians=torch.stack([gram, gram]),
+            weight_gradient=torch.zeros_like(weight),
+            activation_square=inputs.square().mean(dim=0),
+            trust_alpha=0.1,
+        )
+        return task.quantize()[:4]
+
+    expected = solve(False)
+    actual = solve(True)
+    assert not actual[0][:, 0].count_nonzero()
+    assert actual[0][:, 1:3].count_nonzero() == 16
+    for result, reference in zip(actual, expected):
+        torch.testing.assert_close(result, reference, rtol=0, atol=0)

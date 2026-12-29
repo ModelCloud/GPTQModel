@@ -48,6 +48,7 @@ from .exl3_solver import (
     normalize_exl3_scale_solver,
     normalize_exl3_solver,
 )
+from .gptvq_codec import GPTVQ_LAYOUT_VERSION
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
@@ -219,6 +220,8 @@ class FORMAT(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
+    # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
+    GPTVQ = "gptvq"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -303,6 +306,8 @@ class METHOD(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
+    # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
+    GPTVQ = "gptvq"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -416,6 +421,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
+    # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
+    METHOD.GPTVQ: (2,),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1597,6 +1604,8 @@ def resolve_quant_format(
         return FORMAT.SQUEEZELLM
     if method == METHOD.RECAST:
         return FORMAT.RECAST
+    if method == METHOD.GPTVQ:
+        return FORMAT.GPTVQ
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -4001,6 +4010,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
+    METHOD.GPTVQ: {
+        FORMAT.GPTVQ,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -4096,6 +4108,9 @@ SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
+GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.GPTVQ,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -4162,6 +4177,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.OWQ: METHOD.OWQ,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
+    FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -7011,7 +7027,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.TESSERAQ, METHOD.OWQ):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7043,6 +7059,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.TSGO,
         METHOD.RECAST,
         METHOD.OWQ,
+        METHOD.GPTVQ,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -7733,6 +7750,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.OWQ,
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
+        METHOD.GPTVQ,
         METHOD.OMNIQUANT,
         METHOD.MACAQ,
         METHOD.TWLA,
@@ -8510,6 +8528,60 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "ReCast does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "static_groups",
+        lambda value: value is True,
+        "GPTVQ fits one codebook per weight group; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "GPTVQ uses one configured Hessian damping value; leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "act_group_aware",
+        lambda value: value is True,
+        "GPTVQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "gptaq",
+        lambda value: value is not None,
+        "GPTVQ does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "foem",
+        lambda value: value is not None,
+        "GPTVQ does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "g2ptq",
+        lambda value: value is not None,
+        "GPTVQ does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "jointq",
+        lambda value: value is not None,
+        "GPTVQ does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "moequant",
+        lambda value: value is not None,
+        "GPTVQ does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "gsq",
+        lambda value: value not in (None, False),
+        "GPTVQ does not run GSQ; remove `gsq`.",
     ),
     (
         METHOD.QESC,
@@ -14629,6 +14701,165 @@ class ReCastConfig(GPTQConfig):
         }
 
 
+GPTVQ_VALID_BITS: Tuple[int, ...] = (2,)
+
+
+@dataclass
+class GPTVQConfig(GPTQConfig):
+    """Configuration for GPTVQ two-dimensional vector quantization.
+
+    GPTVQ (arXiv:2402.15319v2) extends GPTQ with per-group 2D codebooks and
+    Hessian-weighted error compensation.  This first version stores the
+    ``gptvq-d2-v1`` layout: a 4-bit vector index per two weights (2 nominal
+    bits per weight), 16 centroids per group, an INT8 centroid table with one
+    FP32 scale per group, and 8x256-weight groups.
+    """
+
+    method: METHOD = field(default=METHOD.GPTVQ)
+    format: FORMAT = field(default=FORMAT.GPTVQ)
+    bits: int = field(default=2, metadata={"choices": list(GPTVQ_VALID_BITS)})
+    group_size: int = field(default=2048)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    vector_size: int = field(default=2)
+    index_bits: int = field(default=4)
+    group_columns: int = field(default=256)
+    group_rows: int = field(default=8)
+    block_size: int = field(default=128)
+    kmeans_iters: int = field(default=100)
+    layout_version: str = field(default=GPTVQ_LAYOUT_VERSION)
+
+    _METHOD = METHOD.GPTVQ
+    _EXPORT_FORMATS = GPTVQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = GPTVQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "vector_size",
+        "index_bits",
+        "group_columns",
+        "group_rows",
+        "block_size",
+        "kmeans_iters",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        super().__post_init__()
+        self.bits = _normalize_quant_bits(
+            self.bits,
+            self.format,
+            field="bits",
+            valid_bit_widths=GPTVQ_VALID_BITS,
+            method=METHOD.GPTVQ,
+        )
+        if bool(self.desc_act):
+            raise ValueError("GPTVQConfig: `desc_act` is not supported; use desc_act=False.")
+        if not self.sym:
+            raise ValueError("GPTVQConfig: only symmetric codebooks are supported; use sym=True.")
+        for name in ("vector_size", "index_bits", "group_columns", "group_rows", "group_size", "block_size", "kmeans_iters"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"GPTVQConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"GPTVQConfig: `{name}` must be positive, got {value!r}."
+                )
+        if self.vector_size != 2:
+            raise ValueError(
+                f"GPTVQConfig: v1 supports 2D vectors only; got `vector_size={self.vector_size}`."
+            )
+        if self.index_bits != 4:
+            raise ValueError(
+                f"GPTVQConfig: v1 supports 4-bit vector indices only; got `index_bits={self.index_bits}`."
+            )
+        if self.group_rows != 8 or self.group_columns != 256:
+            raise ValueError(
+                "GPTVQConfig: v1 supports 8x256-weight groups only; "
+                f"got group_rows={self.group_rows}, group_columns={self.group_columns}."
+            )
+        if self.group_size != self.group_rows * self.group_columns:
+            raise ValueError(
+                f"GPTVQConfig: `group_size` must equal group_rows * group_columns "
+                f"({self.group_rows * self.group_columns}), got {self.group_size!r}."
+            )
+        if self.layout_version != GPTVQ_LAYOUT_VERSION:
+            raise ValueError(
+                f"GPTVQConfig: `layout_version` must be {GPTVQ_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "GPTVQConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return GPTVQ_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        bpw = (
+            math.log2(1 << self.index_bits) / self.vector_size
+            + (1 << self.index_bits) * self.vector_size * 8 / self.group_size
+            + 32 / self.group_size
+        )
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw, "
+            f"based on [index_bits: {self.index_bits}, vector_size: {self.vector_size}, "
+            f"group_size: {self.group_size}, codebook_bits: 8, scale_bits: 32]"
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"GPTVQConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        return _normalize_quant_bits(
+            bits_value,
+            FORMAT.GPTVQ,
+            field=field,
+            valid_bit_widths=GPTVQ_VALID_BITS,
+            method=METHOD.GPTVQ,
+        )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "vector_size": self.vector_size,
+            "index_bits": self.index_bits,
+            "group_columns": self.group_columns,
+            "group_rows": self.group_rows,
+        }
+
+
 OMNIQUANT_VALID_BITS: Tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 
 
@@ -16909,6 +17140,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
+    (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -17021,7 +17253,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

@@ -43,6 +43,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | BitsAndBytes 8-bit | INT8 | Native INT8 matmul quantizes activations dynamically; fallback arithmetic can differ | Not required |
 | EXL3 | Variable-rate codebooks; `bits` is a target average bits per weight | Floating-point model activations | Required |
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
+| GPTVQ | 2D vector indices plus per-group codebooks | Floating-point model activations; 2.140625 stored bits per weight for the default layout | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |
 

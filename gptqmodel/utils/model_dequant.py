@@ -76,6 +76,7 @@ _UNDECODABLE_METHODS = frozenset(
         "kronq",
         "squeezellm",
         "recast",
+        "gptvq",
         "exl3",
         "tt_blockfloat",
     }

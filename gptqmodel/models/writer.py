@@ -182,6 +182,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "recast_codes",
     "recast_scales",
     "recast_zeros",
+    "gptvq_indices",
+    "gptvq_codebook",
+    "gptvq_codebook_scale",
 )
 
 
@@ -3026,6 +3029,19 @@ def ModelWriter(cls):
                 recast_bits=str(quantize_config.bits),
                 recast_group_size=str(quantize_config.group_size),
                 recast_mode=quantize_config.recast_mode,
+            )
+        elif quant_method == METHOD.GPTVQ:
+            metadata_dict.update(
+                quant_method=METHOD.GPTVQ.value,
+                checkpoint_format=FORMAT.GPTVQ.value,
+                layout_version=quantize_config.layout_version,
+                gptvq_bits=str(quantize_config.bits),
+                gptvq_group_size=str(quantize_config.group_size),
+                gptvq_group_columns=str(quantize_config.group_columns),
+                gptvq_group_rows=str(quantize_config.group_rows),
+                gptvq_vector_size=str(quantize_config.vector_size),
+                gptvq_index_bits=str(quantize_config.index_bits),
+                gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

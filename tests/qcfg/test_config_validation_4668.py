@@ -25,6 +25,7 @@ from gptqmodel.quantization.config import (
     FallbackStrategy,
     GGUFConfig,
     GPTQConfig,
+    GPTVQConfig,
     KronQConfig,
     MacaqConfig,
     ParoConfig,
@@ -53,6 +54,7 @@ _CONFIG_FACTORIES = (
     (KronQConfig, {"bits": 4, "group_size": 128}),
     (QescConfig, {"bits": 4, "group_size": 128, "qesc_top_k": 4}),
     (ReCastConfig, {"bits": 2, "group_size": 128}),
+    (GPTVQConfig, {"bits": 2}),
 )
 
 

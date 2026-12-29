@@ -19,6 +19,14 @@ CPU control, including optional bias and transform buffers. Require every
 template tensor to be on meta before materialization. Moving a CPU fixture
 to meta after construction hides the allocation.
 
+### Quantization source materialization
+
+Run the public quantize entry point with a deferred source on a target device.
+When the looper materializes a source projection, its task must accept the
+replacement through `task.module`, and the solver must read from that module.
+A CPU round trip can keep the original projection and miss the rebind. Verify
+the packed payload and logits through save and reload on the target device.
+
 ### Packed checkpoint validation
 
 When a base class validates checkpoints in `post_init()`, load the same valid

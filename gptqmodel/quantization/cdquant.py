@@ -308,8 +308,17 @@ def _build_owc_candidates(
     scale_dtype: torch.dtype,
     scale_rounding: str,
     work_dtype: torch.dtype,
+    dead_columns: Optional[torch.Tensor] = None,
 ):
     rows, columns = weight.shape
+    if dead_columns is not None:
+        dead = dead_columns.to(device=weight.device, dtype=torch.bool)
+        if dead.shape != (columns,):
+            raise ValueError(
+                f"dead_columns must have shape ({columns},), got {tuple(dead.shape)}."
+            )
+    else:
+        dead = None
     limit = 1 << bits
     denominator = float(limit - 1)
     gamma = torch.tensor(tuple(gamma_grid), dtype=work_dtype, device=weight.device)
@@ -320,8 +329,21 @@ def _build_owc_candidates(
     groups = []
     for start, stop in _group_slices(columns, group_size):
         values = weight[:, start:stop]
-        vmin = values.amin(dim=1, keepdim=True)
-        vmax = values.amax(dim=1, keepdim=True)
+        dead_slice = None if dead is None else dead[start:stop]
+        if dead_slice is not None and bool(dead_slice.any()):
+            values = values.clone()
+            values.masked_fill_(dead_slice.unsqueeze(0), 0.0)
+            live_slice = ~dead_slice
+            if bool(live_slice.any()):
+                live_values = values[:, live_slice]
+                vmin = live_values.amin(dim=1, keepdim=True)
+                vmax = live_values.amax(dim=1, keepdim=True)
+            else:
+                vmin = torch.zeros((rows, 1), dtype=values.dtype, device=values.device)
+                vmax = torch.zeros_like(vmin)
+        else:
+            vmin = values.amin(dim=1, keepdim=True)
+            vmax = values.amax(dim=1, keepdim=True)
         span = vmax - vmin
         constant = span == 0
         safe_span = torch.where(constant, torch.ones_like(span), span)
@@ -1107,6 +1129,7 @@ def _solve_cdquant_rows(
     scale_rounding: str,
     partitions: Optional[Sequence[Sequence[int]]],
     no_signal: bool,
+    dead_columns: Optional[torch.Tensor] = None,
 ):
     """Solve one bounded row chunk; rows are independent under shared ``H``."""
 
@@ -1119,6 +1142,7 @@ def _solve_cdquant_rows(
         scale_dtype=scale_dtype,
         scale_rounding=scale_rounding,
         work_dtype=work_dtype,
+        dead_columns=dead_columns,
     )
     gamma_indices = _initial_gamma_indices(
         groups, work_hessian, init_mode, rows, work_dtype, work_weight.device
@@ -1291,6 +1315,14 @@ def solve_cdquant_weight(
     if not bool(torch.isfinite(work_hessian).all()):
         raise ValueError("CDQuant: Hessian overflows the solver precision.")
     no_signal = not bool(torch.diagonal(score_hessian).any())
+    hessian_diagonal = torch.diagonal(score_hessian)
+    dead_columns = (hessian_diagonal <= 0) | ~torch.isfinite(hessian_diagonal)
+    if bool(dead_columns.any()) and not bool(dead_columns.all()):
+        dead_columns = dead_columns.to(device=work_weight.device)
+        work_weight = work_weight.clone()
+        work_weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
+    else:
+        dead_columns = None
     effective_cd_steps = columns if cd_steps is None else int(cd_steps)
     effective_bcd_steps = columns if bcd_steps is None else int(bcd_steps)
     gamma_grid = tuple(float(v) for v in gamma_grid)
@@ -1350,6 +1382,7 @@ def solve_cdquant_weight(
             scale_rounding=scale_rounding,
             partitions=partitions,
             no_signal=no_signal,
+            dead_columns=dead_columns,
         )
         packed[start:stop] = chunk_packed
         scales_store[start:stop] = chunk_scales

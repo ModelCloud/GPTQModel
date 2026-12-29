@@ -2746,7 +2746,7 @@ class GPTQ:
     ) -> Optional[torch.Tensor]:
         """Fold the captured Hessian state into its diagonal.
 
-        The low-sample fallback only needs the per-channel input energy, so
+        The low-sample fallback and SignRound only need per-channel input energy, so
         reduce the per-device ``XtX`` partials straight to a ``columns``
         vector instead of materializing the ``columns ** 2`` matrix that
         ``finalize_hessian`` would build (#5300). The result follows the same
@@ -2771,11 +2771,12 @@ class GPTQ:
                 and self.H.dim() == 2
                 and self.H.shape[0] == self.columns
             ):
-                source = self.H
+                self._wait_hessian_ready(device)
+                source = self.H.diagonal()
                 if source.device != device or source.dtype != torch.float32:
                     source = safe_move_to(source, device, dtype=torch.float32)
                 diagonal.add_(
-                    source.diagonal(),
+                    source,
                     alpha=float(previous_samples) / float(total_samples),
                 )
 
@@ -2789,9 +2790,10 @@ class GPTQ:
                         torch.cuda.current_stream(device).wait_event(event)
                     else:
                         event.synchronize()
-                if partial.device != device or partial.dtype != torch.float32:
-                    partial = safe_move_to(partial, device, dtype=torch.float32)
-                diagonal.add_(partial.diagonal(), alpha=2.0 / float(total_samples))
+                partial_diagonal = partial.diagonal()
+                if partial_diagonal.device != device or partial_diagonal.dtype != torch.float32:
+                    partial_diagonal = safe_move_to(partial_diagonal, device, dtype=torch.float32)
+                diagonal.add_(partial_diagonal, alpha=2.0 / float(total_samples))
             return diagonal
 
     def materialize_global_hessian(self, target_device: Optional[torch.device] = None) -> None:

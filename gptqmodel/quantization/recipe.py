@@ -74,6 +74,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "owq": "OWQConfig",
     "paro": "ParoConfig",
     "recast": "ReCastConfig",
+    "gptvq": "GPTVQConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",

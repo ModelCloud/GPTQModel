@@ -350,6 +350,13 @@ def module_constructor_config(
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
         }
+    elif quant_type == "gptvq":
+        options = {
+            "vector_size": module.vector_size,
+            "index_bits": module.index_bits,
+            "group_columns": module.group_columns,
+            "group_rows": module.group_rows,
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":
