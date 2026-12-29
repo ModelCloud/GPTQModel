@@ -264,6 +264,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Smoother applicability](smoother-applicability.md)
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
+- [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [ROCm default process environment](rocm-default-environment.md)

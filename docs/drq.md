@@ -265,6 +265,20 @@ Diagnostics such as `initial_j`, `final_j`, per-subset losses, accepted
 runtime as `drq_diagnostics` on the module state. They are not saved as
 checkpoint tensors.
 
+## Memory and scratch
+
+`refine_drq` runs offline and keeps no scratch across calls, but it works on
+one full layer at a time. Scales, zero points, code bounds and stored offsets
+stay at their group shape `[out_features, groups]`; the solver expands them
+only inside an 8 MiB-bounded row chunk when decoding, refreshing the error
+plane, validating inputs or scoring candidate updates. Code copies, changed
+code counting, finiteness checks and the final decoded weight fill also run in
+row chunks, and solver matrices such as covariance, Cholesky, `e_a` and
+candidate basis planes are released after their last use.
+
+The measured before/after peaks, flowcharts, contract and regression test are
+documented in [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch).
+
 ## Limitations and UNKNOWN
 
 - No quality or speed improvement is claimed here. The paper reports gains
@@ -279,14 +293,15 @@ checkpoint tensors.
 - The calibration-row split policy, seed handling, solver, tie break, and
   iteration budget are implementation choices where the paper is
   unspecified or allows numerical estimation.
-- DRQ runs offline before packing and adds no inference operator; its offline
-  memory and runtime cost is not quantified here.
+- DRQ runs offline before packing and adds no inference operator; its
+  per-call scratch is bounded as above, while end-to-end model quantization
+  memory and runtime remain outside the measured scope.
 
 ## Source map
 
 - `gptqmodel/quantization/drq.py::DRQCapture` and
   `gptqmodel/quantization/drq.py::refine_drq` implement the reservoir,
-  objective, proposal search, and acceptance checks.
+  objective, bounded-scratch decode, proposal search, and acceptance checks.
 - `gptqmodel/quantization/config.py::DRQConfig` defines the options,
   validation, `meta.drq` payload, and checkpoint reload.
 - GPTQ integration calls `_apply_drq` before the existing packer and checks
