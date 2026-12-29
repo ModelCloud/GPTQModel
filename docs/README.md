@@ -265,6 +265,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
+- [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)

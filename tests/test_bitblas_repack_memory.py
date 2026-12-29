@@ -3,11 +3,13 @@
 """Memory bounds and byte parity for BitBLAS repack and forward staging."""
 
 import sys
+import weakref
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+from torch import nn
 
 from gptqmodel.nn_modules.qlinear.bitblas import (
     BitblasLinear,
@@ -16,6 +18,8 @@ from gptqmodel.nn_modules.qlinear.bitblas import (
     unpack_gptq_qzeros,
 )
 from gptqmodel.nn_modules.qlinear.bitblas_awq import AWQBitBlasKernel
+from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
+from gptqmodel.utils import bitblas as bitblas_utils
 from gptqmodel_torch.awq import reverse_awq_order, unpack_awq
 
 
@@ -458,3 +462,108 @@ def test_bitblas_unpack_qzeros_8bit_endpoints(device):
     v1 = unpack_gptq_qzeros(packed, 8, is_gptq_v2=False)
     assert torch.equal(v2, values.to(torch.int16))
     assert torch.equal(v1, values.to(torch.int16) + 1)
+
+
+def _convert_qcfg():
+    return QuantizeConfig(
+        bits=4,
+        group_size=32,
+        desc_act=False,
+        sym=True,
+        format=FORMAT.BITBLAS,
+        quant_method=METHOD.GPTQ,
+        pack_dtype=torch.int32,
+    )
+
+
+class _SourceQuantLinear(nn.Module):
+    def __init__(self, *, layer_bytes: int = 0, device: str | None = None):
+        super().__init__()
+        self.in_features = 32
+        self.out_features = 64
+        self.bias = None
+        if layer_bytes:
+            self.weight = torch.empty(
+                layer_bytes, dtype=torch.uint8, device=device
+            )
+
+
+class _ReplacementBitblas(nn.Module):
+    def __init__(self, *, layer_bytes: int = 0, device: str | None = None, **kwargs):
+        super().__init__()
+        self.in_features = kwargs["in_features"]
+        self.out_features = kwargs["out_features"]
+        self.bias = None
+        if layer_bytes:
+            self.packed = torch.empty(
+                layer_bytes, dtype=torch.uint8, device=device
+            )
+
+
+def test_convert_to_bitblas_releases_source_modules_incrementally(monkeypatch):
+    model = nn.Module()
+    for index in range(3):
+        setattr(model, f"proj{index}", _SourceQuantLinear())
+    first_source = weakref.ref(model.proj0)
+    released = []
+
+    def replacement(**kwargs):
+        # This runs while the source layer for the current name is still
+        # installed, so only earlier source layers should already be gone.
+        released.append(first_source() is None)
+        return _ReplacementBitblas(**kwargs)
+
+    monkeypatch.setattr(
+        bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement
+    )
+    bitblas_utils.convert_to_bitblas(
+        model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16
+    )
+
+    assert released == [False, True, True], (
+        "convert_to_bitblas kept every source layer alive until the loop ended"
+    )
+    assert first_source() is None
+    assert all(
+        isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas)
+        for index in range(3)
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_convert_to_bitblas_peak_memory_bounded(monkeypatch):
+    layer_bytes = 4 * MiB
+    layers = 6
+    model = nn.Module()
+    for index in range(layers):
+        setattr(
+            model,
+            f"proj{index}",
+            _SourceQuantLinear(layer_bytes=layer_bytes, device="cuda"),
+        )
+
+    def replacement(**kwargs):
+        return _ReplacementBitblas(layer_bytes=layer_bytes, device="cuda", **kwargs)
+
+    monkeypatch.setattr(
+        bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement
+    )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    bitblas_utils.convert_to_bitblas(
+        model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16
+    )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    # The old loop held all six source layers while building all six
+    # replacements, so it peaked at 24 MiB above the baseline.  With
+    # per-layer release only the layer being replaced is live.
+    assert peak <= 2 * layer_bytes, (
+        f"BitBLAS conversion peaked at {peak / MiB:.2f} MiB above baseline"
+    )
+    assert all(
+        isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas)
+        for index in range(layers)
+    )
