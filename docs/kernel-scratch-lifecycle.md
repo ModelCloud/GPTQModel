@@ -1175,6 +1175,75 @@ infinity norm. [Tests](../tests/kernels/test_w4a_stream_scratch.py) and the
 [measurement script](../scripts/bench_w4a_scratch_memory.py) reproduce the
 numbers.
 
+## W4A nibble decode and NVFP4 weight packing
+
+`W4AFP8Linear` reads native GPTQ INT4 words for its per-forward E4M3 staging,
+and `W4ANVFP4Linear.post_init` builds two packed E2M1 planes from the same
+words. The nibble decode used to materialize stacked and transposed full-size
+uint8 planes, the centered decode widened and subtracted into two separate
+int16 planes, `post_init` converted the whole layer through full FP32 and
+INT64 planes, and `fp8_weight_operand` copied a non-contiguous packed view
+even though the fused Triton unpack kernel already accepts strides.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-layer and stacked planes"]
+        P0["packed qweight"] --> U0["uint8 stack<br/>2 B/weight"]
+        U0 --> C0["centered int16<br/>widened copy"]
+        C0 --> F0["FP32 high and low"]
+        F0 --> I0["INT64 code map"]
+        I0 --> T0["cat and transpose<br/>whole layer"]
+        T0 --> W0["weight_both"]
+        Q0["strided qweight"] --> Q1["contiguous int32 copy"]
+        Q1 --> E0["E4M3 staging"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded tiles and direct fill"]
+        P1["packed qweight"] --> U1["direct byte fill<br/>1 B/weight"]
+        U1 --> C1["centered int16<br/>in-place subtract"]
+        C1 --> T1["output-column tile<br/>4M weights"]
+        T1 --> F1["balanced E2M1 codes<br/>no INT64 plane"]
+        F1 --> W1["write into transposed plane"]
+        W1 --> L{"more columns?"}
+        L -- Yes --> T1
+        L -- No --> B1["weight_both"]
+        Q1["strided qweight"] --> K1["fused unpack with strides"]
+        K1 --> E1["E4M3 staging"]
+    end
+```
+
+| Site | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| `unpack_int4_codes` | `torch.stack` kept both nibble planes live, then `permute`/`reshape` copied a third full uint8 plane | Two strided bitwise writes fill the returned uint8 plane directly (1 B/weight) |
+| `_centered_int4_codes` | uint8 codes plus a widened int16 copy and a second int16 subtraction result | Widen once and subtract 8 in place on the int16 plane |
+| `W4ANVFP4Linear.post_init` | Whole-layer centered codes, FP32 high/low, INT64 code lookup, and `cat`/`transpose` copies | Output-column tiles of 4M weights fill the transposed byte planes; integer floor division and small balanced codes avoid FP32/INT64 planes |
+| `W4AFP8Linear.fp8_weight_operand` | A non-contiguous packed qweight was copied contiguous before the fused Triton unpack | The kernel consumes the packed tensor's native strides; only the E4M3 operand is allocated |
+
+Measured with
+[`scripts/bench_w4a_packing_memory.py`](../scripts/bench_w4a_packing_memory.py)
+on an idle RTX 4090 (SM 89) and RTX 5090 (SM 120), torch 2.15.0+cu132,
+Triton 3.9.0, at `4096 x 4096` weights. Peak is the
+`torch.cuda.max_memory_allocated` delta around one call; latency is the median
+of five rounds of ten synchronized calls. Baseline is `32584ab09`.
+
+| Device | Case | Before peak | After peak | Before median | After median |
+| --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | `unpack_int4_codes` | 32.00 MiB | 16.00 MiB | 0.0812 ms | 0.0315 ms |
+| RTX 4090 | `W4ANVFP4Linear.post_init` | 360.00 MiB | 64.00 MiB | 2.6419 ms | 1.1861 ms |
+| RTX 4090 | strided `fp8_weight_operand` | 24.00 MiB | 16.00 MiB | 0.0285 ms | 0.0232 ms |
+| RTX 5090 | `unpack_int4_codes` | 32.00 MiB | 16.00 MiB | 0.0609 ms | 0.0282 ms |
+| RTX 5090 | `W4ANVFP4Linear.post_init` | 360.00 MiB | 64.00 MiB | 1.4078 ms | 1.1387 ms |
+| RTX 5090 | strided `fp8_weight_operand` | 24.00 MiB | 16.00 MiB | 0.0291 ms | 0.0231 ms |
+
+The nibble decode and both E2M1 planes are bitwise identical to independent
+Torch shift and E2M1-table oracles on contiguous and column-strided inputs.
+The NVFP4 `post_init` packing path is pure Torch and was measured on SM 89 and
+SM 120; the NVFP4 forward GEMM remains gated to GB10 / SM 12.1 hardware.
+[Tests](../tests/kernels/test_w4a_packing_memory.py).
+
 ## TritonV2 and AWQ transient buffers
 
 Two Triton-backed linear paths kept an extra full-sized tensor alive while
@@ -1718,6 +1787,9 @@ reproduction command are in
 - The NVFP4/MXFP8 reference decoders fill their required FP32 output one bounded
   row chunk at a time; their code, scale and factor planes are chunk-sized and
   released before the call returns.
+- W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
+  fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
+  FP32/INT64 scratch or redundant contiguous copy survives the call.
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
