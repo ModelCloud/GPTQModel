@@ -33,7 +33,7 @@ class Molmo2TextConfig(Molmo3TextConfig):
 class Molmo2VisionConfig(Molmo3VisionConfig):
     model_type = "molmo2_vision"
 
-    def __init__(self, num_hidden_layers=27, image_default_input_size=None, image_num_pos=None,
+    def __init__(self, num_hidden_layers=25, image_default_input_size=None, image_num_pos=None,
                  image_patch_size=None, image_size=None, num_position_embeddings=None, patch_size=14, **kwargs):
         super().__init__(
             num_hidden_layers=num_hidden_layers, image_size=image_size or image_default_input_size,
@@ -69,6 +69,15 @@ class Molmo2Config(ModelingConfig):
             if options is not None:
                 options.pop("model_type", None)
             setattr(self, name, value if options is None else self.sub_configs[name](**options))
+        depth = self.vision_config.num_hidden_layers
+        layers = self.adapter_config.vision_feature_layer
+        if not layers or any(layer < -depth or layer >= depth for layer in layers):
+            raise ValueError("Molmo2 adapter layers must select existing vision blocks")
+        if vision_config is None and vit_config is not None:
+            # Published legacy configs describe the untrimmed ViT. The release
+            # stops at the deepest feature layer consumed by the adapter.
+            self.adapter_config.vision_feature_layer = [layer % depth for layer in layers]
+            self.vision_config.num_hidden_layers = max(self.adapter_config.vision_feature_layer) + 1
         self.image_patch_id = image_patch_id
         self.initializer_range = initializer_range
         super().__init__(tie_word_embeddings=False, **kwargs)

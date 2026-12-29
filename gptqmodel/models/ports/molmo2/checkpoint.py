@@ -4,9 +4,10 @@
 from gptqmodel_torch.molmo3_checkpoint import _PROJECTOR_NAMES, _TEXT_NAMES, _VISION_NAMES
 
 from ..runtime import Chunk, Concatenate, Split, WeightConverter, WeightRenaming
+from ..runtime.checkpoint_io import apply_renamings
 
 
-def checkpoint_mapping():
+def checkpoint_renamings():
     rules = []
     for source_prefix, target_prefix, names in (
         (r"transformer\.blocks\.(\d+)", r"language_model.layers.\1", {
@@ -24,6 +25,12 @@ def checkpoint_mapping():
         WeightRenaming(r"transformer\.ln_f\.", "language_model.norm."),
         WeightRenaming(r"transformer\.blocks\.", "language_model.layers."),
         WeightRenaming(r"transformer\.wte\.", "language_model.wte."),
+    ))
+    return rules
+
+
+def checkpoint_conversions():
+    return [
         WeightConverter(
             "self_attn.att_proj.weight", [f"self_attn.{part}.weight" for part in ("q", "k", "v")],
             operations=[Split(dim=0)],
@@ -37,5 +44,21 @@ def checkpoint_mapping():
             ["language_model.wte.embedding", "language_model.wte.new_embedding"],
             "language_model.token_embedding.weight", operations=[Concatenate(dim=0)],
         ),
-    ))
-    return rules
+    ]
+
+
+def checkpoint_mapping():
+    return [*checkpoint_renamings(), *checkpoint_conversions()]
+
+
+_DIRECT_KEYS = checkpoint_renamings()
+
+
+def checkpoint_key(key):
+    return apply_renamings(key, _DIRECT_KEYS)
+
+
+def lazy_checkpoint_mapping():
+    # The source indexes direct keys once. The inverse regex search only needs
+    # the two paths underlying fused row splits and the joined embedding table.
+    return [*_DIRECT_KEYS[-2:], *checkpoint_conversions()]

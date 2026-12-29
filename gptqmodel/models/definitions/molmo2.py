@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from ...utils.model import MODALITY
+from ...weight_loader.translate import CheckpointTranslator
 from ..local import LocalModelLoader
+from ..ports.molmo2.checkpoint import checkpoint_key, lazy_checkpoint_mapping
 from .llava_next import LlavaNextQModel
 
 
@@ -14,10 +16,11 @@ class Molmo2QModel(LlavaNextQModel):
         model_class="gptqmodel.models.ports.molmo2.modeling.Molmo2ForConditionalGeneration",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
     )
-    CHECKPOINT_MAP = None
-    checkpoint_key_for_load = None
-    checkpoint_key_for_lazy_load = None
+    CHECKPOINT_MAP = CheckpointTranslator.reverse_checkpoint_map(lazy_checkpoint_mapping())
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT, MODALITY.VIDEO_TO_TEXT]
     module_tree = [
         "model", "language_model", "layers", "#",

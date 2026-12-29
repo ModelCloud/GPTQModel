@@ -56,10 +56,10 @@ def test_molmo2_release_plan():
         config = Molmo2Config.load(_RELEASE)
         model = Molmo2ForConditionalGeneration(config)
     schema = {key: list(value.shape) for key, value in model.state_dict().items()}
-    assert len(schema) == 845
+    assert len(schema) == 813
     assert schema["model.language_model.token_embedding.weight"] == [152064, 2560]
     assert schema["lm_head.weight"] == [151936, 2560]
-    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == "615e84d55124424850bbeb3304a39a46290358da568318ca95f38eeb32366161"
+    assert hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() == "6c57d26c0490690ac59e2497289e9922398a5e6e6534553f65cd3fd10a204169"
     plan = ModulePlan.from_tree(Molmo2QModel.module_tree)
     assert len(model.model.language_model.layers) == 36
     for layer in model.model.language_model.layers:
