@@ -738,6 +738,16 @@
       }
     }
   },
+  "convnext": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/convnext/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
   "mobilevit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/mobilevit/config.json"},

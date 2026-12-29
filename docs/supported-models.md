@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
+| [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
@@ -1120,6 +1121,22 @@ For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
 Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
 normalization and the classifier stay dense.
+
+### ConvNeXt Tiny
+
+[ConvNeXt Tiny 224](https://huggingface.co/facebook/convnext-tiny-224/tree/6166b7613034066690a621d8bf25ffdf181a34f0)
+ships a PyTorch ZIP checkpoint. Load it with
+`model = GPTQModel.load("facebook/convnext-tiny-224", convert_bin=True, device="cpu")`
+to let DataShoal create a reusable safetensors copy.
+
+For a PIL image, `inputs = model.processor(image.convert("RGB"))` resizes
+the short edge to 256 pixels and takes a 224 × 224 center crop.
+Read the label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
+
+Use processed image batches for calibration. GPTQ and plain AWQ pack
+both linear MLP projections in each of the 18 blocks. A group size of
+32 divides every stage width. Convolutions, normalization, residual
+scales and the classifier stay dense.
 
 ### DeiT Tiny Distilled
 
