@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
+
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import Qwen2Model
 from ..runtime import (
@@ -47,6 +49,7 @@ class VibeVoiceAsrForConditionalGeneration(TypedModelBase, GenerationMixin):
         self.model = VibeVoiceAsrModel(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
+        describe_multimodal_model(self, tower_paths={"model.language_model": "text", "model.audio_tower": "audio"})
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -68,7 +71,7 @@ class VibeVoiceAsrForConditionalGeneration(TypedModelBase, GenerationMixin):
         return self.model.language_model.get_input_embeddings()
 
     def set_input_embeddings(self, value):
-        self.model.language_model.set_input_embeddings(value)
+        self.model.language_model.set_input_embeddings(inherit_module_node(self.get_input_embeddings(), value))
 
     @can_return_tuple
     def get_audio_features(self, input_values, padding_mask=None, sample=True):
