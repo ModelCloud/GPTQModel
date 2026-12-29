@@ -444,7 +444,15 @@ class ExllamaV2Linear(GPTQQuantLinear):
                 torch.float32,
             ):
                 bias = bias.to(device=out.device, dtype=torch.float32)
-            out = out.float() + bias
+            if torch.is_grad_enabled() and (
+                x.requires_grad or bias.requires_grad or out.requires_grad
+            ):
+                # Keep the differentiable out-of-place add. The kernel's
+                # output is call-local, so the inference path can fold the
+                # bias into it instead of holding a second FP32 output.
+                out = out.float() + bias
+            else:
+                out.add_(bias)
 
         if self.adapter:
             out = self.adapter.apply(x=x, out=out)

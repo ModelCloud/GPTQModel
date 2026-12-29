@@ -2443,6 +2443,71 @@ It pins the in-place FP32 epilogue on CPU, bitwise equality with
 `linear_wide_bias`, and the peak-memory ceilings on CUDA. The native SM90 and
 SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
 
+## ExLlamaV2 and ExLlamaV2-AWQ bias epilogue
+
+`ExllamaV2Linear` and `AwqExllamaV2Linear` run their native GEMM into an FP32
+output whenever a checkpoint bias is present, so the bias joins the complete
+reduction before the single cast to the activation dtype. That output is
+call-local: it is never aliased to the activation, a packed weight, or a
+retained cache. The bias add nevertheless used to allocate a second full-width
+FP32 plane (`out.float() + bias` for GPTQ, `out + bias` for AWQ) before the
+final cast, so a biased prefill held two FP32 outputs and the narrowed result.
+
+The epilogue now folds the bias into the call-local FP32 output in place. The
+in-place add is taken only when the promoted result dtype is the output dtype
+and no differentiable operand requires grad; an FP64 bias or a grad-enabled
+call keeps the out-of-place add, preserving the previous rounding and
+autograd behaviour. The single output cast is unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old biased forward"]
+        X1["x: activation dtype"] --> K1["native GEMM"]
+        K1 --> F1["FP32 output: M x N"]
+        F1 --> B1["out-of-place bias add: second FP32 M x N"]
+        B1 --> O1["cast to activation dtype: M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New biased forward"]
+        X2["x: activation dtype"] --> K2["native GEMM"]
+        K2 --> F2["FP32 output: M x N"]
+        F2 --> B2["add bias in place"]
+        B2 --> O2["cast to activation dtype: M x N"]
+        G2["grad enabled or wider bias"] -.->|"out-of-place fallback"| F2
+    end
+```
+
+The AllSpark wrappers were audited in the same pass. Their CUDA kernel adds
+the bias inside the FP32 accumulator and returns the activation dtype, so
+`AllSparkLinear.forward` and `AllSparkAwqLinear.forward` allocate no second
+full activation or output; the only full activation copy is the mandatory
+contiguous view for a strided input.
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132) with the GPU idle and
+`python -m scripts.bench_exllamav2_bias_scratch`; the `bench_ab` A/A control
+reported 3.0% noise. The legacy arm reproduces the pre-change out-of-place
+epilogue in the same process.
+
+| Variant (FP16, K=256, N=8192) | M | Before peak | After peak | Before median | After median | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| ExLlamaV2 GPTQ | 2048 | 128.0 MiB | 96.0 MiB | 212.3 us | 189.2 us | 1.12x, noise 3.0% |
+| ExLlamaV2 AWQ | 2048 | 128.0 MiB | 96.0 MiB | 217.9 us | 194.7 us | 1.12x, noise 3.0% |
+| ExLlamaV2 GPTQ | 4096 | 256.0 MiB | 192.0 MiB | 498.5 us | 485.3 us | within noise |
+| ExLlamaV2 AWQ | 4096 | 256.0 MiB | 192.0 MiB | 508.5 us | 496.8 us | within noise |
+
+The peak reduction is one full FP32 output plane: 64 MiB at M=4096 and 32 MiB
+at M=2048. The regression is
+[tests/kernels/test_exllamav2_bias_scratch.py](../tests/kernels/test_exllamav2_bias_scratch.py).
+It pins the wide-oracle parity across FP16/BF16/FP32 activations and
+FP16/BF16/FP32/FP64 biases, the FP16 cancellation case, the bias-gradient
+autograd fallback, graph replay with changed input, and the peak-allocation
+bound on CUDA. On base commit
+`4de17d186` the memory assertions fail at 128.0 MiB against the 100.0 MiB
+bound; the parity and autograd cases pass.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2514,6 +2579,7 @@ SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
 - Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
+- ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 kernel output in place; only a wider-than-FP32 bias or a grad-enabled call keeps an out-of-place second output.
 - TT int4 packing and reference staging are bounded to chunks of uint8 codes or
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of

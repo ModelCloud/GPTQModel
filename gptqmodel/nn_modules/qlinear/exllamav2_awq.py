@@ -308,7 +308,19 @@ class AwqExllamaV2Linear(AWQuantLinear):
                 exllamav2_free_q_matrix(handle, awq=True)
 
         if self.bias is not None:
-            out = out + fp32_bias_operand(self.bias, out.device)
+            bias = fp32_bias_operand(self.bias, out.device)
+            if (
+                torch.promote_types(out.dtype, bias.dtype) != out.dtype
+                or (torch.is_grad_enabled() and (
+                    x.requires_grad or bias.requires_grad or out.requires_grad
+                ))
+            ):
+                # A wider bias (FP64) or an autograd-tracked call keeps the
+                # out-of-place promotion; otherwise fold the bias into the
+                # call-local FP32 output without a second full-width plane.
+                out = out + bias
+            else:
+                out.add_(bias)
         if out.dtype != input_dtype:
             out = out.to(dtype=input_dtype)
 
