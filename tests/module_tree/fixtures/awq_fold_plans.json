@@ -758,6 +758,16 @@
       }
     }
   },
+  "cvt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/cvt/config.json"},
+      "layers": {
+        "stages.2.layers": [
+        {"layers": "0-9", "groups": []}
+        ]
+      }
+    }
+  },
   "swin": {
     "default": {
       "spec": {"fixture": "fixtures/ports/swin/config.json"},

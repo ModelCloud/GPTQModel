@@ -408,6 +408,7 @@ from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel  # noqa: E402
+from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.beit import BeitQModel  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
@@ -569,6 +570,7 @@ MODEL_MAP = {
     "swinv2": Swinv2QModel,
     "convnext": ConvNextQModel,
     "mobilevit": MobileViTQModel,
+    "cvt": CvtQModel,
     "swin": SwinQModel,
     "beit": BeitQModel,
     "data2vec-vision": Data2VecVisionQModel,

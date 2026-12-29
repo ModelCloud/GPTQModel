@@ -116,6 +116,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "swinv2": {"default": _released("swinv2/config.json")},
     "convnext": {"default": _released("convnext/config.json")},
     "mobilevit": {"default": _released("mobilevit/config.json")},
+    "cvt": {"default": _released("cvt/config.json")},
     "swin": {"default": _released("swin/config.json")},
     "beit": {"default": _released("beit/config.json")},
     "data2vec-vision": {"default": _released("data2vec_vision/config.json")},
