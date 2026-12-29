@@ -3,7 +3,14 @@
 
 from .configuration import InstructBlipConfig, InstructBlipVideoConfig
 from .modeling import InstructBlipForConditionalGeneration, InstructBlipVideoForConditionalGeneration
-from .processing import InstructBlipProcessor, InstructBlipVideoProcessor
+
+
+def __getattr__(name: str):
+    if name in {"InstructBlipProcessor", "InstructBlipVideoProcessor"}:
+        from . import processing
+
+        return getattr(processing, name)
+    raise AttributeError(name)
 
 
 __all__ = [

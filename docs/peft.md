@@ -9,7 +9,7 @@ The plain-Transformers flow below is upstream's GPTQ/AWQ path: Transformers and 
 For training, select the trainable kernel for the checkpoint's quantization method: `gptq_torch` for GPTQ and `torch_awq` for AWQ. `torch_awq` is the Transformers-facing alias for GPT-QModel's `AWQ_TORCH` kernel. The default inference kernels do not propagate gradients through the quantized layers, so a backward pass will fail.
 
 ```bash
-pip install "gptqmodel[hf]" peft
+pip install gptqmodel 'optimum>=2.3.0' peft
 ```
 
 ## Train a LoRA adapter

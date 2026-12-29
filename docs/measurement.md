@@ -323,5 +323,5 @@ is the symmetric variant and costs about 2.2 PPL on this model. Pass
   start - and materialising the whole model first would cost the copy the feature
   was meant to avoid. Measure after quantizing against a reference checkpoint, or
   keep the reference off the GPU with `--reference-device cpu`.
-- Task benchmarks - use [Evalution](https://github.com/modelcloud/Evalution) for
-  end-to-end quality.
+- Task benchmarks - install `Evalution>=0.0.22` separately for end-to-end quality
+  benchmarks. [Evalution](https://github.com/modelcloud/Evalution)
