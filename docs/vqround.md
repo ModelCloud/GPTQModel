@@ -129,6 +129,30 @@ Tensor-parallel padding columns are excluded from the grid fit, Hessian sweep
 and vector clustering before the valid columns are returned to the GPTQ packer,
 so dummy columns cannot perturb the quantized payload.
 
+## Memory and scratch
+
+The solver bounds elementwise scratch with a fixed 1M-element work chunk
+(`_WORK_CHUNK_ELEMENTS`) and releases each full-size plane at its last use.
+Residual initialization, sigmoid inversion, code assembly, code decoding and
+finiteness checks process bounded tiles instead of materializing additional
+weight-shaped planes. The solver reuses its owned residual plane for the
+rounding matrix and its base plane for assembled codes, and hardens the owned
+rounding plane in place. Hessian propagation keeps one private working copy and
+subtracts each per-block product into it in place; the loss path multiplies
+into `delta` in place and releases the weight and product before returning.
+
+The k-means assignment and centroid-update chunking stays unchanged, so
+deterministic seeding, lowest-index tie resolution and FP64 accumulation order
+are preserved. Elementwise add, multiply, divide, floor and clamp tiles are
+bitwise identical to the full-plane formulas. Transcendental `log`, `log1p` and
+`logaddexp` tiles can differ by a few ulps on multithreaded CPU runs, within the
+`1e-6` oracle tolerance; exact half ties remain exactly zero. No scratch is
+retained between layers and no environment switch or API argument selects the
+bounded path.
+
+Before/after flowcharts, measured peaks and latency, and the full scratch
+contract are in [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch).
+
 ## Scope
 
 The paper's end-to-end knowledge-distillation stage trains the codebook

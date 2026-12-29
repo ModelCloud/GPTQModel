@@ -7002,6 +7002,120 @@ boundary nodes pass on both trees.  After the change all 12 nodes pass.
 | Runtime contract | Quantization-only; no graph capture, compile, environment switch or global registration; no persistent cache |
 | Selectability | n/a: no backend or config field added; bitwise A/B is the base commit comparison above |
 
+## VQRound solver scratch
+
+VQRound runs entirely during calibration: a GPTQ-style residual sweep,
+vector-quantized k-means hardening, code assembly and grid decoding. The
+previous implementation materialized each intermediate as a full weight-shaped
+plane. On a 2048x2048 FP32 layer (16 MiB per plane) it held up to six planes
+during residual initialization and up to six more during assembly/decoding,
+allocated full-size boolean finiteness masks, and kept the loss product and a
+second elementwise product alive beside the weight, reconstruction and delta.
+The solver now bounds every elementwise stage with a fixed 1M-element work
+chunk, reuses owned output planes for hardening and code assembly, releases
+intermediates at their last use, and leaves the k-means chunk budget and
+accumulation order unchanged.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["vqround_solve"] --> B["rtn / hessian residual init"]
+    B --> B1["full work cast or clone<br/>full block / floor / clamp planes"]
+    B1 --> C["vector_quantize_rounding"]
+    C --> C1["full residual clamp and alpha"]
+    C1 --> C2["log, log1p, two logaddexp<br/>and subtraction planes"]
+    C2 --> C3["full centers.index_select<br/>rebuild plane"]
+    C3 --> D["harden_rounding<br/>full new mask plane"]
+    D --> E["assemble_codes<br/>full casts, block and clamp planes"]
+    E --> F["decode_codes<br/>full cast, block and output planes"]
+    A --> G["loss path"]
+    G --> G1["full delta, delta @ H<br/>and delta * product planes"]
+    G1 --> G2["full isfinite boolean mask"]
+```
+
+```mermaid
+flowchart TD
+    A["vqround_solve"] --> B["rtn / hessian residual init"]
+    B --> B1["1M-element tiles into two<br/>preallocated output planes"]
+    B1 --> C["_vector_quantize_rounding"]
+    C --> C1["reuse owned residual plane<br/>or padded alpha plane"]
+    C1 --> C2["1M-element inverse sigmoid tiles<br/>in-place log and log1p"]
+    C2 --> C3["kmeans unchanged<br/>chunked gather into alpha"]
+    C3 --> D["alpha.ge_(0) in place"]
+    D --> E["_assemble_codes_into<br/>reuses base plane as codes"]
+    E --> F["decode_codes<br/>1M-element tiles into output"]
+    A --> G["loss path"]
+    G --> G1["delta = weight - quantized<br/>release weight"]
+    G1 --> G2["product = delta @ H<br/>delta.mul_(product)"]
+    G2 --> G3["delta.sum()<br/>release delta"]
+```
+
+The public helpers keep their signatures and return new tensors; the solver
+uses private in-place paths only on planes it already owns. `harden_rounding`
+still returns a fresh mask for callers, while the solver's owned rounding plane
+is hardened with `ge_`. The k-means assignment and centroid-update chunking is
+unchanged, so deterministic seeding, tie resolution and accumulation order
+stay identical.
+
+### Measurement and contract
+
+Peak is the additional memory above the caller's inputs: CPU uses
+`torch.profiler` memory events and CUDA uses
+`torch.cuda.max_memory_allocated()`. Latency is the median of ten repeats after
+two warmups with eight Torch CPU threads. CUDA runs use GPU 1
+(`CUDA_VISIBLE_DEVICES=1`), an NVIDIA GeForce RTX 4090 with driver 615.71.10;
+the shared host reported GPU 1 at 0% utilization and 1 MiB used before and
+after the run. Environment: AMD Eng Sample 100-000001458-01 (640 logical
+CPUs), Python 3.14.4, torch 2.15.0+cu132, Triton 3.9.0, sccache 0.19.0. The
+shared-host latency medians include other-agent noise; the allocation peaks
+are stable. The CUDA Hessian row includes the ~8 MiB cuBLAS workspace, which
+masks the saved subtraction plane.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `inverse_rectified_sigmoid`, 2048x2048 FP32 | 48.00 -> 33.00 MiB | 9.01 -> 3.12 ms | 48.00 -> 33.00 MiB | 0.10 -> 0.22 ms |
+| `rtn_residual_init`, 2048x2048 FP32 | 96.00 -> 48.00 MiB | 11.92 -> 11.98 ms | 96.00 -> 48.00 MiB | 0.03 -> 0.13 ms |
+| `assemble_codes` + `decode_codes`, 2048x2048 FP32 | 64.00 -> 40.00 MiB | 20.90 -> 0.97 ms | 64.00 -> 40.00 MiB | 0.06 -> 0.20 ms |
+| `vector_quantize_rounding`, 2048x2048 FP32, K=16, 1M chunk | 64.00 -> 33.00 MiB | 66.36 -> 64.17 ms | 64.00 -> 33.00 MiB | 8.90 -> 9.39 ms |
+| `vqround_solve`, 2048x2048 FP32, RTN, K=2 | 132.00 -> 92.00 MiB | 72.46 -> 42.92 ms | 132.00 -> 92.00 MiB | 14.45 -> 15.85 ms |
+| `hessian_residual_init`, 1024x1024 FP32, block 64 | 20.03 -> 16.28 MiB | 86.36 -> 83.78 ms | 24.41 -> 24.41 MiB | 93.90 -> 86.70 ms |
+
+The regression lives in
+[tests/test_vqround_memory.py](../tests/test_vqround_memory.py). On the
+unmodified base commit `a66b546f7`, its ten peak-bound cases fail at 48.0 >
+40 MiB (`inverse_rectified_sigmoid`), 96.0 > 64 MiB (`rtn_residual_init`),
+64.0 > 48 MiB (`assemble_codes`/`decode_codes`), 64.0 > 48 MiB
+(`vector_quantize_rounding`) and 132.0 > 112 MiB (`vqround_solve`), on both
+CPU and CUDA; its 22 parity, padding, dtype and oracle cases pass. After the
+change all 32 pass, together with `tests/test_vqround.py` (105 tests, 137
+total).
+
+Scratch contract:
+
+- Every elementwise stage processes at most 1M elements per work chunk
+  (`_WORK_CHUNK_ELEMENTS`); `rtn_residual_init`, `assemble_codes` and
+  `decode_codes` allocate only their required output planes plus chunk scratch.
+- The finiteness checks scan the same 1M-element budget instead of allocating
+  a full boolean plane.
+- The solver reuses its owned residual plane as the rounding plane, hardens it
+  in place, reuses the base plane as the code plane, and releases residual,
+  rounding and encoded planes before decoding.
+- `hessian_residual_init` keeps one private working copy and one per-block
+  propagation product, subtracting into the working plane in place.
+- The loss path multiplies into `delta` in place, releases the weight before
+  the product, and releases `delta` before returning.
+- The k-means chunk budget (`_KMEANS_CHUNK_ELEMENTS`) and accumulation order
+  are unchanged; deterministic seeding, stable label sorting and tie rules are
+  untouched. Public signatures, dispatch, dtype contracts and persistent state
+  are unchanged.
+- Elementwise add, multiply, divide, floor and clamp stages are bitwise
+  identical to the full-plane formulas. Transcendental `log`/`log1p`/
+  `logaddexp` tiles can differ by a few ulps on multithreaded CPU runs, within
+  the `1e-6` quantization oracle tolerance; exact half ties (`residual == 0.5`
+  with symmetric bounds) remain exactly zero, and the tested CPU/CUDA solver
+  codes and reconstructions matched the base commit bitwise.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
