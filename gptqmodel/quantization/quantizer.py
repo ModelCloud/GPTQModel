@@ -238,6 +238,20 @@ def _replace_zero_scale(
     return safe_scale, safe_zero
 
 
+def _tensor_version(tensor: torch.Tensor) -> int | None:
+    """Return ``tensor``'s mutation counter, or ``None`` when it has none.
+
+    Tensors created under ``torch.inference_mode()`` do not track a version
+    counter and raise when it is read. Their mutations cannot be detected, so
+    callers must not cache state derived from them.
+    """
+
+    try:
+        return int(tensor._version)
+    except RuntimeError:
+        return None
+
+
 def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
     """Return one power-of-two residual normalizer per row for the shrink grid.
 
@@ -845,7 +859,8 @@ class Quantizer(nn.Module):
         # Last ``value_limit`` passed to ``find_params``. A state-dict load
         # re-derives ``code_lo``/``code_hi`` from the loaded grid with it.
         self._value_limit = None
-        # ``(key, safe_scale, safe_zero)`` for :meth:`_prepared_grid`.
+        # Source buffers, their version counters, and the sanitized grid for
+        # :meth:`_prepared_grid`.
         self._prepared_grid_cache = None
 
         self.name=name
@@ -995,8 +1010,8 @@ class Quantizer(nn.Module):
         """
         self._value_limit = value_limit
         # A refit rewrites ``scale``/``zero``, and the shrink paths do it in
-        # place, so drop the identity-keyed prepared grid here instead of
-        # relying on the buffer ids changing.
+        # place, so drop the prepared grid here instead of relying on the
+        # buffer ids or version counters changing.
         self._prepared_grid_cache = None
 
         dev = x.device
@@ -1026,6 +1041,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
+            self._track_grid_mutations()
             return
 
         # ``aminmax`` returns both extremes from a single reduction pass; the
@@ -1115,6 +1131,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
+            self._track_grid_mutations()
             return
         if len(shape) == 4:
             self.scale = self.scale.reshape((1, -1, 1, 1))
@@ -1134,6 +1151,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.unsqueeze(0)
                 self.code_hi = self.code_hi.unsqueeze(0)
+        self._track_grid_mutations()
 
     def _mse_shrink_grid(
         self,
@@ -1223,17 +1241,68 @@ class Quantizer(nn.Module):
         tensors.  :meth:`find_params` clears the cache on entry -- including the
         paths that shrink the grid in place -- and a device move replaces the
         buffers; :meth:`_load_from_state_dict` clears it too, since a checkpoint
-        copy writes into the existing buffers.  A stale grid cannot be reused.
+        copy writes into the existing buffers.  Direct in-place edits of the
+        fitted buffers bump their version counters, so the cache key includes
+        both counters as well as the buffer identities.  Buffers without a
+        version counter (inference tensors) are rebuilt on every call rather
+        than risking a stale grid.
         """
 
         scale, zero = self.scale, self.zero
-        key = (id(scale), id(zero))
+        scale_version = _tensor_version(scale)
+        zero_version = _tensor_version(zero)
+        if scale_version is None or zero_version is None:
+            self._prepared_grid_cache = None
+            return _replace_zero_scale(scale, zero)
+
         cached = getattr(self, "_prepared_grid_cache", None)
-        if cached is not None and cached[0] == key:
-            return cached[1], cached[2]
+        if cached is not None:
+            (
+                cached_scale,
+                cached_zero,
+                cached_scale_version,
+                cached_zero_version,
+                safe_scale,
+                safe_zero,
+            ) = cached
+            if (
+                cached_scale is scale
+                and cached_zero is zero
+                and cached_scale_version == scale_version
+                and cached_zero_version == zero_version
+            ):
+                return safe_scale, safe_zero
+
         safe_scale, safe_zero = _replace_zero_scale(scale, zero)
-        self._prepared_grid_cache = (key, safe_scale, safe_zero)
+        self._prepared_grid_cache = (
+            scale,
+            zero,
+            scale_version,
+            zero_version,
+            safe_scale,
+            safe_zero,
+        )
         return safe_scale, safe_zero
+
+    def _track_grid_mutations(self) -> None:
+        """Ensure the fitted buffers expose version counters for the cache.
+
+        Weight fits run inside ``torch.inference_mode()`` (GPTQ's solver), so
+        the fitted tensors normally lack version counters. Copying them once
+        per fit outside inference mode makes later in-place edits observable
+        without rebuilding the sanitized grid for every quantized column.
+        """
+
+        if (
+            _tensor_version(self.scale) is not None
+            and _tensor_version(self.zero) is not None
+        ):
+            return
+        with torch.inference_mode(False):
+            if _tensor_version(self.scale) is None:
+                self.scale = self.scale.clone()
+            if _tensor_version(self.zero) is None:
+                self.zero = self.zero.clone()
 
     def _load_from_state_dict(
         self,
@@ -1269,6 +1338,7 @@ class Quantizer(nn.Module):
             self.requires_groupwise_processing(),
             self._value_limit,
         )
+        self._track_grid_mutations()
 
     # def enabled(self):
     #     return self.maxq > 0

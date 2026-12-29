@@ -20,9 +20,19 @@ from gptqmodel.quantization.quantizer import (
 
 BITS = (2, 3, 4, 8)
 
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="CUDA unavailable"
+        ),
+    ),
+]
 
-def _quantizer(bits: int) -> Quantizer:
-    quantizer = Quantizer(QuantizeConfig(bits=bits, group_size=128))
+
+def _quantizer(bits: int, *, sym: bool = True, group_size: int = 128) -> Quantizer:
+    quantizer = Quantizer(QuantizeConfig(bits=bits, sym=sym, group_size=group_size))
     quantizer.configure(perchannel=True)
     return quantizer
 
@@ -107,6 +117,112 @@ def test_state_dict_load_invalidates_the_prepared_grid():
     target.load_state_dict(source.state_dict())
 
     assert torch.equal(target.quantize(x), source.quantize(x))
+
+
+def _reference_quantize(quantizer: Quantizer, x: torch.Tensor) -> torch.Tensor:
+    return quantize(
+        x,
+        quantizer.scale,
+        quantizer.zero,
+        quantizer._maxq_value,
+        quantizer.requires_groupwise_processing(),
+        code_lo=quantizer.code_lo,
+        code_hi=quantizer.code_hi,
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_in_place_scale_update_invalidates_the_prepared_grid(device):
+    """A direct mutation keeps the buffer ids but changes the fitted grid."""
+
+    quantizer = _quantizer(4, group_size=16)
+    generator = torch.Generator().manual_seed(11124)
+    x = torch.randn(64, 16, generator=generator).to(device)
+    quantizer.find_params(x, weight=True)
+    before = quantizer.quantize(x).clone()
+    expected_before = _reference_quantize(quantizer, x)
+    assert torch.equal(before, expected_before)
+
+    quantizer.scale.mul_(2.0)
+    expected = _reference_quantize(quantizer, x)
+
+    assert not torch.equal(before, expected)
+    assert torch.equal(quantizer.quantize(x), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_in_place_zero_update_invalidates_the_prepared_grid(device):
+    """The cached sanitized zero must follow an in-place zero-point update."""
+
+    quantizer = _quantizer(4, sym=False, group_size=16)
+    generator = torch.Generator().manual_seed(11124)
+    x = torch.randn(64, 16, generator=generator).to(device)
+    quantizer.find_params(x, weight=True)
+    before = quantizer.quantize(x).clone()
+    expected_before = _reference_quantize(quantizer, x)
+    assert torch.equal(before, expected_before)
+
+    quantizer.zero.add_(1.0)
+    expected = _reference_quantize(quantizer, x)
+
+    assert not torch.equal(before, expected)
+    assert torch.equal(quantizer.quantize(x), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_in_place_updates_under_inference_mode_invalidate_the_grid(device):
+    """GPTQ runs under inference mode; mutations there must still invalidate."""
+
+    quantizer = _quantizer(4, sym=False, group_size=16)
+    generator = torch.Generator().manual_seed(11124)
+    x = torch.randn(64, 16, generator=generator).to(device)
+
+    with torch.inference_mode():
+        quantizer.find_params(x, weight=True)
+        before = quantizer.quantize(x).clone()
+        assert torch.equal(before, _reference_quantize(quantizer, x))
+
+        quantizer.zero.add_(1.0)
+        zero_expected = _reference_quantize(quantizer, x)
+        assert not torch.equal(before, zero_expected)
+        assert torch.equal(quantizer.quantize(x), zero_expected)
+
+        quantizer.scale.mul_(2.0)
+        scale_expected = _reference_quantize(quantizer, x)
+        assert not torch.equal(zero_expected, scale_expected)
+        assert torch.equal(quantizer.quantize(x), scale_expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_prepared_grid_is_reused_under_inference_mode(device):
+    """Inference-mode fits keep the group cache instead of rebuilding per column."""
+
+    quantizer = _quantizer(4)
+    generator = torch.Generator().manual_seed(0)
+    x = torch.randn(64, 16, generator=generator).to(device)
+
+    with torch.inference_mode():
+        quantizer.find_params(x, weight=True)
+        first = quantizer._prepared_grid()
+        second = quantizer._prepared_grid()
+
+    assert first[0] is second[0]
+    assert first[1] is second[1]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_inference_tensors_without_version_counters_are_not_cached(device):
+    """A tensor without a version counter must never return a stale grid."""
+
+    quantizer = _quantizer(4)
+    with torch.inference_mode():
+        quantizer.scale = torch.ones(1, device=device)
+        quantizer.zero = torch.zeros(1, device=device)
+        first = quantizer._prepared_grid()
+        quantizer.scale.mul_(2.0)
+        second = quantizer._prepared_grid()
+
+    assert not torch.equal(first[0], second[0])
 
 
 def _same_code_bounds(left, right) -> bool:

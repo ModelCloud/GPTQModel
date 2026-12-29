@@ -14,13 +14,20 @@ a 4096x4096 layer took 481 ms, and removing just those ops brings it to
 
 | Value | Source | Invalidated by |
 | --- | --- | --- |
-| `safe_scale`, `safe_zero` | `_replace_zero_scale(scale, zero)` | any `find_params()` call, a `load_state_dict()` copy, or a device/dtype move (new buffers) |
+| `safe_scale`, `safe_zero` | `_replace_zero_scale(scale, zero)` | any `find_params()` call, a `load_state_dict()` copy, an in-place edit of `scale`/`zero`, or a device/dtype move (new buffers) |
 
-The cache key is the pair of buffer identities. `find_params()` clears the
-cache on entry, which covers the shrink path that rewrites `scale`/`zero` in
-place — the buffer ids do not change there, so an identity key alone would
-reuse a stale grid. A device move replaces the buffers, so the ids change
-again.
+The cache key is the pair of buffer identities plus their PyTorch version
+counters. An in-place edit bumps those counters even though the identities
+stay the same, so the sanitized grid is rebuilt. `find_params()` also clears
+the cache on entry, which covers the shrink path that rewrites `scale`/`zero`
+in place. A device move replaces the buffers, so the identities change again.
+
+Weight fits run inside `torch.inference_mode()` (the GPTQ solver's decorator),
+and inference tensors do not track version counters. `find_params()` copies
+those buffers once per fit outside inference mode, so later in-place edits are
+observable while the per-column cache remains effective. Buffers that still
+lack a version counter are rebuilt on every call rather than reusing a
+possibly stale grid.
 
 ## Equivalence
 
