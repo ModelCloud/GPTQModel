@@ -961,6 +961,55 @@ small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.
 pins the chunked/full-plane bitwise equality, the small-layer single pass, the
 bounded grouped peak and the absence of a retained expanded plane.
 
+### Non-integer fallback GEMM
+
+The default QQQ Torch portable GEMM decodes a full INT8 weight plane and widens
+it to FP32 for `torch.matmul`. To reduce transient weight memory, pass
+`kernel=KernelConfig(qqq_chunked_fallback=True)` to `GPTQModel.load`. This
+option leaves the fused GPU and packed CPU GEMMs ahead of the portable
+fallback. An eligible CPU `torch._int_mm` still gets first use of the INT8
+plane. If it fails, the plane is released and the failure memo skips that
+attempt for subsequent calls of the same shape.
+
+| Field | Portable QQQ fallback |
+| --- | --- |
+| Operation | Quantize each activation row to INT8. Unpack grouped INT4 into rounded and clamped INT8 values or rescale signed channelwise INT4 by 16. Apply row and channel scales and any bias in FP32 before casting to the input dtype. |
+| Regimes | Decode and prefill at any positive token count. The portable layer requires K and N divisible by 64. Grouped checkpoints require K divisible by 128. |
+| Dispatch and layout | `QQQ_TORCH` handles 4-bit QQQ on CPU, CUDA, ROCm, XPU, NPU and MPS. The fallback reads checkpoint INT32 words and FP16 group / FP32 channel scales. It is selected when the fused GPU, packed CPU and CPU integer GEMMs decline the shape. |
+| Accumulation | Each FP32 dot product in the chunked path consumes at most 1,024 products of magnitude at most 16,384. Longer reductions accumulate those exact partials in INT32 or, beyond 131,071 input features, INT64. The completed integer result is converted to FP32 for the epilogue. |
+| Resources | The weight slice targets at most 1,048,576 elements (4 MiB in FP32), with a minimum of one 16-row packing tile. Wide grouped layers can split a scale group across slices. The slice is released before decoding the next one. Activation, output, unpack and GEMM workspace are additional. |
+| Runtime | The chunked path reduces input rows in order and keeps decoded weights call-local. Explicit graph capture is unsupported. CPU, CUDA and ROCm were exercised. |
+| Selection | The default portable path uses a full-plane FP32 GEMM. `KernelConfig(qqq_chunked_fallback=True)` opts in to the bounded path. |
+
+```mermaid
+flowchart TD
+    A["QQQTorchLinear.forward"] --> B{"_can_use_gpu_qqq_gemm?"}
+    B -- Yes --> C["_gpu_qqq_forward"]
+    B -- No --> Q{"_packed_cpu_matmul returns a result?"}
+    Q -- Yes --> K["scaled_accumulation and bias"]
+    Q -- No --> P{"qqq_chunked_fallback?"}
+    P -- No --> D["_int8_weight_for_forward"]
+    D --> E["_int8_matmul or full-plane torch.matmul"]
+    P -- Yes --> F{"_can_use_int8_matmul?"}
+    F -- Yes --> G["_int8_matmul"]
+    G -- Success --> K["scaled_accumulation and bias"]
+    G -- Failure --> H["release INT8 plane"]
+    H --> I["_int8_chunked_matmul"]
+    F -- No --> I
+    I --> J["_weight_chunk_fp32 and matmul per slice"]
+    J --> K
+    C --> R["output and optional adapter"]
+    E --> K
+    K --> R
+```
+
+The bounded path can reduce the portable GEMM's peak tensor scratch at the
+cost of added decode and matmul launches. Use
+`scripts/bench_qqq_weight_scratch.py --mode fallback` with and without
+`--chunked-fallback` to compare the two paths. The CPU and GPU tests pin
+fallback selection, peak scratch, scale offsets across group slices and an
+integer cancellation case.
+
 ## TorchLinear non-contiguous decode scratch
 
 `TorchLinear.dequantize_weight` uses the canonical group-broadcast path when

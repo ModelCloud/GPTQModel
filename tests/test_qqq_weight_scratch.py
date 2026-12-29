@@ -18,6 +18,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.backend import KernelConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 
 
@@ -75,6 +76,7 @@ def _build(
     out_features: int = 4096,
     group_size: int = 128,
     dtype: torch.dtype = torch.float16,
+    chunked_fallback: bool = False,
 ) -> QQQTorchLinear:
     torch.manual_seed(730 + in_features + out_features + group_size)
     linear = torch.nn.Linear(in_features, out_features, bias=False, dtype=torch.float16)
@@ -89,6 +91,7 @@ def _build(
         out_features=out_features,
         bias=False,
         register_buffers=False,
+        kernel=KernelConfig(qqq_chunked_fallback=chunked_fallback),
     )
     if module.group_size == in_features:
         scales = torch.rand(out_features, 1, dtype=torch.float16) * 0.02 + 0.005
@@ -181,3 +184,130 @@ def test_int8_weight_chunking_does_not_retain_expanded_plane():
             tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and tensor.numel() >= module.in_features * module.out_features
         ), f"{name} retains an expanded weight plane"
+
+
+@pytest.mark.parametrize("group_size", [-1, 128])
+def test_chunked_fallback_matches_full_plane(group_size, monkeypatch):
+    """Bounded input-row GEMM slices must match the full FP32 weight product."""
+
+    monkeypatch.setattr(
+        qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 64 * 1024, raising=False
+    )
+    module = _build(in_features=512, out_features=1024, group_size=group_size)
+    assert module._fallback_gemm_chunk_rows() < module.in_features
+
+    x = torch.randn(3, 512, dtype=torch.float16)
+    quant_a, _ = module.dynamic_quant(x)
+    with torch.inference_mode():
+        actual = module._int8_chunked_matmul(quant_a)
+    expected = torch.matmul(quant_a.float(), _full_plane_oracle(module).float())
+    assert torch.equal(actual, expected)
+    assert module._fallback_gemm_chunk_rows() * module.out_features <= 64 * 1024
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_chunked_fallback_preserves_integer_cancellation(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA/HIP runtime is unavailable")
+
+    in_features, out_features = 5120, 64
+    module = QQQTorchLinear(
+        bits=4, group_size=128, sym=True, desc_act=False,
+        in_features=in_features, out_features=out_features,
+        kernel=KernelConfig(qqq_chunked_fallback=True),
+    )
+    linear = torch.nn.Linear(in_features, out_features, bias=False, dtype=torch.float32)
+    scales = torch.ones(out_features, in_features // 128)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, :1152] = -8
+        linear.weight[:, -1152:] = -8
+        scales[:, 16] = 1 / 16
+        linear.weight[:, 2048] = 1 / 16
+    module.pack(linear, scales, torch.full((out_features,), 1 / 16))
+    module.post_init()
+    module.to(device)
+    monkeypatch.setattr(qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 1024 * out_features)
+    monkeypatch.setattr(qqq_module, "_qqq_cpu_kernel", lambda: None)
+    monkeypatch.setattr(qqq_module, "tuning_family", lambda _device: "unsupported_test_family")
+    monkeypatch.setattr(module, "_can_use_int8_matmul", lambda _quant_a: False)
+    assert module._fallback_gemm_chunk_rows() == 1024
+
+    x = torch.zeros(2, in_features, device=device)
+    x[0, :1152] = 127
+    x[0, -1152:] = -127
+    x[:, 2048] = 1
+    # The first 1152 products sum to -18,690,048 in the integer GEMM.
+    # The opposite products cancel them exactly, leaving the unit term.
+    with torch.inference_mode():
+        actual = module(x)
+    torch.testing.assert_close(actual, torch.full_like(actual, 1 / 16), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not hasattr(torch, "_int_mm"), reason="torch._int_mm is unavailable")
+def test_int_mm_failure_releases_weight_before_fallback(monkeypatch):
+    module = _build(in_features=512, out_features=1024, chunked_fallback=True)
+    x = torch.randn(3, 512, dtype=torch.float16)
+    monkeypatch.setattr(qqq_module, "_qqq_cpu_kernel", lambda: None)
+    monkeypatch.setattr(qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 128 * 1024)
+    weight_refs = []
+    chunk_refs = []
+    int8_weight = module._int8_weight_for_forward
+    decode_chunk = module._weight_chunk_fp32
+
+    class UnsupportedIntMM(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten._int_mm.default:
+                raise NotImplementedError("no integer GEMM for this shape")
+            return func(*args, **(kwargs or {}))
+
+    def track_int8_weight():
+        weight = int8_weight()
+        weight_refs.append(weakref.ref(weight.untyped_storage()))
+        return weight
+
+    def track_fp32_chunk(*args):
+        assert weight_refs and all(ref() is None for ref in weight_refs)
+        assert all(ref() is None for ref in chunk_refs)
+        chunk = decode_chunk(*args)
+        chunk_refs.append(weakref.ref(chunk.untyped_storage()))
+        return chunk
+
+    monkeypatch.setattr(module, "_int8_weight_for_forward", track_int8_weight)
+    monkeypatch.setattr(module, "_weight_chunk_fp32", track_fp32_chunk)
+    with torch.inference_mode(), UnsupportedIntMM():
+        first = module(x)
+        second = module(x)
+    assert len(weight_refs) == 1
+    assert len(chunk_refs) == 8
+    torch.testing.assert_close(first, second, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("chunked_fallback", [False, True])
+def test_chunked_fallback_bounds_forward_scratch(monkeypatch, chunked_fallback):
+    """The GPU/CPU non-INT8 fallback must not widen the whole weight at once."""
+
+    monkeypatch.setattr(
+        qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 512 * 1024, raising=False
+    )
+    module = _build(in_features=1024, out_features=4096, chunked_fallback=chunked_fallback)
+    x = torch.randn(4, 1024, dtype=torch.float16)
+    monkeypatch.setattr(qqq_module, "_qqq_cpu_kernel", lambda: None)
+    monkeypatch.setattr(module, "_int8_matmul", lambda *_args: None)
+    monkeypatch.setattr(module, "_can_use_int8_matmul", lambda _quant_a: False)
+    if not chunked_fallback:
+        def unexpected_chunking(*_args):
+            pytest.fail("portable fallback chunking requires an explicit kernel option")
+
+        monkeypatch.setattr(module, "_int8_chunked_matmul", unexpected_chunking)
+
+    with torch.inference_mode():
+        module(x)
+        with _LiveBytesProbe(ignore=(x, module.B, module.s_group, module.s_channel)) as probe:
+            output = module(x)
+
+    weight_bytes = module.in_features * module.out_features
+    if chunked_fallback:
+        assert probe.peak < 3 * weight_bytes, f"peak {probe.peak / MIB:.1f} MiB"
+    assert output.shape == (4, module.out_features)
+    assert output.dtype is torch.float16
