@@ -5,6 +5,7 @@
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.kronq import (
     KronQConfigError,
@@ -22,6 +23,16 @@ from gptqmodel.quantization.rotation.hadamard_utils import (
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _walsh(n):
@@ -661,3 +672,77 @@ def test_grid_fit_rejects_rows_without_a_representable_scale(device):
 
     with pytest.raises(KronQConfigError, match="grid fit found no"):
         fit_kronq_grid(values, 4)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_does_not_read_scalar_per_shrink_step(device):
+    torch.manual_seed(11)
+    values = torch.randn(16, 128, device=device)
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        scale, zero = fit_kronq_grid(values, 4)
+    assert torch.isfinite(scale).all()
+    assert torch.isfinite(zero).all()
+    # The 80-step shrink search must stay queued; only setup/final checks
+    # may synchronize.
+    assert recorder.reads < 10
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("dtype", "row", "expected_scale", "expected_zero"),
+    [
+        (torch.float16, [21, 13, 19, -7, -22, -18, -9], 0.4052734375, 8),
+        (torch.bfloat16, [-9, -24, -23, 26, 29, -24, 7], 0.482421875, 7),
+    ],
+)
+def test_grid_fit_retains_the_scored_low_precision_grid(
+    device, dtype, row, expected_scale, expected_zero
+):
+    values = torch.tensor([row], dtype=dtype, device=device) / 7
+    scale, zero = fit_kronq_grid(values, 4)
+
+    # These candidates win when scored with the working dtype. Rounding the
+    # shrink factor before multiplying the span yields a different scale.
+    torch.testing.assert_close(scale, values.new_tensor([expected_scale]), rtol=0, atol=0)
+    torch.testing.assert_close(zero, values.new_tensor([expected_zero]), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_working_solver_accumulates_loss_on_device(device):
+    torch.manual_seed(11)
+    rows, columns = 2, 32
+    w = torch.randn(rows, columns, dtype=torch.float32, device=device) * 0.3
+    h = torch.eye(columns, dtype=torch.float32, device=device) * 2.0
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        result = kronq_quantize_working(
+            w,
+            h,
+            None,
+            bits=4,
+            group_size=-1,
+            damp_percent=0.01,
+            alpha=0.0,
+            block_size=columns,
+            desc_act=False,
+        )
+    assert result.loss_sum > 0.0
+    # The per-column loss must not turn into one host read per column.
+    assert recorder.reads < columns
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_working_solver_preserves_finite_loss_across_columns(device):
+    weight = torch.arange(-32, 32, dtype=torch.float32, device=device)[None, :] / 32 * 1e20
+    hessian = torch.eye(weight.shape[1], dtype=weight.dtype, device=device)
+    result = kronq_quantize_working(
+        weight, hessian, None, alpha=0.0, damp_percent=0.0
+    )
+
+    # The identity Hessian gives independent columns and unit pivots.
+    decoded = result.scale.double() * (result.codes.double() - result.zero.double())
+    squared_error = (decoded - weight.double()).square()
+    fp32_max = torch.finfo(weight.dtype).max
+    assert squared_error.max().item() < fp32_max < squared_error.sum().item()
+    assert result.loss_sum == pytest.approx(squared_error.sum().item() / 2, rel=1e-6)
