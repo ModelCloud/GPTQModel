@@ -463,6 +463,7 @@ remaining key belongs and sorts the affected suffix if it spans at most 32
 prefix names. For more distant moves, the loader sorts and inserts the group
 as a block if all its keys fit in the same gap. A key equal to the next prefix
 key must follow it, so ties at that boundary require individual insertions.
+The gap check and block sort share up to 32 natural keys.
 Longer tails within the final eighth use a suffix sort. Other inversions
 trigger a full sort.
 
@@ -477,11 +478,12 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Distant move of 4 to 32 names] -->|Before| B[Insert each name]
-    A -->|Now| C[Find the gap for the smallest key]
-    C --> D{All keys below the next prefix key?}
-    D -->|Yes| E[Stable sort and insert one block]
-    D -->|No| B
+    A[4 to 32 trailing names] -->|Before| B[Parse for minimum]
+    B --> C[Parse for gap check]
+    C -->|One gap| D[Parse for stable block sort]
+    A -->|Now| E[Keep scan key and parse remaining names once]
+    E --> F[Find gap using cached minimum and maximum]
+    F -->|One gap| G[Stable block sort with cached keys]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the

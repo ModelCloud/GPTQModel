@@ -1682,6 +1682,23 @@ def test_distant_checkpoint_tail_moves_as_one_stable_block(monkeypatch):
     assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
 
 
+def test_checkpoint_block_parses_each_tail_key_once(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    original = engine._ComponentCache.natural_key
+
+    def track(self, name):
+        calls.append(name)
+        return original(self, name)
+
+    monkeypatch.setattr(engine._ComponentCache, "natural_key", track)
+    tail = ["layer.4", "layer.02", "layer.2", "layer.1"]
+    state = dict.fromkeys([f"layer.{i}" for i in range(100, 200)] + tail)
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
+    assert all(calls.count(name) == 1 for name in tail)
+
+
 def test_distant_checkpoint_tail_keeps_equal_upper_bound_after_prefix():
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 

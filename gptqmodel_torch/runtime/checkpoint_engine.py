@@ -742,7 +742,11 @@ def _direct_checkpoint_keys(state_dict):
                 names = list(state_dict)
                 tail = names[index:]
                 # Locate the affected suffix once. Equal prefix keys stay first.
-                if short and remaining < 4:
+                if short and remaining >= 4:
+                    # Keep at most 32 keys, including the one from the scan.
+                    tail_keys = {item: tuple(current) if item == name else key(item) for item in tail}
+                    start = bisect_right(names, min(tail_keys.values()), hi=index, key=key)
+                elif short:
                     start = 0
                 else:
                     start = bisect_right(names, min(map(key, tail)), hi=index, key=key)
@@ -753,8 +757,8 @@ def _direct_checkpoint_keys(state_dict):
                         # The minimum fits at start. A tie at the upper bound
                         # must follow the prefix entry, so require a strict gap.
                         upper = key(names[start])
-                        if all(key(item) < upper for item in tail):
-                            tail.sort(key=key)
+                        if max(tail_keys.values()) < upper:
+                            tail.sort(key=tail_keys.__getitem__)
                             names[start:start] = tail
                             return names
                     for item in tail:
