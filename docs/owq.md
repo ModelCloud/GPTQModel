@@ -133,8 +133,8 @@ Per-layer weak-column overrides are recorded in the quantization config.
 | Dispatch | `METHOD.OWQ`, `FORMAT.OWQ`, `BACKEND.OWQ_TORCH`; CPU, NVIDIA CUDA, and AMD ROCm. AUTO selects this kernel. |
 | Selectability | AUTO for OWQ checkpoints or explicit `backend=BACKEND.OWQ_TORCH`. |
 | Layout | `owq-v1` tensors described above; arbitrary positive input and output widths. |
-| Numerics | FP32 decoded low-bit weight, FP32 weak contribution, FP32 bias addition and one output cast. Wide epilogue disables ambient autocast. Torch reduction order may vary by shape. |
-| Resources | Decoded tiles are bounded to at most 1,048,576 FP32 values, with at least one output row. Tiles are staged directly into the output; no dense decoded weight survives forward. |
+| Numerics | FP32 decoded low-bit weight, FP32 weak contribution, FP32 bias addition and one output cast. Wide epilogue disables ambient autocast. Torch reduction order may vary by shape. Decode and quantized-weight reconstruction are bitwise identical to the previous full-plane path; the chunked FP64 loss reduction matches the full reduction within one FP64 ulp on multi-tile shapes. |
+| Resources | `OWQLinear.forward` bounds decoded weight tiles to 1,048,576 FP32 values; the public decode API tiles rows at 4M values. Code unpack uses 4 MiB int32 group chunks and reconstruction uses 8 MiB FP64 row chunks. Quantization fits, permutation gathers and final reconstruction use 1M-element tiles and release trial, permuted and inverse planes before returning. Tiles are staged directly into the output; no dense decoded weight survives forward. See [OWQ scratch lifecycle](kernel-scratch-lifecycle.md#owq-codec-forward-and-quantization-scratch). |
 | Runtime | Eager CPU, CUDA and ROCm through Torch. Graph capture and training are unsupported. Device movement and offload follow the weight-only module path. |
 
 ## Configuration
