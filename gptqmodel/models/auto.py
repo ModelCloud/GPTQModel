@@ -433,6 +433,7 @@ from .definitions.pvt import PvtQModel  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
 from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
+from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel  # noqa: E402
 from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
@@ -612,6 +613,7 @@ MODEL_MAP = {
     "pvt_v2": PvtV2QModel,
     "glpn": GLPNQModel,
     "segformer": SegformerQModel,
+    "upernet": UperNetQModel,
     "depth_anything": DepthAnythingQModel,
     "dpt": DPTQModel,
     "zoedepth": ZoeDepthQModel,

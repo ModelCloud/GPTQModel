@@ -1,0 +1,7 @@
+UperNet native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and independent numerical validation:
+
+- openmmlab/upernet-convnext-tiny at 876ffc56b819a829448f7e81e9f8606deef6fb65
+- Unified Perceptual Parsing for Scene Understanding, arXiv:1807.10221
+- Transformers 5.26 UperNet segmentation model as an external oracle
