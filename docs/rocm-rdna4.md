@@ -151,13 +151,11 @@ hipBLASLt remains available as an explicit experiment. Attach it to the
 quantization config so each quantization run installs it:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import GPTQConfig, Quantize
 from gptqmodel.backend import RuntimeConfig
-from gptqmodel.quantization import GPTQConfig
 
 qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
-model = GPTQModel.load(src="org/model", quant=qcfg)
-model.quantize(CalibrationConfig(dataset=calibration_dataset))
+run = Quantize(qcfg, model="org/model", data=calibration_dataset).Run()
 ```
 
 A bare `configure_kernel(KernelConfig(rocm_quant_blas="hipblaslt"))` call does

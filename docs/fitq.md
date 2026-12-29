@@ -18,13 +18,16 @@ by `tests/test_fitq_codec.py`.
 ## Usage
 
 ```python
-from gptqmodel import CalibrationConfig, FITQConfig, GPTQModel
+from gptqmodel import CalibrationConfig, FITQConfig, Quantize
 
-model = GPTQModel.load(src="ibm-granite/granite-3.1-1b-a400m-instruct", quant=FITQConfig(bits=3))
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
-model.save(dst="granite-fitq-t3")
+job = Quantize(
+    FITQConfig(bits=3),
+    model="ibm-granite/granite-3.1-1b-a400m-instruct",
+    data=CalibrationConfig(dataset=calibration, batch_size=4),
+)
+artifact = job.Run().save("granite-fitq-t3")
 
-model = GPTQModel.load(src="granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
+model = artifact.load()  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
 ```
 
 | `bits` | Code type | Family | Default beam (`keep`) |

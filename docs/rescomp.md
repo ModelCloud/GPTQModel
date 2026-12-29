@@ -22,19 +22,20 @@ authors' reference repository.
 ResComp is nested inside `GPTQConfig` like `gptaq` and `foem`:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import GPTQConfig, Quantize
 from gptqmodel.quantization import ResCompConfig
 
-model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B",
-    quant=GPTQConfig(
+job = Quantize(
+    GPTQConfig(
         bits=4,
         group_size=128,
         desc_act=False,
         rescomp=ResCompConfig(alpha=1.0, beta=1.0),
     ),
+    model="Qwen/Qwen3-0.6B",
+    data=calibration,
 )
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
+run = job.Run()
 ```
 
 `rescomp` accepts a `ResCompConfig`, a plain `dict`, `True` for the defaults,

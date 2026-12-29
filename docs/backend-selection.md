@@ -10,7 +10,7 @@ their selection semantics. Backend compatibility checks still apply to the
 checkpoint's method, format, device, dtype and shape.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Quantize
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
@@ -19,9 +19,9 @@ model = GPTQModel.load(src="org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
 qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
-model = GPTQModel.load(src="org/unquantized-model", quant=qcfg,
-                      backend=MarlinConfig(fp32=False))
-# model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
+job = Quantize(qcfg, model="org/unquantized-model", data=calibration_dataset,
+               backend=MarlinConfig(fp32=False))
+# job.Run() quantizes with that typed backend selection.
 ```
 
 `GPTQModel.load` and `model.quantize`

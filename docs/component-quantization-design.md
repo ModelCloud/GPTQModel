@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 **Related issue:** [#2928](https://github.com/ModelCloud/GPTQModel/issues/2928).
 
-**Scope:** architecture, proposed APIs, execution flows, alternatives, and validation criteria. Two parts of [solver control](quantization-solver-control.md#7-what-exists-today) are implemented alongside it: the [input-weighted scale search](input-weighted-scale-search.md) and the [EXL3 solver settings](exl3-solver-settings.md). The rest is a proposal.
+**Scope:** architecture, proposed APIs, execution flows, alternatives, and validation criteria. Three parts are implemented alongside it: the [`Quantize` API](quantize-api.md) for one method per run, the [input-weighted scale search](input-weighted-scale-search.md) and the [EXL3 solver settings](exl3-solver-settings.md). The rest is a proposal.
 
 GPT-QModel should support quantizing independently selected parts of a composite
 model, while coordinating the numerical dependencies between those parts.

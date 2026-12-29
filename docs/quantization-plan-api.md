@@ -3,8 +3,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Public API proposal: simple operations, composable plans
 
-**Status:** revision 0.17 design sketch, 2026-12-27. None of these new APIs is
-implemented by this PR. Names and signatures remain open for discussion.
+**Status:** revision 0.17 design sketch, 2026-12-27. Only the
+small [`Quantize` API](quantize-api.md) is implemented by this PR; the forms below are not. Names and signatures remain open for discussion.
 The [main proposal](component-quantization-design.md) defines numerical semantics;
 the [parallel contract](quantization-parallel-execution.md) defines legal layouts;
 the [data contract](quantization-data-contract.md) defines `QDataSet`, modality

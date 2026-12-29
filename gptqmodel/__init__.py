@@ -454,12 +454,14 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO
+from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
 from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
+    KEEP,
     ADMMQConfig,
     AutoDtypeCast,
     AWQConfig,
@@ -472,6 +474,7 @@ from .quantization import (
     CodeBookSearchConfig,
     CPTCConfig,
     CPTCodebookConfig,
+    DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,
     FITQConfig,
@@ -508,11 +511,13 @@ from .quantization import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     ReCastConfig,
+    RecipeMix,
     ResCompConfig,
     RTNConfig,
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    T,
     TelemetryConfig,
     TetraConfig,
     TSGOConfig,

@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 **Status:** revision 0.19, 2026-12-27. The weighted scale search and EXL3's solver
 settings are implemented; [section 7](#7-what-exists-today) lists what is and is not.
-Everything else here is a proposal, including `RecipeMix`, `tune()` and the reports.
+[`RecipeMix`](quantize-api.md) exists for one method per run. Everything else here is a
+proposal, including `tune()` and the reports.
 
 The format decides what is stored. The solver decides how good the stored values
 are. This document gives solver settings the same reach as formats in a

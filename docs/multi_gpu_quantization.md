@@ -19,7 +19,7 @@ Inside `quantize_deepseek.py`, configure the pool using the logical CUDA
 indices visible to that process (`cuda:0` and `cuda:1` in this example):
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, GPTQConfig
+from gptqmodel import GPTQConfig, Quantize
 from gptqmodel.quantization.config import VramStrategy
 
 model_id = "MODEL_REPO_OR_LOCAL_PATH"
@@ -31,9 +31,8 @@ quant_config = GPTQConfig(
     moe_vram_strategy_devices=["cuda:0", "cuda:1"],
 )
 
-model = GPTQModel.load(src=model_id, quant=quant_config, dtype="bfloat16")
-model.quantize(CalibrationConfig(dataset=calibration_dataset))
-model.save(dst="DeepSeek-GPTQ-4bit")
+job = Quantize(quant_config, model=model_id, data=calibration_dataset, dtype="bfloat16")
+job.Run().save("DeepSeek-GPTQ-4bit")
 ```
 
 Provide `calibration_dataset` in any format `CalibrationConfig.dataset` accepts.

@@ -145,6 +145,7 @@ from .protocol import (
                      smoothquant,
 )
 from .quantizer import Quantizer, quantize
+from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant

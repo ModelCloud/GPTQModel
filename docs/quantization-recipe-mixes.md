@@ -3,8 +3,11 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Recipe mixes: short to write, fully typed underneath
 
-**Status:** revision 0.19 design proposal, 2026-12-27. Nothing here is
-implemented.
+**Status:** revision 0.20, 2026-12-29. Partly implemented: strings, `RecipeMix` with parts,
+`layers()` and `override()`, `KEEP`, and targets for one method per run, through
+[`Quantize`](quantize-api.md). `Language(...)`, `tune()`, `but()`, `without()`, `defaults=`,
+presets, files, typed formats such as `MCGFormat`, and several methods in one run are
+still a proposal.
 
 A model may need five codebooks, three solvers and a different rate per kind of
 layer. The typed configuration can express that, but only an expert would want to

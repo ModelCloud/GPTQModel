@@ -11,22 +11,19 @@ a config that names none of these quantizes as before.
 ## Settings
 
 ```python
-from gptqmodel.quantization import (
-    EXL3Config,
-    GoldenSectionScaleSolverConfig,
-    LDLQSolverConfig,
-)
+from dataclasses import replace
 
-qcfg = EXL3Config(
-    bits=4.0,
+from gptqmodel import EXL3Config, GoldenSectionScaleSolverConfig, LDLQSolverConfig, RecipeMix, T
+
+base = EXL3Config(
+    bits=4,
     codebook="mcg",
     solver=LDLQSolverConfig(damping=0.05),
     scale_solver=GoldenSectionScaleSolverConfig(low=0.2, high=1.6),
-    dynamic={
-        r".*\.mlp\.down_proj": {
-            "solver": LDLQSolverConfig.grid(damping=(0.01, 0.025, 0.1)),
-        },
-    },
+)
+mix = RecipeMix(base).override(
+    T.mlp().proj("down"),
+    replace(base, solver=LDLQSolverConfig.grid(damping=(0.01, 0.025, 0.1))),
 )
 ```
 
@@ -37,7 +34,8 @@ qcfg = EXL3Config(
 | `GoldenSectionScaleSolverConfig.low`, `high` | 0.1, 1.9 | Range searched for the global scale |
 | `GoldenSectionScaleSolverConfig.tol` | 0.01 | Width at which the search stops |
 
-A dictionary works wherever a typed object does. In `dynamic`, a dictionary changes
+`Quantize(mix, model=..., data=...)` runs it. A dictionary works wherever a typed object
+does. In `dynamic` rules, a dictionary changes
 only the fields it names. Settings that differ from the defaults are saved in the
 config's `meta` section. They do not affect inference.
 

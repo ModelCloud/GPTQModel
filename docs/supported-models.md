@@ -304,19 +304,14 @@ python -m scripts.extract_audio_decoder ./musicgen-small ./musicgen-small-decode
 For MusicGen, prepare one tensor dictionary per calibration batch. Flatten the codebook and batch axes of the codec token IDs to form `[batch * codebooks, frames]`. Keep the encoder hidden states in `[batch, conditioning_length, decoder_width]`. The following example assumes `calibration_batches` yields pairs of codec IDs and conditioning states from representative recordings and prompts.
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel import Quantize
 
-decoder = GPTQModel.load(
-    src="./musicgen-small-decoder",
-    quant=GPTQConfig(bits=4, group_size=128),
-)
 samples = [
     {"input_ids": codebook_ids.flatten(0, 1), "encoder_hidden_states": conditioning_states}
     for codebook_ids, conditioning_states in calibration_batches
 ]
-decoder.quantize(CalibrationConfig(dataset=samples, batch_size=1))
-decoder.save("./musicgen-small-decoder-4bit")
+job = Quantize("gptq:int4", model="./musicgen-small-decoder", data=samples)
+job.Run().save("./musicgen-small-decoder-4bit")
 ```
 
 MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes conditioning as a prefix. Both produce audio codes for the release's audio codec to reconstruct. The codec and text encoder can be loaded separately for inference.
@@ -429,14 +424,9 @@ The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import GPTQConfig
+from gptqmodel import GPTQConfig, RecipeMix
 
-quantize_config = GPTQConfig(
-    bits=4,
-    group_size=128,
-    lm_head=True,
-    dynamic={r"thinker\.lm_head$": {"bits": 4, "group_size": 32, "desc_act": False}},
-)
+mix = RecipeMix("gptq:int4", lm_head=GPTQConfig(bits=4, group_size=32))
 ```
 
 This option quantizes the thinker's text head; the talker and audio decoder

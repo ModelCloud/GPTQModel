@@ -32,14 +32,13 @@ config = GPTQConfig(
 )
 ```
 
-Pass `quant=config` to `GPTQModel.load` when loading the dense model. Call
-`model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))` with
-your calibration dataset, then save the model with `model.save(dst=...)`.
+Run it with `Quantize(config, model=..., data=calibration).Run().save(path)`, where
+`calibration` is a list of representative texts.
 
 `qronos` accepts a `QronosConfig`, a plain `dict`, `True` for the defaults, or
-`False`/`None` to disable it. A `dynamic` rule can use any of these values;
-omitting `qronos` inherits the run-level setting, while `None`/`False` disables
-the solver for the matched module.
+`False`/`None` to disable it. To change it for some modules, use a
+[recipe mix](quantize-api.md#different-settings-for-different-parts).
+A part is replaced as a whole, so a part whose config leaves out `qronos` runs without it.
 
 The option serializes to `meta.qronos` in `config.json`, reloads through both
 config factories, and is re-validated after every per-module override.

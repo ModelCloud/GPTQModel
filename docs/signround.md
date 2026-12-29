@@ -100,10 +100,8 @@ the quantized projections.
 ## Example
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, SignRoundConfig
+from gptqmodel import Quantize, SignRoundConfig
 
 qcfg = SignRoundConfig(bits=4, group_size=128, iters=200, batch_size=8)
-model = GPTQModel.load("/path/to/model", quant=qcfg)
-model.quantize(CalibrationConfig(dataset=["calibration text"]))
-model.save("/path/to/output")
+Quantize(qcfg, model="/path/to/model", data=["calibration text"]).Run().save("/path/to/output")
 ```

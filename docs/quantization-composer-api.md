@@ -3,8 +3,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Component composer: Quantize, Default, MoE, and Run
 
-**Status:** revision 0.17 design proposal, 2026-12-27. This is the preferred
-authoring API, not an implemented interface. The
+**Status:** revision 0.17 design proposal, 2026-12-27. A first part is
+implemented as the [`Quantize` API](quantize-api.md): one recipe or `RecipeMix`, `model=`,
+`data=`, `Compile()`, `Run()` and `save()`. The components, `.Use`, `.Default`, `.MoE`,
+`Parallel` and `export=` described here are not implemented. The
 [API contract](quantization-plan-api.md), [data contract](quantization-data-contract.md),
 and [placement contract](quantization-device-placement.md) specify its lowering
 and advanced controls. The [typed configuration contract](quantization-config-design.md)
