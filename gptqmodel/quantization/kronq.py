@@ -15,6 +15,7 @@ import hashlib
 import math
 import time
 from dataclasses import dataclass, field
+from functools import wraps
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -23,7 +24,11 @@ import torch.nn as nn
 from ..utils.logger import setup_logger
 from .config import KronQConfig
 from .gptaq import GPTAQ, NativeHessianGPTQ
-from .gptq import _dynamic_group_processing_blocks, recover_damped_hessian_factor
+from .gptq import (
+    _dynamic_group_processing_blocks,
+    native_correction_precision,
+    recover_damped_hessian_factor,
+)
 from .kronq_codec import (
     KRONQ_LAYOUT_VERSION,
     decode_affine,
@@ -41,6 +46,22 @@ _GRID_NORM = 2.4
 _GRID_DENOM = 100.0
 _SCALE_FLOOR = 1e-8
 _NORM_DENOM_FLOOR = 1e-12
+
+
+def _preserve_working_precision(tensor_arg: str):
+    """Use the device of the operand that determines where KronQ runs."""
+
+    def decorate(function):
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            tensor = args[0] if args else kwargs.get(tensor_arg)
+            device = tensor.device if isinstance(tensor, torch.Tensor) else None
+            with native_correction_precision(device):
+                return function(*args, **kwargs)
+
+        return wrapped
+
+    return decorate
 
 
 class KronQConfigError(ValueError):
@@ -174,6 +195,7 @@ def _rht_square(matrix: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     return matmul_hadUt(left)
 
 
+@_preserve_working_precision("weight")
 def biip_preprocess(
     weight: torch.Tensor,
     hessian: torch.Tensor,
@@ -358,6 +380,7 @@ def biip_preprocess(
     )
 
 
+@_preserve_working_precision("working_weight")
 def kronq_effective_weight(
     working_weight: torch.Tensor,
     input_mul: torch.Tensor,
@@ -382,6 +405,7 @@ def kronq_effective_weight(
     return w * output_mul[:, None] * input_mul[None, :]
 
 
+@_preserve_working_precision("values")
 def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch.Tensor]:
     """Fit an asymmetric affine grid per row with the 80-step shrink search."""
 
@@ -437,6 +461,7 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
     return best_scale, best_zero
 
 
+@_preserve_working_precision("weight")
 def kronq_quantize_working(
     weight: torch.Tensor,
     hessian: torch.Tensor,
@@ -682,6 +707,7 @@ def _to_fp16_checked(
     return stored
 
 
+@_preserve_working_precision("weight")
 def solve_kronq_weight(
     weight: torch.Tensor,
     hessian: torch.Tensor,
