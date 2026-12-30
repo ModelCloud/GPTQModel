@@ -4,10 +4,18 @@ DuQuant is a calibrated weight-activation quantization method for decoder
 linear projections. It smooths channel magnitudes, searches block rotations
 that spread activation outliers, balances channel peaks with a zigzag
 permutation, and encodes both the transformed weight and per-token activations
-on asymmetric 4-bit affine grids. This implementation is clean-room from the
-[DuQuant paper](https://arxiv.org/abs/2406.01721v3); no reference code was
-copied. The paper's reference repository was consulted only for algorithm and
-storage behavior.
+on asymmetric 4-bit affine grids.
+
+* [DuQuant: Distributing Outliers via Dual Transformation Makes Stronger
+  Quantized LLMs](https://arxiv.org/abs/2406.01721v3) by Haokun Lin, Haobo Xu,
+  Yichen Wu, Jingzhi Cui, Yingtao Zhang, Linzhan Mou, Linqi Song, Zhenan Sun,
+  and Ying Wei. [Citation and BibTeX](citations.md#citations)
+* Reference implementation [Hsu1023/DuQuant](https://github.com/Hsu1023/DuQuant)
+  ([commit ed1dd69](https://github.com/Hsu1023/DuQuant/tree/ed1dd6915dd569a7580f669579a3ed246ae0c4f5)).
+
+GPT-QModel independently implements the paper’s algorithm. The reference
+repository was consulted only for algorithm and storage behavior.
+No reference code was copied.
 
 ## Quantization flow
 
