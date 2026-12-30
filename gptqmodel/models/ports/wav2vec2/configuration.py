@@ -19,6 +19,8 @@ class Wav2Vec2Config(ModelingConfig):
     num_hidden_layers: int = 12
     num_attention_heads: int = 12
     vocab_size: int = 32
+    classifier_proj_size: int = 256
+    use_weighted_layer_sum: bool = False
     conv_dim: list[int] | tuple[int, ...] = (512,) * 7
     conv_kernel: list[int] | tuple[int, ...] = (10, 3, 3, 3, 3, 2, 2)
     conv_stride: list[int] | tuple[int, ...] = (5, 2, 2, 2, 2, 2, 2)

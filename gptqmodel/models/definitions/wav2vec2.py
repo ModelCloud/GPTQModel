@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..base import BaseQModel
-from ..local import DecoderCheckpointLoader
+from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key
 
 
@@ -43,3 +43,21 @@ class Wav2Vec2CTCQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class Wav2Vec2ClassificationQModel(Wav2Vec2CTCQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config",
+        model_class="gptqmodel.models.ports.wav2vec2.modeling.Wav2Vec2ForSequenceClassification",
+        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2FeatureExtractor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = []
+    lm_head = "classifier"
+
+
+def wav2vec2_definition(architectures):
+    if "Wav2Vec2ForSequenceClassification" in (architectures or ()):
+        return Wav2Vec2ClassificationQModel
+    return Wav2Vec2CTCQModel
