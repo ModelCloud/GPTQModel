@@ -787,6 +787,11 @@ class SinqLinear(TorchLinear):
         x_flat = x.reshape(-1, x.shape[-1])
         adapter = self.adapter
         bias = self.bias
+        epilogue_dtype = compute_dtype
+        if adapter is not None and bias is not None and bias.dtype in (torch.float32, torch.float64):
+            # A stored FP32 bias can lose its low bits when it first meets
+            # the base, even if LoRA later cancels that base exactly.
+            epilogue_dtype = torch.float64
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
         zeros = None if self.codebook != "uniform" else self.unpack_zero_points()
@@ -801,27 +806,23 @@ class SinqLinear(TorchLinear):
         # Autocast would narrow the FP32 operands again, which is the round
         # this path exists to defer.
         with torch.autocast(device_type=x.device.type, enabled=False):
+            wide_bias = None if bias is None else bias.to(device=x.device, dtype=epilogue_dtype)
             if not track_grad:
                 # Write each rounded tile straight into the visible output
                 # when no adapter follows: the per-column bias and dtype cast
                 # are elementwise, so this avoids a full compute-dtype output
                 # and a second copy. With an adapter, keep the base in the
-                # compute dtype so bias and LoRA cancellation happen before
+                # epilogue dtype so bias and LoRA cancellation happen before
                 # the single final rounding. The activation is cast in bounded
                 # row chunks, so the wide reduction does not materialize a
                 # full FP32 activation plane.
                 rows = x_flat.shape[0]
                 row_chunk = self._decode_row_chunk_rows(rows, compute_dtype)
-                output_dtype = compute_dtype if adapter is not None else x.dtype
+                output_dtype = epilogue_dtype if adapter is not None else x.dtype
                 output = torch.empty(
                     (rows, self.out_features),
                     dtype=output_dtype,
                     device=x_flat.device,
-                )
-                wide_bias = (
-                    None
-                    if bias is None
-                    else bias.to(device=x_flat.device, dtype=compute_dtype)
                 )
                 for start in range(0, self.out_features, tile):
                     stop = min(start + tile, self.out_features)
@@ -836,6 +837,8 @@ class SinqLinear(TorchLinear):
                         piece = torch.mm(chunk, weight)
                         del chunk
                         if wide_bias is not None:
+                            if piece.dtype != epilogue_dtype:
+                                piece = piece.to(epilogue_dtype)
                             piece.add_(wide_bias[start:stop])
                         output[row_start:row_stop, start:stop].copy_(piece)
                         del piece
@@ -858,8 +861,8 @@ class SinqLinear(TorchLinear):
                 # product would not track a gradient with respect to the input.
                 output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
                 output = output.reshape(out_shape)
-                if bias is not None:
-                    output = output + bias.to(device=output.device, dtype=compute_dtype)
+                if wide_bias is not None:
+                    output = output.to(epilogue_dtype) + wide_bias
             if adapter is not None:
                 output = adapter.apply(x=x, out=output)
             if output.dtype != x.dtype:

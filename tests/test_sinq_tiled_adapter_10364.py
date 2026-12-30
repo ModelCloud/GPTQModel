@@ -20,11 +20,9 @@ COMPUTE_DTYPE = torch.float32
 class CountingAddOne:
     def __init__(self):
         self.calls = []
-        self.outputs = []
 
     def apply(self, *, x, out):
         self.calls.append((tuple(x.shape), tuple(out.shape), out.dtype, out.device))
-        self.outputs.append(out)
         return out + 1
 
 
@@ -37,6 +35,7 @@ def _layer(
     in_features: int = IN_FEATURES,
     out_features: int = OUT_FEATURES,
     code: int = 0,
+    bias_dtype: torch.dtype = DTYPE,
 ) -> SinqLinear:
     layer = SinqLinear(
         bits=4,
@@ -46,6 +45,7 @@ def _layer(
         in_features=in_features,
         out_features=out_features,
         bias=bias,
+        bias_dtype=bias_dtype,
         codebook=codebook,
         tiling_mode=tiling_mode,
         compile=False,
@@ -66,12 +66,14 @@ def _layer(
     return layer.eval()
 
 
-def _cancellation_adapter(*, in_features: int, out_features: int, device: str) -> Lora:
-    """Rank-1 LoRA that subtracts exactly twice input column zero."""
+def _cancellation_adapter(
+    *, in_features: int, out_features: int, device: str, weight: float = 2.0
+) -> Lora:
+    """Rank-1 LoRA that subtracts the scaled input column zero."""
 
     lora_a = torch.zeros((in_features, 1), dtype=DTYPE, device=device)
     lora_a[0, 0] = 1.0
-    lora_b = torch.full((1, out_features), -2.0, dtype=DTYPE, device=device)
+    lora_b = torch.full((1, out_features), -weight, dtype=DTYPE, device=device)
     return Lora(rank=1, lora_A=lora_a, lora_B=lora_b)
 
 
@@ -96,10 +98,15 @@ DEVICE_PARAMS = [
 @pytest.mark.parametrize("device", DEVICE_PARAMS)
 def test_forward_applies_attached_adapter_once(codebook, tiling_mode, device):
     layer = _layer(codebook=codebook, tiling_mode=tiling_mode, bias=True, device=device)
-    x = torch.randn(2, 3, IN_FEATURES, dtype=DTYPE, device=device)
+    x = torch.zeros((2, 3, IN_FEATURES), dtype=DTYPE, device=device)
+    x[..., 0] = 2.0
+    # Code zero is zero in the affine grid and -1 in NF4.
+    expected_base = torch.full(
+        (2, 3, OUT_FEATURES), 0.25 if codebook == "uniform" else -1.75, dtype=DTYPE, device=device
+    )
     with torch.no_grad():
         base = layer(x)
-    assert base.dtype == DTYPE
+    torch.testing.assert_close(base, expected_base, rtol=0, atol=0)
 
     adapter = CountingAddOne()
     layer.adapter = adapter
@@ -112,10 +119,7 @@ def test_forward_applies_attached_adapter_once(codebook, tiling_mode, device):
         COMPUTE_DTYPE,
         x.device,
     )
-    assert out.dtype == DTYPE
-    # The adapter receives the wide base and the result rounds once at the end.
-    expected = (adapter.outputs[0] + 1).to(DTYPE)
-    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    torch.testing.assert_close(out, expected_base + 1, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("tiling_mode", ["1d", "2d"])
@@ -138,6 +142,31 @@ def test_tiled_adapter_preserves_bias_cancellation(device, tiling_mode, first_co
     expected = torch.full((2, 3, OUT_FEATURES), 0.25, dtype=DTYPE, device=x.device)
     assert out.dtype == DTYPE
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICE_PARAMS)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("bias_requires_grad", [False, True])
+def test_tiled_adapter_preserves_fp32_bias_low_bits(device, dtype, bias_requires_grad):
+    layer = _layer(
+        codebook="uniform", tiling_mode="2d", bias=True, device=device, code=2, bias_dtype=torch.float32
+    )
+    layer.scales.fill_(256.0)
+    layer.bias.requires_grad_(bias_requires_grad)
+    layer.adapter = _cancellation_adapter(
+        in_features=IN_FEATURES, out_features=OUT_FEATURES, device=device, weight=512.0
+    )
+    x = torch.zeros((2, 3, IN_FEATURES), dtype=dtype, device=device)
+    x[..., 0] = 32768.0
+
+    # The packed weight and LoRA terms are +2**24 and -2**24. Adding
+    # bias in FP32 erases the 0.25 residual before those terms cancel.
+    out = layer(x)
+    expected = torch.full((2, 3, OUT_FEATURES), 0.25, dtype=dtype, device=device)
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    if bias_requires_grad:
+        out.sum().backward()
+        torch.testing.assert_close(layer.bias.grad, torch.full_like(layer.bias, 6.0), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("device", DEVICE_PARAMS)
