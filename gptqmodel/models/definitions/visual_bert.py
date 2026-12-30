@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.chinese_clip.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -26,3 +28,10 @@ class VisualBertQModel(ViTQModel):
         "intermediate": ("up:2",),
         "output": ("down:3", "LayerNorm:!"),
     }]
+
+
+class VisualBertReasoningQModel(VisualBertQModel):
+    loader = replace(
+        VisualBertQModel.loader,
+        model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForVisualReasoning",
+    )

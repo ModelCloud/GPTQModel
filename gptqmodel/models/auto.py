@@ -436,7 +436,7 @@ from .definitions.xclip import XCLIPQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
 from .definitions.clap import ClapQModel  # noqa: E402
-from .definitions.visual_bert import VisualBertQModel  # noqa: E402
+from .definitions.visual_bert import VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
@@ -1341,6 +1341,8 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
+        return VisualBertReasoningQModel
     if model_type == "hiera":
         return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin":

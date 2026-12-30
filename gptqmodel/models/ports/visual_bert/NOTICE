@@ -1,3 +1,4 @@
 Independent VisualBERT VQA implementation (Li et al., arXiv:1908.03557).
 Reuses GPT-QModel's bidirectional encoder. Verified against Transformers
 5.26 and uclanlp/visualbert-vqa 6ffa1c08c38f4ef95a63570cb3480003b128640d.
+Visual reasoning verified against uclanlp/visualbert-nlvr2 3f1de120616e16fba676e16e2ccb9dc4852bd9a3.
