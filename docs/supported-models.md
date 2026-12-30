@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa) | `vilt` |
@@ -1676,6 +1677,21 @@ Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_r
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
 last audio stage. The earlier stages, text encoder, projection heads and
 normalization layers stay dense. AWQ folds no scales.
+
+### AltCLIP
+
+Load [BAAI/AltCLIP](https://huggingface.co/BAAI/AltCLIP/tree/17788d7d45af0e41d0f10682fe91d655ac96435c)
+with `model = GPTQModel.load("BAAI/AltCLIP", device="cpu", convert_bin=True)`.
+DataShoal converts the original PyTorch archive once. Tokenicer handles
+the multilingual prompts. Prepare the batch with
+`inputs = model.processor(images=image, text=["a dog", "一只猫"])` and
+read `model.model(**inputs).logits_per_image` for image-to-text scores.
+
+Use image-only calibration rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack the four attention projections and two feed-forward
+projections in each of the 24 vision blocks. The text encoder, text
+transformation, alignment projections, embeddings and norms stay dense.
+AWQ does not fold scales.
 
 ### Chinese CLIP
 

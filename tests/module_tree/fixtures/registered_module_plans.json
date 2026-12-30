@@ -40,6 +40,7 @@
     "clip": "CLIPQModel",
     "xclip": "XCLIPQModel",
     "siglip": "SiglipQModel",
+    "altclip": "AltCLIPQModel",
     "chinese_clip": "ChineseCLIPQModel",
     "clap": "ClapQModel",
     "bridgetower": "BridgeTowerQModel",
@@ -1987,6 +1988,17 @@
       ]
     },
     "SiglipQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "AltCLIPQModel/gptq": {
       "layers": ["vision_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

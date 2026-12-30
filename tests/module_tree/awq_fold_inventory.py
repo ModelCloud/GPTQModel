@@ -156,6 +156,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clip": {"default": _released("clip/config.json")},
     "xclip": {"default": _released("xclip/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
+    "altclip": {"default": _released("altclip/config.json")},
     "chinese_clip": {"default": _released("chinese_clip/config.json")},
     "clap": {"default": _released("clap/config.json")},
     "bridgetower": {"default": _released("bridgetower/config.json")},

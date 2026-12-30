@@ -1,0 +1,4 @@
+AltCLIP uses GPT-QModel's native RoBERTa and CLIP vision implementations.
+Design reference: Chen et al., AltCLIP (arXiv:2211.06679).
+Behavioral reference: Transformers 5.26 AltCLIPModel.
+Release: BAAI/AltCLIP at 17788d7d45af0e41d0f10682fe91d655ac96435c.

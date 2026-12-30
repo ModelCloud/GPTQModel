@@ -6,6 +6,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.agnes.configuration_agnes.AgnesConfig": [
         "agnes"
     ],
+    "gptqmodel.models.ports.altclip.configuration.AltCLIPConfig": [
+        "altclip"
+    ],
     "gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config": [
         "apertus1p5"
     ],

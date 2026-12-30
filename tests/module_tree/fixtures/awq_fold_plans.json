@@ -1098,6 +1098,16 @@
       }
     }
   },
+  "altclip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/altclip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "chinese_clip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/chinese_clip/config.json"},

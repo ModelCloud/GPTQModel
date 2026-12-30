@@ -433,6 +433,7 @@ from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel  # noqa: E402
 from .definitions.xclip import XCLIPQModel  # noqa: E402
+from .definitions.altclip import AltCLIPQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
 from .definitions.clap import ClapQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
@@ -641,6 +642,7 @@ MODEL_MAP = {
     "vit_mae": ViTMAEQModel,
     "clip": CLIPQModel,
     "xclip": XCLIPQModel,
+    "altclip": AltCLIPQModel,
     "chinese_clip": ChineseCLIPQModel,
     "clap": ClapQModel,
     "bridgetower": BridgeTowerQModel,
