@@ -409,3 +409,105 @@ def test_layout_v2_fp16_reading_order_stays_finite():
     local = local.to(torch.float16)
     pixels = torch.rand(2, 3, 96, 128, dtype=torch.float16, generator=torch.Generator().manual_seed(19))
     assert torch.isfinite(local(pixels).order_logits).all()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_deformable_sampler_cpu_half_precision_matches_grid_sample(dtype):
+    memory = torch.randn(1, 6, 2, 4, generator=torch.Generator().manual_seed(6), dtype=dtype)
+    locations = torch.rand(1, 2, 2, 3, 2, generator=torch.Generator().manual_seed(7), dtype=dtype)
+    weights = torch.softmax(
+        torch.randn(1, 2, 2, 3, generator=torch.Generator().manual_seed(8), dtype=dtype), dim=-1
+    )
+    spatial_shapes = ((2, 2), (1, 2))
+    sample_counts = (2, 1)
+    actual = deformable_bilinear_sample(memory, spatial_shapes, locations, weights, sample_counts)
+
+    batch, _, heads, width = memory.shape
+    per_level = memory.permute(0, 2, 3, 1).flatten(0, 1).split([4, 2], dim=-1)
+    per_query = locations.permute(0, 2, 1, 3, 4).flatten(0, 1).split(sample_counts, dim=-2)
+    sampled = []
+    for flat, xy, (height, level_width) in zip(per_level, per_query, spatial_shapes, strict=True):
+        feature = flat.reshape(batch * heads, width, height, level_width)
+        sampled.append(torch.nn.functional.grid_sample(feature, 2 * xy - 1, align_corners=False))
+    combined = torch.cat(sampled, dim=-1) * weights.transpose(1, 2).flatten(0, 1).unsqueeze(1)
+    expected = combined.sum(-1).reshape(batch, heads * width, -1).transpose(1, 2).contiguous()
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_layout_v3_mask_boxes_match_reference_dtype(dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.pp_doclayout_v3.modeling_pp_doclayout_v3 import mask_to_box_coordinate
+
+    from gptqmodel.models.ports.pp_doclayout_v3.modeling import mask_boxes
+
+    mask = torch.rand(2, 7, 9, generator=torch.Generator().manual_seed(5)) > 0.6
+    mask[0, 0] = False
+    expected = mask_to_box_coordinate(mask, dtype)
+    actual = mask_boxes(mask, dtype=dtype)
+    assert actual.dtype == dtype
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_layout_v4_page_warp_matches_reference(dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.pp_doclayout_v4.modeling_pp_doclayout_v4 import PPDocLayoutV4DeformHead
+
+    from gptqmodel.models.ports.pp_doclayout_v4.configuration import PPDocLayoutV4Config
+    from gptqmodel.models.ports.pp_doclayout_v4.modeling import PageWarp
+
+    settings = {
+        **_release_config(PPDocLayoutV4ForObjectDetection),
+        "deform_conv_width": 8,
+        "deform_kbins": 5,
+        "deform_krange": 1.5,
+    }
+    reference = PPDocLayoutV4DeformHead(transformers.PPDocLayoutV4Config(**settings))
+    local = PageWarp(PPDocLayoutV4Config(**settings))
+    torch.manual_seed(0)
+    with torch.no_grad():
+        for parameter in local.parameters():
+            parameter.normal_(0, 0.1)
+    reference.load_state_dict(local.state_dict(), strict=True)
+    reference, local = reference.to(dtype), local.to(dtype)
+    features = torch.randn(
+        1, settings["encoder_hidden_dim"], 4, 4, generator=torch.Generator().manual_seed(4), dtype=dtype
+    )
+    with torch.inference_mode():
+        expected = reference(features)
+        actual = local(features)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_layout_v4_order_scores_dropout_matches_reference():
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.pp_doclayout_v4.modeling_pp_doclayout_v4 import PPDocLayoutV4SuccessorOrderHead
+
+    from gptqmodel.models.ports.pp_doclayout_v4.configuration import PPDocLayoutV4Config
+    from gptqmodel.models.ports.pp_doclayout_v4.modeling import OrderScores
+
+    settings = {**_release_config(PPDocLayoutV4ForObjectDetection), "num_queries": 5, "gp_dropout_value": 0.5}
+    reference = PPDocLayoutV4SuccessorOrderHead(transformers.PPDocLayoutV4Config(**settings)).train()
+    local = OrderScores(PPDocLayoutV4Config(**settings)).train()
+    torch.manual_seed(0)
+    with torch.no_grad():
+        for parameter in local.parameters():
+            parameter.normal_(0, 0.1)
+    state = reference.state_dict()
+    for index in range(len(local.proj)):
+        for name in ("weight", "bias"):
+            state[f"proj.{index}.{name}"] = getattr(local.proj[index], name).detach().clone()
+            state[f"global_pointer.q_proj.{name}"] = getattr(local.q, name).detach().clone()
+            state[f"global_pointer.k_proj.{name}"] = getattr(local.k, name).detach().clone()
+    reference.load_state_dict(state, strict=True)
+    features = torch.randn(
+        1, 5, settings["hidden_size"], generator=torch.Generator().manual_seed(4), dtype=torch.float32
+    )
+    with torch.no_grad():
+        torch.manual_seed(7)
+        actual = local(features) - torch.eye(5) * 1e4
+        torch.manual_seed(7)
+        expected = reference(features)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)

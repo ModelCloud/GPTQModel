@@ -55,19 +55,32 @@ class MaskOutput(nn.Module):
         return self.conv(self.base_conv(features))
 
 
-def mask_boxes(mask):
+def mask_boxes(mask, dtype=torch.float32):
     """Return normalized centers and extents using exclusive upper pixel bounds."""
-    def bounds(active):
-        size = active.shape[-1]
-        axis = torch.arange(size, device=active.device)
-        right = torch.where(active, axis + 1, 0).amax(-1)
-        left = torch.where(active, axis, size).amin(-1).minimum(right)
-        left, right = left / size, right / size
-        return (left + right) * 0.5, right - left
-
-    x, width = bounds(mask.any(-2))
-    y, height = bounds(mask.any(-1))
-    return torch.stack((x, y, width, height), dim=-1)
+    mask = mask.bool()
+    height, width = mask.shape[-2:]
+    y, x = torch.meshgrid(
+        torch.arange(height, device=mask.device),
+        torch.arange(width, device=mask.device),
+        indexing="ij",
+    )
+    x = x.to(dtype)
+    y = y.to(dtype)
+    finfo_max = torch.full((), torch.finfo(dtype).max, dtype=dtype, device=mask.device)
+    x_masked = x * mask
+    x_max = x_masked.flatten(-2).amax(-1) + 1
+    x_min = torch.where(mask, x_masked, finfo_max).flatten(-2).amin(-1)
+    y_masked = y * mask
+    y_max = y_masked.flatten(-2).amax(-1) + 1
+    y_min = torch.where(mask, y_masked, finfo_max).flatten(-2).amin(-1)
+    boxes = torch.stack((x_min, y_min, x_max, y_max), dim=-1)
+    boxes = boxes * mask.any(dim=(-2, -1)).unsqueeze(-1)
+    boxes = boxes / torch.tensor((width, height, width, height), device=mask.device, dtype=dtype)
+    x_min, y_min, x_max, y_max = boxes.unbind(-1)
+    return torch.stack(
+        ((x_min + x_max) / 2, (y_min + y_max) / 2, x_max - x_min, y_max - y_min),
+        dim=-1,
+    )
 
 
 class PageDetector(LayoutDetector):
@@ -95,7 +108,7 @@ class PageDetector(LayoutDetector):
         )
         memory, shapes, queries, boxes, scores, classes, coordinates = self.proposals(encoded)
         initial = self.masks(self.decoder_norm(queries), masks)
-        references = inverse_sigmoid(mask_boxes(initial > 0)).to(queries)
+        references = inverse_sigmoid(mask_boxes(initial > 0, dtype=queries.dtype))
         # Box and class predictors are shared with encoder proposals in every decoder layer.
         regressors = [self.enc_bbox_head] * len(self.decoder.layers)
         steps = self.decoder.refine(queries, references.sigmoid(), memory, shapes, regressors)
