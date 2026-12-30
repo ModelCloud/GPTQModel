@@ -16,4 +16,11 @@ class CvtQModel(ViTQModel):
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("stages.0", "stages.1", "stages.2.embedder")
-    module_tree = ["stages", "2", *ViTQModel.module_tree[2:]]
+    # CvT projects q/k/v through depthwise convolutions, which stay in the
+    # source dtype; the Linears after them are quantized as in ViT.
+    module_tree = ["stages", "2", "layers", "#", {
+        "input_layernorm:!": (),
+        "self_attn": ("spatial_q:!", "spatial_k:!", "spatial_v:!", "q:0", "k:0", "v:0", "out:1"),
+        "post_attn_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]

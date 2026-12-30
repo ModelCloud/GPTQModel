@@ -16,7 +16,11 @@ class ConvNextQModel(ViTQModel):
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("embeddings",)
+    # The depthwise 7x7 conv and the stage-entry downsampling conv stay in the
+    # source dtype; only the pointwise MLP is quantized.
     module_tree = ["encoder", "layers", "#", {
+        "downsampling_layer:!": (),
+        "dwconv:!": (),
         "layernorm:!": (),
         "mlp": ("up:0", "down:1"),
     }]

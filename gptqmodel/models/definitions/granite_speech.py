@@ -32,7 +32,11 @@ class GraniteSpeechQModel(BaseQModel):
         "model", "language_model", "layers", "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": ("q.base_layer:0:q", "k:0", "v.base_layer:0:v", "out:1"),
+            # The speech LoRA adapter on q/v stays in the source dtype.
+            "self_attn": (
+                "q.base_layer:0:q", "q.lora_a:!", "q.lora_b:!", "k:0",
+                "v.base_layer:0:v", "v.lora_a:!", "v.lora_b:!", "out:1",
+            ),
             "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         },
