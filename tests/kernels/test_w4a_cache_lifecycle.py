@@ -11,11 +11,11 @@ dispatch with CPU kernel stand-ins, then scan the module for retained expanded
 weights and prove the operand is collectable afterwards. Numeric checks use a
 Torch oracle that decodes the packed INT4 words itself.
 
-The GPU kernels (Triton FP8 MMA) are not exercised here; see
+The GPU kernels (CUDA FP8 MMA) are not exercised here; see
 ``test_w4afp8_gb10.py``. The few cases that do launch a kernel are gated on
 ``w4a_kernels_available()`` rather than ``torch.cuda.is_available()``: HIP
 reuses the CUDA device namespace, so the torch check is true on ROCm even
-though the kernels (``ttg.nvidia_mma`` operands and PTX rounding) cannot be
+though the kernels (PTX MMA and E4M3 conversion) cannot be
 compiled there.
 """
 
@@ -40,8 +40,8 @@ from tests.w4a_hardware_marks import w4a_kernels_available
 K, N = 256, 128
 
 _W4A_GPU_REASON = (
-    "the W4A Triton kernels require an NVIDIA CUDA device "
-    "(they lower to `ttg.nvidia_mma` and emit PTX, which HIP cannot compile)"
+    "the W4A kernels require an NVIDIA CUDA device "
+    "(they use PTX MMA and E4M3 conversion)"
 )
 
 # Comment on storage: a packed 4-bit weight uses half a byte per weight, so any
@@ -175,7 +175,7 @@ def cpu_kernels(monkeypatch):
             out = out + bias.float()
         return out.to(output_dtype)
 
-    stub = types.ModuleType("gptqmodel.nn_modules.qlinear.w4a_triton")
+    stub = types.ModuleType("gptqmodel.nn_modules.qlinear.w4a_cuda")
     stub.fp8_linear = fp8_linear
     stub.fp8_linear_prepacked = fp8_linear_prepacked
     stub.fp8_pack = _fp8_pack_oracle
@@ -554,7 +554,7 @@ def test_persistent_weight_bytes():
     assert retained == 0  # no derived tensor at all
 
     # Transient scratch for one forward is just the E4M3 operand. The fused
-    # Triton unpack reads packed words and writes E4M3 in one pass, so neither
+    # CUDA unpack reads packed words and writes E4M3 in one pass, so neither
     # the 4 B/weight int32 shift/mask planes nor the 1 B/weight uint8-view
     # intermediates of the Torch decode are ever allocated. Measured on RTX
     # 4090 the allocator delta is exactly 1 B/weight (32768 B here). The Torch
@@ -740,19 +740,12 @@ def test_observable_layout_is_reported_for_normal_construction():
 
 @pytest.mark.parametrize("cls", [W4AFP8Linear, W4ANVFP4Linear])
 def test_rocm_rejects_the_w4a_backend(monkeypatch, cls):
-    """A ROCm target must be refused at validation, not at Triton compile time.
-
-    ``torch.cuda.is_available()`` is true on ROCm and gfx1201 reports a
-    synthetic ``(12, 0)`` capability that clears the FP8 floor, so the torch
-    checks cannot gate this backend. Without the family gate the first forward
-    aborts inside Triton with "Unsupported DotOp found when converting
-    TritonGPU to LLVM".
-    """
+    """Resolve the device family before launching a CUDA-only kernel."""
     w4a_floatx = sys.modules[W4AFP8Linear.__module__]
     monkeypatch.setattr(w4a_floatx, "normalize_device", lambda device: DEVICE.ROCM)
     error = cls._rocm_unsupported_error()
     assert isinstance(error, NotImplementedError)
-    assert "ROCm" in str(error) and "ttg.nvidia_mma" in str(error)
+    assert "ROCm" in str(error) and "NVIDIA" in str(error)
 
     monkeypatch.setattr(w4a_floatx, "normalize_device", lambda device: DEVICE.CUDA)
     assert cls._rocm_unsupported_error() is None
@@ -760,25 +753,25 @@ def test_rocm_rejects_the_w4a_backend(monkeypatch, cls):
 
 def test_rocm_kernels_refuse_before_lowering(monkeypatch):
     """Direct kernel calls must report the platform, not a PassManager crash."""
+    from gptqmodel.nn_modules.qlinear import w4a_cuda
     from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda as nvfp4_cuda
-    from gptqmodel.nn_modules.qlinear import w4a_triton
 
-    monkeypatch.setattr(w4a_triton, "IS_ROCM", True)
+    monkeypatch.setattr(w4a_cuda, "IS_ROCM", True)
     monkeypatch.setattr(nvfp4_cuda, "IS_ROCM", True)
 
-    error = w4a_triton.native_fp8_gemm_error()
+    error = w4a_cuda.native_fp8_gemm_error()
     assert isinstance(error, RuntimeError)
-    assert "ttg.nvidia_mma" in str(error)
+    assert "NVIDIA" in str(error)
 
     # Device/argument checks must not run first: a HIP host has no usable path
     # for any of these, whatever the operand happens to be.
     with pytest.raises(NotImplementedError, match="CUDA-only"):
-        w4a_triton.unpack_int4_to_e4m3(
+        w4a_cuda.unpack_int4_to_e4m3(
             torch.zeros((32, 64), dtype=torch.int32),
             torch.empty((256, 64), dtype=torch.float8_e4m3fn),
         )
     with pytest.raises(NotImplementedError, match="CUDA-only"):
-        w4a_triton.fp8_pack(torch.zeros((4, K), dtype=torch.float16))
+        w4a_cuda.fp8_pack(torch.zeros((4, K), dtype=torch.float16))
     with pytest.raises(NotImplementedError, match="CUDA-only"):
         nvfp4_cuda.nvfp4_pack_and_swizzle(
             torch.zeros((4, K), dtype=torch.float16), torch.ones(())
@@ -790,7 +783,7 @@ def test_rocm_kernels_refuse_before_lowering(monkeypatch):
 # --------------------------------------------------------------------------
 
 def _fused_unpack():
-    from gptqmodel.nn_modules.qlinear.w4a_triton import unpack_int4_to_e4m3
+    from gptqmodel.nn_modules.qlinear.w4a_cuda import unpack_int4_to_e4m3
     return unpack_int4_to_e4m3
 
 

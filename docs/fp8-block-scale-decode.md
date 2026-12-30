@@ -64,7 +64,7 @@ flowchart TD
 | Path | Weight traffic per forward | Enabled when |
 | --- | --- | --- |
 | `_forward_block_gemv` (`gptqmodel/utils/fp8_block_triton.py`) | reads the 1 B/element payload once; no decoded temporary | block payload, `float8_e4m3fn`/`float8_e5m2`, CUDA, a target that can lower that FP8 operand, FP16/BF16 activations, exact divisible 128-wide column blocks, decoded weights within the activation dtype's finite range, no autocast or autograd graph, row count at or below the measured fused limit |
-| `_forward_block_decode` | reads 1 B/element, writes the activation dtype once | exactly divisible NVIDIA payloads with native CUDA support, decoded weights within range, autocast disabled and BF16 repair available when needed |
+| `_forward_block_decode` | reads 1 B/element, writes the activation dtype once | exactly divisible NVIDIA payloads with native CUDA support, decoded weights within range, autocast disabled |
 | `_forward_lean_scaled_matmul` | reads 1 B/element, no decoded temporary | row/tensor scales (unchanged, #5146) |
 | portable decode | the two-pass cast and scale | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, autocast, non-contiguous activations |
 
@@ -90,16 +90,14 @@ flowchart TD
     B -- "yes" --> F["Fused product"]
     B -- "no" --> C{"Native format and CUDA bindings available?"}
     C -- "no" --> P["Portable decode"]
-    C -- "yes" --> D{"BF16 needs unavailable Triton repair?"}
-    D -- "yes" --> P
-    D -- "no" --> E["Native block decode and FP32-reduced GEMM"]
+    C -- "yes" --> E["Native block decode and FP32-reduced GEMM"]
 ```
 
 | Native block decoder | Contract |
 | --- | --- |
 | Operation | Multiply or divide each FP8 code by its FP32 block scale. Bias belongs to the downstream GEMM. |
 | Regimes | Any activation batch, including decode and prefill, outside the fused product. Positive block dimensions must divide both weight axes. Each axis is below 2³¹. |
-| Dispatch | NVIDIA SM89+ for E4M3 and SM80+ for E5M2 with CUDA Python bindings and NVRTC. FP16 and FP32 work without Triton. BF16 forwards use the portable path if Triton repair is unavailable. |
+| Dispatch | NVIDIA SM89+ for E4M3 and SM80+ for E5M2 with CUDA Python bindings and NVRTC. FP16, BF16 and FP32 work without Triton. |
 | Layout | Strided codes and scales, exact scale grid, contiguous output. Each thread writes 16 bytes when the block width and alignment permit, otherwise one scalar. Offsets use 64-bit arithmetic. |
 | Numerics | FP32 multiplication or round-to-nearest division, then one cast to FP16, BF16 or FP32. Deterministic and free of atomics. Compare against Torch FP32 elementwise scaling. |
 | Resources and runtime | 128 threads per block, no shared memory, no persistent decoded weights. Use the current stream on the payload device. Warm before graph capture. Traces use Torch. |
@@ -190,24 +188,34 @@ Introduced for issue #5318.
 A finite BF16 activation multiplied by a finite decoded BF16 weight can
 overflow the FP32 accumulator. When the products should cancel, the visible
 output can still be finite. The fused W8A16 path detects nonfinite reductions
-inside the launch. The single-pass decode route releases the temporary
-decoded weight after GEMM and checks the result in a separate device launch.
-The correction recomputes from the original FP8 codes and per-block scales,
-holds the affected reductions and bias in FP64, and rounds once into the
-BF16 output. It can run on the live values during CUDA graph replay.
+inside the launch and revisits them from the packed FP8 codes.
+
+For BF16 inference with single-pass decode, `gptqmodel_ext/fp8/block_repair.cu`
+reuses the GEMM's temporary decoded weight. The CUDA kernel scans eight
+aligned BF16 outputs per thread or one for scalar and strided layouts. It
+recomputes only nonfinite elements in FP64, adds bias, and rounds once to
+BF16. The temporary is released after repair. Both paths inspect live values
+during CUDA graph replay.
 
 ```mermaid
 flowchart TD
-    A["TorchFP8Linear BF16 forward"] --> B{"Fused geometry?"}
-    B -->|Yes| C["fp8_block_gemv accumulates FP32"]
-    B -->|No| D["fp8_block_decode and FP32 GEMM"]
-    D --> E["Release decoded scratch"]
-    C --> F{"Nonfinite tile results?"}
+    A["BF16 inference"] --> B{"Fused geometry and Triton available?"}
+    B -->|Yes| C["Fused product checks FP32 reductions"]
+    B -->|No| D["CUDA decode and GEMM"]
+    D --> E["CUDA scans BF16 results"]
+    C --> F{"Nonfinite results?"}
     E --> F
     F -->|No| G["Return existing result"]
-    F -->|Yes| H["Recompute affected results in FP64 from packed weights"]
-    H --> I["Add bias and round once to BF16"]
+    F -->|Yes| H["Recompute affected reductions and bias in FP64"]
+    H --> I["Round once to BF16"]
 ```
+
+On GB10, isolated repair calls including launch overhead were 1.27×–1.28×
+faster than the previous Triton repair for finite outputs and 1.14×–9.79×
+faster with one infinity. The alternating benchmark used eight rounds of
+16 calls with no bias, a 3% noise floor, and E4M3 weights with 128 × 128
+blocks. Shapes were M = 1, 4, 16, 128 and 1024 with K = N = 4096, plus
+M = 1 with (K, N) = (512, 512) and (4096, 14336).
 
 ### MiMo-V2 source keys during calibration replay
 

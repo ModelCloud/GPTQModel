@@ -34,10 +34,10 @@ still use a separate Triton operation in the same forward.
 
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
-| W4A FP8 | Token packing and INT4 unpacking use CUDA. | Grouped FP8 GEMM still needs Gluon. NVFP4 has a separate packer. |
+| W4A FP8 | Token packing, INT4 unpacking and packed grouped FP8 GEMM use CUDA. | NVFP4 has a separate packer. |
 | NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | The fused W4A16 product still uses Triton. |
 | Jet Nemotron | BF16 chunk-state products use PyTorch batched matrix multiplication with FP32 output on NVIDIA SM80+. | No Triton kernel is required for this operation. |
-| FP8 W8A16 | BF16 lean prescale, output repair and block weight decoding use CUDA. | Fused block GEMV and BF16 block overflow repair still use Triton. |
+| FP8 W8A16 | BF16 lean prescale, output repair, block weight decoding and BF16 block overflow repair use CUDA. | Fused block GEMV still uses Triton. |
 | QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
 | Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The prefill epilogue uses CUDA or Torch. Tiled weight decoding still uses Triton. |
 | bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
@@ -48,8 +48,10 @@ still use a separate Triton operation in the same forward.
 | LLVQ | CUDA handles ranking, unranking and Golay shortlist selection. | Torch remains the portable implementation. |
 | TT blockfloat | Out-axis decode uses CUDA for GEMV and split reduction. | Tiled prefill still uses Triton. |
 | FTQ | GB10 uses CUDA for split reduction and gated output. | Beam search and compressed matrix multiplication still use Triton. |
+| MACaQ | NVIDIA CUDA decodes W4A16 MXFP4 weights. | ROCm keeps the Triton decoder. The W4A4 path still uses Triton. |
+| GGUF | SM80+ CUDA handles bias and overflow repair for Q1_0, Q4_K, Q5_K and Q6_K. | The fused product and fallback repair still use Triton. |
 
-SealKV uses CUDA for single and paired rotations and standalone replay on supported devices. Its encoder, paired group replay and single-query attention still contain Triton kernels.
+SealKV uses CUDA for single and paired rotations and replay on supported devices. Its encoder and single-query attention still contain Triton kernels.
 
 The full package still has optional Triton backends where a faster CUDA
 replacement has yet to be verified for the supported formats and devices.

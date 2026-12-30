@@ -92,7 +92,7 @@ import torch
 from types import SimpleNamespace
 from gptqmodel import GPTQModel
 from gptqmodel.nn_modules.qlinear.bitsandbytes_cuda import dequantize_4bit
-from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_pack, unpack_int4_to_e4m3
+from gptqmodel.nn_modules.qlinear.w4a_cuda import fp8_pack, unpack_int4_to_e4m3
 from gptqmodel.utils.fp8_block_cuda import fp8_block_decode, fp8_block_decode_supported
 from gptqmodel_torch.qwen_delta import unit_lower_solve
 from gptqmodel.quantization.rotation.hadamard_utils import matmul_hadU_cuda

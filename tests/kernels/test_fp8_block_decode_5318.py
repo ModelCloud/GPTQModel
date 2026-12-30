@@ -42,6 +42,13 @@ pytestmark = [pytest.mark.gpu]
 BLOCK = (128, 128)
 
 
+_NATIVE_SKIP = pytest.mark.skipif(
+    fp8_block_cuda.driver is None or not torch.cuda.is_available() or torch.version.hip is not None
+    or torch.cuda.get_device_capability() < (8, 9),
+    reason="Native E4M3 block decode requires SM89+ and CUDA bindings",
+)
+
+
 _TRITON_CUDA_AVAILABLE = fp8_block_triton.triton_fp8_available(torch.device("cuda"))
 _TRITON_DECODE_AVAILABLE = _TRITON_CUDA_AVAILABLE and fp8_block_triton.triton_fp8_supports_format(
     torch.device("cuda"), "float8_e4m3fn"
@@ -182,12 +189,13 @@ def test_block_decode_and_portable_decode_agree():
     torch.testing.assert_close(accelerated, reference, rtol=4e-3, atol=4e-3)
 
 
-@_DECODE_SKIP
-def test_block_decode_keeps_no_decoded_weight_after_forward():
+@_NATIVE_SKIP
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_block_decode_keeps_no_decoded_weight_after_forward(dtype):
     """The single-pass temporary must not become a persistent dense cache."""
 
     module = _block_kernel(in_features=512, out_features=512, bias=False)
-    x = torch.randn(1, module.in_features, device="cuda", dtype=torch.float16)
+    x = torch.randn(1, module.in_features, device="cuda", dtype=dtype)
     references: list[weakref.ref] = []
     original = fp8_module.fp8_block_decode
 
@@ -528,9 +536,11 @@ def test_fused_block_gemv_keeps_the_bias_gradient() -> None:
         assert torch.isfinite(module(x)).all()
 
 
-@_DECODE_SKIP
-@pytest.mark.parametrize("rows", [2, 129])
-def test_fp8_block_bf16_cancels_products_outside_fp32(rows):
+@_NATIVE_SKIP
+@pytest.mark.parametrize("rows,disable_triton", [(2, False), (2, True), (129, True)])
+def test_fp8_block_bf16_cancels_products_outside_fp32(rows, disable_triton, monkeypatch):
+    if disable_triton:
+        monkeypatch.setattr(fp8_block_triton, "TRITON_AVAILABLE", False)
     layer = fp8_module.TorchFP8Linear(
         bits=8, group_size=-1, desc_act=False, sym=True,
         in_features=256, out_features=128, bias=True,
@@ -550,7 +560,7 @@ def test_fp8_block_bf16_cancels_products_outside_fp32(rows):
     x[1, 0] = x[1, 128] = 1.0
     expected = (x.double() @ weight.double().t() + 1.0).to(x.dtype)
     with torch.inference_mode():
-        assert layer._block_decode_eligible(x, fused=True) == (rows == 2)
+        assert layer._block_decode_eligible(x, fused=True) == (rows == 2 and fp8_block_triton.TRITON_AVAILABLE)
         assert layer._block_decode_eligible(x, fused=False)
         output = layer(x)
     torch.testing.assert_close(output, expected, atol=0, rtol=0)
@@ -565,13 +575,6 @@ def test_fp8_block_bf16_cancels_products_outside_fp32(rows):
     static_x.copy_(x)
     graph.replay()
     torch.testing.assert_close(captured, expected, atol=0, rtol=0)
-
-
-_NATIVE_SKIP = pytest.mark.skipif(
-    fp8_block_cuda.driver is None or not torch.cuda.is_available() or torch.version.hip is not None
-    or torch.cuda.get_device_capability() < (8, 9),
-    reason="Native E4M3 block decode requires SM89+ and CUDA bindings",
-)
 
 
 @_NATIVE_SKIP
@@ -594,10 +597,26 @@ def test_cuda_block_decode_exact(fmt, dtype, inverse, block, step):
 
 
 @_NATIVE_SKIP
-def test_native_block_decode_without_triton(monkeypatch):
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_native_block_decode_without_triton(monkeypatch, dtype):
     monkeypatch.setattr(fp8_block_triton, "TRITON_AVAILABLE", False)
     module = _all_ones_block_kernel()
-    x = torch.ones((1, 128), dtype=torch.float16, device="cuda")
+    x = torch.ones((1, 128), dtype=dtype, device="cuda")
     with torch.inference_mode():
         assert module._block_decode_plan(x.device, x.dtype) == (True, False)
         torch.testing.assert_close(module(x), torch.full_like(x, 128), rtol=0, atol=0)
+
+
+@_NATIVE_SKIP
+def test_native_bf16_repair_only_changes_nonfinite_strided_outputs():
+    x = torch.tensor([[2**127, 2**127, 1.0]] * 3, dtype=torch.bfloat16, device="cuda").t().contiguous().t()
+    decoded = torch.tensor([[8.0, -8.0, 1.0]] * 131, dtype=x.dtype, device=x.device)
+    bias = torch.full((262,), 2**-8 + 2**-30, dtype=torch.float64, device=x.device)[::2]
+    out = torch.full((131, 3), -42.0, dtype=x.dtype, device=x.device).t()
+    out[0, 0], out[1, 17], out[2, 130] = float("inf"), -float("inf"), float("nan")
+    # Just above the BF16 midpoint. Torch casts FP64 through FP32 here,
+    # which would turn this into a tie and round it back down to 1.
+    expected = torch.where(out.isfinite(), out, 1.0 + 2**-7)
+    result = fp8_block_cuda._repair_bf16(x, decoded, out, bias)
+    assert result is out
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)

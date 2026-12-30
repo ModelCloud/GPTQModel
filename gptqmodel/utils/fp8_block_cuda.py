@@ -4,6 +4,7 @@
 
 import ctypes
 import functools
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -65,4 +66,37 @@ def fp8_block_decode(codes, scale, *, block_size, inverse, dtype):
             stream = torch.cuda.current_stream(codes.device).cuda_stream
             _check(driver.cuLaunchKernel(kernel, rows, min(tiles, 65535), (tiles + 65534) // 65535,
                                          threads, 1, 1, 0, stream, (args, _TYPES), 0))
+    return out
+
+
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_REPAIR_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 7
+
+
+@functools.cache
+def _repair_kernel(device, vec, double_bias):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_SOURCE.with_name("block_repair.cu"), b"cutlass_fp8_block_repair",
+                        [f"-arch=sm_{major}{minor}", f"-DVEC={vec}", f"-DDOUBLE_BIAS={int(double_bias)}"])
+
+
+def _repair_bf16(x, decoded, out, bias):
+    """Repair a BF16 GEMM in place using the contiguous BF16 decoder output."""
+    m, n = out.shape
+    if not m or not n:
+        return out
+    double_bias = bias is not None and bias.dtype == torch.float64
+    if bias is not None:
+        bias = (bias if double_bias else bias.float()).resolve_neg().expand(n).contiguous()
+    x = x.resolve_neg()
+    args = (x.data_ptr(), decoded.data_ptr(), out.data_ptr(), bias.data_ptr() if bias is not None else 0,
+            m, n, x.shape[1], *x.stride(), *out.stride())
+    device = x.device
+    vec = 8 if not n % 8 and out.is_contiguous() and not out.data_ptr() % 16 else 1
+    width = 128 * vec
+    with nullcontext() if torch.cuda.current_device() == device.index else torch.cuda.device(device):
+        _, kernel = _repair_kernel(device, vec, double_bias)
+        stream = _RAW_STREAM(device.index) if _RAW_STREAM else torch.cuda.current_stream(device).cuda_stream
+        _check(driver.cuLaunchKernel(kernel, (n + width - 1) // width, min(m, 65535), (m + 65534) // 65535,
+                                     128, 1, 1, 0, stream, (args, _REPAIR_TYPES), 0))
     return out

@@ -239,7 +239,10 @@ def test_triton_finite_outputs_match_torch_bias_cast(bits):
 @pytest.mark.cuda
 @requires_triton_cuda
 @pytest.mark.parametrize("bits", ["q4_k", "q5_k", "q6_k", "q1_0"])
-def test_triton_repair_matches_dense_oracle(bits):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_triton_repair_matches_dense_oracle(bits, fallback, monkeypatch):
+    if fallback:
+        monkeypatch.setattr(gguf_triton_module.gguf_bias_cuda, "supported", lambda _: False)
     module, x, dot, bias, j0 = _random_overflow_case(bits)
 
     with torch.inference_mode():
@@ -306,7 +309,10 @@ def test_triton_overflow_repair_replays_inside_cuda_graph(bits):
 
 @pytest.mark.cuda
 @requires_triton_cuda
-def test_triton_q1_0_u32_layout_repair(monkeypatch):
+@pytest.mark.parametrize("fallback", [False, True])
+def test_triton_q1_0_u32_layout_repair(monkeypatch, fallback):
+    if fallback:
+        monkeypatch.setattr(gguf_triton_module.gguf_bias_cuda, "supported", lambda _: False)
     module, x, dot, bias, j0 = _random_overflow_case("q1_0")
     x_work = x.float().contiguous()
 

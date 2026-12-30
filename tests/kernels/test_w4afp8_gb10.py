@@ -5,12 +5,12 @@ import pytest
 import torch
 
 from gptqmodel.looper.gptq_processor import enable_w4afp8_replay
+from gptqmodel.nn_modules.qlinear.w4a_cuda import fp8_linear_prepacked, fp8_pack
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
-from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_linear_prepacked, fp8_pack
 from gptqmodel.quantization.activation_floatx import fp8_token_qdq
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND, backend_for_activation
-from tests.w4a_hardware_marks import FP8_HARDWARE, GLUON_FP8
+from tests.w4a_hardware_marks import CUDA_FP8, FP8_HARDWARE
 
 
 def _assert_native_gemm_close(actual, expected, magnitude):
@@ -83,7 +83,7 @@ def test_activation_policy_round_trip(tmp_path):
         )
 
 
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 def test_exact_fp8_weight_operand_and_native_checkpoint():
     module = _packed_linear()
@@ -128,7 +128,7 @@ def test_token_fp8_codes_match_independent_torch_oracle():
     assert torch.equal(codes.view(torch.uint8), reference_codes.view(torch.uint8))
 
 
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @pytest.mark.parametrize("rows", [1, 16, 33])
 def test_gb10_native_fp8_group_gemm(rows):
@@ -154,7 +154,7 @@ def test_gb10_native_fp8_group_gemm(rows):
     _assert_native_gemm_close(y, reference, magnitude)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 def test_gb10_fp8_random_columns_and_partial_tile():
     generator = torch.Generator(device="cuda").manual_seed(2029)
@@ -184,7 +184,7 @@ def test_gb10_fp8_random_columns_and_partial_tile():
     _assert_native_gemm_close(actual, oracle, magnitude)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @pytest.mark.parametrize("operand", ["q", "q_columns", "weight", "scales", "row_scale", "bias"])
 def test_prepacked_fp8_gemm_accepts_strided_operands(operand):
@@ -356,10 +356,10 @@ def test_fp8_pack_does_not_divide_by_an_underflowed_row_scale():
     assert torch.equal((codes.float() * scales[:, None]).to(x.dtype), fp8_token_qdq(x))
 
 
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 def test_w4afp8_linear_runs_under_torch_compile():
-    """Inductor codegens the Gluon kernel without ``gl`` and raises NameError.
+    """Exercise eager native CUDA dispatch from a compiled model.
 
     ``W4AFP8Linear.forward`` is ``torch.compiler.disable``-d so the launch stays
     eager inside an otherwise compiled model (for example a static-cache

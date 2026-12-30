@@ -142,7 +142,7 @@ def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | 
     if mode == "w4afp8":
         if recipe is not None:
             raise ValueError("FP8 activation transport does not use an NVFP4 recipe.")
-        from .w4a_triton import fp8_pack
+        from .w4a_cuda import fp8_pack
 
         codes, scales = fp8_pack(x2)
         return W4AActivation(mode, codes, scales, shape, model_dtype,

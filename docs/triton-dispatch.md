@@ -3,6 +3,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # GPTQ Triton decode and small-M dispatch
 
+On Intel XPU, backend selection verifies the installed Triton runtime by decoding a 32 × 32 INT4 matrix on the current device. The probe checks every output against the expected value and caches the result per device. It uses fixed inputs so validation leaves the model RNG unchanged.
+
 GPTQ inference has two fused Triton kernels for the shapes where a full
 dequantize + matmul is dominated by weight traffic:
 

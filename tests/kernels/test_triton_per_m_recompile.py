@@ -28,7 +28,7 @@ def _compiled_variants(kernel, device):
 @requires_cuda
 @pytest.mark.cuda
 def test_gguf_bias_cast_reuses_one_compilation_across_m():
-    from gptqmodel.nn_modules.qlinear import gguf_triton
+    from gptqmodel.nn_modules.qlinear import gguf_bias_cuda, gguf_triton
     from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
     from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel
 
@@ -52,38 +52,44 @@ def test_gguf_bias_cast_reuses_one_compilation_across_m():
     module.load_state_dict(source.state_dict(), strict=True)
     module = module.to("cuda").eval()
 
-    kernel = gguf_triton._gguf_q4_k_bias_repair_kernel
     device = torch.cuda.current_device()
-    before = _compiled_variants(kernel, device) if kernel.device_caches else 0
+
+    def variants():
+        if gguf_bias_cuda.supported(torch.device("cuda", device)):
+            return gguf_bias_cuda._kernel.cache_info().currsize
+        kernel = gguf_triton._gguf_bias_repair_kernel
+        return _compiled_variants(kernel, device) if kernel.device_caches else 0
+
+    before = variants()
 
     for rows in (16, 17, 33, 64):
         module(torch.full((rows, in_features), 300.0, device="cuda", dtype=torch.bfloat16))
 
-    after = _compiled_variants(kernel, device)
+    after = variants()
     assert after > 0 and after - before <= 1
 
 
 @requires_cuda
 @pytest.mark.cuda
 def test_w4a_grouped_fp8_gemm_reuses_one_compilation_across_m():
-    from gptqmodel.nn_modules.qlinear import w4a_triton
+    from gptqmodel.nn_modules.qlinear import w4a_cuda
 
-    if w4a_triton.native_fp8_gemm_error() is not None:
-        pytest.skip(f"native FP8 GEMM unavailable: {w4a_triton.native_fp8_gemm_error()}")
+    if w4a_cuda.native_fp8_gemm_error() is not None:
+        pytest.skip(f"native FP8 GEMM unavailable: {w4a_cuda.native_fp8_gemm_error()}")
 
     k, n = 256, 128
     weight = (torch.randn(k, n, device="cuda") / 4).to(torch.float8_e4m3fn)
     scales = torch.rand(k // 128, n, device="cuda", dtype=torch.float32) + 0.5
-    kernel = w4a_triton.cutlass_grouped_fp8_gemm
-    device = torch.cuda.current_device()
-    before = _compiled_variants(kernel, device) if kernel.device_caches else 0
+    before = w4a_cuda._gemm.cache_info()
 
     for rows in (16, 17, 33, 64):
-        w4a_triton.fp8_linear(
+        w4a_cuda.fp8_linear(
             torch.randn(rows, k, device="cuda", dtype=torch.float16), weight, scales, None
         )
 
-    assert _compiled_variants(kernel, device) - before <= 1
+    after = w4a_cuda._gemm.cache_info()
+    assert after.misses - before.misses <= 1
+    assert after.hits - before.hits >= 3
 
 
 @requires_cuda
