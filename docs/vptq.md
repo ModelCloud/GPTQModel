@@ -861,8 +861,24 @@ values before packed reduction and need no temporary status tensor.
 ### CUDA linear output bias
 
 The default build keeps one kernel per layout with a runtime bias check.
-Set `GPTQMODEL_VPTQ_SPECIALIZE_BIAS=1` before starting a fresh process to
-build the experimental split epilogues. Host dispatch selects the variant
+The benchmark can build separate experimental kernels for projections with
+and without bias. Run each command in its own process from the source root.
+Use a fresh build directory for a cold build and the same directory for warm
+comparisons. Include the CUDA toolkit's `cuobjdump` in `PATH` to record SASS
+and register usage and check the compiled variants.
+
+```bash
+python -m scripts.benchmark_vptq_bias --build-directory /tmp/vptq-compare
+python -m scripts.benchmark_vptq_bias --build-directory /tmp/vptq-compare --specialize-bias
+```
+
+The script compares each output against a dense FP64 reconstruction of
+the same random codebook and indices. It reports median CUDA event times
+over 31 graphs of ten calls each. The 128-row case forces the direct operator
+to measure the reduction in isolation. The public module uses the existing
+dense prefill path at that size.
+
+In the split build, host dispatch selects the variant
 after checking tensor metadata. The same Torch operator accepts an optional contiguous
 activation-dtype or FP32 bias of length `out_features` on the activation
 device. In the experimental build, scalar and four-component
@@ -874,7 +890,10 @@ bias load and addition at compile time. Codebook normalization still uses
 flowchart TD
     A["Validate inputs and bias metadata"] --> B{"Empty batch?"}
     B -->|Yes| C["Return empty output with logical shape"]
-    B -->|No| D{"Output bias present?"}
+    B -->|No| H{"Benchmark split build?"}
+    H -->|No| I["Runtime bias check in the shared kernel"]
+    I --> G
+    H -->|Yes| D{"Output bias present?"}
     D -->|Yes| E["Reduce and add bias once before rounding"]
     D -->|No| F["Reduce without output bias code"]
     E --> G["Round and store on the current stream"]
@@ -886,9 +905,35 @@ other supported layouts use the scalar reduction. Both paths keep the
 existing accumulator width, packed operands and activation output dtype.
 The Python module's larger-batch dequantization and GEMM path is unchanged.
 
-The split build remains opt-in. On GB10 the initial FP16 1024 × 1024
+The split build remains benchmark-only. On GB10 the initial FP16 1024 × 1024
 prototype increased the extension from 3.156 to 3.822 MB. Median bias-free
 one-row latency held at 6.01 µs for vector length four and rose from 15.59
 to 15.84 µs for length eight. Four-row times rose from 15.30 to 15.51 µs
 and 54.30 to 55.92 µs respectively. These are direct operator measurements
 using CUDA events over 31 graph samples of ten calls each.
+
+#### Check the actual build
+
+A discarded branch inside the non-template host lambda still caused
+NVCC 13.1 to emit 16 linear kernels in the default extension. The compile
+guard now excludes the extra launch from that translation unit. The
+benchmark checks the emitted boolean template variants in `resources.txt`
+and saves `sass.txt` for instruction inspection.
+
+On GB10 (SM 12.0 target, CUDA 13.1 compiler, Torch 2.15.0+cu132) the two
+fresh build directories produced these measurements. The builds ran
+concurrently with sccache enabled, so times include machine contention and
+can vary with cache state.
+
+| Build | Linear kernels | Shared library bytes | Build and load |
+| --- | ---: | ---: | ---: |
+| Default | 8 | 3,156,344 | 55.0 s |
+| Split | 16 | 3,821,840 | 57.9 s |
+
+For FP16 the default and split bias-free cases both used 40 registers per
+thread for the scalar reduction and 43 for the four-component reduction.
+Neither reported local memory or stack usage. Counting static `LDG`
+instructions in the disassembly gave 21 versus 19 for scalar and 64 versus
+56 for four components. These counts include predicated loads. They do
+not measure executed memory transactions. The smaller load count alone
+does not justify switching the default.

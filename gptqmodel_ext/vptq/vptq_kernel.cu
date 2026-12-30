@@ -877,9 +877,13 @@ at::Tensor vptq_linear_cuda(
           bias, batch, group_size, in_features, out_features, vector_len, outlier_size,
           outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
     };
-    if constexpr (!kSpecializeBias) launch(std::true_type{});
-    else if (bias.has_value()) launch(std::true_type{});
-    else launch(std::false_type{});
+    // NVCC instantiates both kernel variants for a discarded branch in
+    // this non-template dispatch lambda. Keep the extra launch out of
+    // the default translation unit so its device code is never emitted.
+#if defined(GPTQMODEL_VPTQ_SPECIALIZE_BIAS)
+    if (!bias.has_value()) return launch(std::false_type{});
+#endif
+    launch(std::true_type{});
   });
   auto shape = x.sizes().vec();
   shape.back() = out_features;
