@@ -88,6 +88,18 @@ class NemotronHQModel(BaseQModel):
         NEMOTRON_H_LAYER_MODULES,
     ]
 
+    def _build_layer_type_attn_mask(
+        self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+    ):
+        # Nemotron-H's dense and MoE mixers never consume an attention mask.
+        # Marking them mask-independent lets replay reach their projections
+        # without synthesizing a mask they would ignore.
+        if layer_type in {"mlp", "moe"}:
+            return None
+        return super()._build_layer_type_attn_mask(
+            text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+        )
+
     @classmethod
     def _resolve_effective_module_tree(cls, model, quantize_config, detector=None):
         tree = super()._resolve_effective_module_tree(model, quantize_config, detector=detector)
