@@ -76,6 +76,48 @@ def test_swin_published_names_and_shifted_windows(tmp_path, model_cls):
     torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_swinv2_clipped_stage_windows_match_reference(tmp_path, dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.Swinv2Config(
+        image_size=32, embed_dim=8, depths=[2, 2, 2, 2], num_heads=[1, 2, 2, 4],
+        window_size=2, num_labels=5, attn_implementation="eager",
+    )
+    reference = oracle.Swinv2ForImageClassification(config).eval()
+    reference.save_pretrained(tmp_path)
+    native, report = Swinv2ForImageClassification.load(tmp_path, local_files_only=True, output_loading_info=True)
+    assert all(name.endswith(".relative_position_index") for name in report["missing_keys"])
+    assert not report["unexpected_keys"]
+    reference = reference.to(dtype).eval()
+    native = native.to(dtype).eval()
+    pixels = torch.linspace(-1, 1, 2 * 3 * 32 * 32).reshape(2, 3, 32, 32).to(dtype)
+    logits = native(pixels).logits
+    assert torch.isfinite(logits).all()
+    torch.testing.assert_close(logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("pretrained_window_sizes", [[2, 2, 2, 2], [4, 2, 4, 2]])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_swinv2_pretrained_window_sizes_match_reference(tmp_path, pretrained_window_sizes, dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.Swinv2Config(
+        image_size=64, embed_dim=8, depths=[1, 1, 1, 1], num_heads=[1, 2, 2, 4],
+        window_size=4, num_labels=5, pretrained_window_sizes=pretrained_window_sizes,
+        attn_implementation="eager",
+    )
+    reference = oracle.Swinv2ForImageClassification(config).eval()
+    reference.save_pretrained(tmp_path)
+    native, report = Swinv2ForImageClassification.load(tmp_path, local_files_only=True, output_loading_info=True)
+    assert all(name.endswith(".relative_position_index") for name in report["missing_keys"])
+    assert not report["unexpected_keys"]
+    reference = reference.to(dtype).eval()
+    native = native.to(dtype).eval()
+    pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64).to(dtype)
+    torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_swin_packed_reload(tmp_path, method, model_cls):

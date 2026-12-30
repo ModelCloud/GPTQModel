@@ -12,5 +12,9 @@ class Swinv2Config(SwinConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if len(self.pretrained_window_sizes) != 4 or any(self.pretrained_window_sizes) or self.window_size < 2:
-            raise ValueError("SwinV2 Tiny requires native window sizes of at least two")
+        if self.pretrained_window_sizes is None:
+            self.pretrained_window_sizes = (0, 0, 0, 0)
+        if (len(self.pretrained_window_sizes) != 4
+                or any(entry < 0 for entry in self.pretrained_window_sizes)
+                or self.window_size < 1):
+            raise ValueError("SwinV2 expects four non-negative pretrained window sizes and a positive window size")
