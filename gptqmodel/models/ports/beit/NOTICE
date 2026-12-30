@@ -8,3 +8,4 @@ References for checkpoint geometry and validation:
 - microsoft/beit-base-finetuned-ade-640-640 at a8b6f5ef4acb2ea55d882989deaa02d39401e2b2
 - microsoft/beit-base-patch16-224-pt22k at 49128b46539bd7dfad519b5e1014b050edabd9f6
 - Transformers 5.26.0 masked image logits for external numerical validation
+- microsoft/dit-base-finetuned-rvlcdip at 87fb1d94bf7aad1469a1aabe19a4666da28c4947

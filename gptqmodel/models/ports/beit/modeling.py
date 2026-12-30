@@ -18,10 +18,16 @@ class BeitEmbeddings(nn.Module):
         self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, config.patch_size, stride=config.patch_size)
         self.class_embedding = nn.Parameter(torch.empty(1, 1, config.hidden_size))
 
+        self.position_embedding = None
+        if config.use_absolute_position_embeddings:
+            tokens = 1 + (config.image_size // config.patch_size) ** 2
+            self.position_embedding = nn.Parameter(torch.zeros(1, tokens, config.hidden_size))
+
     def forward(self, pixels):
         grid = self.patch_embedding(pixels.to(self.patch_embedding.weight.dtype))
         patches = grid.flatten(2).transpose(1, 2)
-        return torch.cat((self.class_embedding.expand(pixels.shape[0], -1, -1), patches), dim=1)
+        tokens = torch.cat((self.class_embedding.expand(pixels.shape[0], -1, -1), patches), dim=1)
+        return tokens if self.position_embedding is None else tokens + self.position_embedding
 
 
 class BeitRelativeBias:
@@ -56,9 +62,12 @@ class BeitQvAttn(DinoV2Attn):
 class BeitAttn(BeitRelativeBias, BeitQvAttn):
     def __init__(self, config, *, qkv_bias):
         super().__init__(config, qkv_bias=qkv_bias)
-        self._setup_relative_bias(config)
+        if config.use_relative_position_bias:
+            self._setup_relative_bias(config)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
+        if not hasattr(self, "relative_position_bias"):
+            return super().forward(hidden_states, attention_mask, **kwargs)
         bias = self.position_bias()
         return super().forward(hidden_states, bias if attention_mask is None else bias + attention_mask, **kwargs)
 
@@ -103,7 +112,7 @@ class BeitModelBase(DinoV2ModelBase):
         super()._init_weights(module)
         if isinstance(module, BeitEmbeddings):
             init.trunc_normal_(module.class_embedding, std=self.config.initializer_range)
-        elif isinstance(module, BeitRelativeBias):
+        elif isinstance(module, BeitRelativeBias) and hasattr(module, "relative_position_bias"):
             init.zeros_(module.relative_position_bias)
             init.copy_(module.relative_position_index, module.position_index(module.relative_position_index.device))
 
