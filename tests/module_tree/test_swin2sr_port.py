@@ -70,10 +70,11 @@ def test_swin2sr_reference(tmp_path):
     for name, tensor in reference.state_dict().items():
         torch.testing.assert_close(native.state_dict()[checkpoint_key(name)], tensor, rtol=0, atol=0)
     pixels = torch.linspace(0, 1, 2 * 3 * 12 * 16).view(2, 3, 12, 16)
-    expected = reference(pixels).reconstruction
+    expected = reference(pixels, output_attentions=True, output_hidden_states=True)
     actual = native(pixels, output_attentions=True, output_hidden_states=True)
-    torch.testing.assert_close(actual.reconstruction, expected, atol=2e-6, rtol=1e-5)
-    assert len(actual.attentions) == 1 and len(actual.hidden_states) == 2
+    torch.testing.assert_close(actual.reconstruction, expected.reconstruction, atol=2e-6, rtol=1e-5)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states, atol=2e-6, rtol=1e-5)
+    torch.testing.assert_close(actual.attentions, expected.attentions, atol=2e-6, rtol=1e-5)
     assert native(pixels[:, :, :11, :15]).reconstruction.shape == (2, 3, 22, 30)
 
 
