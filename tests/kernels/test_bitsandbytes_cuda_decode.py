@@ -69,7 +69,9 @@ def test_native_decode_current_stream_and_replay(dtype, bs):
         before = decoder._kernel.cache_info()
         actual = decoder.dequantize_4bit(packed, state, dtype)
         after = decoder._kernel.cache_info()
-        assert (after.hits + after.misses) - (before.hits + before.misses) == 2
+        # Compressed scales are read directly by the decode kernel; no separate
+        # FP32 absmax expansion launch is compiled for this call.
+        assert (after.hits + after.misses) - (before.hits + before.misses) == 1
         torch.testing.assert_close(actual, _oracle(packed, state).to(dtype), rtol=0, atol=0)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
