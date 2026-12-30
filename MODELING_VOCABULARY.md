@@ -573,7 +573,7 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. Cache allocation and tensor-parallel sharding use `kv_heads` for the stored count on each rank. |
+| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. Static and paged caches use `kv_heads` for the stored count on each rank. Paged cache allocation divides the count for column-sharded `k` and `v` or `fused_qkv` projections. Gathered outputs keep the full count. |
 | `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. Store this ratio as `self.kv_groups` in both native and standalone modules. |
 | `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
 | `head_dim` | Channels per query/key head. Use `self.head_dim` even when a published config supplies `attention_head_size` or `dim_head`. |
