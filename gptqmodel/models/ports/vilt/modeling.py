@@ -9,7 +9,7 @@ from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput
 from ..runtime import initialization as init
-from ..vit.modeling import ViTBackbone
+from ..vit.modeling import ManualViTEncoder, ViTBackbone
 from .checkpoint import normalize_checkpoint_state
 from .configuration import ViltConfig
 
@@ -22,11 +22,12 @@ class Text(nn.Module):
         self.position_embeddings = nn.Embedding(config.max_position_embeddings, d)
         self.token_type_embeddings = nn.Embedding(config.type_vocab_size, d)
         self.norm = nn.LayerNorm(d, eps=1e-12)
+        self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.register_buffer("position_ids", torch.arange(config.max_position_embeddings)[None])
 
     def forward(self, ids, types):
         positions = self.position_embeddings(self.position_ids[:, :ids.size(1)])
-        return self.norm(self.token_embedding(ids) + self.token_type_embeddings(types) + positions)
+        return self.dropout(self.norm(self.token_embedding(ids) + self.token_type_embeddings(types) + positions))
 
 
 class JointEmbedding(DinoV2Embeddings):
@@ -40,15 +41,17 @@ class JointEmbedding(DinoV2Embeddings):
         patches = self.patch_embedding(pixels)
         grid = self.position_embedding[:, 1:].transpose(1, 2).reshape(1, -1, self.position_grid, self.position_grid)
         position = F.interpolate(grid, patches.shape[-2:], mode="bilinear", align_corners=True)
-        image = (patches + position).flatten(2).transpose(1, 2)
+        patches = (patches + position).flatten(2).transpose(1, 2)
         cls = (self.class_embedding + self.position_embedding[:, :1]).expand(ids.size(0), -1, -1)
+        image = self.dropout(torch.cat((cls, patches), dim=1))
         text_type = self.token_type_embeddings.weight[0]
         image_type = self.token_type_embeddings.weight[1:count + 1].repeat(ids.size(0) // count, 1)[:, None]
-        return torch.cat((words + text_type, cls + image_type, image + image_type), dim=1)
+        return torch.cat((words + text_type, image + image_type), dim=1)
 
 
 class Backbone(ViTBackbone):
     embedder_class = JointEmbedding
+    encoder_class = ManualViTEncoder
 
     def __init__(self, config):
         super().__init__(config)
@@ -59,8 +62,10 @@ class ViltTask(TypedModelBase):
     image_count = 1
     config_class = ViltConfig
     base_model_prefix = "vilt"
-    _supports_sdpa = True
-    _supports_attention_backend = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
