@@ -307,6 +307,10 @@ def local_model_loader_for_config(payload):
         from .definitions.mbart import mbart_definition
 
         return mbart_definition(payload.get("architectures"), payload.get("is_encoder_decoder", True)).loader
+    if payload.get("model_type") == "unispeech-sat":
+        from .definitions.unispeech_sat import unispeech_sat_definition
+
+        return unispeech_sat_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "dpt":
         from .definitions.dpt import dpt_definition
 
