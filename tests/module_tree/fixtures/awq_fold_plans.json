@@ -878,6 +878,16 @@
       }
     }
   },
+  "sam_hq": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/sam_hq/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "sam2_video": {
     "default": {
       "spec": {"fixture": "fixtures/ports/sam2_video/config.json"},

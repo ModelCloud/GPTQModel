@@ -1,2 +1,3 @@
 Native Segment Anything ViT-B.
 Checkpoint: https://huggingface.co/facebook/sam-vit-base/tree/70c1a07f894ebb5b307fd9eaaee97b9dfc16068f
+HQ checkpoint: https://huggingface.co/syscv-community/sam-hq-vit-base/tree/f906a2e3f60fda2f12eb717cef18614f66c43124
