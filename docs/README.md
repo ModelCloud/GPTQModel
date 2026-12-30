@@ -310,6 +310,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch)
 - [SliM-LLM solver and inference scratch](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
 - [Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials)
+- [Paro rotation fallback scratch](kernel-scratch-lifecycle.md#paro-rotation-fallback-scratch)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [AWQ Triton dense fallback scratch](kernel-scratch-lifecycle.md#awq-triton-dense-fallback-scratch)
 - [EoRA and LoRA adapter scratch](kernel-scratch-lifecycle.md#eora-and-lora-adapter-scratch)

@@ -38,6 +38,11 @@ _SUPPORTED_ROTATION_KERNEL_DTYPES = {
     torch.float32,
 }
 
+# The Python rotation fallbacks operate on independent activation rows. Bound
+# their FP32/FP64 work plane and the per-rotation copy to one tile at a time
+# while writing directly into the required activation-dtype output.
+_PARO_ROTATION_TILE_BYTES = 8 * 1024 * 1024
+
 # Reverse lookup used to rebuild persisted launch-cache keys from their names.
 _ROTATION_AUTOTUNE_DTYPE_BY_NAME = {str(dtype): dtype for dtype in _SUPPORTED_ROTATION_KERNEL_DTYPES}
 
@@ -120,9 +125,7 @@ def _normalize_group_size(group_size: int, in_features: int) -> int:
     if normalized <= 0:
         raise ValueError(f"Paro: invalid group_size `{group_size}` for in_features={in_features}.")
     if in_features % normalized != 0:
-        raise ValueError(
-            f"Paro: in_features ({in_features}) must be divisible by group_size ({normalized})."
-        )
+        raise ValueError(f"Paro: in_features ({in_features}) must be divisible by group_size ({normalized}).")
     if normalized % 2 != 0:
         raise ValueError(f"Paro: group_size ({normalized}) must be even.")
     return normalized
@@ -194,14 +197,10 @@ def validate_rotation_buffers(
     if theta is not None and theta.device.type != "meta":
         if theta.dim() != 2 or tuple(theta.shape) != (krot, in_features // 2):
             raise ValueError(
-                f"{layer_name}: rotation theta must be [{krot}, {in_features // 2}], got "
-                f"{tuple(theta.shape)}"
+                f"{layer_name}: rotation theta must be [{krot}, {in_features // 2}], got {tuple(theta.shape)}"
             )
     if channel_scales is not None and channel_scales.numel() not in (0, in_features):
-        raise ValueError(
-            f"{layer_name}: rotation scales must have {in_features} values, got "
-            f"{channel_scales.numel()}"
-        )
+        raise ValueError(f"{layer_name}: rotation scales must have {in_features} values, got {channel_scales.numel()}")
 
 
 def is_identity_rotation(theta: torch.Tensor, channel_scales: Optional[torch.Tensor]) -> bool:
@@ -222,6 +221,75 @@ def is_identity_rotation(theta: torch.Tensor, channel_scales: Optional[torch.Ten
         return bool(theta_is_identity)
     scales_are_identity = torch.all(channel_scales == 1)
     return bool(theta_is_identity & scales_are_identity)
+
+
+def _paro_rotation_work_dtype(dtype: torch.dtype) -> torch.dtype:
+    return torch.float32 if dtype in (torch.bfloat16, torch.float16) else dtype
+
+
+def _paro_rotation_tile_rows(hidden: int, work_dtype: torch.dtype) -> int:
+    item_bytes = torch.empty(0, dtype=work_dtype).element_size()
+    return max(1, _PARO_ROTATION_TILE_BYTES // max(1, hidden * item_bytes))
+
+
+def _paro_rotation_vectorized_tile(
+    x_tile: torch.Tensor,
+    pairs: torch.Tensor,
+    theta: torch.Tensor,
+    scale_tensor: Optional[torch.Tensor],
+    work_dtype: torch.dtype,
+    *,
+    group_size: int,
+    num_groups: int,
+    half_group: int,
+) -> torch.Tensor:
+    if scale_tensor is not None:
+        out = x_tile.to(dtype=work_dtype) * scale_tensor
+    else:
+        out = x_tile.to(dtype=work_dtype).clone()
+
+    rows = x_tile.shape[0]
+    out = out.reshape(rows, num_groups, group_size)
+    for rotation_index in range(pairs.shape[0]):
+        pair_row = pairs[rotation_index].reshape(num_groups, half_group, 2)
+        local_i = pair_row[..., 0]
+        local_j = pair_row[..., 1]
+        valid = (local_i >= 0) & (local_j >= 0) & (local_i < group_size) & (local_j < group_size)
+        if x_tile.device.type == "cpu" and not dynamo_is_compiling() and not bool(valid.any()):
+            # A fully padded rotation row is a no-op below: every slot keeps its
+            # value, so skipping it is only an eager speedup. Reading the mask on
+            # the host is a data-dependent branch dynamo cannot trace, and the
+            # padding layouts are fixed by the checkpoint, so the traced graph
+            # runs the row and stays graph-safe (#5115).
+            continue
+
+        # Gather padding slots from a harmless index, then restore their
+        # original values below. This keeps one vectorized update for layouts
+        # that use (-1, -1) padding.
+        safe_i = torch.where(valid, local_i, torch.zeros_like(local_i))
+        safe_j = torch.where(valid, local_j, torch.zeros_like(local_j))
+        gather_i = safe_i.view(1, num_groups, half_group).expand(rows, -1, -1)
+        gather_j = safe_j.view(1, num_groups, half_group).expand(rows, -1, -1)
+        xi = out.gather(2, gather_i)
+        xj = out.gather(2, gather_j)
+        angles = theta[rotation_index].reshape(num_groups, half_group)
+        cos_t = angles.cos().to(dtype=work_dtype).view(1, num_groups, half_group)
+        sin_t = angles.sin().to(dtype=work_dtype).view(1, num_groups, half_group)
+        valid_mask = valid.view(1, num_groups, half_group)
+
+        next_out = out.clone()
+        next_out.scatter_(
+            2,
+            gather_i,
+            torch.where(valid_mask, xi * cos_t + xj * sin_t, xi),
+        )
+        next_out.scatter_(
+            2,
+            gather_j,
+            torch.where(valid_mask, -xi * sin_t + xj * cos_t, xj),
+        )
+        out = next_out
+    return out.reshape(rows, num_groups * group_size)
 
 
 def apply_paro_rotation_reference(
@@ -310,66 +378,32 @@ def apply_paro_rotation_vectorized(
     # Same single-rounding contract as the reference path: both 16-bit dtypes
     # accumulate in fp32 and are narrowed once below (#5634).
     input_dtype = x2d.dtype
-    accumulate_fp32 = input_dtype in (torch.bfloat16, torch.float16)
-    work_dtype = torch.float32 if accumulate_fp32 else input_dtype
-
+    work_dtype = _paro_rotation_work_dtype(input_dtype)
     if scales is not None:
         scale_tensor = scales.reshape(1, -1).to(device=x2d.device, dtype=work_dtype)
-        out = x2d.to(dtype=work_dtype) * scale_tensor
     else:
-        out = x2d.to(dtype=work_dtype).clone()
+        scale_tensor = None
 
     pairs = pairs.to(device=x2d.device, dtype=torch.int64)
     theta = theta.to(device=x2d.device, dtype=torch.float32)
     rows = x2d.shape[0]
-    out = out.reshape(rows, num_groups, group_size)
-
-    for rotation_index in range(pairs.shape[0]):
-        pair_row = pairs[rotation_index].reshape(num_groups, half_group, 2)
-        local_i = pair_row[..., 0]
-        local_j = pair_row[..., 1]
-        valid = (
-            (local_i >= 0)
-            & (local_j >= 0)
-            & (local_i < group_size)
-            & (local_j < group_size)
+    result = torch.empty(x2d.shape, dtype=input_dtype, device=x2d.device)
+    tile_rows = _paro_rotation_tile_rows(hidden, work_dtype)
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = _paro_rotation_vectorized_tile(
+            x2d[start:stop],
+            pairs,
+            theta,
+            scale_tensor,
+            work_dtype,
+            group_size=group_size,
+            num_groups=num_groups,
+            half_group=half_group,
         )
-        if not dynamo_is_compiling() and not bool(valid.any()):
-            # A fully padded rotation row is a no-op below: every slot keeps its
-            # value, so skipping it is only an eager speedup. Reading the mask on
-            # the host is a data-dependent branch dynamo cannot trace, and the
-            # padding layouts are fixed by the checkpoint, so the traced graph
-            # runs the row and stays graph-safe (#5115).
-            continue
+        result[start:stop] = tile.to(dtype=input_dtype)
 
-        # Gather padding slots from a harmless index, then restore their
-        # original values below. This keeps one vectorized update for layouts
-        # that use (-1, -1) padding.
-        safe_i = torch.where(valid, local_i, torch.zeros_like(local_i))
-        safe_j = torch.where(valid, local_j, torch.zeros_like(local_j))
-        gather_i = safe_i.view(1, num_groups, half_group).expand(rows, -1, -1)
-        gather_j = safe_j.view(1, num_groups, half_group).expand(rows, -1, -1)
-        xi = out.gather(2, gather_i)
-        xj = out.gather(2, gather_j)
-        angles = theta[rotation_index].reshape(num_groups, half_group)
-        cos_t = angles.cos().to(dtype=work_dtype).view(1, num_groups, half_group)
-        sin_t = angles.sin().to(dtype=work_dtype).view(1, num_groups, half_group)
-        valid_mask = valid.view(1, num_groups, half_group)
-
-        next_out = out.clone()
-        next_out.scatter_(
-            2,
-            gather_i,
-            torch.where(valid_mask, xi * cos_t + xj * sin_t, xi),
-        )
-        next_out.scatter_(
-            2,
-            gather_j,
-            torch.where(valid_mask, -xi * sin_t + xj * cos_t, xj),
-        )
-        out = next_out
-
-    return out.to(dtype=input_dtype).reshape(orig_shape)
+    return result.reshape(orig_shape)
 
 
 def _rotation_sources() -> list[str]:
@@ -854,9 +888,7 @@ def _persist_rotation_autotune_entry(
             return
 
 
-def _rotation_autotune_entry_from_cache(
-    cache_key: tuple[object, ...], resolved: tuple[int, int]
-) -> list[object]:
+def _rotation_autotune_entry_from_cache(cache_key: tuple[object, ...], resolved: tuple[int, int]) -> list[object]:
     """Serialize one ``(cache_key, resolved)`` pair; dtypes become names."""
     device, dtype, rows, hidden, group_size, krot, has_scale, req_cta_m, req_row_pad = cache_key
     return [
@@ -1086,14 +1118,14 @@ def apply_paro_rotation(
     scales: Optional[torch.Tensor] = None,
     group_size: int = 128,
 ) -> torch.Tensor:
-    """Apply the fused rotation when available, else fall back to the reference path."""
+    """Apply the fused rotation when available, else the bounded vectorized path."""
     if x.numel() == 0:
         # A zero-row activation has no work to do and would otherwise reach a
         # kernel launch with a zero-block grid (#10237).
         return torch.empty_like(x)
     if _rotation_kernel_ready(x, pairs, theta, scales, group_size) and _rotation_extension_ready_for_call():
         return _apply_fused_rotation(x, pairs, theta, scales, int(group_size))
-    return apply_paro_rotation_reference(x, pairs, theta, scales=scales, group_size=group_size)
+    return apply_paro_rotation_vectorized(x, pairs, theta, scales=scales, group_size=group_size)
 
 
 class _ParoRotateTensorFunc(torch.autograd.Function):
@@ -1143,11 +1175,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
             # reverse sweep plus the rotation gradient costs two launches instead
             # of a per-rotation rotation/gradient pair plus the host-side staging
             # of the negated thetas, the sin/cos tables and the gather indices.
-            fused_pair_grad = (
-                _fused_rotate_pair_grad_op()
-                if _fused_rotate_pair_grad_ready(rotated, grad)
-                else None
-            )
+            fused_pair_grad = _fused_rotate_pair_grad_op() if _fused_rotate_pair_grad_ready(rotated, grad) else None
             if fused_pair_grad is not None:
                 rotated, grad, grad_theta = _apply_fused_rotation_pair_grad(
                     rotated,
@@ -1160,10 +1188,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                 grad_theta = grad_theta.reshape(theta.shape).to(theta.dtype)
             else:
                 grad_theta = torch.zeros_like(theta)
-                offsets = (
-                    torch.arange(num_groups, device=pairs.device, dtype=torch.long).unsqueeze(1)
-                    * group_size
-                )
+                offsets = torch.arange(num_groups, device=pairs.device, dtype=torch.long).unsqueeze(1) * group_size
 
                 # The rotation set is fixed for the whole backward pass, so derive every
                 # per-rotation constant once instead of rebuilding it inside the loop:
@@ -1178,15 +1203,11 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                 # The fused native op replaces the four gathers plus the elementwise
                 # and reduce ops of one rotation with a single launch. Fall back to
                 # the reference formulation for unsupported dtypes/devices.
-                fused_grad_theta = (
-                    _fused_grad_theta_op() if _fused_grad_theta_ready(rotated, grad) else None
-                )
+                fused_grad_theta = _fused_grad_theta_op() if _fused_grad_theta_ready(rotated, grad) else None
                 fused_parts = [None] * krot if fused_grad_theta is not None else None
                 # The two backward rotations share a pair/theta set and shape, so the
                 # native two-tensor op can service both operands in one launch.
-                fused_rotate_pair = (
-                    _fused_rotate_pair_op() if _fused_rotate_pair_ready(rotated, grad) else None
-                )
+                fused_rotate_pair = _fused_rotate_pair_op() if _fused_rotate_pair_ready(rotated, grad) else None
 
                 for rot_idx in range(krot - 1, -1, -1):
                     pair_row = pairs.narrow(0, rot_idx, 1)
@@ -1201,9 +1222,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                             op=fused_rotate_pair,
                         )
                     else:
-                        rotated = _apply_fused_rotation(
-                            rotated, pair_row, neg_theta, None, group_size
-                        )
+                        rotated = _apply_fused_rotation(rotated, pair_row, neg_theta, None, group_size)
                         grad = _apply_fused_rotation(grad, pair_row, neg_theta, None, group_size)
 
                     idx_i = idx_i_all[rot_idx]
@@ -1222,9 +1241,7 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                     # with respect to that input (both already swept back), so
                     # dL/dtheta = sum(grad_i * x_j - grad_j * x_i): dR/dtheta = R J
                     # and R^T g_out is exactly ``grad``. No sin/cos factor remains.
-                    grad_theta[rot_idx] = (
-                        (grad_i * xj - grad_j * xi).sum(0).reshape(-1).to(theta.dtype)
-                    )
+                    grad_theta[rot_idx] = (grad_i * xj - grad_j * xi).sum(0).reshape(-1).to(theta.dtype)
 
                 if fused_parts is not None:
                     grad_theta = torch.stack(fused_parts, dim=0).reshape(theta.shape).to(theta.dtype)
@@ -1254,11 +1271,12 @@ class _ParoRotateTensorFunc(torch.autograd.Function):
                 # FP16 operands in FP16 first can overflow even when the FP32
                 # scale gradient is representable.
                 grad_scale = (
-                    x.reshape(batch_rows, hidden).to(torch.float32)
-                    * grad.to(torch.float32)
-                ).sum(0).to(
-                    dtype=scale_tensor.dtype,
-                    device=scale_tensor.device,
+                    (x.reshape(batch_rows, hidden).to(torch.float32) * grad.to(torch.float32))
+                    .sum(0)
+                    .to(
+                        dtype=scale_tensor.dtype,
+                        device=scale_tensor.device,
+                    )
                 )
                 grad_scale = grad_scale.reshape_as(scale_tensor)
         else:

@@ -8981,6 +8981,81 @@ The regression tests live in
 commit `47d9ad293`, the slot-fold test and the 80 MiB peak bound fail (the
 base peak is 96.06 MiB); the launch-plan and FP64 oracle tests pass on both.
 
+## Paro rotation fallback scratch
+
+`apply_paro_rotation` uses the fused CUDA rotation when the shape is eligible
+and otherwise falls back to a Python rotation.  That fallback used to call
+`apply_paro_rotation_reference`, which materialized the whole activation as an
+FP32/FP64 plane, cloned the full plane for every Givens stage, and then cast
+the full plane back to the activation dtype.  The peak therefore grew with the
+prefill row count: at `8192 x 4096` FP16 the peak was 261 MiB for a 64 MiB
+required output.
+
+The unfused forward now calls `apply_paro_rotation_vectorized`, which splits
+the activation rows into `_PARO_ROTATION_TILE_BYTES` (8 MiB) work tiles.  Each
+tile keeps one FP32/FP64 work plane and one per-stage copy, writes the
+activation-dtype slice directly into the required output, and releases the
+work plane before the next tile.  Row tiles do not change per-row arithmetic,
+so the output bits match the reference.  `apply_paro_rotation_autograd` keeps
+the whole-tensor reference fallback because tiled accumulation would change
+the floating-point reduction order of channel-scale gradients; training
+gradients remain bitwise identical to the reference.
+
+```mermaid
+flowchart LR
+    A0["apply_paro_rotation"] --> D0{"fused kernel ready?"}
+    D0 -- "Yes" --> F0["fused CUDA op"]
+    D0 -- "No" --> W0["full FP32/FP64 plane<br/>rows x hidden"]
+    W0 --> S0["clone full plane per stage"]
+    S0 --> C0["full-plane cast to activation dtype"]
+    C0 --> O0["output"]
+```
+
+```mermaid
+flowchart LR
+    A1["apply_paro_rotation"] --> D1{"fused kernel ready?"}
+    D1 -- "Yes" --> F1["fused CUDA op"]
+    D1 -- "No" --> T1["row tile <= 8 MiB FP32/FP64"]
+    T1 --> G1["gather and scatter one rotation row"]
+    G1 --> C1["write activation-dtype slice into output"]
+    C1 --> M1{"more rows?"}
+    M1 -- "Yes" --> T1
+    M1 -- "No" --> O1["return required output"]
+```
+
+Measured on a shared host with an idle RTX 4090 (SM 8.9, GPU 0), torch
+`2.15.0+cu132`, Python 3.14.4, FP16, hidden 4096, group size 64, `krot=4`.
+The fallback path was forced by the ineligible group size.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one call; CPU peak is the peak
+live tensor bytes recorded by `TorchDispatchMode`.  Medians are from the same
+reproducible script, run on the base and candidate trees in separate
+processes:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_rotation_fallback_scratch.py \
+  --device cuda:0 --rows 2048,8192 --iters 5 --warmup 2
+
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_rotation_fallback_scratch.py \
+  --device cpu --rows 2048,4096 --iters 2 --warmup 1
+```
+
+| Path | Rows | Peak before | Peak after | Scratch before | Scratch after | Median before | Median after | Output digest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| RTX 4090 CUDA | 2048 | 65.393 MiB | 60.189 MiB | 49.393 MiB | 44.189 MiB | 18.36 ms | 2.19 ms | equal (`db58dbaf5137`) |
+| RTX 4090 CUDA | 8192 | 261.143 MiB | 108.189 MiB | 197.143 MiB | 44.189 MiB | 18.38 ms | 8.44 ms | equal (`2c7901b1fbfa`) |
+| CPU | 2048 | 65.391 MiB | 60.189 MiB | 49.391 MiB | 44.189 MiB | 302.9 ms | 76.9 ms | equal (`cb1709393a62`) |
+| CPU | 4096 | 130.641 MiB | 76.189 MiB | 98.641 MiB | 44.189 MiB | 494.7 ms | 110.0 ms | equal (`c7132d888ebb`) |
+
+The CPU timings are from a shared host and varied with background CPU load;
+the peak live bytes and output digests were stable.  The regression tests are
+in
+[`tests/kernels/test_paro_rotation_fallback_scratch.py`](../tests/kernels/test_paro_rotation_fallback_scratch.py).
+On the unmodified base commit, its CPU and CUDA peak tests fail at 130.7 MiB
+and 261.2 MiB against 100 MiB and 160 MiB bounds; the 38 parity, padding,
+autograd, tile-tail, compile and CUDA-graph tests pass on both trees.
+
 ## Torch INT8 activation and bias scratch
 
 `TorchInt8Linear` / `Int8PackedModule` runs one
