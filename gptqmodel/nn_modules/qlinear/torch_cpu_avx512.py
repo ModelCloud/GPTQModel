@@ -16,12 +16,25 @@ from ...utils.cpu_features import avx512_bf16_error, has_avx512_bf16
 from ...utils.logger import setup_logger
 from . import detach_cpu_operand
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import dense_decode_rows_per_tile, int4pack_decode_dtype
+from ._cpu_int4pack_layout import (
+    bounded_checkpoint_gptq_weight,
+    int4pack_decode_dtype,
+)
 from ._fused_train_state import finalize_fused_train_state
 from .torch_aten_kernel import TorchAtenLinear
 
 
 log = setup_logger()
+
+# One packed-code window for the tiled AVX512 decode. Keeping the unpack
+# window larger than one affine group bounds the scratch without paying a
+# separate unpack launch per group.
+_AVX512_UNPACK_TILE_BYTES = 2 * 1024 * 1024
+
+
+def _avx512_unpack_rows_per_tile(out_features: int) -> int:
+    rows = max(2, _AVX512_UNPACK_TILE_BYTES // max(1, out_features))
+    return rows - (rows % 2)
 
 
 def _fake_gemm_int4_qzero_group_scaled(input, weight, zeros, absmax, blocksize, bias=None):
@@ -60,12 +73,18 @@ def unpack_hf_int4(
     packed: torch.Tensor,
     out_features: int,
     in_features: int,
+    *,
+    row_start: int = 0,
+    row_stop: int | None = None,
 ) -> torch.Tensor:
     """Inverse of :func:`pack_hf_int4`.
 
     The kernel-facing tensor is shaped ``[out_features, in_features // 2]``,
     but its flat layout is grouped as ``[out_features // 32, in_features // 2,
     32 bytes]``. Reshape through the same grouping before splitting nibbles.
+
+    ``row_start``/``row_stop`` select an even-aligned input-row range so a
+    tiled decode unpacks only the rows it is about to consume.
     """
 
     if packed.ndim != 2:
@@ -79,25 +98,39 @@ def unpack_hf_int4(
             "packed shape does not match the requested layer: "
             f"expected {(out_features, in_features // 2)}, got {tuple(packed.shape)}"
         )
+    if row_stop is None:
+        row_stop = in_features
+    if row_start < 0 or row_stop > in_features or row_start > row_stop:
+        raise ValueError(
+            f"invalid input-row range [{row_start}, {row_stop}) for "
+            f"in_features={in_features}"
+        )
+    if row_start % 2 != 0 or row_stop % 2 != 0:
+        raise ValueError("unpack_hf_int4 row bounds must be even")
 
     groups = out_features // 32
     half_in = in_features // 2
+    pair_start = row_start // 2
+    pair_stop = row_stop // 2
+    pairs = pair_stop - pair_start
     # The flat packed layout is ``[groups, half_in, 16, 2]``: the first 16
     # rows of a group carry the low nibble and rows 16..31 the high nibble,
     # while the last axis pairs two adjacent input channels. Read those two
     # lanes as strided views and transpose only the 16 x half_in block instead
     # of walking the whole 4-D view twice (issue #4884).
     grouped = packed.reshape(groups, half_in, 16, 2)
+    if pairs != half_in:
+        grouped = grouped[:, pair_start:pair_stop]
     low = grouped[..., 0]
     high = grouped[..., 1]
     codes = torch.empty(
-        (groups, 32, half_in, 2), dtype=torch.uint8, device=packed.device
+        (groups, 32, pairs, 2), dtype=torch.uint8, device=packed.device
     )
     codes[:, :16, :, 0] = torch.bitwise_and(low, 0x0F).transpose(1, 2)
     codes[:, :16, :, 1] = torch.bitwise_and(high, 0x0F).transpose(1, 2)
     codes[:, 16:, :, 0] = torch.bitwise_right_shift(low, 4).transpose(1, 2)
     codes[:, 16:, :, 1] = torch.bitwise_right_shift(high, 4).transpose(1, 2)
-    return codes.reshape(out_features, in_features)
+    return codes.reshape(out_features, row_stop - row_start)
 
 
 def avx512_checkpoint_bytes(
@@ -344,6 +377,11 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
         if not self._cpu_transformed:
             # The checkpoint layout shares the base decoder, including the
             # range-safe ``dtype`` selection a half-precision fallback needs.
+            bounded = bounded_checkpoint_gptq_weight(
+                self, num_itr=num_itr, dtype=dtype
+            )
+            if bounded is not None:
+                return bounded
             return super().dequantize_weight(num_itr=num_itr, dtype=dtype)
         if num_itr != 1:
             raise NotImplementedError(
@@ -361,18 +399,22 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
         group_size = max(int(self.group_size), 1)
         compute_dtype = torch.float32 if dtype is None else dtype
         out_dtype = self._dequant_scales_dtype if dtype is None else dtype
-        codes = unpack_hf_int4(
-            self.qweight,
-            out_features=out_features,
-            in_features=in_features,
-        )
+        tiled_unpack = in_features % 2 == 0
+        codes = None
+        if not tiled_unpack:
+            codes = unpack_hf_int4(
+                self.qweight,
+                out_features=out_features,
+                in_features=in_features,
+            )
+        device = self.qweight.device
         # ``transform_cpu`` sorts input channels by GPTQ group before packing.
         # Restore the checkpoint's original channel order for nn.Linear users.
         identity = self._ret_idx_is_identity()
         ret_idx = (
             None
             if identity
-            else self._build_ret_idx().to(device=codes.device, dtype=torch.long)
+            else self._build_ret_idx().to(device=device, dtype=torch.long)
         )
         num_groups = self.qzeros.shape[0]
         if (
@@ -388,30 +430,57 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
                 f"groups={num_groups}"
             )
         weight = torch.empty(
-            (in_features, out_features), dtype=out_dtype, device=codes.device
+            (in_features, out_features), dtype=out_dtype, device=device
         )
-        rows_per_tile = dense_decode_rows_per_tile(out_features, compute_dtype)
         track_grad = torch.is_grad_enabled() and any(
             isinstance(tensor, torch.Tensor) and tensor.requires_grad
             for tensor in (self.scales, self.qzeros)
         )
         # Decode one bounded row tile at a time, broadcasting the group's scale
         # and integer zero code instead of expanding both to full-weight planes.
-        for group in range(num_groups):
-            group_start = group * group_size
-            if group_start >= in_features:
-                break
-            group_stop = min(group_start + group_size, in_features)
-            scale_row = self.scales[group].to(compute_dtype)
-            zero_row = self.qzeros[group].to(compute_dtype)
-            for tile_start in range(group_start, group_stop, rows_per_tile):
-                tile_stop = min(tile_start + rows_per_tile, group_stop)
+        unpack_rows = (
+            _avx512_unpack_rows_per_tile(out_features) if tiled_unpack else 0
+        )
+        chunks = (
+            range(0, in_features, unpack_rows) if tiled_unpack else (0,)
+        )
+        for chunk_start in chunks:
+            chunk_stop = (
+                min(chunk_start + unpack_rows, in_features)
+                if tiled_unpack
+                else in_features
+            )
+            if tiled_unpack:
+                chunk_codes = unpack_hf_int4(
+                    self.qweight,
+                    out_features=out_features,
+                    in_features=in_features,
+                    row_start=chunk_start,
+                    row_stop=chunk_stop,
+                )
+            else:
+                chunk_codes = codes
+            for group in range(chunk_start // group_size, num_groups):
+                group_start = group * group_size
+                if group_start >= chunk_stop:
+                    break
+                group_stop = min(group_start + group_size, in_features)
+                tile_start = max(group_start, chunk_start)
+                tile_stop = min(group_stop, chunk_stop)
+                if tile_start >= tile_stop:
+                    continue
+                scale_row = self.scales[group].to(compute_dtype)
+                zero_row = self.qzeros[group].to(compute_dtype)
                 tile = torch.empty(
                     (tile_stop - tile_start, out_features),
                     dtype=compute_dtype,
-                    device=codes.device,
+                    device=device,
                 )
-                tile.copy_(codes[:, tile_start:tile_stop].t())
+                tile.copy_(
+                    chunk_codes[
+                        :, tile_start - chunk_start : tile_stop - chunk_start
+                    ].t()
+                )
                 if track_grad:
                     tile = (tile - zero_row) * scale_row
                 else:
@@ -426,6 +495,8 @@ class TorchCpuAvx512Linear(TorchAtenLinear):
                         weight[tile_start:tile_stop].copy_(tile)
                 else:
                     weight[ret_idx[tile_start:tile_stop]] = tile
+            if tiled_unpack:
+                del chunk_codes
         return weight
 
     @torch.no_grad

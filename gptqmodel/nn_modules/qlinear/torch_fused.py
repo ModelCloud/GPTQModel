@@ -20,7 +20,11 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import TORCH_HAS_FUSED_OPS, dynamo_is_compiling
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import int4pack_decode_dtype, runtime_int4pack_dense_weight
+from ._cpu_int4pack_layout import (
+    bounded_checkpoint_gptq_weight,
+    int4pack_decode_dtype,
+    runtime_int4pack_dense_weight,
+)
 from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
@@ -735,6 +739,13 @@ class TorchFusedLinear(PackableQuantLinear):
         # Decode in a dtype that holds every stored weight; a half-precision
         # scale would otherwise overflow before the caller widens it (#5577).
         dtype = int4pack_decode_dtype(self, x.dtype)
+        if getattr(self, "_cpu_transformed", False):
+            return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
+        bounded = bounded_checkpoint_gptq_weight(
+            self, num_itr=num_itr, dtype=dtype
+        )
+        if bounded is not None:
+            return bounded
         return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
 
     def _runtime_dense_weight(

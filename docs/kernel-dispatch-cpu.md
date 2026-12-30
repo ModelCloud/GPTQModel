@@ -120,9 +120,10 @@ finishes before dense weight dequantization or multiplication. The next
 same-dtype inference call can use the packed buffers without changing their dtypes. See the
 [forward dtype contract](../contracts/kernel/forward-dtype.md).
 
-Runtime scratch for the biased epilogues, casting int4pack op and dense
-runtime decoders is bounded; see
-[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch).
+Runtime scratch for the biased epilogues, casting int4pack op, dense runtime
+decoders and AVX512 unpack windows is bounded; see
+[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch)
+and [bounded checkpoint decode and tiled AVX512 unpack](kernel-scratch-lifecycle.md#bounded-checkpoint-decode-and-tiled-avx512-unpack).
 
 ### `dequantize_model` contract
 

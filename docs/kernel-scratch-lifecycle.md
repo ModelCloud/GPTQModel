@@ -8092,6 +8092,144 @@ RSS cast 62.6–64.0 MiB);
 all 77 nodes pass after the change, and every result matches the removed
 formulation bitwise.
 
+### Bounded checkpoint decode and tiled AVX512 unpack
+
+Two transient planes still escaped the earlier bounded decode work:
+
+1. **Checkpoint-layout GPTQ decode.** Before the first fused inference
+   forward installs a runtime layout, `TorchFusedLinear`,
+   `TorchAtenLinear` and `TorchCpuAvx512Linear` call the inherited
+   `PackableQuantLinear.dequantize_weight` for grad/training fallbacks.
+   That decoder materialized the full `[in_features, out_features]` code
+   plane, both gathered zero/scale planes, the difference plane and the
+   product plane beside the returned weight. `bounded_checkpoint_gptq_weight`
+   (`_cpu_int4pack_layout.py:328`) now decodes the same continuous 4-bit
+   checkpoint packing in bounded input-row chunks, keeping the base decoder
+   as fallback for any layout it does not own. The fused and ATen dense hooks
+   route through it, and the AVX512 checkpoint branch delegates to it before
+   `super().dequantize_weight`. A live transformed AVX512 layout still takes
+   the subclass decoder.
+2. **Transformed AVX512 unpack.** `unpack_hf_int4`
+   (`torch_cpu_avx512.py:72`) always unpacked every input row into a full
+   `[out_features, in_features]` byte plane before the bounded per-group
+   affine decode. The AVX512 GPTQ and AWQ `dequantize_weight` methods now
+   unpack one even-aligned input-row window at a time, capped at a 2 MiB
+   packed-code budget (`_AVX512_UNPACK_TILE_BYTES`,
+   `torch_cpu_avx512.py:32`). Each window is then consumed by the existing
+   bounded per-group affine tile, and the window is released before the next
+   unpack. Odd input widths retain the full-unpack fallback.
+
+The forward dtype selection, deterministic row order, packed buffer layout,
+dispatch predicates and retained state are unchanged. No dense weight or
+unpacked code plane outlives the call.
+
+#### Checkpoint decode old and new flow
+
+```mermaid
+flowchart LR
+    subgraph OLD_CHECKPOINT["Before: full-plane checkpoint decode"]
+        Q0["qweight"] --> C0["codes [in, out] uint8"]
+        G0["g_idx"] --> Z0["index_select<br/>full zero plane"]
+        S0["scales"] --> SP0["index_select<br/>full scale plane"]
+        C0 --> SUB0["subtract full zero plane"]
+        Z0 --> SUB0
+        SUB0 --> MUL0["multiply full scale plane"]
+        SP0 --> MUL0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_CHECKPOINT["After: bounded checkpoint row tiles"]
+        Q1["qweight"] --> C1["unpacked code tile<br/>bounded to 8 MiB budget"]
+        G1["g_idx"] --> GATHER1["gather group zero and scale rows"]
+        C1 --> VALUE1["subtract and multiply in tile"]
+        GATHER1 --> VALUE1
+        VALUE1 --> COPY1["copy into preallocated output"]
+        COPY1 --> MORE1{"more rows?"}
+        MORE1 -- "yes" --> C1
+        MORE1 -- "no" --> OUT1["return call-local dense weight"]
+    end
+```
+
+#### Transformed AVX512 decode old and new flow
+
+```mermaid
+flowchart LR
+    subgraph OLD_AVX["Before: full-plane AVX512 unpack"]
+        P0["packed qweight"] --> U0["unpack_hf_int4<br/>all input rows"]
+        U0 --> CODES0["codes [out, in] uint8"]
+        CODES0 --> TILE0["per-group affine tile"]
+        S0["scales and qzeros"] --> TILE0
+        TILE0 --> W0["copy into output weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_AVX["After: windowed AVX512 unpack"]
+        P1["packed qweight"] --> W1["packed row window<br/>at most 2 MiB"]
+        W1 --> U1["unpack_hf_int4<br/>row_start and row_stop"]
+        U1 --> CODES1["codes [out, window] uint8"]
+        CODES1 --> TILE1["per-group affine tile"]
+        S1["scales and qzeros"] --> TILE1
+        TILE1 --> OUT1["copy into output weight"]
+        TILE1 --> MORE1{"more windows?"}
+        MORE1 -- "yes" --> W1
+        MORE1 -- "no" --> DONE1["return call-local dense weight"]
+    end
+```
+
+#### Measured impact
+
+The same host and torch build as above, `torch.set_num_threads(16)`,
+warmup 2, 5 measured iterations and 3 peak repeats. Peak is the RSS delta
+after `malloc_trim(0)`; latency is the median. Base commit is
+`d89fe9611`; the candidate adds the bounded checkpoint and windowed AVX512
+decoders. The output SHA-256 prefixes matched between arms for every row.
+
+```bash
+PYTHONPATH=$PWD /root/venv/bin/python scripts/bench_cpu_int4pack_memory.py \
+  --threads 16 --warmup 2 --iters 5 --peak-repeats 3 \
+  --cases decode,checkpoint_decode,grad_decode_cold,grad_prefill_cold,grad_forward \
+  --families fused,aten,avx,avx_awq
+```
+
+| Case (shape) | Family | Peak MiB before | Peak MiB after | Latency ms before | Latency ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| checkpoint decode `2048->4096` | fused | 80.32 | 24.12 | 18.71 | 1.91 |
+| checkpoint decode | aten | 79.36 | 24.62 | 16.53 | 2.28 |
+| checkpoint decode | avx | 80.46 | 24.82 | 17.78 | 1.95 |
+| cold grad decode `1x2048->4096` | fused | 80.64 | 57.03 | 23.58 | 8.40 |
+| cold grad decode | aten | 80.64 | 57.03 | 22.22 | 7.69 |
+| cold grad decode | avx | 80.64 | 57.03 | 21.32 | 7.58 |
+| cold grad prefill `2048x2048->4096` | fused | 136.65 | 105.03 | 50.61 | 37.72 |
+| cold grad prefill | aten | 136.65 | 105.03 | 49.85 | 45.43 |
+| cold grad prefill | avx | 136.65 | 105.03 | 46.21 | 46.32 |
+| transformed decode `2048->4096` | avx | 45.91 | 39.73 | 14.80 | 12.17 |
+| transformed decode | avx_awq | 28.51 | 21.18 | 4.61 | 3.56 |
+| warm grad fallback `2048x2048->4096` | avx | 92.60 | 89.10 | 49.07 | 50.63 |
+
+Profiler allocation-tree peaks on the 2048×4096 regression fixtures confirm
+the same bounds: checkpoint decode falls from 48.08 MiB to 24.05 MiB, AVX512
+GPTQ transformed decode from 44.02 MiB to 36.02 MiB, and AVX512 AWQ
+transformed decode from 27.02 MiB to 19.02 MiB. AWQ checkpoint decode was
+already tiled by `dequantize_gemm` and keeps its prior 31.4 MiB peak. The
+shared host showed latency noise on the warm `avx_awq` cell; the bounded
+unpack cell above and the deterministic profiler peaks are outside that
+noise.
+
+The regression tests are in
+[`tests/kernels/test_cpu_int4pack_scratch_memory.py`](../tests/kernels/test_cpu_int4pack_scratch_memory.py):
+`test_checkpoint_dense_decode_peak_and_bitwise` covers GPTQ fused/ATen/AVX
+with and without `desc_act`, `test_avx512_tiled_unpack_decode_peak_and_bitwise`
+covers AVX GPTQ/AWQ, `test_unpack_hf_int4_row_slice_matches_full` pins the
+row-range contract, and `test_bounded_checkpoint_gptq_weight_matches_base`
+checks bitwise parity across `desc_act`, `num_itr` and five decode dtypes. On
+the base commit the new peak assertions fail at the old 48.08 / 44.02 / 27.02
+MiB peaks; the candidate passes all 106 nodes in this file and the existing
+gradient suites.
+
 ### Kernel contract
 
 | Field | Value |
@@ -8100,10 +8238,10 @@ formulation bitwise.
 | Regimes | Small-M decode (M=1) and large-M prefill (M=2048) on real layer widths; dense fallback decode for grad/export at any M |
 | Dispatch domain | Unchanged: `TorchFusedLinear`/`TorchFusedAwqLinear` use the fused op; `TorchAtenLinear`/`TorchAtenAwqLinear` use local ATen int4pack; AVX512 classes use `int4_qzero_group_scaled_cpu`; grad-requiring calls take the dense fallback; invalid group/out widths still raise from `_validate` |
 | Layouts | Unchanged packed `qweight`/`qzeros`/`scales`; see [Torch Fused INT4 transformations](torch_fused_int4_transformations.md) |
-| Numerics | Bit-exact against the removed full-plane decode formula for every tested dtype/group/`desc_act` cell; bias epilogue keeps FP32/FP64 promotion and one output rounding; forward dtype contract unchanged |
+| Numerics | Bit-exact against the removed full-plane decode formula for every tested dtype/group/`desc_act` cell, including the bounded checkpoint GPTQ decode and windowed AVX512 unpack; bias epilogue keeps FP32/FP64 promotion and one output rounding; forward dtype contract unchanged |
 | Determinism | Elementwise decode and bias add have no reductions, atomics, or tie ordering; repeated runs are bitwise identical |
 | Arch coverage | CPU x86-64 with AVX512-BF16 for the AVX classes and ATen int4pack for the fused/ATen classes; XPU path unchanged and not re-run here |
-| Resources | Runtime decode scratch is bounded by one 8 MiB row tile beside the call-local output weight; no dense weight is retained after the call |
+| Resources | Runtime decode scratch is bounded by one 8 MiB row tile, or a 2 MiB packed-code unpack window plus the per-group affine tile, beside the call-local output weight; no dense weight is retained after the call |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
 
@@ -14266,6 +14404,13 @@ exercise the chunked path against the full formula and an FP64 oracle.
 - CPU int4pack dense runtime decodes fill the call-local weight in bounded
   input-row tiles (8 MiB decode-dtype budget); no dense weight survives the
   call and no tile scratch is cached.
+- The untransformed checkpoint-layout GPTQ decode used by grad/training
+  fallbacks fills the call-local weight in bounded input-row tiles instead of
+  materializing full code, gathered zero/scale and product planes; no dense
+  weight survives the call.
+- AVX512 GPTQ/AWQ transformed decodes unpack one even-aligned input-row window
+  at a time (2 MiB packed-code budget) and release it before the next window,
+  keeping only the bounded per-group affine tile beside the call-local output.
 - The casting int4pack custom op releases its widened activation and metadata
   before casting the FP32 product to the output dtype.
 - CDQuant candidate construction reuses one row-chunk residual buffer per
