@@ -114,7 +114,7 @@ class _DoryAttn(_Attn):
             # Keep attention reductions stable across continuation batch and history shapes.
             context = bounded_math_attn(q, k, v, mask, self.scale).transpose(1, 2)
         else:
-            context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
+            context, _ = eager_gqa(q, k, v, mask, self.scale, self.kv_groups, 0.0, False, causal=True)
         gate = dory_gate(self.gate(x), self.s_gate, self.initial, x.size(-1))
         return self.out(self.norm(context.reshape_as(gate) * gate))
 

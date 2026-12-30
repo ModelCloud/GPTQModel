@@ -64,7 +64,7 @@ class GatedAttn(nn.Module):
         super().__init__()
         self.index = index
         self.dim = cfg.head_dim
-        self.groups = cfg.attn_heads // cfg.kv_heads
+        self.kv_groups = cfg.attn_heads // cfg.kv_heads
         self.eps = cfg.qk_norm_eps
         self.theta = cfg.rope_parameters["rope_theta"]
         width = cfg.hidden_size
@@ -99,7 +99,7 @@ class GatedAttn(nn.Module):
         if past and x.size(1) > 1:
             mask = positions[:, None] >= torch.arange(k.size(2), device=x.device)
         context = F.scaled_dot_product_attention(
-            q, k.repeat_interleave(self.groups, 1), v.repeat_interleave(self.groups, 1),
+            q, k.repeat_interleave(self.kv_groups, 1), v.repeat_interleave(self.kv_groups, 1),
             attn_mask=mask, is_causal=not past,
         )
         gated = context.transpose(1, 2) * self.gate(x).sigmoid().unsqueeze(-1)

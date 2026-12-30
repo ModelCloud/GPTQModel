@@ -233,6 +233,7 @@ def test_11b_release_checkpoint_schema():
             key = "language_model.model." + name.removeprefix("model.language_model.")
         else:
             key = name.removeprefix("model.")
+        key = key.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
         names = vision_names if key.startswith("vision_model.") else released_names
         released[".".join(names.get(part, part) for part in key.split("."))] = shape
     # unsloth/Llama-3.2-11B-Vision-Instruct@677b0c1b7008230a0fb88708c5550748e72b9a83

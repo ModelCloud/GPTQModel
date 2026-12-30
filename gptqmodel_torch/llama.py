@@ -180,7 +180,7 @@ class _Attn(nn.Module):
         self.head_dim = head_dim
         self.value_head_dim = head_dim if value_head_dim is None else value_head_dim
         self.scale = None
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         width = config["hidden_size"]
         qwen2 = config["model_type"] in ("dream", "mimo", "qwen2", "qwen2_moe")
         bias = qwen2 or config.get("attention_bias", False)
@@ -281,7 +281,7 @@ class _Attn(nn.Module):
     def attend(self, q, k, v, mask):
         return F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=self.is_causal and mask is None and q.shape[2] > 1,
-            scale=self.scale, enable_gqa=self.repeats != 1,
+            scale=self.scale, enable_gqa=self.kv_groups != 1,
         )
 
 

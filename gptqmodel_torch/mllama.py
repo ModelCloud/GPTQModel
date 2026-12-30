@@ -23,7 +23,7 @@ class _CrossAttn(nn.Module):
     def __init__(self, config, index, heads, kv, dim):
         super().__init__()
         width = config["hidden_size"]
-        self.head_dim, self.groups = dim, heads // kv
+        self.head_dim, self.kv_groups = dim, heads // kv
         self.layer_idx = index
         self.q = nn.Linear(width, heads * dim, bias=False)
         self.k = nn.Linear(width, kv * dim, bias=False)
@@ -34,7 +34,7 @@ class _CrossAttn(nn.Module):
 
     def forward(self, x, states, cache, mask):
         q, k, v = cross_qkv(self, x, states, cache)
-        y, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, self.groups, 0, self.training)
+        y, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, self.kv_groups, 0, self.training)
         return self.out(y.flatten(2))
 
 

@@ -882,7 +882,7 @@ class FullAttnCacheAllocator(CacheAllocator):
         allow_block_sharing: bool,
     ) -> None:
         self.head_dim = find_head_dim(config)
-        self.num_key_value_heads = num_key_value_heads
+        self.kv_heads = num_key_value_heads
         self.cache_dtype = cache_dtype
         bytes_per_page = self.get_bytes_per_page(num_key_value_heads, self.head_dim, cache_dtype, page_size)
         self._before_cache_tensor_init(
@@ -901,21 +901,21 @@ class FullAttnCacheAllocator(CacheAllocator):
 
         total_bytes = non_trash_bytes + 2 * bytes_per_sector
         total_tokens = (total_bytes // self.bytes_per_page) * self.tokens_per_page
-        cache_shape = (total_tokens, 2, self.num_key_value_heads, self.head_dim)
+        cache_shape = (total_tokens, 2, self.kv_heads, self.head_dim)
         numel = torch.Size(cache_shape).numel()
 
         cache_tensor = cache_tensor.view(self.cache_dtype)
         cache_tensor = cache_tensor[:numel].view(*cache_shape)
         self._after_cache_tensor_init(non_trash_bytes, bytes_per_sector, cache_tensor, pool)
 
-        flattened_view = self.cache_tensor.view(total_tokens * 2, self.num_key_value_heads, self.head_dim)
+        flattened_view = self.cache_tensor.view(total_tokens * 2, self.kv_heads, self.head_dim)
         self._kv_token_views: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         for i, layer_idx in enumerate(self.layer_indices):
             k_view = flattened_view[(2 * i + 0) * self.tokens_per_page :]
             v_view = flattened_view[(2 * i + 1) * self.tokens_per_page :]
             self._kv_token_views[layer_idx] = (k_view, v_view)
 
-        page_shape = (-1, self.tokens_per_page, self.num_key_value_heads, self.head_dim)
+        page_shape = (-1, self.tokens_per_page, self.kv_heads, self.head_dim)
         self._kv_page_views: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         for layer_idx, (k_view, v_view) in self._kv_token_views.items():
             k_pages, v_pages = k_view.view(*page_shape), v_view.view(*page_shape)
@@ -1563,14 +1563,14 @@ class PagedAttnMemoryHandler:
         self.trash_bytes = 2 * bytes_per_sector
         self.num_groups = len(attn_types)
 
-        self.num_attention_heads = self.config.num_attention_heads // kv_tp_size
-        self.num_key_value_heads = find_num_key_value_heads(self.config) // kv_tp_size
+        self.attn_heads = self.config.num_attention_heads // kv_tp_size
+        self.kv_heads = find_num_key_value_heads(self.config) // kv_tp_size
         if is_flash_attn_requested(self.config):
             self.num_attention_masks = 0
-            self.kv_heads_at_peak = 2 * self.num_key_value_heads
+            self.kv_heads_at_peak = 2 * self.kv_heads
         else:
             self.num_attention_masks = 2 if SLIDING_ATTN in attn_types else 1
-            self.kv_heads_at_peak = 2 * self.num_attention_heads + self.num_key_value_heads
+            self.kv_heads_at_peak = 2 * self.attn_heads + self.kv_heads
 
         if cb_config.max_blocks_per_request is None:
             self.max_blocks_per_request = cb_config.fallback_max_blocks_per_request
@@ -1604,8 +1604,8 @@ class PagedAttnMemoryHandler:
             lm_head_peak = self.config.hidden_size * a + self.config.vocab_size * torch.float32.itemsize
         attention_peak = a * (
             self.config.hidden_size
-            + self.num_attention_heads * head_dim
-            + 2 * self.num_key_value_heads * head_dim
+            + self.attn_heads * head_dim
+            + 2 * self.kv_heads * head_dim
             + self.kv_numel_at_peak
         )
         io_bytes = self.io_multiplier * (

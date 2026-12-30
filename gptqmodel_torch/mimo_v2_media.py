@@ -34,7 +34,7 @@ class _VisionAttn(nn.Module):
         self.head_dim = _positive_int(config.get("qk_channels", 64), "qk_channels")
         if heads % kv_heads or self.head_dim % 4:
             raise ValueError("MiMo vision requires whole query groups and head widths divisible by four")
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.sections = (heads * self.head_dim, kv_heads * self.head_dim, kv_heads * self.head_dim)
         self.window = window
         self.fused_qkv = nn.Linear(width, sum(self.sections))
@@ -43,7 +43,7 @@ class _VisionAttn(nn.Module):
 
     def _attend_frame(self, q, k, v):
         if self.window is None:
-            return F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats))
+            return F.scaled_dot_product_attention(q, repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups))
         size = q.size(-2)
         positions = torch.arange(size, device=q.device)
         tiles = []
@@ -57,8 +57,8 @@ class _VisionAttn(nn.Module):
             distance = positions[start:stop, None] - positions[None, lo:hi]
             mask.masked_fill_(distance.abs() > self.window, -torch.inf)
             tiles.append(F.scaled_dot_product_attention(
-                q[..., start:stop, :], repeat_kv(k[..., lo:hi, :], self.repeats),
-                repeat_kv(v[..., lo:hi, :], self.repeats), attn_mask=mask,
+                q[..., start:stop, :], repeat_kv(k[..., lo:hi, :], self.kv_groups),
+                repeat_kv(v[..., lo:hi, :], self.kv_groups), attn_mask=mask,
             ))
         return tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-2)
 

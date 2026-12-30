@@ -21,7 +21,7 @@ class _ErnieAttn(_Attn):
     def attend(self, query, key, value, mask):
         # Eager attention rounds the softmax weights before the value reduction.
         result, _ = eager_gqa(
-            query, key, value, mask, self.head_dim ** -0.5, self.repeats, 0.0, False, causal=True,
+            query, key, value, mask, self.head_dim ** -0.5, self.kv_groups, 0.0, False, causal=True,
         )
         return result.transpose(1, 2)
 

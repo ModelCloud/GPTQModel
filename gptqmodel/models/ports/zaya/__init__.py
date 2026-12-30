@@ -68,7 +68,7 @@ class ZayaCCAProjection(nn.Module):
         super().__init__()
         self.layer_idx = idx
         self.dim = config.head_dim
-        self.groups = config.attn_heads // config.kv_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         qwidth = self.dim * config.attn_heads
         kwidth = self.dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
@@ -99,8 +99,8 @@ class ZayaCCAProjection(nn.Module):
         qconv, kconv = filtered.split((q.shape[-1], k.shape[-1]), dim=-1)
         q = q.view(b, t, -1, self.dim)
         k = k.view(b, t, -1, self.dim)
-        mixed = (q + k.repeat_interleave(self.groups, dim=2)) * 0.5
-        mixed_k = mixed.view(b, t, k.shape[2], self.groups, self.dim).mean(dim=3)
+        mixed = (q + k.repeat_interleave(self.kv_groups, dim=2)) * 0.5
+        mixed_k = mixed.view(b, t, k.shape[2], self.kv_groups, self.dim).mean(dim=3)
         shifted = torch.cat((previous, delayed[:, :-1]), dim=1)
         if cache is not None:
             cache.update_recurrent_state(delayed[:, -1], self.layer_idx)
