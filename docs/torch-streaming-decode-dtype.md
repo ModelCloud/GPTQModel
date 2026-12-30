@@ -42,7 +42,7 @@ flowchart TD
     D["_forward_dispatch"] --> F{"_try_forward_fused succeeded?"}
     F -->|yes| A["_apply_adapter"]
     A --> V{"Eligible lora16_decode?"}
-    V -->|yes| K["_project_vector and _add_vector"]
+    V -->|yes| K["cutlass_lora_project and cutlass_lora_add"]
     V -->|no| O["Existing adapter or identity"]
     K --> R["Return activation dtype"]
     O --> R
@@ -66,10 +66,22 @@ flowchart TD
 | Eager | Both tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
 | Arithmetic | Each 32 by 64 program reads all 16 rank entries. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
 | Memory | On the current stream, only one decoded tile and one wide base tile are needed at once. The final output and B share the parent column pitch. The final lane addresses row M−1 and column N−1. The launcher checks alignment, pitch and 32-bit index range. No decoded tensor persists across forwards. |
-| Decode | On the same tuned targets, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes use the general adapter. |
+| Decode | On SM89 and SM121, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes and ROCm use the general adapter. The prefill epilogue remains Triton. |
 
 The numerical checks in `tests/test_lora_fp16_projection_overflow_10892.py`
 cover overflow, changed tile widths, a short last tile, pitched writes,
 rank order and both A layouts. The packed-column test in
 `tests/kernels/test_gptq_ada_dequant.py` checks nonuniform words and
 permuted groups against an independent CPU decoder.
+
+### CUDA vector decode
+
+The two native CUDA launches on the current stream use 16 FP64 projection
+values (128 bytes). Both reductions accumulate in FP64. Adding the FP32
+base before the final FP64-to-FP16 conversion preserves cancellation.
+The CUDA helper falls back to Torch if CUDA bindings are unavailable.
+
+On NVIDIA GB10, median latency for a 4096-element vector dropped from
+81.44 to 56.78 µs with transposed A and from 81.04 to 56.11 µs with
+contiguous A. CUDA events measured 50 calls after 10 warmups in alternating
+order. Prefill timings did not consistently improve at 2048 × 2048.

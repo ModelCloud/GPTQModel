@@ -28,6 +28,19 @@ Triton for its own compiler. The standalone runtime ships no Triton kernels.
 For gated delta models, replace `triangular_solver="triton"` with
 `triangular_solver="auto"`. See the [solver dispatch table](gated-delta-triangular-solve.md).
 
+The following operations can run without Triton. Native CUDA kernels use
+CUDA Python bindings and NVRTC on supported NVIDIA devices. A model may
+still use a separate Triton operation in the same forward.
+
+| Operation | Migration | Remaining dependency |
+| --- | --- | --- |
+| W4A FP8 | Token packing and INT4 unpacking use CUDA. | Grouped FP8 GEMM still needs Gluon. NVFP4 uses separate kernels. |
+| FP8 W8A16 | BF16 lean prescale, output repair and block weight decoding use CUDA. | Fused block GEMV and BF16 block overflow repair still use Triton. |
+| QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
+| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The pitched prefill epilogue still uses Triton. |
+| bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
+| Paro | Use `paro_sym_ste_cuda`, `paro_affine_ste_cuda` and `paro_affine_ste_cuda_backward` in place of the corresponding `_triton` settings. | The separate inference GEMM still has a Triton backend. |
+
 The full package still has optional Triton backends where a faster CUDA
 replacement has yet to be verified for the supported formats and devices.
 For example, [MDBF](mdbf-triton-kernel.md) covers additional GPU families

@@ -1306,10 +1306,9 @@ class TorchLinear(PackableQuantLinear):
             and x.is_cuda
             and not torch.is_grad_enabled()
             and not dynamo_is_compiling()
-            and self._triton_dequant_enabled
-            and _fused_arch_key(x.device) in ("sm_89", "gfx1201")
+            and _fused_arch_key(x.device) in ("sm_89", "sm_121")
         ):
-            from ..triton_utils.lora import lora16_decode
+            from .lora_cuda import lora16_decode
 
             result = lora16_decode(x, out, self.adapter)
             if result is not None:

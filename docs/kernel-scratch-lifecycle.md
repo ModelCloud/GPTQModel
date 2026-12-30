@@ -5321,16 +5321,16 @@ Triton forwards originally saved full-size intermediates for their backwards:
 
 | Path | Old saved/transient tensors | New saved/transient tensors |
 | --- | --- | --- |
-| Affine Triton forward | `centered` and `-scaled / bounded_scale`, two full-size FP32 tensors beside the output | Dequantized output plus `bounded_scale` and `round_zero_point` per-group buffers |
+| Affine CUDA forward | `centered` and `-scaled / bounded_scale`, two full-size FP32 tensors beside the output | Dequantized output plus `bounded_scale` and `round_zero_point` per-group buffers |
 | Affine hybrid backward | Saved intermediates plus full-size `grad_scaled`, `grad_scale_mul` and `grad_scale_div` | Recomputes centered and neg-scaled factors in 2 Mi-element row chunks; one full-size `grad_weight` |
-| Affine Triton backward (`paro_affine_ste_triton_backward=True`) | Saved intermediates plus three full-size partials (`grad_weight`, `grad_scale_mul`, `grad_scale_div`) | Recomputes centered and neg-scaled factors in two kernels; one full-size `grad_weight` plus one reused full-size partial buffer |
-| Symmetric Triton STE | `quant` and `-scaled / bounded_scale` saved full-size; full-size partials in the backward | Dequantized output plus `bounded_scale`; recomputes in 2 Mi-element row chunks |
+| Affine CUDA backward (`paro_affine_ste_cuda_backward=True`) | Saved intermediates plus three full-size partials (`grad_weight`, `grad_scale_mul`, `grad_scale_div`) | Recomputes centered and neg-scaled factors in two kernels; one full-size `grad_weight` plus one reused full-size partial buffer |
+| Symmetric CUDA STE | `quant` and `-scaled / bounded_scale` saved full-size; full-size partials in the backward | Dequantized output plus `bounded_scale`; recomputes in 2 Mi-element row chunks |
 | Eager `_AffineQuantDequantSTE` | Saved `scaled`, `bounded_scale` and `centered`; full-size backward partials | Saves the input view plus small qparams; recomputes in eight row chunks in eager execution and one chunk inside a Dynamo trace |
 
 The chunk size is 2,097,152 elements (8 MiB of FP32) per row chunk in the
-Triton hybrid and symmetric backward; the eager torch node uses eight row
+CUDA hybrid and symmetric backward; the eager torch node uses eight row
 chunks. Both keep the per-row reductions in Torch so `grad_scale` keeps the
-reference reduction order bitwise. The Triton affine backward writes one reused
+reference reduction order bitwise. The CUDA affine backward writes one reused
 full-size partial buffer and reduces it twice, trading one extra kernel launch
 for removing two full-size partials. The compiled large-train path keeps one
 chunk because Dynamo can reassociate sums across unrolled chunks (breaking

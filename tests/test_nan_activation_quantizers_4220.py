@@ -38,9 +38,9 @@ def test_qqq_cuda_quantizer_propagates_nan():
 
 @pytest.mark.skipif(
     IS_ROCM or (torch.cuda.is_available() and torch.cuda.get_device_capability() < (8, 9)),
-    reason="W4A Triton E4M3 kernels are CUDA-only (SM 8.9+) and raise on ROCm",
+    reason="W4A E4M3 kernels are CUDA-only (SM 8.9+) and raise on ROCm",
 )
-def test_fp8_triton_quantizer_propagates_nan():
+def test_fp8_cuda_quantizer_propagates_nan():
     from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_pack
 
     x = _nan_row_input()

@@ -4,7 +4,7 @@
 
 """Regression tests for Paro STE transient scratch and gradient parity.
 
-The Triton affine and symmetric STE forward passes used to save full-size
+The CUDA affine and symmetric STE forward passes used to save full-size
 intermediates for the backward, and the optimizer stage snapshotted every model
 parameter instead of only the ones the optimizer can change. These tests pin
 both the bounded transient footprint and the bitwise forward/backward contract.
@@ -14,14 +14,14 @@ import pytest
 import torch
 
 from gptqmodel.quantization.paro import optimization as paro_optimization
-from gptqmodel.quantization.paro.modules.triton import affine_ste, sym_ste
+from gptqmodel.quantization.paro.modules import ste
 
 
 MIB = 1024**2
 
 requires_nvidia_cuda = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.version.hip is not None,
-    reason="NVIDIA CUDA required for Triton Paro STE kernels",
+    reason="NVIDIA CUDA required for CUDA Paro STE kernels",
 )
 
 
@@ -166,8 +166,8 @@ def _assert_sym_parity(
 @requires_nvidia_cuda
 def test_paro_affine_ste_forward_peak_avoids_saved_intermediates():
     """The affine STE forward must not save full-size centered/neg-scaled tensors."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
     shape, group_size = (4096, 4096), 128
@@ -176,7 +176,7 @@ def test_paro_affine_ste_forward_peak_avoids_saved_intermediates():
     scale = torch.rand(groups, 1, device=device, dtype=torch.float32) * 0.01 + 1e-3
     zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32) * 0.3
 
-    for node in (affine_ste._AffineQuantDequantHybridSTE, affine_ste._AffineQuantDequantTritonSTE):
+    for node in (ste._AffineQuantDequantHybridSTE, ste._AffineQuantDequantCudaSTE):
         w = weight.clone().requires_grad_(True)
         s = scale.clone().requires_grad_(True)
         z = zero_point.clone().requires_grad_(True)
@@ -190,15 +190,15 @@ def test_paro_affine_ste_forward_peak_avoids_saved_intermediates():
 
 
 @requires_nvidia_cuda
-@pytest.mark.parametrize("node_name", ["hybrid", "triton"])
+@pytest.mark.parametrize("node_name", ["hybrid", "cuda"])
 def test_paro_affine_ste_training_peak_bounded(node_name):
     """Affine STE forward+backward must stay below the old 385 MiB transient peak."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     node = (
-        affine_ste._AffineQuantDequantHybridSTE
+        ste._AffineQuantDequantHybridSTE
         if node_name == "hybrid"
-        else affine_ste._AffineQuantDequantTritonSTE
+        else ste._AffineQuantDequantCudaSTE
     )
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -225,8 +225,8 @@ def test_paro_affine_ste_training_peak_bounded(node_name):
 @requires_nvidia_cuda
 def test_paro_sym_ste_peak_bounded():
     """The symmetric STE must drop its full-size saved quant/neg intermediates."""
-    if not sym_ste.sym_quant_dequant_ste_available():
-        pytest.skip("Triton symmetric STE kernels are unavailable on this host.")
+    if not ste.sym_quant_dequant_ste_available():
+        pytest.skip("CUDA symmetric STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
     shape, group_size = (4096, 4096), 128
@@ -239,10 +239,10 @@ def test_paro_sym_ste_peak_bounded():
     s = scale.clone().requires_grad_(True)
 
     def _forward():
-        return sym_ste._SymQuantDequantTritonSTE.apply(w, s, -8, 7, group_size)
+        return ste._SymQuantDequantCudaSTE.apply(w, s, -8, 7, group_size)
 
     def _train_step():
-        out = sym_ste._SymQuantDequantTritonSTE.apply(w, s, -8, 7, group_size)
+        out = ste._SymQuantDequantCudaSTE.apply(w, s, -8, 7, group_size)
         return torch.autograd.grad(out, [w, s], grad_outputs=upstream)
 
     _forward()
@@ -259,8 +259,8 @@ def test_paro_sym_ste_peak_bounded():
 @pytest.mark.parametrize("group_size", [32, 64, 128])
 def test_paro_affine_ste_boundary_values_match_composed(bits, group_size):
     """Boundary ties, clamps, tail rows and group sizes stay bitwise equal."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     rows = 9
     qmin, qmax = 0, 2**bits - 1
@@ -277,8 +277,8 @@ def test_paro_affine_ste_boundary_values_match_composed(bits, group_size):
     weight = _boundary_weights(rows, group_size, scale, device)
 
     nodes = (
-        affine_ste._AffineQuantDequantHybridSTE,
-        affine_ste._AffineQuantDequantTritonSTE,
+        ste._AffineQuantDequantHybridSTE,
+        ste._AffineQuantDequantCudaSTE,
         paro_optimization._AffineQuantDequantSTE,
     )
     for node in nodes:
@@ -290,8 +290,8 @@ def test_paro_affine_ste_boundary_values_match_composed(bits, group_size):
 @pytest.mark.parametrize("group_size", [32, 64, 128])
 def test_paro_sym_ste_boundary_values_match_composed(bits, group_size):
     """Symmetric STE boundary ties, clamps and tail rows stay bitwise equal."""
-    if not sym_ste.sym_quant_dequant_ste_available():
-        pytest.skip("Triton symmetric STE kernels are unavailable on this host.")
+    if not ste.sym_quant_dequant_ste_available():
+        pytest.skip("CUDA symmetric STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     rows = 9
     qmin = -(2 ** (bits - 1))
@@ -303,14 +303,14 @@ def test_paro_sym_ste_boundary_values_match_composed(bits, group_size):
     ).reshape(rows, 1)
     weight = _boundary_weights(rows, group_size, scale, device)
 
-    _assert_sym_parity(sym_ste._SymQuantDequantTritonSTE, weight, scale, qmin, qmax, group_size)
+    _assert_sym_parity(ste._SymQuantDequantCudaSTE, weight, scale, qmin, qmax, group_size)
 
 
 @requires_nvidia_cuda
 def test_paro_affine_ste_noncontiguous_grad_matches_composed():
     """A transposed upstream gradient must not perturb the affine STE results."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(3)
     rows, group_size, bits = 9, 64, 4
@@ -322,8 +322,8 @@ def test_paro_affine_ste_noncontiguous_grad_matches_composed():
     assert not upstream.is_contiguous()
 
     for node in (
-        affine_ste._AffineQuantDequantHybridSTE,
-        affine_ste._AffineQuantDequantTritonSTE,
+        ste._AffineQuantDequantHybridSTE,
+        ste._AffineQuantDequantCudaSTE,
         paro_optimization._AffineQuantDequantSTE,
     ):
         _assert_affine_parity(
@@ -342,8 +342,8 @@ def test_paro_affine_ste_noncontiguous_grad_matches_composed():
 @requires_nvidia_cuda
 def test_paro_sym_ste_noncontiguous_grad_matches_composed():
     """A transposed upstream gradient must not perturb the symmetric STE results."""
-    if not sym_ste.sym_quant_dequant_ste_available():
-        pytest.skip("Triton symmetric STE kernels are unavailable on this host.")
+    if not ste.sym_quant_dequant_ste_available():
+        pytest.skip("CUDA symmetric STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(4)
     rows, group_size, bits = 9, 64, 4
@@ -353,7 +353,7 @@ def test_paro_sym_ste_noncontiguous_grad_matches_composed():
     upstream = torch.randn((rows, group_size), device=device, dtype=torch.float32).t().contiguous().t()
     assert not upstream.is_contiguous()
     _assert_sym_parity(
-        sym_ste._SymQuantDequantTritonSTE,
+        ste._SymQuantDequantCudaSTE,
         weight,
         scale,
         qmin,
@@ -367,8 +367,8 @@ def test_paro_sym_ste_noncontiguous_grad_matches_composed():
 @requires_nvidia_cuda
 def test_paro_affine_ste_matches_fp64_oracle():
     """Exact binary inputs must match an independent FP64 forward/gradient oracle."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(5)
     rows, group_size, bits = 33, 64, 4
@@ -395,8 +395,8 @@ def test_paro_affine_ste_matches_fp64_oracle():
     ).sum(dim=1, keepdim=True)
 
     nodes = (
-        affine_ste._AffineQuantDequantHybridSTE,
-        affine_ste._AffineQuantDequantTritonSTE,
+        ste._AffineQuantDequantHybridSTE,
+        ste._AffineQuantDequantCudaSTE,
         paro_optimization._AffineQuantDequantSTE,
     )
     for node in nodes:
@@ -416,8 +416,8 @@ def test_paro_affine_ste_matches_fp64_oracle():
 @requires_nvidia_cuda
 def test_paro_sym_ste_matches_fp64_oracle():
     """Exact binary symmetric inputs must match an independent FP64 oracle."""
-    if not sym_ste.sym_quant_dequant_ste_available():
-        pytest.skip("Triton symmetric STE kernels are unavailable on this host.")
+    if not ste.sym_quant_dequant_ste_available():
+        pytest.skip("CUDA symmetric STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(6)
     rows, group_size, bits = 33, 64, 4
@@ -440,7 +440,7 @@ def test_paro_sym_ste_matches_fp64_oracle():
 
     aw = weight.clone().requires_grad_(True)
     a_s = scale.clone().requires_grad_(True)
-    actual = sym_ste._SymQuantDequantTritonSTE.apply(aw, a_s, qmin, qmax, group_size)
+    actual = ste._SymQuantDequantCudaSTE.apply(aw, a_s, qmin, qmax, group_size)
     g_w, g_s = torch.autograd.grad(actual, [aw, a_s], grad_outputs=upstream)
 
     torch.testing.assert_close(actual, out_oracle, rtol=1e-6, atol=1e-6)
@@ -556,8 +556,8 @@ def test_paro_active_snapshot_tracks_only_optimizer_parameters():
 @requires_nvidia_cuda
 def test_paro_ste_few_rows_match_composed():
     """Fewer rows than eager chunks must still match, including empty chunks."""
-    if not affine_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    if not ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
     device = torch.device("cuda", torch.cuda.current_device())
     rows, group_size, bits = 3, 64, 4
     qmin, qmax = 0, 2**bits - 1
@@ -574,18 +574,33 @@ def test_paro_ste_few_rows_match_composed():
     weight = _boundary_weights(rows, group_size, scale, device)
 
     for node in (
-        affine_ste._AffineQuantDequantHybridSTE,
-        affine_ste._AffineQuantDequantTritonSTE,
+        ste._AffineQuantDequantHybridSTE,
+        ste._AffineQuantDequantCudaSTE,
         paro_optimization._AffineQuantDequantSTE,
     ):
         _assert_affine_parity(node, weight, scale, zero_point, qmin, qmax, group_size)
 
     sym_qmin, sym_qmax = -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
     _assert_sym_parity(
-        sym_ste._SymQuantDequantTritonSTE,
+        ste._SymQuantDequantCudaSTE,
         weight,
         scale,
         sym_qmin,
         sym_qmax,
         group_size,
     )
+
+
+def test_paro_ste_config_uses_native_cuda_names():
+    from gptqmodel.utils.backend_config import ParoCUDAConfig
+    from gptqmodel.utils.kernel import KernelConfig
+
+    settings = ParoCUDAConfig(sym_ste_cuda=False, affine_ste_cuda=False, affine_ste_cuda_backward=True)
+    config = settings.to_kernel_config()
+    assert not config.paro_sym_ste_cuda
+    assert not config.paro_affine_ste_cuda
+    assert config.paro_affine_ste_cuda_backward
+    with pytest.raises(TypeError, match="sym_ste_triton"):
+        ParoCUDAConfig(sym_ste_triton=False)
+    with pytest.raises(TypeError, match="paro_affine_ste_triton"):
+        KernelConfig(paro_affine_ste_triton=False)

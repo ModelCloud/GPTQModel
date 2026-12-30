@@ -24,10 +24,8 @@ from ...quantization.dtype import (
     device_supports_native_fp8,
 )
 from ...utils.backend import BACKEND
+from ...utils.fp8_block_cuda import FP8_BLOCK_FORMATS, fp8_block_decode, fp8_block_decode_supported
 from ...utils.fp8_block_triton import (
-    TRITON_FP8_FORMATS,
-    fp8_block_decode,
-    fp8_block_decode_supported,
     fp8_block_gemv,
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
@@ -1428,7 +1426,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     ) -> tuple[bool, bool]:
         if self.weight_scale_method != "block" or self.weight_block_size is None:
             return (False, False)
-        if self.fp8_format not in TRITON_FP8_FORMATS:
+        if self.fp8_format not in FP8_BLOCK_FORMATS:
             return (False, False)
         if self._native_dequant_disabled:
             return (False, False)
@@ -1442,21 +1440,21 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # A zero inverse scale decodes a code to inf and can turn a zero
             # product into NaN. Keep the exact reference path for it.
             return (False, False)
-        if not triton_fp8_available(device):
+        if device.type != "cuda" or IS_ROCM:
             return (False, False)
         block_rows, block_cols = self.weight_block_size
         block = (int(block_rows), int(block_cols))
         # A checkpoint may store the tiny per-block scale narrower than FP32;
         # the forward converts one small tensor per call, so the plan only needs
         # the float kind, not the exact storage width.
+        # Keep range checks common to both paths. Narrowing 65536 to FP16
+        # before the GEMM would turn a finite dot into NaN (#5405).
+        if not scale.is_floating_point() or not self._decode_dtype_is_range_safe(dtype):
+            return (False, False)
+        # BF16 still uses the fused kernel to repair nonfinite GEMM outputs.
+        # FP16 and FP32 can run the single-pass decoder without Triton.
         decode = (
-            scale.is_floating_point()
-            # The single-pass decode writes the decoded weight in the
-            # activation dtype before the FP32-reduced GEMM. A decoded weight
-            # above that dtype's finite range (for example 65536 under FP16)
-            # is stored as ``inf`` and turns a finite dot product into NaN
-            # (#5405). Those payloads keep the exact FP32 fallback.
-            and self._decode_dtype_is_range_safe(dtype)
+            (dtype != torch.bfloat16 or triton_fp8_available(device))
             and fp8_block_decode_supported(
                 weight,
                 scale.to(dtype=torch.float32) if scale.dtype != torch.float32 else scale,
@@ -1465,22 +1463,13 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 dtype=dtype,
             )
         )
-        fused = (
-            decode
-            and fp8_block_gemv_payload_supported(
-                weight,
-                scale,
-                fp8_format=self.fp8_format,
-                block_size=block,
-                dtype=dtype,
-            )
-            # The fused product keeps the codes in the activation dtype through
-            # the whole reduction, so it needs the same range safety
-            # ``_native_gemm_eligible`` asks for on the row/tensor epilogue.
-            # ``decode`` already rejects an out-of-range payload; keeping this
-            # term makes the fused gate independent of the decode gate.
-            and self._native_gemm_eligible_dtype(dtype)
-        )
+        fused = fp8_block_gemv_payload_supported(
+            weight,
+            scale,
+            fp8_format=self.fp8_format,
+            block_size=block,
+            dtype=dtype,
+        ) and self._native_gemm_eligible_dtype(dtype)
         return (decode, fused)
 
     def _decode_dtype_is_range_safe(self, dtype: torch.dtype) -> bool:
@@ -1517,7 +1506,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     def _block_decode_eligible(
         self, x_flat: torch.Tensor, *, fused: bool
     ) -> bool:
-        """Whether the Triton block decode may serve this call.
+        """Whether a block decode kernel may serve this call.
 
         The decode keeps the reference arithmetic (FP32 scale application, one
         rounding into the activation dtype), so it is selected on the same
@@ -1543,10 +1532,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if x_flat.dtype not in (torch.float16, torch.bfloat16, torch.float32):
             return False
         decode, fused_ok = self._block_decode_plan(x_flat.device, x_flat.dtype)
-        if not decode:
-            return False
         if not fused:
-            return True
+            return decode
         if not fused_ok:
             return False
         limit = (

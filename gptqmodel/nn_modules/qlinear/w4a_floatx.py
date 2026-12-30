@@ -412,7 +412,7 @@ class W4AFP8Linear(PackableQuantLinear):
         launch is ordered on the stream. It is never stored on the module, so
         nothing here touches module state or synchronizes the device.
 
-        On CUDA the decode runs as one fused Triton kernel that reads packed
+        On CUDA the decode runs as one fused CUDA kernel that reads packed
         words and writes E4M3 directly, so no intermediate plane exists at all.
         The Torch decode remains the CPU fallback and the reference the kernel
         is pinned against.

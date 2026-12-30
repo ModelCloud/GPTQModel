@@ -156,7 +156,7 @@ class ParoCUDAConfig(BackendConfig):
             name: f"paro_{name}" for name in (
                 "cache_runtime_dtype", "auto_cache_bf16_runtime_dtype", "cache_rotation_dtype",
                 "auto_cache_bf16_rotation_dtype", "cpu_avx512", "rotate_autotune", "rotate_cta_m",
-                "rotate_row_pad", "autotune_cache", "sym_ste_triton", "affine_ste_triton", "affine_ste_triton_backward",
+                "rotate_row_pad", "autotune_cache", "sym_ste_cuda", "affine_ste_cuda", "affine_ste_cuda_backward",
             )
         },
     }
@@ -171,9 +171,9 @@ class ParoCUDAConfig(BackendConfig):
     rotate_cta_m: Optional[int] = None
     rotate_row_pad: Optional[int] = None
     autotune_cache: bool = True
-    sym_ste_triton: bool = True
-    affine_ste_triton: bool = True
-    affine_ste_triton_backward: bool = False
+    sym_ste_cuda: bool = True
+    affine_ste_cuda: bool = True
+    affine_ste_cuda_backward: bool = False
 
 
 @dataclass(frozen=True)

@@ -241,16 +241,6 @@ def triton_available() -> bool:
 
 
 if _TRITON_AVAILABLE:
-    @triton_jit(do_not_specialize=["N", "ELEMENTS"])
-    def _gguf_bias_cast_output_kernel(
-        output_ptr, bias_ptr, result_ptr, N, ELEMENTS, BLOCK: tl.constexpr,
-    ):
-        offsets = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
-        mask = offsets < ELEMENTS
-        result = tl.load(output_ptr + offsets, mask, other=0).to(tl.float32)
-        bias = tl.load(bias_ptr + offsets % N, mask, other=0).to(tl.float32)
-        tl.store(result_ptr + offsets, result + bias, mask)
-
     # The bias epilogue below fuses the bias add with the overflow repair. A
     # BF16/FP32 dot product can exceed the FP32 range and still be brought back
     # into range by a finite bias; the matmul has already produced ``inf`` (or

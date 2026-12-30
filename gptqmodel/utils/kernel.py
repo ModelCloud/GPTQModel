@@ -48,9 +48,9 @@ _BOOL_FIELDS = (
     "paro_auto_cache_bf16_rotation_dtype",
     "paro_cpu_avx512",
     "paro_triton_autotune",
-    "paro_sym_ste_triton",
-    "paro_affine_ste_triton",
-    "paro_affine_ste_triton_backward",
+    "paro_sym_ste_cuda",
+    "paro_affine_ste_cuda",
+    "paro_affine_ste_cuda_backward",
     "paro_rotate_autotune",
     "paro_autotune_cache",
     "bitsandbytes_cpu_packed",
@@ -275,9 +275,9 @@ class KernelConfig:
     paro_triton_autotune_iters: int = 4
     paro_triton_autotune_margin: float = 0.05
     paro_triton_decode_max_rows: int = 8
-    paro_sym_ste_triton: bool = True
-    paro_affine_ste_triton: bool = True
-    paro_affine_ste_triton_backward: bool = False
+    paro_sym_ste_cuda: bool = True
+    paro_affine_ste_cuda: bool = True
+    paro_affine_ste_cuda_backward: bool = False
     paro_rotate_autotune: bool = True
     paro_rotate_cta_m: Optional[int] = None
     paro_rotate_row_pad: Optional[int] = None

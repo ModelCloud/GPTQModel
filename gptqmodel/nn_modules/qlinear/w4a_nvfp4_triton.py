@@ -18,10 +18,30 @@ from triton.language.extra import libdevice
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.rocm import IS_ROCM
-from .w4a_triton import _launch_device, _to_e4m3_rn
+from .w4a_triton import _launch_device
 
 
 _E4M3_SEARCH_RADIUS = tl.constexpr(8)
+
+
+@triton_jit
+def _to_e4m3_rn(value):
+    """Round f32 to E4M3 with round-to-nearest-even on every architecture.
+
+    Triton lowers a plain ``.to(tl.float8e4nv)`` on SM 8.9 to a lossy
+    fp32 ->(rz) fp16 ->(rn) e4m3 pair, which mis-rounds values just above an
+    e4m3 midpoint; SM 9.0+ gets the direct conversion. Emit the direct
+    ``cvt.rn.satfinite.e4m3x2.f32`` (available since SM 8.9) so Ada matches
+    the Torch oracle bit for bit.
+    """
+    return tl.inline_asm_elementwise(
+        "cvt.rn.satfinite.e4m3x2.f32 $0, $2, $1;",
+        "=h,r,r",
+        [value],
+        dtype=tl.float8e4nv,
+        is_pure=True,
+        pack=2,
+    )
 
 
 @triton_jit

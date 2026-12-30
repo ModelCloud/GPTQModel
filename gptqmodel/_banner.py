@@ -3,31 +3,7 @@
 
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Iterable
-
-
-TRITON_PACKAGE_CANDIDATES = (
-    "triton",
-    "triton-windows",
-    "pytorch_triton_xpu",
-    "pytorch-triton-xpu",
-)
-
-
-def resolve_installed_package_version(package_names: Iterable[str]) -> str | None:
-    for package_name in package_names:
-        try:
-            resolved_version = package_version(package_name)
-        except PackageNotFoundError:
-            continue
-
-        if resolved_version:
-            return resolved_version
-
-    return None
 
 
 def build_startup_banner(
@@ -36,7 +12,6 @@ def build_startup_banner(
     gptqmodel_version: str,
     transformers_version: str | None = None,
     torch_version: str,
-    triton_version: str | None = None,
 ) -> str:
     version_rows = [
         ("GPT-QModel", gptqmodel_version),
@@ -44,9 +19,6 @@ def build_startup_banner(
     if transformers_version:
         version_rows.append(("Transformers", transformers_version))
     version_rows.append(("Torch", torch_version))
-
-    if triton_version:
-        version_rows.append(("Triton", triton_version))
 
     label_width = max(len(label) for label, _ in version_rows)
     formatted_rows = [
@@ -63,6 +35,7 @@ def _get_git_commit():
     commit = resolve_commit(Path(__file__).resolve().parent)
     return f"+{commit}" if commit else ""
 
+
 def get_startup_banner(
     ascii_logo: str,
     *,
@@ -75,5 +48,4 @@ def get_startup_banner(
         gptqmodel_version=f"{gptqmodel_version}{_get_git_commit()}",
         transformers_version=transformers_version,
         torch_version=torch_version,
-        triton_version=resolve_installed_package_version(TRITON_PACKAGE_CANDIDATES),
     )
