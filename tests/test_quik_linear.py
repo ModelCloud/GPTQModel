@@ -226,3 +226,21 @@ def test_a4_finite_activations_across_wide_range(dtype):
         output = module(x)
         expected = _a4_oracle(x, result, linear.bias).to(dtype)
     torch.testing.assert_close(output, expected, rtol=0.006, atol=0.012)
+
+
+@pytest.mark.parametrize("field", ["codes", "kept_weight", "rows_sum"])
+def test_pack_rejects_lossy_payload_before_copy(field):
+    linear, result = _quantized_result(torch.float16)
+    module = _module_for(result, linear, torch.float16)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    if field == "codes":
+        # Removing one column still produces the same number of packed words.
+        result.codes = result.codes[:, :-1]
+    elif field == "kept_weight":
+        result.kept_weight = torch.full_like(result.kept_weight, 70000, dtype=torch.float32)
+    else:
+        result.rows_sum = result.rows_sum.half()
+    with pytest.raises(ValueError, match=field):
+        module.pack(linear=linear, quik_result=result)
+    for name, tensor in before.items():
+        assert torch.equal(getattr(module, name), tensor)

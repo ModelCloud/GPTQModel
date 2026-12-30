@@ -365,6 +365,9 @@ class QUIKLinear(WeightOnlyQuantLinear):
                     f"QUIKLinear `{self.name}`: layout_version {self.layout_version!r} != "
                     f"result {quik_result.layout_version!r}."
                 )
+        expected_shape = (self.out_features, self.in_features - self.kept_columns)
+        if not isinstance(quik_result.codes, torch.Tensor) or quik_result.codes.shape != expected_shape:
+            raise ValueError(f"QUIK codes must have shape {expected_shape}.")
         packed_codes = pack_codes(quik_result.codes, self.bits)
         validate_quik_tensors(
             packed_codes,
@@ -398,7 +401,13 @@ class QUIKLinear(WeightOnlyQuantLinear):
             if not bool(torch.isfinite(stored_bias).all()):
                 raise ValueError(f"QUIKLinear `{self.out_features}`: bias must be finite.")
         storage_dtype = quik_result.scales.dtype
+        if quik_result.kept_weight.dtype != storage_dtype:
+            raise ValueError("QUIK kept_weight must use the same storage dtype as scales.")
+        if quik_result.rows_sum.dtype != torch.float32:
+            raise ValueError("QUIK rows_sum must use float32 when packing.")
         if has_buffers:
+            if self.quik_kept_weight.dtype != storage_dtype or self.quik_rows_sum.dtype != torch.float32:
+                raise ValueError("QUIK kept_weight or rows_sum buffer dtype does not match the result.")
             if self.quik_scales.dtype != storage_dtype:
                 raise ValueError(
                     f"QUIKLinear `{quik_result.bits}`: existing scales dtype "
