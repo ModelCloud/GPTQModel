@@ -140,12 +140,27 @@ not saved as checkpoint tensors.
 
 ## Memory and scratch
 
-The eigensolve and row solves are bounded by the input matrix size; row work
-is chunked by an internal byte budget, and the solver returns only the
-corrected copy unless diagnostics request auxiliary tensors. Production calls
-leave auxiliary tensors disabled. MPS runs the float64 spectral and row
-arithmetic on the host and returns the corrected copy to the source device. For MPS inputs, AWQ builds its FP64 Gram
-on the CPU in chunks. Optional FP64 basis and coefficient tensors stay on the CPU.
+The solver's row work is chunked by a 16 MiB internal byte budget, and
+production calls leave auxiliary tensors disabled. The Hessian is
+symmetrized into its lower triangle through bounded row blocks instead of
+materializing a second full FP64 matrix, and finiteness checks on the Hessian,
+weights, eigenvectors, basis and output use 4 MiB tiles instead of full-size
+boolean planes. One row-chunk work plane holds the in-place softmax and is
+reused for the correction before copying directly into the source dtype.
+
+Public `osaq_preprocess` calls keep a new output tensor and never mutate their
+arguments. The GPTQ hook transfers its disposable working weight as the output
+buffer, and the AWQ hook transfers its disposable FP64 Gram to the solver, so
+neither path keeps a duplicate full weight or Hessian plane. MPS runs the
+float64 spectral and row arithmetic on the host and returns the corrected copy
+to the source device; for MPS inputs, AWQ builds its FP64 Gram on the CPU in
+chunks. Optional FP64 basis and coefficient tensors stay on the CPU.
+
+The FP64 `eigh` workspace still scales with the Hessian order and dominates
+the peak for wide projections; on CUDA the row correction also uses PyTorch's
+fixed cuBLAS GEMM workspace. The measured before/after peaks, latency and
+scratch contract are in
+[OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch).
 
 ## Source map
 
@@ -160,4 +175,5 @@ on the CPU in chunks. Optional FP64 basis and coefficient tensors stay on the CP
 - Tests: `tests/test_osaq.py`, `tests/test_osaq_solver_contract.py`,
   `tests/test_osaq_codec_oracle.py`, `tests/test_osaq_awq.py`,
   `tests/test_osaq_quality.py`, `tests/test_osaq_gpu.py`,
-  `tests/test_osaq_e2e.py`, and `tests/qcfg/test_osaq_config.py`.
+  `tests/test_osaq_e2e.py`, `tests/test_osaq_memory.py`, and
+  `tests/qcfg/test_osaq_config.py`.

@@ -103,6 +103,37 @@ def _all_finite(tensor: torch.Tensor) -> bool:
     return True
 
 
+def _symmetrize_lower_inplace(matrix: torch.Tensor) -> None:
+    """Write ``(A + A.T) / 2`` into ``matrix`` with bounded scratch.
+
+    ``eigh`` reads only the lower triangle, so the row blocks update every
+    lower entry while reusing one bounded scratch buffer.  The original upper
+    entries needed by a block have not been overwritten yet.
+    """
+
+    size = int(matrix.shape[0])
+    if size == 0:
+        return
+    element_size = int(matrix.element_size())
+    block_rows = max(1, _WORK_BYTES // max(1, size * element_size))
+    block_rows = min(block_rows, max(1, size // 4))
+    scratch = torch.empty(
+        block_rows * size, dtype=matrix.dtype, device=matrix.device
+    )
+    try:
+        for start in range(0, size, block_rows):
+            stop = min(size, start + block_rows)
+            rows = stop - start
+            lower = matrix[start:stop, :stop]
+            upper = matrix[:stop, start:stop].transpose(0, 1)
+            work = scratch[: rows * stop].view(rows, stop)
+            torch.add(lower, upper, out=work)
+            work.mul_(0.5)
+            lower.copy_(work)
+    finally:
+        del scratch
+
+
 def _validate_parameters(
     *,
     gamma: float,
@@ -177,20 +208,37 @@ def _select_basis(
     gamma: float,
     hessian_scale: float,
     compute_device: torch.device,
+    hessian_is_owned: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, int, float, float, float]:
     """Symmetrize, eigendecompose in FP64, and select the low-curvature basis."""
 
     if hessian.device.type == "mps":
         hessian = hessian.cpu()
-    h = safe_move_to(hessian, compute_device, dtype=torch.float64, copy=True)
+    hessian_requires_grad = torch.is_grad_enabled() and hessian.requires_grad
+    if (
+        hessian_is_owned
+        and not hessian_requires_grad
+        and hessian.is_contiguous()
+        and hessian.device == compute_device
+        and hessian.dtype == torch.float64
+    ):
+        h = hessian
+    else:
+        h = safe_move_to(hessian, compute_device, dtype=torch.float64, copy=True)
     if not _all_finite(h):
         raise ValueError("OSAQ received non-finite Hessian values.")
-    h_sym = h + h.T
-    h_sym.mul_(0.5)
-    del h
+    if torch.is_grad_enabled() and h.requires_grad:
+        # Keep the differentiable path out-of-place for callers that train
+        # through the solver; quantization hands disposable tensors instead.
+        h_sym = h + h.T
+        h_sym.mul_(0.5)
+        del h
+        h = h_sym
+    else:
+        _symmetrize_lower_inplace(h)
 
-    if h_sym.shape[0] == 0:
-        del h_sym
+    if h.shape[0] == 0:
+        del h
         return (
             torch.zeros((0, 0), dtype=torch.float64, device=compute_device),
             torch.empty(0, dtype=torch.long, device=compute_device),
@@ -200,11 +248,9 @@ def _select_basis(
             0.0,
         )
 
-    eigenvalues, eigenvectors = torch.linalg.eigh(h_sym)
-    del h_sym
-    if not bool(torch.isfinite(eigenvalues).all()) or not bool(
-        torch.isfinite(eigenvectors).all()
-    ):
+    eigenvalues, eigenvectors = torch.linalg.eigh(h)
+    del h
+    if not _all_finite(eigenvalues) or not _all_finite(eigenvectors):
         raise ValueError("OSAQ eigendecomposition produced non-finite values.")
 
     scaled = eigenvalues * float(hessian_scale)
@@ -280,6 +326,8 @@ def osaq_preprocess(
     device: Union[torch.device, str, None] = None,
     hessian_scale: float = 1.0,
     return_aux: bool = False,
+    _hessian_owned: bool = False,
+    _output_buffer: Optional[torch.Tensor] = None,
 ) -> OSAQResult:
     """Apply the OSAQ additive correction to a weight copy.
 
@@ -297,10 +345,16 @@ def osaq_preprocess(
             positive scale; diagnostics use the scaled energy.
         return_aux: Return the basis and coefficient matrix for tests or
             diagnostics. FP64 auxiliaries for MPS weights stay on CPU.
+        _hessian_owned: Internal ownership handoff. When true, the caller
+            transfers a disposable Hessian whose storage may be overwritten.
+        _output_buffer: Internal ownership handoff. When supplied, the caller
+            transfers a disposable tensor with the source shape/dtype/device
+            to receive corrected rows without allocating another full plane.
 
     Returns:
         An :class:`OSAQResult` holding a corrected copy of ``weight`` in the
-        source dtype/device.  The input tensors are never mutated.
+        source dtype/device.  Without the internal ownership handoffs, the
+        input tensors are never mutated.
     """
 
     if not torch.is_tensor(weight) or weight.ndim != 2:
@@ -348,6 +402,7 @@ def osaq_preprocess(
         gamma=gamma,
         hessian_scale=hessian_scale,
         compute_device=compute_device,
+        hessian_is_owned=_hessian_owned,
     )
     skipped = k == 0
     if skipped:
@@ -393,16 +448,30 @@ def osaq_preprocess(
 
     basis = basis_fp64.to(dtype=work_dtype, device=compute_device)
     del basis_fp64
-    if not bool(torch.isfinite(basis).all()):
+    if not _all_finite(basis):
         raise ValueError("OSAQ produced a non-finite basis after dtype conversion.")
     v = basis.sum(dim=1)
     vv = torch.outer(v, v)
 
-    output = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
+    if _output_buffer is None:
+        output = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
+    else:
+        if (
+            _output_buffer.shape != weight.shape
+            or _output_buffer.dtype != weight.dtype
+            or _output_buffer.device != weight.device
+        ):
+            raise ValueError(
+                "OSAQ output buffer must match weight shape, dtype and device."
+            )
+        output = _output_buffer
     coefficients_full = (
         torch.empty((rows, k), dtype=work_dtype, device=compute_device)
         if return_aux
         else None
+    )
+    preserve_grad = torch.is_grad_enabled() and (
+        weight.requires_grad or hessian.requires_grad
     )
     element_size = torch.empty(0, dtype=work_dtype).element_size()
     row_bytes = max(1, (columns + k) * element_size)
@@ -417,11 +486,18 @@ def osaq_preprocess(
         w_chunk = safe_move_to(w_chunk, compute_device, dtype=work_dtype)
         if not _all_finite(w_chunk):
             raise ValueError("OSAQ received non-finite values after dtype conversion.")
-        absolute = w_chunk.abs()
-        row_max = absolute.amax(dim=1, keepdim=True)
-        logits = (absolute - row_max) / float(temperature)
-        weights = logits.exp()
-        weights = weights / weights.sum(dim=1, keepdim=True)
+        if preserve_grad:
+            absolute = w_chunk.abs()
+            row_max = absolute.amax(dim=1, keepdim=True)
+            logits = (absolute - row_max) / float(temperature)
+            weights = logits.exp()
+            weights = weights / weights.sum(dim=1, keepdim=True)
+        else:
+            weights = w_chunk.abs()
+            row_max = weights.amax(dim=1, keepdim=True)
+            weights.sub_(row_max).div_(float(temperature))
+            weights.exp_()
+            weights.div_(weights.sum(dim=1, keepdim=True))
         coefficients = torch.empty(
             (stop - start, k), dtype=work_dtype, device=compute_device
         )
@@ -447,17 +523,37 @@ def osaq_preprocess(
                 max_residual = float(residual)
         if coefficients_full is not None:
             coefficients_full[start:stop].copy_(coefficients)
-        corrected = w_chunk + coefficients @ basis
-        corrected_source = corrected.to(dtype=weight.dtype)
-        if not bool(torch.isfinite(corrected_source).all()):
-            raise ValueError(
-                "OSAQ produced non-finite weights after conversion to the source dtype."
-            )
-        if compute_device != weight.device:
-            corrected_source = safe_move_to(corrected_source, weight.device)
-        output[start:stop].copy_(corrected_source)
+        if preserve_grad:
+            corrected = w_chunk + coefficients @ basis
+            corrected_source = corrected.to(dtype=weight.dtype)
+            if not _all_finite(corrected_source):
+                raise ValueError(
+                    "OSAQ produced non-finite weights after conversion to the source dtype."
+                )
+            if compute_device != weight.device:
+                corrected_source = safe_move_to(corrected_source, weight.device)
+            output[start:stop].copy_(corrected_source)
+        else:
+            # Reuse the softmax plane for the correction so only the cast weight
+            # chunk and one work plane coexist.
+            torch.mm(coefficients, basis, out=weights)
+            weights.add_(w_chunk)
+            if compute_device == weight.device:
+                output[start:stop].copy_(weights)
+                if not _all_finite(output[start:stop]):
+                    raise ValueError(
+                        "OSAQ produced non-finite weights after conversion to the source dtype."
+                    )
+            else:
+                corrected_source = weights.to(dtype=weight.dtype)
+                if not _all_finite(corrected_source):
+                    raise ValueError(
+                        "OSAQ produced non-finite weights after conversion to the source dtype."
+                    )
+                corrected_source = safe_move_to(corrected_source, weight.device)
+                output[start:stop].copy_(corrected_source)
 
-    if not bool(torch.isfinite(output).all()):
+    if not _all_finite(output):
         raise ValueError("OSAQ produced non-finite weights.")
 
     coefficients_out = None

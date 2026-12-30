@@ -1675,8 +1675,9 @@ class GPTQ:
             self._record_osaq_skipped()
             return None
         columns = self._original_columns
+        working = weight[:, :columns]
         result = osaq_preprocess(
-            weight[:, :columns],
+            working,
             self.H[:columns, :columns],
             gamma=cfg.gamma,
             temperature=cfg.temperature,
@@ -1686,6 +1687,7 @@ class GPTQ:
             device=cfg.device,
             hessian_scale=0.5,
             return_aux=False,
+            _output_buffer=working,
         )
         self.osaq_diagnostics = {
             "k": int(result.k),
@@ -1703,9 +1705,8 @@ class GPTQ:
             del result
             return None
         if self._tp_pad_cols:
-            # Padding is needed by the downstream block pass. Exclude it
-            # from the spectral basis, row softmax and anti-shift penalty.
-            weight[:, :columns].copy_(result.weight)
+            # Padding is needed by the downstream block pass and stayed
+            # untouched while OSAQ wrote the original columns in place.
             return weight
         return result.weight
 
