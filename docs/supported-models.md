@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
+| [ViLT VQA](#vilt-vqa) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
@@ -1683,6 +1684,20 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### ViLT VQA
+
+Load the [ViLT VQA release](https://huggingface.co/dandelin/vilt-b32-finetuned-vqa/tree/d0a1f6ab88522427a7ae76ceb6e1e1e7b68a1d08)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-vqa", device="cpu", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass an RGB image and a short
+question to `inputs = model.processor(image, text="How many people are there?", return_tensors="pt")`.
+Read the answer with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
+Keep questions within 40 tokens including special tokens. Use one image
+per example or batch images with equal resized dimensions.
+
+Calibrate with paired questions and images. GPTQ and plain AWQ pack the
+72 attention and feed-forward projections in the joint encoder. Embeddings,
+patch projection, pooling and the answer classifier stay dense.
 
 ### BridgeTower retrieval
 

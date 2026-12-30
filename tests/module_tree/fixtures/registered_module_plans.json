@@ -42,6 +42,7 @@
     "chinese_clip": "ChineseCLIPQModel",
     "clap": "ClapQModel",
     "bridgetower": "BridgeTowerQModel",
+    "vilt": "ViltQModel",
     "groupvit": "GroupViTQModel",
     "clipseg": "CLIPSegQModel",
     "siglip2": "Siglip2QModel",
@@ -2000,6 +2001,17 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViltQModel/gptq": {
+      "layers": ["vilt.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],

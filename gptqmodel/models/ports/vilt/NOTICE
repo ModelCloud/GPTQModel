@@ -1,0 +1,4 @@
+Independent implementation of ViLT (Kim et al., arXiv:2102.03334).
+Reuses the native ViT encoder and BridgeTower resize policy. Tested with
+dandelin/vilt-b32-finetuned-vqa revision d0a1f6ab88522427a7ae76ceb6e1e1e7b68a1d08
+and Transformers 5.26.0 as an external reference.
