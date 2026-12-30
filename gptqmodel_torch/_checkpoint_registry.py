@@ -1040,6 +1040,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.swin.configuration.SwinConfig": [
         "swin"
     ],
+    "gptqmodel.models.ports.swin2sr.configuration.Swin2SRConfig": [
+        "swin2sr"
+    ],
     "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": [
         "swinv2"
     ],
