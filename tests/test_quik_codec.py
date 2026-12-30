@@ -230,3 +230,67 @@ def test_payload_bytes_includes_packed_row_padding(bits):
     perm = torch.arange(11, dtype=torch.int32)
     expected = sum(t.nbytes for t in (packed, scales, sums, kept, perm, perm))
     assert payload_bytes(11, 3, bits, 2, 4) == expected
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("sum_dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_validate_rejects_inconsistent_rows_sum_across_tiles(bits, sum_dtype):
+    rows, in_features, kept = 300, 11, 2
+    low_columns = in_features - kept
+    h = 1 << (bits - 1)
+    generator = torch.Generator().manual_seed(11750 + bits)
+    codes = torch.randint(
+        -h, h, (rows, low_columns), generator=generator, dtype=torch.int8
+    )
+    qweight = pack_codes(codes, bits)
+    scales = torch.full((rows,), 0.25, dtype=sum_dtype)
+    kept_weight = torch.zeros((rows, kept), dtype=sum_dtype)
+    perm = torch.arange(in_features, dtype=torch.int32)
+    inv_perm = perm.clone()
+    rows_sum = (
+        codes.sum(dim=1, dtype=torch.int64).float() * scales.float()
+    ).to(sum_dtype)
+
+    kwargs = {
+        "in_features": in_features,
+        "out_features": rows,
+        "bits": bits,
+        "kept_columns": kept,
+    }
+    validate_quik_tensors(
+        qweight, scales, kept_weight, perm, inv_perm, rows_sum, **kwargs
+    )
+
+    # Mutate the final row so validation must reach the last row tile.
+    bad_rows_sum = rows_sum.clone()
+    bad_rows_sum[-1] += 1
+    with pytest.raises(ValueError, match="rows_sum"):
+        validate_quik_tensors(
+            qweight, scales, kept_weight, perm, inv_perm, bad_rows_sum, **kwargs
+        )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_validate_rows_sum_zero_low_columns_requires_zero(bits):
+    in_features, out_features = 4, 3
+    qweight = torch.empty((out_features, 0), dtype=torch.int32)
+    scales = torch.ones((out_features,), dtype=torch.float32)
+    kept_weight = torch.zeros((out_features, in_features), dtype=torch.float32)
+    perm = torch.arange(in_features, dtype=torch.int32)
+    inv_perm = perm.clone()
+    rows_sum = torch.zeros((out_features,), dtype=torch.float32)
+    kwargs = {
+        "in_features": in_features,
+        "out_features": out_features,
+        "bits": bits,
+        "kept_columns": in_features,
+    }
+    validate_quik_tensors(
+        qweight, scales, kept_weight, perm, inv_perm, rows_sum, **kwargs
+    )
+    bad_rows_sum = rows_sum.clone()
+    bad_rows_sum[1] = 1.0
+    with pytest.raises(ValueError, match="rows_sum"):
+        validate_quik_tensors(
+            qweight, scales, kept_weight, perm, inv_perm, bad_rows_sum, **kwargs
+        )

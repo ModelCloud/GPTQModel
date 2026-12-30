@@ -25,6 +25,9 @@ QUIK_ACTIVATION_BITS = (4, 16)
 
 _STORAGE_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
+# Bound validation scratch: each tile holds one small block of unpacked codes.
+_ROWS_SUM_TILE_ROWS = 128
+
 
 def _validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in QUIK_BITS:
@@ -303,6 +306,37 @@ def _validate_permutation(perm: torch.Tensor, inv_perm: torch.Tensor, in_feature
         raise ValueError("QUIK inv_perm is not the inverse of perm.")
 
 
+def _validate_rows_sum(
+    qweight: torch.Tensor,
+    scales: torch.Tensor,
+    rows_sum: torch.Tensor,
+    *,
+    low_columns: int,
+    out_features: int,
+    bits: int,
+) -> None:
+    """Re-derive the activation row sums in bounded output-row tiles."""
+
+    for start in range(0, out_features, _ROWS_SUM_TILE_ROWS):
+        stop = min(start + _ROWS_SUM_TILE_ROWS, out_features)
+        if low_columns:
+            codes = unpack_validated_codes(
+                qweight[start:stop], low_columns, bits, torch.int64
+            )
+            derived = codes.sum(dim=1).float() * scales[start:stop].float()
+        else:
+            derived = torch.zeros(
+                (stop - start,), dtype=torch.float32, device=rows_sum.device
+            )
+        expected = derived.to(rows_sum.dtype)
+        actual = rows_sum[start:stop]
+        if not torch.equal(expected, actual):
+            mismatch = int((expected != actual).nonzero(as_tuple=False)[0, 0])
+            raise ValueError(
+                f"QUIK rows_sum row {start + mismatch} does not match codes and scales."
+            )
+
+
 def validate_quik_tensors(
     qweight: torch.Tensor,
     scales: torch.Tensor,
@@ -363,6 +397,14 @@ def validate_quik_tensors(
             mask = ((1 << (32 - valid_bits % 32)) - 1) << (valid_bits % 32)
             if bool(((qweight[:, -1].to(torch.int64) & 0xFFFFFFFF & mask) != 0).any()):
                 raise ValueError("QUIK packed codes have non-zero padding bits.")
+    _validate_rows_sum(
+        qweight,
+        scales,
+        rows_sum,
+        low_columns=low_columns,
+        out_features=out_features,
+        bits=bits,
+    )
 
 
 def decode_quik_rows(
