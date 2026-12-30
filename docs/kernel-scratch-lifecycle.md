@@ -3835,6 +3835,89 @@ non-32-block rotation row, so the live-tensor probe is reported separately.
 | `bh` 64 block rotation, median latency | 5090 | 0.2419 ms | 0.2221 ms |
 [Tests](../tests/kernels/test_macaq_triton_memory_scratch.py)
 
+## BitsAndBytes Triton 4-bit GEMM scratch
+
+`matmul_4bit` in
+[`gptqmodel/nn_modules/qlinear/bitsandbytes_triton.py`](../gptqmodel/nn_modules/qlinear/bitsandbytes_triton.py)
+used to expand compressed `uint8` block scales into a full FP32 vector through
+`_absmax_fp32` and copy every strided operand into contiguous storage before
+launching the fused kernel.  On a `4096 x 11008` FP16 layer that expansion
+alone added 2.71 MiB to decode and 2.69 MiB to prefill, and a stride-2 packed
+weight copy could add 8 MiB.  The kernel now reads the nested codebook, nested
+scale and offset directly, accepts element strides for the activation, packed
+weights, codebooks, block scales and bias, and loads one block scale per
+`blocksize` run when the row width and K tile align.  The portable fallback
+expands compressed scales in bounded 65,536-element chunks.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: expand and copy per call"]
+        X["x"] --> XC["reshape + contiguous copy"]
+        Q["packed qweight"] --> QC["reshape + contiguous copy"]
+        A["uint8 absmax"] --> E["_absmax_fp32<br/>full FP32 scale vector"]
+        C["codebook"] --> CC["FP32 contiguous copy"]
+        B["bias"] --> BC["contiguous copy"]
+        XC --> K["_bnb_4bit_gemm_kernel"]
+        QC --> K
+        E --> K
+        CC --> K
+        BC --> K
+        K --> O["output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: strides and direct nested scales"]
+        X2["x view and strides"] --> K2["_bnb_4bit_gemm_kernel"]
+        Q2["packed qweight and stride"] --> K2
+        A2["uint8 absmax, nested codebook and scale, offset"] --> K2
+        C2["codebook and stride"] --> K2
+        B2["bias and stride"] --> K2
+        K2 --> O2["output"]
+        A2 -. "non-standard compressed state" .-> F["_absmax_fp32<br/>portable 65,536-element chunks"]
+        F -.-> K2
+    end
+```
+
+| Scratch or copy | Before | After |
+| --- | --- | --- |
+| Compressed block scales | Full FP32 `[blocks]` vector on every call | Read `uint8` index, nested codebook, nested scale and offset in the kernel; fallback expands in bounded chunks |
+| Strided activation | `reshape(-1, K).contiguous()` copy | `x` row and column strides passed as constexpr |
+| Strided packed weight, codebook, scale or bias | `.contiguous()` copy | Uniform flat stride passed to the kernel; non-uniform layouts still copy |
+| Scale loads per K tile | One load per element | One load per block when `K` and the K tile are multiples of `blocksize`; per-element otherwise |
+| Persistent state | None | None; only packed weights and existing quant-state buffers |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (GPU 0, SM 89), torch
+2.15.0+cu132, Triton 3.9.0, bitsandbytes 0.50.2, FP16 activations, shared host.
+Peak is the `torch.cuda.max_memory_allocated` delta around one call after
+warmup and `empty_cache`; the required output tensor is included.  Latency is
+the median of 30 CUDA-event iterations (5 warmups); the compressed
+`4096 x 11008` rows were measured in two alternating baseline/candidate
+rounds.  Reproduce with
+[`scripts/bench_bitsandbytes_triton_scratch.py`](../scripts/bench_bitsandbytes_triton_scratch.py).
+
+| Shape (K x N) | Rows | Input | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| 4096 x 11008 | 1 | compressed | 2.71 MiB | 0.02 MiB | 0.288 ms | 0.158 ms |
+| 4096 x 11008 | 16 | compressed | 3.02 MiB | 0.34 MiB | 0.291 ms | 0.159 ms |
+| 4096 x 11008 | 2048 | compressed | 45.69 MiB | 43.00 MiB | 26.81 ms | 13.74 ms |
+| 4096 x 4096 | 2048 | compressed, stride-2 activation | 33.00 MiB | 16.00 MiB | 10.70 ms | 5.86 ms |
+| 4096 x 4096 | 16 | compressed, stride-2 packed weight | 9.13 MiB | 0.13 MiB | 0.129 ms | 0.071 ms |
+| 4096 x 4096 | 2048 | uncompressed | 16.00 MiB | 16.00 MiB | 10.81 ms | 4.94 ms |
+
+The 4096 x 11008 and 4096 x 4096 rows after the change stay at the output
+tensor size (43.00 MiB and 16.00 MiB respectively); the uncompressed row
+already matched its output size before the change.  The block-scale broadcast
+also lowered latency across the measured shapes; it is a side effect of
+reading each scale once per block, not a separate dispatch change.
+
+[Tests](../tests/kernels/test_bitsandbytes_triton_scratch.py) cover FP64 oracle
+parity across bits, block sizes, compressed and uncompressed statistics,
+strided operands, graph replay, the portable chunked fallback, and the four
+peak ceilings that fail on the base revision.  NVIDIA SM 89 was measured;
+ROCm and other NVIDIA architectures were not run.
+
 ## BitsAndBytes INT8 FP32 activation and epilogue scratch
 
 `BitsAndBytesLinear` handles BF16/FP32 activations through a portable INT8
@@ -11451,6 +11534,10 @@ The contract and selectability details for these reference kernels are in
 - BitsAndBytes INT8 activation quantization and its FP32 epilogue keep at most
   one bounded row chunk of FP32 scratch; no per-call scratch or dense weight
   survives the forward.
+- BitsAndBytes Triton 4-bit GEMM reads compressed block scales directly and
+  passes activation, packed-weight, codebook, scale and bias strides to the
+  kernel; no expanded FP32 scale vector or contiguous operand copy survives
+  the call, and the portable fallback expands bounded 65,536-element chunks.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.
