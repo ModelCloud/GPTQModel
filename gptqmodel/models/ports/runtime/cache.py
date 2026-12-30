@@ -547,16 +547,16 @@ class StaticLayer(CacheLayerMixin):
         """
         self.device = key_states.device
         self.batch_size, self.num_heads = key_states.shape[:2]
-        self.v_head_dim = value_states.shape[-1]
-        self.k_head_dim = key_states.shape[-1]
+        self.value_head_dim = value_states.shape[-1]
+        self.key_head_dim = key_states.shape[-1]
 
         self.keys = torch.zeros(
-            (self.batch_size, self.num_heads, self.max_cache_len, self.k_head_dim),
+            (self.batch_size, self.num_heads, self.max_cache_len, self.key_head_dim),
             dtype=key_states.dtype,
             device=self.device,
         )
         self.values = torch.zeros(
-            (self.batch_size, self.num_heads, self.max_cache_len, self.v_head_dim),
+            (self.batch_size, self.num_heads, self.max_cache_len, self.value_head_dim),
             dtype=value_states.dtype,
             device=self.device,
         )

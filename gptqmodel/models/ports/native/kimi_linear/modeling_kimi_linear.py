@@ -66,7 +66,7 @@ class KimiLinearAttn(DeepseekV3Attn):
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.qk_head_dim = config.qk_head_dim
         self.q_lora_rank, self.kv_lora_rank = config.q_lora_rank, config.kv_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.is_causal = True
         self.g_proj = None
         self.scaling = self.qk_head_dim**-0.5
@@ -81,9 +81,9 @@ class KimiLinearAttn(DeepseekV3Attn):
         )
         self.kv_a_layernorm = KimiLinearRMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim), bias=False
         )
-        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         return query, key

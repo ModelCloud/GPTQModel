@@ -98,12 +98,12 @@ class MiMoV2FlashAttn(nn.Module):
         self.sliding_window = config.sliding_window if sliding else None
         self.is_causal = True
         self.head_dim = config.head_dim
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.sinks = nn.Parameter(torch.empty(heads)) if sliding else None
         self.q = nn.Linear(config.hidden_size, heads * self.head_dim, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, kv * self.v_head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(heads * self.v_head_dim, config.hidden_size, bias=False)
+        self.v = nn.Linear(config.hidden_size, kv * self.value_head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(heads * self.value_head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x, dim):
@@ -111,7 +111,7 @@ class MiMoV2FlashAttn(nn.Module):
 
         q = heads(self.q(hidden_states), self.head_dim)
         k = heads(self.k(hidden_states), self.head_dim)
-        v = heads(self.v(hidden_states), self.v_head_dim)
+        v = heads(self.v(hidden_states), self.value_head_dim)
         if self.config.attention_value_scale is not None:
             v = v * self.config.attention_value_scale
         dim = position_embeddings[0].size(-1)

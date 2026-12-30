@@ -146,7 +146,7 @@ class _IndexedAttn(nn.Module):
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.qk_head_dim = config.qk_head_dim
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         self.sinks = nn.Parameter(torch.full((self.attn_heads,), config.learnable_sink_init))
@@ -158,10 +158,10 @@ class _IndexedAttn(nn.Module):
         )
         self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, config.projection_norm_eps)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim), bias=False
         )
-        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
-        self.gate = nn.Linear(config.hidden_size, self.attn_heads * self.v_head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, self.attn_heads * self.value_head_dim, bias=False)
         self.skip_topk = config.indexer_types[idx] == "shared"
         self.indexer = None if self.skip_topk else _Indexer(config, idx)
         if self.indexer is not None:

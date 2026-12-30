@@ -315,7 +315,7 @@ class DeepseekV2Attn(nn.Module):
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.q_head_dim = config.qk_nope_head_dim + config.qk_rope_head_dim
         self.kv_groups = 1  # keys/values are expanded to every head from the latent
@@ -332,9 +332,9 @@ class DeepseekV2Attn(nn.Module):
         )
         self.kv_a_layernorm = DeepseekV2RMSNorm(config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            config.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            config.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim), bias=False
         )
-        self.out = nn.Linear(self.attn_heads * self.v_head_dim, self.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, self.hidden_size, bias=config.attention_bias)
 
         self.scaling = self.q_head_dim ** (-0.5)
         rope_parameters = config.rope_parameters or {}
@@ -364,8 +364,8 @@ class DeepseekV2Attn(nn.Module):
         # Invoke the checkpoint-owned projection (also after quantization) instead of absorbing its weight.
         kv_len = compressed_kv.shape[-2]
         kv = self.kv_b_proj(compressed_kv.squeeze(1))
-        kv = kv.view(bsz, kv_len, self.attn_heads, self.qk_nope_head_dim + self.v_head_dim).transpose(1, 2)
-        k_nope, value_states = kv.split([self.qk_nope_head_dim, self.v_head_dim], dim=-1)
+        kv = kv.view(bsz, kv_len, self.attn_heads, self.qk_nope_head_dim + self.value_head_dim).transpose(1, 2)
+        k_nope, value_states = kv.split([self.qk_nope_head_dim, self.value_head_dim], dim=-1)
         query_states = torch.cat((q_nope, q_pe), dim=-1)
         key_states = torch.cat((k_nope, k_pe.expand(-1, self.attn_heads, -1, -1)), dim=-1)
 
