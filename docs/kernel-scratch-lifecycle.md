@@ -3300,6 +3300,101 @@ Together with the GEMV and Marlin suites, on unmodified base `a162dd4f8`,
 62 correctness, boundary and control nodes pass. After the change all 80 pass
 on RTX 4090; on RTX 5090 65 pass and the 15 Ada-only tiling peak nodes skip.
 
+## Native AWQ GEMV and GEMV_FAST bias epilogue
+
+The native AWQ GEMV family (`gemv_forward`, `gemmv2_forward`,
+`gemv_fast_forward_decode` and `gemm_fast_forward_prefill`) accumulates in
+FP32.  A biased layer used to request an FP32 output plane, add the stored bias
+on the host and allocate a second activation-dtype plane for the cast.  The
+kernels now take an optional contiguous 1-D FP16/FP32 bias that joins the
+complete FP32 reduction before the single output rounding.  BF16 activations
+and BF16/FP64 biases keep the historical host path so their rounding and
+precision do not change.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: FP32 output plane plus host bias and cast"]
+        X0["x: M x K"] --> K0["native GEMV / GEMV_FAST / GEMMV2<br/>fp32_output=True"]
+        K0 --> F0["FP32 output M x N"]
+        B0["stored bias"] --> A0["host out.add_(bias)"]
+        F0 --> A0
+        A0 --> C0["out.to(activation dtype)"]
+        C0 --> Y0["FP16/BF16 output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bias fused into the FP32 reduction"]
+        X1["x: M x K"] --> G1{"FP16 activation and<br/>1-D FP16/FP32 bias?"}
+        G1 -- "yes" --> K1["native GEMV / GEMV_FAST / GEMMV2<br/>adds bias to FP32 reduction"]
+        B1["stored bias"] --> K1
+        K1 --> Y1["output in activation dtype<br/>single rounding"]
+        G1 -- "no: BF16 input or BF16/FP64 bias" --> K2["native kernel fp32_output=True"]
+        B1 --> A2["host add_ and cast"]
+        K2 --> A2
+        A2 --> Y2["output in activation dtype"]
+    end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class G1,K2,A2,Y2 fallback
+```
+
+The kernel entry points live in
+[`gemm_cuda.cu`](../gptqmodel_ext/awq/quantization_new/gemm/gemm_cuda.cu),
+[`gemv_cuda.cu`](../gptqmodel_ext/awq/quantization_new/gemv/gemv_cuda.cu),
+[`gemm_cuda_gen.cu`](../gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu) and
+[`gemv_cuda.cu`](../gptqmodel_ext/awq/quantization/gemv_cuda.cu).  The Python
+launchers are
+[`gemv_fast_awq.py`](../gptqmodel/nn_modules/qlinear/gemv_fast_awq.py) and
+[`gemv_awq.py`](../gptqmodel/nn_modules/qlinear/gemv_awq.py); the native GEMM
+host epilogue in
+[`gemm_awq.py`](../gptqmodel/nn_modules/qlinear/gemm_awq.py) also adds its
+split-K bias in place instead of allocating a second FP32 plane.
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| GEMV_FAST prefill / decode bias epilogue | FP32 output plane plus activation-dtype cast plane live together; host bias add | Bias added to the FP32 reduction inside the kernel; only the visible activation-dtype output plane |
+| GEMV / GEMV2 bias epilogue | Same FP32 output plane plus cast plane | Bias added in the GEMV warp reduction or the FP32 split-K reduce kernel; only the visible output plane |
+| Native GEMM split-K bias add | `(out + bias).to(dtype)` allocated a second FP32 plane (and kept the FP32 plane through an FP64 promotion) | In-place FP32 add; FP64 bias promotes the FP32 plane once and then casts |
+| Persistent state | Packed weights, scales and zeros only | Unchanged; no dense weight or scratch retained |
+
+Measured on an RTX 4090 (SM 8.9, torch 2.15.0+cu132, CUDA 13.2) on a shared
+host with GPU 0 idle (4 MiB used, 0% utilization) and no exclusive lock.  Peak
+is the synchronized `torch.cuda.max_memory_allocated` delta over the resident
+packed module and input; latency is the interleaved `scripts/bench_ab.py`
+median (8 rounds x 20 calls, noise floor 3.0%, A/A self-check 1.00x within
+noise).  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_native_bias_scratch.py --rounds 8 --iters 20
+```
+
+| Kernel / shape (M x K -> N) | Bias | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| GEMV_FAST prefill 512 x 4096 -> 11008 | FP16 | 32.25 MiB | 10.75 MiB | 259.9 us | 240.3 us | 1.08x faster, bitwise |
+| GEMV_FAST prefill 2048 x 4096 -> 11008 | FP16 | 129.00 MiB | 43.00 MiB | 1143.2 us | 835.0 us | 1.37x faster, bitwise |
+| GEMV_FAST prefill 512 x 4096 -> 11008 | FP32 | 32.25 MiB | 10.75 MiB | 254.9 us | 239.0 us | 1.07x faster, bitwise |
+| GEMV_FAST prefill 2048 x 4096 -> 11008 | FP32 | 129.00 MiB | 43.00 MiB | 1135.2 us | 828.1 us | 1.37x faster, bitwise |
+| GEMV_FAST decode M=4, 4096 -> 11008 | FP16 | 0.25 MiB | 0.08 MiB | 39.3 us | 39.1 us | within noise, bitwise |
+| GEMV2 prefill 512 x 4096 -> 11008 | FP16 | 64.50 MiB | 53.75 MiB | 630.2 us | 565.2 us | 1.11x faster, bitwise |
+| GEMV2 prefill 2048 x 4096 -> 11008 | FP16 | 129.00 MiB | 86.00 MiB | 2581.0 us | 2227.3 us | 1.16x faster, bitwise |
+| GEMV2 prefill 2048 x 4096 -> 11008 (bias FP32) | FP32 | 129.00 MiB | 86.00 MiB | 2618.9 us | 2264.4 us | 1.16x faster, bitwise |
+| GEMV decode M=4, 4096 -> 11008 | FP16 | 0.25 MiB | 0.08 MiB | 60.3 us | 56.9 us | 1.06x faster, bitwise |
+
+The fused outputs match the previous host epilogue bit for bit and stay within
+`2.85e-4` relative of the independent FP64 oracle, inside the `2e-3` inference
+limit.  No cell regressed beyond the noise floor.  The forward dtype contract
+is unchanged: the output dtype equals the activation dtype, no dtype-keyed
+cache is introduced, and no sorting or top-k selection is involved.
+
+The regression suite is
+[`tests/kernels/test_awq_native_bias_scratch.py`](../tests/kernels/test_awq_native_bias_scratch.py):
+on unmodified base `4ad2d6fff` 12 of its 30 nodes fail at peak assertions
+(GEMV_FAST prefill 32.25 / 129.00 MiB, GEMV 64.50 / 129.00 MiB, decode
+0.252 / 0.441 MiB); all 30 pass after the change.  Kernel contracts and the
+per-kernel tables are in [native AWQ GEMV bias epilogue](awq-native-gemv-bias-epilogue.md).
+
 ## BitBLAS repack and forward staging
 
 BitBLAS consumes its own packed layout, so GPTQ and AWQ checkpoints are
