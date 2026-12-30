@@ -230,6 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
+| [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -1940,6 +1941,22 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### OWL-ViT Base Patch32
+
+Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
+for text-guided object detection. With a PIL image, call
+`detector = GPTQModel.load("google/owlvit-base-patch32", device="cpu")` and
+`inputs = detector.processor(images=image, text=["a photo of a dog", "a photo of a cat"])`.
+Tokenicer prepares the CLIP queries. Run `outputs = detector(**inputs)`, then use
+`detector.processor.post_process_grounded_object_detection(outputs, threshold=0.1, target_sizes=[(image.height, image.width)])`
+to get scores, zero-based query indices and corner coordinates in pixels.
+For multiple images, supply a common list of queries or equal-length lists per image.
+
+Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
+plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
+normalization, CLIP output projections and detection heads stay dense.
+Image-guided queries and AWQ scale folding are outside this profile.
 
 ### YOLOS Tiny
 

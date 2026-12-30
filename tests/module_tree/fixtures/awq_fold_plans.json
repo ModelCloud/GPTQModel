@@ -530,6 +530,16 @@
       }
     }
   },
+  "owlvit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/owlvit/config.json"},
+      "layers": {
+        "owlvit.vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "yolos": {
     "default": {
       "spec": {"fixture": "fixtures/ports/yolos/config.json"},
