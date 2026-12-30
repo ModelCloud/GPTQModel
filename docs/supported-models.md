@@ -209,6 +209,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
@@ -1609,6 +1610,23 @@ for calibration. Four-bit GPTQ and plain AWQ with group size 32 pack six
 projections in each of the 12 vision blocks. The pooling attention, text tower,
 patch and position embeddings, norms, and similarity parameters remain dense.
 This entry covers the paired SiglipModel checkpoint.
+
+
+### Chinese CLIP
+
+Download the [Chinese CLIP ViT-B/16 safetensors revision](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/f2a455dcf33a4efd2db7c1e02f7f431a70a4b0cd)
+including `config.json`, `preprocessor_config.json`, `vocab.txt` and
+`model.safetensors`. The main branch's PyTorch file includes a noncontiguous
+tensor that DataShoal rejects. Load the local snapshot with
+`model = GPTQModel.load(path, device="cpu")`. Assign
+`inputs = model.processor(images=image, text=["春节", "圣诞节"])`, then call
+`model.model(**inputs)` and read `logits_per_image`. Tokenicer handles
+the released BERT vocabulary.
+
+Calibrate with image-only rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
+projections in each vision layer. The text tower, embedding layers, norms,
+feature projections and logit scale stay dense. AWQ folds no scales.
 
 ### CLIPSeg RD64 refined
 
