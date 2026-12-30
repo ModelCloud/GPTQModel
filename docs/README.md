@@ -298,6 +298,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+- [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [EXL3 prefill row tiles and reconstruct release](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release)
 - [EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles)
 - [EXL3 grouped routed-expert prefill chunks](kernel-scratch-lifecycle.md#exl3-grouped-routed-expert-prefill-chunks)

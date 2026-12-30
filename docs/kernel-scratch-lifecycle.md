@@ -6854,6 +6854,118 @@ On unmodified base `d80f3ba6c`, the allocation and CUDA peak cases fail at their
 intended assertions (the CUDA peak is 352.00 MiB against the 256.00 MiB
 budget); the benchmark script also shows the CPU RSS delta halving.
 
+## SpQR solver and decode scratch
+
+SpQR's quantizer and portable Torch decoder kept full-projection scratch planes
+in both phases.  The solver computed column variance with one
+`work.var(dim=0)` call, which on CUDA allocates a full-projection workspace
+(128 MiB for a 2048 x 2048 FP32 matrix); it also kept int64 `q_codes`,
+`s_codes` and `z_codes` beside an FP32 decoded copy and a source-dtype cast, and
+packed with full-matrix int32 work and bit planes.  The decoder unpacked int64
+code planes and expanded `scale`/`zero` back to `[rows, in_features]` before
+the multiply.  Both phases now bound their scratch: column variance is reduced
+in 128-column chunks, code buffers are one byte per code, the solver writes
+directly into its source-dtype replay output, packing works in a bounded bit
+chunk, unpacking gathers two adjacent bytes per column, and decoding applies
+grouped `sub_`/`mul_` without expanded scale/zero planes.
+
+```mermaid
+flowchart LR
+    subgraph OLDQ["Before: full-projection SpQR scratch"]
+        W0["weight fp16"] --> W1["work fp32 copy"]
+        W1 --> V0["work.var(dim=0)<br/>full workspace"]
+        V0 --> T0["tau"]
+        W1 --> C0["q_codes/s_codes/z_codes<br/>int64"]
+        W1 --> D0["decoded_weight fp32"]
+        D0 --> D1["decoded_cpu cast"]
+        C0 --> P0["pack_codes<br/>full int32 work and planes"]
+        P0 --> U0["unpack_codes<br/>int64 planes"]
+        U0 --> E0["repeat_interleave<br/>expanded scale and zero"]
+        E0 --> R0["decoded fp32 tile"]
+        R0 --> G0["FP32 linear"]
+        G0 --> O0["output"]
+    end
+    C0 -.->|"non-finite grid or FP16 outlier overflow"| X0["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWQ["After: bounded SpQR scratch"]
+        W1["weight fp16"] --> W2["work fp32 copy"]
+        W2 --> V1["_column_variance<br/>128-column chunks"]
+        V1 --> T1["tau"]
+        W2 --> C1["uint8 code buffers"]
+        W2 --> D1["decoded_cpu source dtype<br/>written per column"]
+        C1 --> P1["pack_codes<br/>bounded bit chunks"]
+        D1 --> M1["chunked float64 MSE"]
+        P1 --> U1["unpack_codes<br/>two-byte int16 gather"]
+        U1 --> B1["grouped sub_/mul_<br/>no expanded planes"]
+        B1 --> R1["decoded fp32 tile"]
+        R1 --> G1["FP32 linear"]
+        G1 --> O1["output"]
+    end
+    C1 -.->|"non-finite grid or FP16 outlier overflow"| X1["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Solver column variance, 2048 x 2048 FP32 | One `work.var(dim=0)` call, up to 128 MiB internal workspace | `_column_variance` in 128-column chunks, at most 8 MiB |
+| Solver code buffers | `int64` `q_codes`, `s_codes`, `z_codes` (32 MiB for 2048 x 2048 `q_codes`) | `uint8` code buffers (4 MiB) |
+| Solver decoded output | FP32 `decoded_weight` plus a source-dtype cast copy | Direct write into the source-dtype `quantized_weight` |
+| Bit packing | Full int32 work plus int64/int32 bit planes | 2 Mbit row chunks written into uint8 bit positions |
+| Code unpacking | Full int64 result plus per-bit int64 planes | Two adjacent bytes combined in int16, uint8 decode result |
+| Scale/zero expansion | `repeat_interleave` materializes `[rows, K]` copies | Grouped `sub_`/`mul_` broadcasts over `[rows, groups, group_size]` |
+| Sparse outlier sort | Composite int64 `(row, col)` key and argsort | Stable argsort on row; column-major insertion preserves column order |
+| Finite checks and MSE | Full-size bool and FP64 temporaries | Bounded row chunks with in-place difference and square |
+
+Measured on an idle RTX 4090 (GPU index 1, SM89, torch 2.15.0+cu132, CUDA
+13.2) on a shared host with
+[`scripts/bench_spqr_scratch.py`](../scripts/bench_spqr_scratch.py) for the
+codec and forward arms, and `--fit-only` against the same script on an
+`origin/main` checkout for the solver arm.  Peak is
+`torch.cuda.max_memory_allocated` above the resident input/packed buffers;
+latency is the alternating `scripts/bench_ab.py` median
+(`--rounds 6 --iters 10 --warmup 3 --warm-gpu-seconds 0.5`).  The measured
+noise floor was 3.0% except the M=1 forward row at 14.8%.  All payloads and
+outputs were bitwise equal across the arms except the reported MSE last digit
+(chunked FP64 sum order).
+
+| Case | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `fit_spqr_weight` 2048 x 2048 FP16, simplified outliers | 154.51 MiB | 35.55 MiB | 358.81 ms | 348.11 ms | within host spread, -119.0 MiB |
+| `pack_codes` 2048 x 2048 3-bit | 86.0 MiB | 7.5 MiB | 0.541 ms | 0.537 ms | 1.01x, within noise |
+| `decode_spqr_rows` tile 512 x 2048 | 32.0 MiB | 11.4 MiB | 0.500 ms | 0.422 ms | 1.19x, -20.6 MiB |
+| `SpQRLinear.forward` M=1 | 36.0 MiB | 12.1 MiB | 2.031 ms | 1.727 ms | 1.18x, -23.9 MiB |
+| `SpQRLinear.forward` M=16 | 36.3 MiB | 12.4 MiB | 2.053 ms | 1.743 ms | 1.18x, -23.9 MiB |
+| `SpQRLinear.forward` M=2048 | 72.0 MiB | 48.1 MiB | 2.130 ms | 1.834 ms | 1.16x, -23.9 MiB |
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=<tree> /root/venv/bin/python \
+  -m scripts.bench_spqr_scratch --device cuda:0 \
+  --rounds 6 --iters 10 --warmup 3 --warm-gpu-seconds 0.5
+# Baseline fit arm, using the same script against the unmodified checkout:
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=<base>:<tree> /root/venv/bin/python \
+  <tree>/scripts/bench_spqr_scratch.py --device cuda:0 --fit-only
+```
+
+The forward rows include a bias and the returned output tensor, so their peak
+is higher than the decoder-only row.  The fit arm's peak includes the returned
+payload and source-dtype replay weight.  `_column_variance` chunks independent
+columns, which can shift the last FP32 variance bit and therefore a boundary
+outlier decision; the quantized payloads, CSR tables and replay weights were
+bitwise equal on the exercised fixtures.  The regression tests are
+[`tests/test_spqr_scratch_memory.py`](../tests/test_spqr_scratch_memory.py):
+independent bit packing and decode-reference parity across CPU and CUDA, and
+CUDA peak bounds for the solver, decoder tile, small-M decode and large-M
+prefill.  On the pre-change tree the solver, decoder and forward memory cases
+fail at their intended assertions (43.5 MiB against 20 MiB, 32.0 MiB against
+16 MiB, and 32.0 MiB against 16 MiB), and the packing test fails because the
+new dtype option is absent.
+
 ## GPTAQ and FOEM quantization block scratch
 
 GPTAQ and FOEM share GPTQ's per-column solver, but their native-correction

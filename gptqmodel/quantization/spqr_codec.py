@@ -67,17 +67,13 @@ def packed_bytes(count: int, bits: int = SPQR_BITS) -> int:
     return (count * bits + 7) // 8
 
 
-def spqr_group_count(
-    in_features: int, group_size: int = SPQR_GROUP_SIZE
-) -> int:
+def spqr_group_count(in_features: int, group_size: int = SPQR_GROUP_SIZE) -> int:
     in_features = _positive_int(in_features, "in_features")
     group_size = _positive_int(group_size, "group_size")
     return (in_features + group_size - 1) // group_size
 
 
-def spqr_row_group_count(
-    out_features: int, row_group_size: int = SPQR_ROW_GROUP_SIZE
-) -> int:
+def spqr_row_group_count(out_features: int, row_group_size: int = SPQR_ROW_GROUP_SIZE) -> int:
     out_features = _positive_int(out_features, "out_features")
     row_group_size = _positive_int(row_group_size, "row_group_size")
     return (out_features + row_group_size - 1) // row_group_size
@@ -87,9 +83,7 @@ def _validate_code_tensor(codes: torch.Tensor, bits: int, name: str) -> None:
     if not isinstance(codes, torch.Tensor):
         raise TypeError(f"SpQR {name} must be a torch.Tensor.")
     if codes.ndim != 2:
-        raise ValueError(
-            f"SpQR {name} must be two-dimensional, got shape {tuple(codes.shape)}."
-        )
+        raise ValueError(f"SpQR {name} must be two-dimensional, got shape {tuple(codes.shape)}.")
     if codes.dtype not in (
         torch.uint8,
         torch.int8,
@@ -97,16 +91,11 @@ def _validate_code_tensor(codes: torch.Tensor, bits: int, name: str) -> None:
         torch.int32,
         torch.int64,
     ):
-        raise ValueError(
-            f"SpQR {name} must have an integer dtype, got {codes.dtype}."
-        )
+        raise ValueError(f"SpQR {name} must have an integer dtype, got {codes.dtype}.")
     limit = 1 << bits
     minimum, maximum = torch.aminmax(codes)
     if bool((minimum < 0) | (maximum >= limit)):
-        raise ValueError(
-            f"SpQR {name} values must be in [0, {limit - 1}], got "
-            f"min={int(minimum)} max={int(maximum)}."
-        )
+        raise ValueError(f"SpQR {name} values must be in [0, {limit - 1}], got min={int(minimum)} max={int(maximum)}.")
 
 
 def pack_codes(codes: torch.Tensor, bits: int = SPQR_BITS) -> torch.Tensor:
@@ -120,53 +109,102 @@ def pack_codes(codes: torch.Tensor, bits: int = SPQR_BITS) -> torch.Tensor:
     nbytes = packed_bytes(columns, bits)
     if rows == 0 or columns == 0:
         return torch.zeros((rows, nbytes), dtype=torch.uint8, device=codes.device)
-    positions = torch.arange(columns, device=codes.device, dtype=torch.int64) * bits
-    work = torch.zeros((rows, nbytes), dtype=torch.int32, device=codes.device)
-    for bit in range(bits):
-        byte_index = (positions + bit) // 8
-        bit_mask = (1 << ((positions + bit) % 8)).to(torch.int32)
-        plane = ((codes.to(torch.int64) >> bit) & 1).to(torch.int32)
-        work.index_add_(1, byte_index, plane * bit_mask.unsqueeze(0))
-    return work.clamp_(0, 255).to(torch.uint8)
+    device = codes.device
+    packed = torch.empty((rows, nbytes), dtype=torch.uint8, device=device)
+    bits_per_row = columns * bits
+    padded_bits = nbytes * 8
+    # Pack bounded row chunks: each bit is written into its final byte
+    # position directly, so no full-matrix int32/int64 scratch is needed.
+    bit_budget = 1 << 21
+    rows_per_chunk = max(1, bit_budget // max(1, padded_bits))
+    weights = torch.tensor([1, 2, 4, 8, 16, 32, 64, 128], dtype=torch.uint8, device=device)
+    for row_start in range(0, rows, rows_per_chunk):
+        row_stop = min(row_start + rows_per_chunk, rows)
+        chunk = codes[row_start:row_stop].to(torch.uint8)
+        padded = torch.zeros((row_stop - row_start, padded_bits), dtype=torch.uint8, device=device)
+        for bit in range(bits):
+            shift = torch.tensor(bit, dtype=torch.uint8)
+            padded[:, bit:bits_per_row:bits] = (chunk >> shift) & 1
+        byte_bits = padded.view(row_stop - row_start, nbytes, 8)
+        packed[row_start:row_stop] = (byte_bits * weights).sum(dim=-1, dtype=torch.uint8)
+    return packed
 
 
 def unpack_codes(
-    packed: torch.Tensor, rows: int, columns: int, bits: int = SPQR_BITS
+    packed: torch.Tensor,
+    rows: int,
+    columns: int,
+    bits: int = SPQR_BITS,
+    dtype: torch.dtype = torch.int64,
 ) -> torch.Tensor:
-    """Unpack low-bit-first uint8 bytes into ``[rows, columns]`` int64 codes."""
+    """Unpack low-bit-first uint8 bytes into ``[rows, columns]`` integer codes."""
 
     bits = _positive_int(bits, "bits")
     rows = _nonnegative_int(rows, "rows")
     columns = _nonnegative_int(columns, "columns")
+    if dtype not in (
+        torch.uint8,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+    ):
+        raise ValueError(f"SpQR unpack dtype must be an integer dtype, got {dtype}.")
     if not isinstance(packed, torch.Tensor) or packed.dtype != torch.uint8:
         raise ValueError("SpQR packed codes must be a uint8 torch.Tensor.")
     if packed.ndim != 2:
-        raise ValueError(
-            "SpQR packed codes must be two-dimensional, got shape "
-            f"{tuple(packed.shape)}."
-        )
+        raise ValueError(f"SpQR packed codes must be two-dimensional, got shape {tuple(packed.shape)}.")
     expected = packed_bytes(columns, bits)
     if tuple(packed.shape) != (rows, expected):
-        raise ValueError(
-            f"SpQR packed codes must have shape {(rows, expected)}, "
-            f"got {tuple(packed.shape)}."
-        )
+        raise ValueError(f"SpQR packed codes must have shape {(rows, expected)}, got {tuple(packed.shape)}.")
     if rows == 0 or columns == 0:
-        return torch.empty((rows, columns), dtype=torch.int64, device=packed.device)
-    positions = torch.arange(columns, device=packed.device, dtype=torch.int64) * bits
-    result = torch.zeros((rows, columns), dtype=torch.int64, device=packed.device)
-    for bit in range(bits):
-        offsets = positions + bit
-        byte_index = offsets // 8
-        shift = offsets % 8
-        bits_plane = (packed[:, byte_index] >> shift) & 1
-        result |= bits_plane.to(torch.int64) << bit
+        return torch.empty((rows, columns), dtype=dtype, device=packed.device)
+    device = packed.device
+    result = torch.empty((rows, columns), dtype=dtype, device=device)
+    element_budget = (1 << 20) if dtype == torch.uint8 else (1 << 18)
+    chunk_rows = max(1, element_budget // max(1, columns))
+    if bits <= 8:
+        # A code of at most 8 bits starting at an arbitrary bit offset fits in
+        # two adjacent bytes.  Gather both bytes, combine them in 16 bits, and
+        # shift once per column: fewer kernels and less scratch than per-bit
+        # planes.
+        padded = torch.empty((rows, int(packed.shape[1]) + 1), dtype=torch.uint8, device=device)
+        padded[:, : packed.shape[1]] = packed
+        padded[:, -1] = 0
+        positions = torch.arange(columns, device=device, dtype=torch.int64) * bits
+        byte_index = positions // 8
+        shift = (positions % 8).to(torch.int16)
+        mask = (1 << bits) - 1
+        for row_start in range(0, rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, rows)
+            chunk = padded[row_start:row_stop]
+            low = chunk[:, byte_index].to(torch.int16)
+            high = chunk[:, byte_index + 1].to(torch.int16)
+            combined = low | (high << 8)
+            codes = (combined >> shift) & mask
+            result[row_start:row_stop] = codes.to(dtype)
+        return result
+    positions = torch.arange(columns, device=device, dtype=torch.int64) * bits
+    bit_offsets = [
+        (
+            ((positions + bit) // 8),
+            ((positions + bit) % 8).to(torch.uint8),
+        )
+        for bit in range(bits)
+    ]
+    one = torch.tensor(1, dtype=torch.uint8, device=device)
+    for row_start in range(0, rows, chunk_rows):
+        row_stop = min(row_start + chunk_rows, rows)
+        chunk = packed[row_start:row_stop]
+        acc = torch.zeros((row_stop - row_start, columns), dtype=torch.int64, device=device)
+        for bit, (byte_index, shift) in enumerate(bit_offsets):
+            plane = (chunk[:, byte_index] >> shift) & one
+            acc |= plane.to(torch.int64) << bit
+        result[row_start:row_stop] = acc
     return result
 
 
-def pack_group_codes(
-    s_codes: torch.Tensor, z_codes: torch.Tensor
-) -> torch.Tensor:
+def pack_group_codes(s_codes: torch.Tensor, z_codes: torch.Tensor) -> torch.Tensor:
     """Pack ``S`` and ``Z`` code matrices into interleaved 3-bit pairs."""
 
     if not isinstance(s_codes, torch.Tensor) or not isinstance(z_codes, torch.Tensor):
@@ -174,9 +212,7 @@ def pack_group_codes(
     if s_codes.ndim != 2 or z_codes.ndim != 2:
         raise ValueError("SpQR group codes must be two-dimensional.")
     if tuple(s_codes.shape) != tuple(z_codes.shape):
-        raise ValueError(
-            f"SpQR S/Z code shapes differ: {tuple(s_codes.shape)} vs {tuple(z_codes.shape)}."
-        )
+        raise ValueError(f"SpQR S/Z code shapes differ: {tuple(s_codes.shape)} vs {tuple(z_codes.shape)}.")
     _validate_code_tensor(s_codes, SPQR_BITS, "S codes")
     _validate_code_tensor(z_codes, SPQR_BITS, "Z codes")
     rows, groups = (int(s_codes.shape[0]), int(s_codes.shape[1]))
@@ -185,13 +221,16 @@ def pack_group_codes(
 
 
 def unpack_group_codes(
-    packed: torch.Tensor, out_features: int, groups: int
+    packed: torch.Tensor,
+    out_features: int,
+    groups: int,
+    dtype: torch.dtype = torch.int64,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Unpack interleaved S/Z group codes into two ``[rows, groups]`` tensors."""
 
     rows = _positive_int(out_features, "out_features")
     groups = _nonnegative_int(groups, "groups")
-    values = unpack_codes(packed, rows, groups * 2, bits=SPQR_BITS)
+    values = unpack_codes(packed, rows, groups * 2, bits=SPQR_BITS, dtype=dtype)
     pair = values.reshape(rows, groups, 2)
     return pair[..., 0].contiguous(), pair[..., 1].contiguous()
 
@@ -297,13 +336,9 @@ def validate_spqr_tensors(
         if not isinstance(tensor, torch.Tensor):
             raise ValueError(f"SpQR {name} must be a torch.Tensor.")
         if tensor.dtype != dtype:
-            raise ValueError(
-                f"SpQR {name} must have dtype {dtype}, got {tensor.dtype}."
-            )
+            raise ValueError(f"SpQR {name} must have dtype {dtype}, got {tensor.dtype}.")
         if shape is not None and tuple(tensor.shape) != shape:
-            raise ValueError(
-                f"SpQR {name} must have shape {shape}, got {tuple(tensor.shape)}."
-            )
+            raise ValueError(f"SpQR {name} must have shape {shape}, got {tuple(tensor.shape)}.")
     if cols.ndim != 1 or vals.ndim != 1 or cols.shape != vals.shape:
         raise ValueError(
             "SpQR cols and vals must be equal-length one-dimensional tensors, got "
@@ -323,9 +358,7 @@ def validate_spqr_tensors(
     _validate_padding(qweight, in_features, bits, "qweight")
     _validate_padding(group_codes, 2 * groups, bits, "group_codes")
     if rows.ndim != 1 or int(rows[0]) != 0 or rows[-1].item() != cols.numel():
-        raise ValueError(
-            "SpQR rows must start at 0 and end at the number of sparse entries."
-        )
+        raise ValueError("SpQR rows must start at 0 and end at the number of sparse entries.")
     if bool((rows[1:] < rows[:-1]).any()):
         raise ValueError("SpQR rows must be non-decreasing.")
     if cols.numel() > 0:
@@ -340,9 +373,7 @@ def validate_spqr_tensors(
             for start, end in zip(starts.tolist(), ends.tolist()):
                 segment = cols[start : end + 1]
                 if segment.numel() > 1 and bool((segment[1:] <= segment[:-1]).any()):
-                    raise ValueError(
-                        "SpQR sparse columns must be strictly sorted within each row."
-                    )
+                    raise ValueError("SpQR sparse columns must be strictly sorted within each row.")
 
 
 def decode_spqr_rows(
@@ -372,9 +403,7 @@ def decode_spqr_rows(
     if row_stop is None:
         row_stop = out_features
     if row_start < 0 or row_stop > out_features or row_start > row_stop:
-        raise ValueError(
-            f"SpQR row range [{row_start}, {row_stop}) is outside [0, {out_features}]."
-        )
+        raise ValueError(f"SpQR row range [{row_start}, {row_stop}) is outside [0, {out_features}].")
     if validate:
         validate_spqr_tensors(
             qweight,
@@ -398,14 +427,19 @@ def decode_spqr_rows(
     work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
     groups = spqr_group_count(in_features, group_size)
     q_codes = unpack_codes(
-        qweight[row_start:row_stop], tile_rows, in_features, bits=SPQR_BITS
+        qweight[row_start:row_stop],
+        tile_rows,
+        in_features,
+        bits=SPQR_BITS,
+        dtype=torch.uint8,
     )
     s_codes, z_codes = unpack_group_codes(
-        group_codes[row_start:row_stop], tile_rows, groups
+        group_codes[row_start:row_stop],
+        tile_rows,
+        groups,
+        dtype=torch.uint8,
     )
-    global_rows = torch.arange(
-        row_start, row_stop, device=device, dtype=torch.int64
-    )
+    global_rows = torch.arange(row_start, row_stop, device=device, dtype=torch.int64)
     row_blocks = global_rows // int(row_group_size)
     ss_rows = ss[row_blocks].to(work_dtype)
     zs_rows = zs[row_blocks].to(work_dtype)
@@ -413,17 +447,27 @@ def decode_spqr_rows(
     zz_rows = zz[row_blocks].to(work_dtype)
     scale = ss_rows * (s_codes.to(work_dtype) - zs_rows)
     zero = sz_rows * (z_codes.to(work_dtype) - zz_rows)
-    expanded_scale = scale.repeat_interleave(int(group_size), dim=1)[:, :in_features]
-    expanded_zero = zero.repeat_interleave(int(group_size), dim=1)[:, :in_features]
-    decoded = expanded_scale * (q_codes.to(work_dtype) - expanded_zero)
+    padded_in = groups * int(group_size)
+    if padded_in != in_features:
+        decoded = torch.zeros((tile_rows, padded_in), dtype=work_dtype, device=device)
+        decoded[:, :in_features].copy_(q_codes)
+    else:
+        decoded = q_codes.to(work_dtype)
+    grouped = decoded.view(tile_rows, groups, int(group_size))
+    grouped.sub_(zero.unsqueeze(-1))
+    grouped.mul_(scale.unsqueeze(-1))
+    del q_codes, s_codes, z_codes, scale, zero
     lo = int(rows[row_start].item())
     hi = int(rows[row_stop].item())
     if hi > lo:
         counts = rows[row_start + 1 : row_stop + 1] - rows[row_start:row_stop]
         local_rows = torch.repeat_interleave(
-            torch.arange(tile_rows, device=device, dtype=torch.int64), counts.to(torch.int64)
+            torch.arange(tile_rows, device=device, dtype=torch.int64),
+            counts.to(torch.int64),
         )
         decoded[local_rows, cols[lo:hi].to(torch.int64)] = vals[lo:hi].to(work_dtype)
+    if padded_in != in_features:
+        decoded = decoded[:, :in_features].contiguous()
     return decoded.to(dtype)
 
 
