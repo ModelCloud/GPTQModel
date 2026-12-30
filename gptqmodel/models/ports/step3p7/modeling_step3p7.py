@@ -164,16 +164,16 @@ class Step3p7Experts(nn.Module):
             slot, token = torch.where(indices.transpose(0, 1) == expert_idx)
             if token.numel() == 0:
                 continue
-            expert_input = tokens[token].float()
-            gate = F.linear(expert_input, self.gate[expert_idx].float())
-            up = F.linear(expert_input, self.up[expert_idx].float())
+            expert_input = tokens[token]
+            gate = F.linear(expert_input, self.gate[expert_idx])
+            up = F.linear(expert_input, self.up[expert_idx])
             gate = F.silu(gate)
             if self.limit is not None:
                 gate = gate.clamp(max=self.limit)
                 up = up.clamp(min=-self.limit, max=self.limit)
-            expert_output = F.linear(gate * up, self.down[expert_idx].float())
+            expert_output = F.linear(gate * up, self.down[expert_idx])
             expert_output = expert_output * weights[token, slot, None].float()
-            output[token] = output[token] + expert_output.to(output.dtype)
+            output.index_add_(0, token, expert_output.to(output.dtype))
 
         return output.reshape(original_shape)
 
@@ -195,16 +195,13 @@ class Step3p7Router(nn.Module):
         router_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         tokens = hidden_states.reshape(-1, self.hidden_size)
-        if self.need_fp32_gate:
-            logits = F.linear(tokens.float(), self.weight.float())
-        else:
-            logits = F.linear(tokens, self.weight).float()
+        logits = F.linear(tokens.to(self.weight.dtype), self.weight)
 
         use_sigmoid = router_bias is not None or self.activation == "sigmoid"
         if use_sigmoid:
-            probabilities = torch.sigmoid(logits)
+            probabilities = torch.sigmoid(logits.float())
         else:
-            probabilities = F.softmax(logits, dim=-1)
+            probabilities = F.softmax(logits.float(), dim=-1)
 
         selection = probabilities
         if router_bias is not None:
@@ -212,8 +209,7 @@ class Step3p7Router(nn.Module):
         _, selected = deterministic_topk(selection, self.top_k, dim=-1)
         weights = probabilities.gather(-1, selected)
         if use_sigmoid:
-            weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
-        weights = weights * self.scaling_factor
+            weights = weights / weights.sum(dim=-1, keepdim=True)
         return logits, weights, selected
 
 
@@ -268,6 +264,7 @@ class Step3p7MoE(nn.Module):
             routed = self._forward_defused(tokens, selected, weights)
         else:
             routed = self.experts(tokens, selected, weights)
+        routed = routed * self.router.scaling_factor
         routed = routed.reshape_as(hidden_states)
         return routed + self.shared_experts(hidden_states)
 
