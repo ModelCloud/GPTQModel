@@ -262,6 +262,20 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    # The original BridgeTower ITM checkpoint identifies only its two encoders.
+    if (
+        "model_type" not in payload and "architectures" not in payload
+        and payload.get("link_tower_type") == "add"
+        and payload.get("share_cross_modal_transformer_layers") is True
+        and isinstance(payload.get("text_config"), dict)
+        and isinstance(payload.get("vision_config"), dict)
+        and payload["text_config"].get("architectures") == ["BridgeTowerTextModel"]
+        and payload["vision_config"].get("architectures") == ["BridgeTowerVisionModel"]
+    ):
+        from .definitions.bridgetower import BridgeTowerQModel
+
+        return BridgeTowerQModel.loader
+
     if payload.get("model_type") == "hiera":
         from .definitions.hiera import hiera_definition
 

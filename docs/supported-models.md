@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
@@ -1663,6 +1664,21 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### BridgeTower retrieval
+
+Load the [BridgeTower base ITM-MLM release](https://huggingface.co/BridgeTower/bridgetower-base-itm-mlm/tree/6cfb318bb08588808368a9ab1fe26609bc148f1f)
+with `model = GPTQModel.load("BridgeTower/bridgetower-base-itm-mlm", device="cpu", convert_bin=True)`.
+The loader recognizes the paired text and vision architecture names in
+the original config. DataShoal converts the ZIP weights once. Use
+`inputs = model.processor(images=[image], text=["a bird"])` with one caption
+per image. Tokenicer prepares the text. Read the match scores from
+`model.model(**inputs).logits[:, 1]`. This port covers the retrieval head only.
+
+Calibrate with image rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
+The text encoder, bridges, fusion layers and matching head stay dense.
+AWQ applies no scale folds.
 
 ### GroupViT image-text scoring
 
