@@ -19,7 +19,6 @@
 
 """Shared packed INT4 fallback for full AWQ and tiled Paro outputs."""
 
-import triton
 import triton.language as tl
 
 from gptqmodel.utils.triton_device import get_same_device_cm
@@ -37,9 +36,9 @@ def awq_dequantize_kernel(
     word_start,
     tile_words,
     num_rows,
-    PARO: tl.constexpr,
     BLOCK_SIZE_X: tl.constexpr,
     BLOCK_SIZE_Y: tl.constexpr,
+    PARO: tl.constexpr = True,
 ):
     if not PARO:
         word_start = 0
@@ -113,27 +112,21 @@ def awq_dequantize_kernel(
     tl.store(result_ptr + result_offsets, iweights, result_masks)
 
 
+@triton_jit
+def _full_awq(qweight, scales, zeros, group_size, result, x, y, bx: tl.constexpr, by: tl.constexpr):
+    awq_dequantize_kernel(qweight, scales, zeros, group_size, result, x, 0, x, y, bx, by, False)
+
+
 def _dequantize_fallback(
     qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y, *, paro,
 ):
-    y = qweight.shape[0]
-    x = qweight.shape[1]
-
-    grid = (triton.cdiv(tile_words, block_size_x), triton.cdiv(y, block_size_y))
+    y, x = qweight.shape
+    grid = ((tile_words + block_size_x - 1) // block_size_x, (y + block_size_y - 1) // block_size_y)
     with get_same_device_cm(qweight):
-        awq_dequantize_kernel[grid](
-            qweight,
-            scales,
-            qzeros,
-            group_size,
-            result,
-            x,
-            word_start,
-            tile_words,
-            y,
-            PARO=paro,
-            BLOCK_SIZE_X=block_size_x,
-            BLOCK_SIZE_Y=block_size_y,
-        )
-
+        if paro:
+            awq_dequantize_kernel[grid](
+                qweight, scales, qzeros, group_size, result, x, word_start, tile_words, y, block_size_x, block_size_y,
+            )
+        else:
+            _full_awq[grid](qweight, scales, qzeros, group_size, result, x, y, block_size_x, block_size_y)
     return result
