@@ -434,10 +434,12 @@ def _tiled_dense_eligible(
     return True
 
 
-def _decode_weight_tile(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, columns):
-    """Decode a panel without slicing or copying its packed operands."""
-    width = columns[1] - columns[0]
-    if (g_idx.numel() * width <= 8 * 1024**2
+def _decode_for_matmul(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, columns=None):
+    """Decode a full weight or panel without slicing or copying its packed operands."""
+    width = scales.shape[1] if columns is None else columns[1] - columns[0]
+    # Whole weights avoid the slicing overhead of the Triton tile launcher.
+    limit = 1024**2 if columns is None else 8 * 1024**2
+    if (g_idx.numel() * width <= limit
             and pack_bits == 32 and bits in (2, 4, 8) and maxq == (1 << bits) - 1
             and qweight.is_cuda and not IS_ROCM and not torch.compiler.is_compiling()):
         from ..qlinear._packed_cuda import decode
@@ -464,7 +466,7 @@ def _tiled_quant_matmul(
     )
     for start in range(0, out_features, columns):
         end = min(start + columns, out_features)
-        weight_tile = _decode_weight_tile(
+        weight_tile = _decode_for_matmul(
             input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
             columns=(start, end),
         )
@@ -516,7 +518,8 @@ def quant_matmul(input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, t
                 input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
                 bias, columns, row_chunk, out_features,
             )
-    W = dequant(input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq)
+    decoder = dequant if transpose else _decode_for_matmul
+    W = decoder(input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq)
     weight = W.t() if transpose else W
     # Match every other low-precision inference kernel: keep the reduction in
     # FP32 and round once at the epilogue. A plain `input @ W` accumulates in

@@ -30,8 +30,10 @@ split-K on is never less accurate than the old kernel.
 `TorchLinear._try_forward_fused`. This shared method evaluates the GEMV and
 small-M GEMM eligibility checks once against the actual launch operand. A
 fused miss reaches `QuantLinearFunction` when the decoded weights fit.
-For tiled forward products, `_decode_weight_tile` tries CUDA on SM80+ for contiguous 2-, 4- and 8-bit
-weights packed into INT32 when the requested output has at most 8,388,608 elements. Whole weights, input gradients, other layouts and traced graphs retain the
+For forward products, `_decode_for_matmul` tries CUDA on SM80+ for contiguous 2-, 4- and 8-bit
+weights packed into INT32. The decoder accepts up to 1,048,576 elements for a
+whole weight or 8,388,608 for a column tile. Larger outputs, input gradients,
+other layouts and traced graphs retain the
 Triton decoder. The explicit TritonV2 backend still requires Triton. The range-safe Torch decode handles weights that would overflow
 that decoder. Training and empty batches use the parent forward.
 
@@ -44,7 +46,7 @@ flowchart TD
     E -->|Eligible| G["GPTQ GEMV or small-M GEMM"]
     E -->|Declined| R{"Decoded weight fits activation dtype?"}
     R -->|Yes| H["QuantLinearFunction.apply"]
-    H --> I{Eligible packed CUDA tile?}
+    H --> I{Eligible packed CUDA weight or tile?}
     I -->|Yes| J[cutlass_gptq_decode]
     I -->|No| K[Triton dequant]
     J --> L[Dense or tiled product]
@@ -56,6 +58,7 @@ flowchart TD
 
 | Fused call | Before | After |
 | --- | --- | --- |
+| Whole weight up to 1,048,576 elements | Triton decode | CUDA for eligible forward calls |
 | Tiled product | Triton decode | Packed CUDA where eligible, Triton otherwise |
 | M=1 | Outer GEMV check, then executor GEMV check | Executor GEMV check |
 | Small M | Outer GEMM check, then executor GEMM check | Executor GEMM check |
