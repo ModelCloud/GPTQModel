@@ -57,7 +57,7 @@ it, and the effective configuration is re-validated for each module.
 | `mu2` | `1e-3` | Positive penalty on the correction's row sum. |
 | `dtype` | `"float64"` | Solver precision: `"float64"` or `"float32"`. |
 | `device` | `"auto"` | Solver device. `"auto"` follows the Hessian device. |
-| `solver` | `"gptq"` | Downstream solver: `"gptq"` or `"rtn"`. Both reuse the selected checkpoint layout. |
+| `solver` | `"gptq"` | Downstream solver for GPTQ configs. Both `"gptq"` and `"rtn"` reuse the selected GPTQ checkpoint layout. AWQ uses its affine grid fit. |
 
 The defaults follow the published parameter grid; no per-layer tuning is
 performed. The same values are written to `meta.osaq`.
@@ -96,11 +96,26 @@ damping. For the calibrated GPTQ solver, the subsequent GPTQ compensation uses
 reordering (`desc_act` and `act_group_aware`) and static groups are disabled
 when OSAQ is active. The RTN solver skips the Hessian inverse.
 
-For AWQ, the correction uses the module's captured inputs after the selected
-AWQ scale and clip transformations, before the affine grid fit. TP padding is
-applied after the correction so padded columns stay zero and do not enter the
-softmax or eigenspace selection. The existing AWQ packing, scale and
-zero-point layouts are unchanged.
+For AWQ, the correction uses the module's captured inputs after AWQ scale
+folding and the working weights after clipping. In both GPTQ and AWQ, OSAQ
+uses only the original input columns. Tensor-parallel padding stays zero
+during preprocessing and remains available to the downstream quantizer.
+
+| Method | Base flow | With OSAQ |
+| --- | --- | --- |
+| GPTQ | Finalize Hessian, fit the grid, compensate rounding error | Correct the working copy in the original input width before fitting the grid. The RTN option skips Hessian inversion. |
+| AWQ | Fold scales, clip weights, fit the affine grid | Build the Gram from folded capture rows and correct the working copy before fitting the grid. |
+
+```mermaid
+flowchart TD
+    G["GPTQ.quantize: finalize Hessian"] --> P["GPTQ._osaq_preprocess_weight"]
+    A["AWQProcessor.apply_quant: folded captures and clipped weights"] --> Q["AWQProcessor._apply_osaq_to_module"]
+    P --> S["osaq_preprocess: solve on original input columns"]
+    Q --> S
+    S --> O{"Solver outcome"}
+    O -->|"Correction or zero-energy skip"| B["GPTQ block pass, RTN, or AWQ affine grid"]
+    O -->|"Invalid inputs or row factorization failure"| E["Raise diagnostic error"]
+```
 
 ## Compatibility
 
@@ -110,7 +125,9 @@ combined with other solver refinements (`gptaq`, `foem`, `g2ptq`, `jointq`,
 mock quantization, W4A activation streams, `desc_act`, `static_groups`, or
 `act_group_aware`. GPTQ configs default `act_group_aware` to `False` when OSAQ
 is enabled; an explicit `True` is rejected. Per-module `dynamic` overrides are
-normalized and validated against the same rules.
+normalized and validated against the same rules. A dynamic-only GPTQ rule
+that inherits the default ordering saves `act_group_aware=False` on that
+rule so it keeps natural order when reloaded.
 
 Embeddings are not preprocessed. The live module weight stays unchanged while
 OSAQ works on a temporary copy; only the existing quantization path updates

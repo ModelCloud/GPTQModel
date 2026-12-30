@@ -430,7 +430,7 @@ def test_osa_config_rejects_rtn_solver_with_gptq_orderings():
             )
 
 
-def _run_gptq(weight, rows, osaq):
+def _run_gptq(weight, rows, osaq, *, pad_cols=0):
     layer = nn.Linear(rows.shape[1], weight.shape[0], bias=False)
     with torch.no_grad():
         layer.weight.copy_(weight)
@@ -442,8 +442,11 @@ def _run_gptq(weight, rows, osaq):
         act_group_aware=False,
         osaq=osaq,
         fallback=None,
+        offload_to_disk=False,
         mse=0,
     )
+    if pad_cols:
+        layer._tp_pad_info = {"pad_cols": pad_cols, "original_columns": weight.shape[1]}
     task = GPTQ(layer, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
     task.add_batch(rows, None)
@@ -492,6 +495,22 @@ def test_gptq_osaq_rtn_solver_skips_hessian_inverse_and_keeps_layout():
     assert actual[0].shape == expected[0].shape
     assert not torch.equal(actual[0], expected[0])
     assert osaq_task.H is None
+
+
+def test_gptq_osaq_rtn_excludes_tp_padding_from_the_solve():
+    weight = torch.tensor([[3.0, -2.0, 1.0, 1.5, 2.0, -0.5]])
+    rows = torch.diag(torch.tensor([0.5, 0.7, 1.2, 1.4, 1.6, 1.8]))
+    cfg = OSAQConfig(gamma=0.1, temperature=1.0, solver="rtn")
+
+    control, _ = _run_gptq(weight, rows, cfg)
+    expected = control.quantize()
+    padded, _ = _run_gptq(weight, rows, cfg, pad_cols=2)
+    assert padded.columns == 8
+    actual = padded.quantize()
+
+    assert padded.osaq_diagnostics["k"] == control.osaq_diagnostics["k"]
+    for value, reference in zip(actual[:4], expected[:4], strict=True):
+        torch.testing.assert_close(value, reference, atol=0, rtol=0)
 
 
 def test_gptq_osaq_zero_energy_falls_back_to_source_weight():

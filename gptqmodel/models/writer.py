@@ -1055,8 +1055,8 @@ def _stamp_save_meta(quantize_config) -> None:
     for key, getter in _SAVE_META_FIELDS:
         value = getter(quantize_config)
         if key == META_FIELD_OSAQ_ENABLED and value is None:
-            # OSAQ is opt-in; preserve the historical null entries for other
-            # fields while keeping disabled OSAQ absent from checkpoints.
+            if quantize_config.meta is not None:
+                quantize_config.meta.pop(key, None)
             continue
         quantize_config.meta_set(key=key, value=value)
 

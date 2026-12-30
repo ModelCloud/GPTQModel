@@ -324,6 +324,36 @@ def test_osaq_dynamic_override_enables_one_module_only():
     assert clone_gptq_config_for_module(config, "model.layers.0.mlp.down_proj").osaq is None
 
 
+def test_osaq_dynamic_only_preserves_effective_order_after_reload():
+    from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+
+    config = GPTQConfig(
+        bits=4, group_size=128, dynamic={LAYER: {"osaq": True}}, offload_to_disk=False
+    )
+    restored = QuantizeConfig.from_quant_config(config.to_dict())
+    assert config.dynamic == {LAYER: {"osaq": True}}
+
+    for candidate in (config, restored):
+        selected = clone_gptq_config_for_module(candidate, LAYER)
+        assert selected.osaq == OSAQConfig()
+        assert selected.act_group_aware is False
+        sibling = clone_gptq_config_for_module(candidate, "model.layers.0.mlp.down_proj")
+        assert sibling.osaq is None
+        assert sibling.act_group_aware is True
+
+
+@pytest.mark.parametrize("config_cls,base_kwargs", _config_pairs())
+def test_disabled_osaq_stays_disabled_when_resaving_loaded_config(config_cls, base_kwargs):
+    original = config_cls(**base_kwargs, osaq=True, offload_to_disk=False)
+    restored = QuantizeConfig.from_quant_config(original.to_dict())
+    assert restored.osaq == OSAQConfig()
+    restored.osaq = None
+
+    payload = restored.to_dict()
+    assert "osaq" not in payload["meta"]
+    assert QuantizeConfig.from_quant_config(payload).osaq is None
+
+
 def test_osaq_dynamic_override_is_revalidated():
     from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 

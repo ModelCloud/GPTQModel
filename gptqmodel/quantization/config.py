@@ -11741,8 +11741,10 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["magr"] = self.magr.meta_payload()
         if self.astro is not None:
             meta_payload["astro"] = self.astro.meta_payload()
-        if self.osaq is not None:
-            meta_payload["osaq"] = self.osaq.meta_payload()
+        if self.osaq is None:
+            meta_payload.pop(META_FIELD_OSAQ_ENABLED, None)
+        else:
+            meta_payload[META_FIELD_OSAQ_ENABLED] = self.osaq.meta_payload()
         if self.qronos is not None:
             meta_payload["qronos"] = self.qronos.meta_payload()
         if self.drq is not None:
@@ -11778,6 +11780,21 @@ class GPTQConfig(PreProcessorConfig):
         out["sym"] = self.sym
         out["gsq"] = asdict(self.gsq) if self.gsq is not None else None
         out["gsq_training"] = self.gsq_training.to_dict() if self.gsq_training is not None else None
+
+        if self.act_group_aware and not getattr(self, "_act_group_aware_explicit", True) and self.dynamic:
+            # The serialized run-level value is explicit on reload. Record
+            # natural order on the OSAQ rules that inherited the GPTQ default.
+            out["dynamic"] = {
+                pattern: {**rule, "act_group_aware": False}
+                if (
+                    not pattern.startswith("-:")
+                    and isinstance(rule, dict)
+                    and rule.get("osaq") not in (None, False)
+                    and "act_group_aware" not in rule
+                )
+                else rule
+                for pattern, rule in self.dynamic.items()
+            }
 
 
 @dataclass
@@ -13242,8 +13259,10 @@ class AWQConfig(PreProcessorConfig):
         )
         if self.drq is not None:
             meta_payload["drq"] = self.drq.meta_payload()
-        if self.osaq is not None:
-            meta_payload["osaq"] = self.osaq.meta_payload()
+        if self.osaq is None:
+            meta_payload.pop(META_FIELD_OSAQ_ENABLED, None)
+        else:
+            meta_payload[META_FIELD_OSAQ_ENABLED] = self.osaq.meta_payload()
 
 
 # Per-module `dynamic` keys Paro's grouped scopes (`compute_block`, `layer`)
