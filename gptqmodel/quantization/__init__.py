@@ -39,6 +39,7 @@ from .config import (
                      SqueezeLLMConfig,
                      ReCastConfig,
                      AffineQuantConfig,
+                     FlatQuantConfig,
                      DuQuantConfig,
                      GPTVQConfig,
                      SpQRConfig,

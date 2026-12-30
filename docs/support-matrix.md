@@ -42,6 +42,7 @@ reference inventories, not a promise that every combination works on every devic
 | [SliM-LLM](slim-llm.md)    | ✅          | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | [AffineQuant](affinequant.md) | ✅       | x | x | x | x             |
+| [FlatQuant](flatquant.md)  | ✅          | x | x | x | x             |
 | [DuQuant](duquant.md)      | ✅          | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
 | [AAAC](aaac.md)            | ✅          | x | x | x | x             |
@@ -214,6 +215,7 @@ which can mix precisions inside a merged module.
 | `METHOD.SLIM_LLM` (`slim_llm`) | `FORMAT.SLIM_LLM` (`slim_llm`) | `BACKEND.SLIM_LLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.AFFINEQUANT` (`affinequant`) | `FORMAT.AFFINEQUANT` (`affinequant`) | `BACKEND.AFFINEQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.FLATQUANT` (`flatquant`) | `FORMAT.FLATQUANT` (`flatquant`) | `BACKEND.FLATQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.DUQUANT` (`duquant`) | `FORMAT.DUQUANT` (`duquant`) | `BACKEND.DUQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.AAAC` (`aaac`) | `FORMAT.AAAC` (`aaac`) | `BACKEND.AAAC_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

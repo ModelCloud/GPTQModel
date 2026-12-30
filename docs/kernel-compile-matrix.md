@@ -112,6 +112,7 @@ python -m tests.kernels.gen_compile_matrix
 | `FITQLinear` | `fitq` | `EAGER` | `EAGER` | no | no | FITQ decodes tiles outside the compiled graph. |
 | `FITQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `FTQModelLinear` | `ftq` | `EAGER` | `EAGER` | no | no | FTQ dispatches packed projection kernels outside the compiled graph. |
+| `FlatQuantLinear` | `flatquant` | `EAGER` | `EAGER` | no | no | FlatQuant applies its Kronecker transform and decodes weight tiles inside forward. |
 | `GGUFCppKernel` | `gguf_cpp` | `EAGER` | `EAGER` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `GGUFCudaKernel` | `gguf_cpp` | `EAGER` | `EAGER` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `GGUFMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
