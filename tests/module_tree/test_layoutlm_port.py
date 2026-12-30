@@ -10,7 +10,7 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.layoutlm import LayoutLMQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.layoutlm.configuration import LayoutLMConfig
-from gptqmodel.models.ports.layoutlm.modeling import LayoutLMModel
+from gptqmodel.models.ports.layoutlm.modeling import LayoutLMForQuestionAnswering, LayoutLMModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -67,9 +67,26 @@ def test_layoutlm_boxes_and_positions():
         LayoutLMConfig(architectures=["LayoutLMForTokenClassification"])
 
 
+def test_layoutlm_document_qa():
+    import transformers
+
+    config = dict(TINY, type_vocab_size=1, pad_token_id=1, attn_implementation="eager")
+    ref = transformers.LayoutLMForQuestionAnswering(transformers.LayoutLMConfig(**config)).eval()
+    native = LayoutLMForQuestionAnswering(LayoutLMConfig(**config)).eval()
+    key = LayoutLMQModel.checkpoint_key_for_load
+    native.load_state_dict({key(name): weight for name, weight in ref.state_dict().items()})
+    row = _row(3)
+    with torch.inference_mode():
+        actual = native(**row)
+        expected = ref(**row)
+        torch.testing.assert_close(actual.start_logits, expected.start_logits)
+        torch.testing.assert_close(actual.end_logits, expected.end_logits)
+
+
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_layoutlm_reload(tmp_path, recipe):
-    native = LayoutLMModel(LayoutLMConfig(**TINY)).eval()
+@pytest.mark.parametrize("model_class", [LayoutLMModel, LayoutLMForQuestionAnswering])
+def test_layoutlm_reload(tmp_path, recipe, model_class):
+    native = model_class(LayoutLMConfig(**TINY)).eval()
     state = native.state_dict()
     state["layoutlm.embeddings.word_embeddings.weight"] = state.pop("layoutlm.embeddings.token_embedding.weight")
     native.save(tmp_path, state_dict=state)
@@ -89,8 +106,13 @@ def test_layoutlm_reload(tmp_path, recipe):
     }
     with torch.inference_mode():
         actual = packed.model(**rows[0])
-        assert actual.last_hidden_state.isfinite().all()
-        torch.testing.assert_close(actual.last_hidden_state, loaded.model(**rows[0]).last_hidden_state, rtol=0, atol=0)
+        expected = loaded.model(**rows[0])
+        fields = ("start_logits", "end_logits") if model_class is LayoutLMForQuestionAnswering else ("last_hidden_state",)
+        for field in fields:
+            assert actual[field].isfinite().all()
+            torch.testing.assert_close(actual[field], expected[field], rtol=0, atol=0)
+        if model_class is LayoutLMForQuestionAnswering:
+            torch.testing.assert_close(packed.model.qa_outputs.weight, native.qa_outputs.weight.bfloat16())
         torch.testing.assert_close(packed.model.get_input_embeddings().weight, native.get_input_embeddings().weight.bfloat16())
         torch.testing.assert_close(packed.model.layoutlm.embeddings.w_position_embeddings.weight,
                                    native.layoutlm.embeddings.w_position_embeddings.weight.bfloat16())
