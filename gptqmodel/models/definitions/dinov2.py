@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.dinov2.checkpoint import checkpoint_key
 from .depth_anything import DepthAnythingQModel
@@ -28,3 +31,18 @@ class Dinov2WithRegistersQModel(Dinov2QModel):
         processor_class=Dinov2QModel.loader.processor_class,
         checkpoint_key_for_load=checkpoint_key,
     )
+
+
+class Dinov2ClassificationQModel(Dinov2QModel):
+    loader = replace(
+        Dinov2QModel.loader,
+        model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2ForImageClassification",
+    )
+    modality = [MODALITY.IMAGE_CLASSIFICATION]
+    lm_head = "classifier"
+
+
+def dinov2_definition(architectures):
+    if architectures and list(architectures) == ["Dinov2ForImageClassification"]:
+        return Dinov2ClassificationQModel
+    return Dinov2QModel

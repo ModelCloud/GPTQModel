@@ -439,7 +439,7 @@ from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel, dpt_definition  # noqa: E402
 from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
-from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel, dinov2_definition  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
 from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
@@ -1292,6 +1292,10 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
+
+    if model_type == "dinov2":
+        return dinov2_definition(getattr(config, "architectures", None))
+
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
 
