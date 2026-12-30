@@ -1098,6 +1098,16 @@
       }
     }
   },
+  "bridgetower": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/bridgetower/config.json"},
+      "layers": {
+        "vision_model.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "groupvit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/groupvit/config.json"},

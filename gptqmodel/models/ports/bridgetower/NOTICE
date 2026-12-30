@@ -1,0 +1,4 @@
+Independent implementation of BridgeTower (Xu et al., arXiv:2206.08657).
+Reuses GPT-QModel's RoBERTa and CLIP components. Tensor inventory and
+behavior verified with BridgeTower/bridgetower-base-itm-mlm revision
+6cfb318bb08588808368a9ab1fe26609bc148f1f and Transformers 5.26.0.

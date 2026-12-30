@@ -100,6 +100,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.blt.BltConfig": [
         "blt"
     ],
+    "gptqmodel.models.ports.bridgetower.configuration.BridgeTowerConfig": [
+        "bridgetower"
+    ],
     "gptqmodel.models.ports.brumby.configuration_brumby.BrumbyConfig": [
         "brumby"
     ],
