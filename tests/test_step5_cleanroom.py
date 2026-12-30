@@ -419,13 +419,18 @@ def test_vision_and_vl_config_contract():
         Step5Config(use_im_start_end="perhaps")
 
 
+def _fixture_to_runtime(name):
+    # Preserve the frozen reference artifacts, which predate the Attn vocabulary.
+    return name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+
+
 def test_checkpoint_mapping_is_bijection_for_fixtures():
     seen_load = {}
     for case in CASES:
         layout = json.loads((ROOT / case / "layout.json").read_text())
         for released_name, meta in layout.items():
             canonical = step5_checkpoint_key_for_load(released_name)
-            assert canonical == meta["canonical"], (
+            assert canonical == _fixture_to_runtime(meta["canonical"]), (
                 case,
                 released_name,
                 canonical,
@@ -454,11 +459,35 @@ def test_strict_load_preserves_canonical_names_and_dtypes(artifact_dir):
         model = _load_case(case, artifact_dir / case)
         expected = load_file(str(ROOT / case / "weights.safetensors"))
         state = model.state_dict()
-        assert set(state) == set(expected), case
+        assert len(state) == len(expected)
+        assert set(state) == {_fixture_to_runtime(name) for name in expected}, case
         for name, tensor in expected.items():
-            actual = state[name]
+            actual = state[_fixture_to_runtime(name)]
             assert actual.dtype == tensor.dtype, (case, name, actual.dtype, tensor.dtype)
             assert torch.equal(actual, tensor), (case, name)
+
+
+@torch.inference_mode()
+def test_window_norm_save_reload_replays_fixture(artifact_dir):
+    model = _load_case("window", artifact_dir / "source")
+    target = artifact_dir / "saved"
+    model.save(target, save_original_format=False)
+    loaded = type(model).load(target, dtype=torch.bfloat16, attn_implementation="eager").eval()
+    ids = _inputs("window")["input_ids"]
+    logits = loaded(input_ids=ids, use_cache=False).logits
+    _close_fixture(logits, _expected("window")["logits"], "reloaded logits")
+    for original, restored in zip(model.model.layers, loaded.model.layers, strict=True):
+        weight = restored.post_attn_layernorm.weight
+        assert weight.dtype == original.post_attn_layernorm.weight.dtype
+        assert torch.equal(weight, original.post_attn_layernorm.weight)
+        # Check the reloaded module directly so the logits tolerance cannot hide
+        # rounding before the gain or a changed zero-centered policy.
+        norm = original.post_attn_layernorm
+        x = torch.linspace(-5.3, 4.7, weight.numel(), dtype=torch.bfloat16).reshape(1, 1, -1)
+        values = x.float()
+        gain = 1.0 + norm.weight.float() if norm.zero_centered else norm.weight.float()
+        expected = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + norm.eps) * gain
+        torch.testing.assert_close(restored.post_attn_layernorm(x), expected.to(x.dtype), rtol=0, atol=0)
 
 
 def test_fixture_replay_window_and_dense(artifact_dir):

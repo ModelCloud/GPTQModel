@@ -29,6 +29,8 @@ def _replace(text: str, pairs) -> str:
 
 
 def _load_suffix(suffix: str) -> str:
+    if suffix == "post_attention_layernorm.weight":
+        return "post_attn_layernorm.weight"
     pairs = [
         (_ATT + source + ".", _ATT + target + ".")
         for source, target in (
@@ -62,6 +64,8 @@ def _load_suffix(suffix: str) -> str:
 
 
 def _save_suffix(suffix: str) -> str:
+    if suffix == "post_attn_layernorm.weight":
+        return "post_attention_layernorm.weight"
     pairs = [
         (_INDEX + name + ".", _SPARSE + name + ".")
         for name in ("q_norm", "k_norm", "q", "k", "z", "w")
