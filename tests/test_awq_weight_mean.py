@@ -57,7 +57,7 @@ def _compute_fast_w_mean_multi(layer_groups, group_size):
     ).cpu()
 
 
-class _DummyQwen3SelfAttention(nn.Module):
+class _DummyQwen3SelfAttn(nn.Module):
     def __init__(self, hidden_size: int, device: str, dtype: torch.dtype) -> None:
         super().__init__()
         self.q_proj = nn.Linear(hidden_size, hidden_size, bias=False, device=device, dtype=dtype)
@@ -2294,7 +2294,7 @@ def test_awq_weight_mean_matches_legacy_impl(param_name, device, group_size):
     device_str = device
     dtype = torch.float16 if device_str.startswith("cuda") else torch.float32
 
-    attn = _DummyQwen3SelfAttention(QWEN3_HIDDEN_SIZE, device_str, dtype)
+    attn = _DummyQwen3SelfAttn(QWEN3_HIDDEN_SIZE, device_str, dtype)
     layers = [attn.q_proj, attn.k_proj, attn.v_proj]
 
     batch_size = 4
@@ -2442,7 +2442,7 @@ def test_awq_token_rows_replay_rotary_uses_the_retained_rows_positions():
             self.seen.append(position_ids.detach().clone())
             return (torch.zeros_like(x), torch.zeros_like(x))
 
-    class _Attention(nn.Module):
+    class _Attn(nn.Module):
         def __init__(self):
             super().__init__()
             self.weight = nn.Parameter(torch.zeros(4, 4))
@@ -2456,7 +2456,7 @@ def test_awq_token_rows_replay_rotary_uses_the_retained_rows_positions():
             self.rotary_emb = _RecordingRotary()
 
     root = _Root()
-    attention = _Attention()
+    attn = _Attn()
     processor = AWQProcessor(
         tokenizer=None,
         qcfg=AWQConfig(format=FORMAT.GEMM, group_size=4, bits=4),
@@ -2481,10 +2481,10 @@ def test_awq_token_rows_replay_rotary_uses_the_retained_rows_positions():
     )
     assert replay["position_ids"].tolist() == [retained]
 
-    sanitized = processor._sanitize_kwargs(replay, attention)
+    sanitized = processor._sanitize_kwargs(replay, attn)
     assert "position_ids" not in sanitized
     processor._prepare_module_forward(
-        torch.zeros(1, len(retained), 4), attention, sanitized
+        torch.zeros(1, len(retained), 4), attn, sanitized
     )
 
     assert root.rotary_emb.seen, "rotary was never called"

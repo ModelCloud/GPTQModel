@@ -130,9 +130,9 @@ class CLIPAttn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        if self.head_dim * self.attn_heads != self.embed_dim:
             raise ValueError("CLIP hidden_size must be divisible by num_attention_heads.")
         self.scale = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
@@ -142,7 +142,7 @@ class CLIPAttn(nn.Module):
         self.out = nn.Linear(self.embed_dim, self.embed_dim)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)

@@ -39,10 +39,10 @@ from ..runtime import (
     BaseModelOutputWithPast,
     CacheLayerMixin,
     DynamicCache,
-    LinearAttentionCacheLayerMixin,
+    LinearAttnCacheLayerMixin,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -154,7 +154,7 @@ class _VisitCache:
 
 def _cache_is_empty(cache):
     for layer in cache.layers:
-        if isinstance(layer, LinearAttentionCacheLayerMixin) and any(layer.has_previous_state.values()):
+        if isinstance(layer, LinearAttnCacheLayerMixin) and any(layer.has_previous_state.values()):
             return False
         if isinstance(layer, CacheLayerMixin) and layer.get_seq_length() > 0:
             return False
@@ -252,7 +252,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
             }
             masks = {
                 "full_attention": create_causal_mask(**mask_kwargs),
-                "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
+                "linear_attention": create_recurrent_attn_mask(**mask_kwargs),
             }
 
         hidden_states = inputs_embeds

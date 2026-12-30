@@ -97,12 +97,12 @@ class InternAttn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        if self.head_dim * self.attn_heads != self.embed_dim:
             raise ValueError(
                 f'embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`:'
-                f' {self.num_heads}).'
+                f' {self.attn_heads}).'
             )
 
         self.scale = self.head_dim ** -0.5
@@ -120,7 +120,7 @@ class InternAttn(nn.Module):
 
     def _naive_attn(self, x):
         B, N, C = x.shape
-        qkv = self.fused_qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
+        qkv = self.fused_qkv(x).reshape(B, N, 3, self.attn_heads, C // self.attn_heads).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.unbind(0)  # make torchscript happy (cannot use tensor as tuple)
 
         if self.qk_normalization:

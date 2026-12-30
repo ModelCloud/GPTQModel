@@ -68,14 +68,14 @@ class Wav2Vec2BertConfig(ModelingConfig):
         super().__post_init__(**kwargs)
         if self.position_mode != "relative_key":
             raise ValueError("Wav2Vec2-BERT CTC requires relative-key positions")
-        if min(self.hidden_size, self.attention_heads, self.input_features, self.conformer_kernel) <= 0:
+        if min(self.hidden_size, self.attn_heads, self.input_features, self.conformer_kernel) <= 0:
             raise ValueError("Wav2Vec2-BERT encoder dimensions must be positive")
-        if self.hidden_size % self.attention_heads or min(self.relative_left, self.relative_right) < 0:
+        if self.hidden_size % self.attn_heads or min(self.relative_left, self.relative_right) < 0:
             raise ValueError("Invalid Wav2Vec2-BERT attention geometry")
         if self.add_adapter:
             if min(self.adapter_layers, self.adapter_kernel, self.adapter_stride, self.output_hidden_size) <= 0:
                 raise ValueError("Wav2Vec2-BERT adapter dimensions must be positive")
-            if self.output_hidden_size % self.attention_heads:
+            if self.output_hidden_size % self.attn_heads:
                 raise ValueError("Wav2Vec2-BERT attention heads must divide the adapter width")
         elif self.pre_subsampler_mlp or self.output_hidden_size != self.hidden_size:
             raise ValueError("Wav2Vec2-BERT requires an adapter to change the acoustic output width or add an MLP")

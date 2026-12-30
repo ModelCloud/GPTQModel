@@ -44,8 +44,8 @@ class PegasusXConfig(FairseqEncoderDecoderConfig):
         super().__post_init__(**kwargs)
         if (
             self.hidden_size < 4 or self.hidden_size % 2
-            or min(self.attention_heads, self.decoder_attention_heads) <= 0
-            or self.hidden_size % self.attention_heads or self.hidden_size % self.decoder_attention_heads
+            or min(self.attn_heads, self.decoder_attention_heads) <= 0
+            or self.hidden_size % self.attn_heads or self.hidden_size % self.decoder_attention_heads
         ):
             raise ValueError("Pegasus-X attention heads must divide an even hidden width of at least four")
         if self.global_tokens <= 0 or self.block_size <= 0 or (self.stagger_local_blocks and self.block_size % 2):

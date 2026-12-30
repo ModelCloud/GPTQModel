@@ -27,7 +27,7 @@ EMBEDS = torch.randn(2, 5, 8)
 
 
 def _compare(name, *args, **kwargs):
-    expected = getattr(framework, name)(*args, **kwargs)
+    expected = getattr(framework, name.replace("recurrent_attn_mask", "recurrent_attention_mask"))(*args, **kwargs)
     actual = getattr(package, name)(*args, **kwargs)
     if expected is None or actual is None:
         assert actual is expected, name
@@ -111,11 +111,11 @@ def test_chunked_mask():
 
 def test_recurrent_mask():
     config = _Config("eager")
-    _compare("create_recurrent_attention_mask", config, EMBEDS, None)
+    _compare("create_recurrent_attn_mask", config, EMBEDS, None)
 
 
 def test_find_first_full_attention_index_without_cache():
-    assert package.find_first_full_attention_index(None) == framework.find_first_full_attention_index(None)
+    assert package.find_first_full_attn_index(None) == framework.find_first_full_attention_index(None)
 
 
 def test_registry_matches_the_framework_keys():

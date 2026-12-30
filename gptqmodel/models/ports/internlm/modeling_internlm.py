@@ -142,7 +142,7 @@ class InternLMAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
@@ -154,7 +154,7 @@ class InternLMAttn(nn.Module):
                 use_cache=False, output_attentions=False):
         batch, length, width = hidden_states.shape
         def project(layer):
-            return layer(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+            return layer(hidden_states).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         query, key, value = project(self.q), project(self.k), project(self.v)
         key_positions = position_ids
         if cache is not None:

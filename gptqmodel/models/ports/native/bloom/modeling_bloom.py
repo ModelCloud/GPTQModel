@@ -60,20 +60,20 @@ class BloomAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.fused_qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
         self.attn_dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden_states, residual, alibi, attention_mask, layer_past=None, **kwargs):
         batch, length, width = hidden_states.shape
-        packed = self.fused_qkv(hidden_states).reshape(batch, length, self.num_heads, 3, self.head_dim)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, self.attn_heads, 3, self.head_dim)
         q, k, v = (tensor.transpose(1, 2) for tensor in packed.unbind(dim=3))
         if layer_past is not None:
             k, v = layer_past.update(k, v, self.layer_idx)
         scores = alibi.baddbmm(q.flatten(0, 1), k.flatten(0, 1).transpose(1, 2), alpha=self.head_dim**-0.5)
-        scores = scores.reshape(batch, self.num_heads, length, -1)
+        scores = scores.reshape(batch, self.attn_heads, length, -1)
         if attention_mask is not None:
             scores = scores + attention_mask
         probs = self.attn_dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype))
@@ -166,7 +166,7 @@ class BloomModel(BloomModelBase):
         if mask.dtype == torch.bool:
             mask = hidden.new_zeros(mask.shape).masked_fill_(~mask, torch.finfo(hidden.dtype).min)
         hidden = self.token_embedding_layernorm(hidden)
-        alibi = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
+        alibi = build_alibi_tensor(padding, self.config.attn_heads, hidden.dtype)
         for layer in self.h:
             hidden = layer(hidden, attention_mask=mask, layer_past=cache, alibi=alibi, **kwargs)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
@@ -181,7 +181,7 @@ class BloomForCausalLM(TransformerCausalLMForward, BloomModelBase, GenerationMix
     def __init__(self, config):
         super().__init__(config)
         self.transformer = BloomModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

@@ -5612,7 +5612,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
             self._attn_implementation = "flash_attention_2"
             self.attn_implementation = "flash_attention_2"
 
-    class _ToyAttention(torch.nn.Module):
+    class _ToyAttn(torch.nn.Module):
         def __init__(self, config):
             super().__init__()
             self.config = config
@@ -5621,7 +5621,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
         def __init__(self, config):
             super().__init__()
             self.config = config
-            self.self_attn = _ToyAttention(config)
+            self.self_attn = _ToyAttn(config)
 
     processor = object.__new__(ParoProcessor)
     shared_config = _Config()

@@ -94,8 +94,8 @@ class Qwen3Model(Qwen3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen3RotaryEmbedding(config)
@@ -115,7 +115,7 @@ class Qwen3ForCausalLM(SlicedCausalLMForward, Qwen3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Qwen3Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

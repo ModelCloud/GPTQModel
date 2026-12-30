@@ -209,7 +209,7 @@ def _cache_pair(config=None, **cb_overrides):
     values = _cb_kwargs(**cb_overrides)
     package_cb = generation_config.ContinuousBatchingConfig(**values)
     framework_cb = FrameworkContinuousBatchingConfig(**values)
-    package_cache = paged_attention_cache.PagedAttentionCache(
+    package_cache = paged_attention_cache.PagedAttnCache(
         config,
         package_cb,
         "cpu",
@@ -771,13 +771,13 @@ def test_attn_mask_is_needed_matches_framework():
 def test_build_attention_mask_matches_framework():
     package_mask = torch.zeros((1, 1, 8, 10), dtype=torch.float32)
     framework_mask = torch.zeros_like(package_mask)
-    utils.build_attention_mask(package_mask, [0, 4, 8], [0, 8, 10], sliding_window=4)
+    utils.build_attn_mask(package_mask, [0, 4, 8], [0, 8, 10], sliding_window=4)
     framework_build_attention_mask(framework_mask, [0, 4, 8], [0, 8, 10], sliding_window=4)
     assert torch.equal(package_mask, framework_mask)
 
     package_mask.zero_()
     framework_mask.zero_()
-    utils.build_attention_mask(package_mask, [0, 3, 5], [0, 5, 8], sliding_window=1)
+    utils.build_attn_mask(package_mask, [0, 3, 5], [0, 5, 8], sliding_window=1)
     framework_build_attention_mask(framework_mask, [0, 3, 5], [0, 5, 8], sliding_window=1)
     assert torch.equal(package_mask, framework_mask)
 

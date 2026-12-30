@@ -51,7 +51,7 @@ _LEGACY_ATTENTION_NAMES = {
 }
 
 
-def legacy_attention_names(weights):
+def legacy_attn_names(weights):
     """Retitle canonical attention slots for a family that still registers ``*_proj``."""
     renamed = {}
     for name, value in weights.items():

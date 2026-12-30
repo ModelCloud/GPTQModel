@@ -115,7 +115,7 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
             "qk_rope_head_dim": 64, "v_head_dim": 128, "rope_interleave": True, "nextn_predict_layers": 0,
             **config, "architectures": None, "legacy_gqa": False,
         }
-        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
+        heads = _positive_int(settings.get("attn_heads"), "attn_heads")
         head_dim = _positive_int(settings["head_dim"], "head_dim")
         groups = _positive_int(settings["group_norm_size"], "group_norm_size")
         _positive_int(settings["layer_group_size"], "layer_group_size")

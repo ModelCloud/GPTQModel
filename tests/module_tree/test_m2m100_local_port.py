@@ -31,7 +31,7 @@ def test_m2m100_released_inventory_and_decoder_plan(vocab, digest):
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(M2M100QModel.module_tree)
     expected = {"mlp.up", "mlp.down"} | {
-        f"{attention}.{leaf}" for attention in ("self_attn", "cross_attn") for leaf in ("q", "k", "v", "out")
+        f"{attn}.{leaf}" for attn in ("self_attn", "cross_attn") for leaf in ("q", "k", "v", "out")
     }
     for parameter in model.get_decoder().layers[0].state_dict():
         owner = parameter.rsplit(".", 1)[0]

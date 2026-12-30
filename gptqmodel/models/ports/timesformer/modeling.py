@@ -36,12 +36,12 @@ class TimesformerAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.head_dim = width // config.attention_heads
+        self.head_dim = width // config.attn_heads
         self.fused_qkv = nn.Linear(width, width * 3, bias=config.qkv_bias)
         self.out = nn.Linear(width, width)
 
     def forward(self, hidden_states):
-        shape = (*hidden_states.shape[:2], 3, self.config.attention_heads, self.head_dim)
+        shape = (*hidden_states.shape[:2], 3, self.config.attn_heads, self.head_dim)
         query, key, value = self.fused_qkv(hidden_states).reshape(shape).permute(2, 0, 3, 1, 4)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(

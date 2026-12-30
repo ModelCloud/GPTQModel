@@ -7,6 +7,15 @@ from dataclasses import replace
 from typing import ClassVar
 
 
+def _normalize_members(group, nested):
+    members = dict(nested)
+    if "attn_heads" in group.wire_fields.values() and "attention_heads" in members:
+        heads = members.pop("attention_heads")
+        if members.setdefault("attn_heads", heads) != heads:
+            raise ValueError("Conflicting attention_heads and attn_heads")
+    return members
+
+
 def expand_groups(options, groups):
     """Expand only the supplied members so family-specific defaults still apply."""
     for name, group in groups.items():
@@ -16,6 +25,7 @@ def expand_groups(options, groups):
         if isinstance(nested, group):
             values = nested.constructor_options()
         elif isinstance(nested, dict):
+            nested = _normalize_members(group, nested)
             by_member = {member: wire for wire, member in group.wire_fields.items()}
             unknown = nested.keys() - by_member.keys()
             if unknown:
@@ -47,7 +57,7 @@ class FlatConfigGroup:
             return nested
         if not isinstance(nested, Mapping):
             raise TypeError(f"{group_name} must be a mapping or {cls.__name__}")
-        members = dict(nested)
+        members = _normalize_members(cls, nested)
         for wire, member in cls.wire_fields.items():
             if wire in config:
                 if member in members and members[member] != config[wire]:

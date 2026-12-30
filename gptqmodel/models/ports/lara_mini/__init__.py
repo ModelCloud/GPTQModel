@@ -30,7 +30,7 @@ from ..runtime import (
     OutputRecorder,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
@@ -233,7 +233,7 @@ class LaraMiniModel(Qwen3MoeModelBase):
         masks = attention_mask
         if not isinstance(masks, dict):
             builders = {
-                "linear_attention": create_recurrent_attention_mask,
+                "linear_attention": create_recurrent_attn_mask,
                 "full_attention": create_causal_mask,
                 "sliding_attention": create_sliding_window_causal_mask,
             }
@@ -270,8 +270,8 @@ class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
         Qwen3MoeModelBase.__init__(self, config)
         self.model = LaraMiniModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.post_init()

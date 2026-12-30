@@ -17,8 +17,8 @@ def test_inherited_head_split_with_custom_attention_constructor():
     from gptqmodel_torch.bailing import _BailingAttn
 
     config = {"hidden_size": 32, "use_qkv_bias": False, "use_bias": False, "use_qk_norm": False}
-    attention = _BailingAttn(config, index=0, heads=4, kv_heads=2, head_dim=8, group=None)
-    projections = attention.project_heads(torch.zeros(1, 3, 32))
+    attn = _BailingAttn(config, index=0, heads=4, kv_heads=2, head_dim=8, group=None)
+    projections = attn.project_heads(torch.zeros(1, 3, 32))
     assert [tensor.shape for tensor in projections] == [(1, 4, 3, 8), (1, 2, 3, 8), (1, 2, 3, 8)]
 
 
@@ -69,9 +69,9 @@ def packed_mimo(request, tmp_path_factory):
         layer = f"model.layers.{i}"
         tensors[layer + ".input_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
         tensors[layer + ".post_attn_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
-        attention = layer + ".self_attn"
+        attn = layer + ".self_attn"
         if fused:
-            name = attention + ".qkv_proj"
+            name = attn + ".qkv_proj"
             rank_widths = (q_rows // 2, k_rows // 2, v_rows // 2)
             rank_rows = sum(rank_widths)
             projection(name, 2 * rank_rows, 64, row_segment=rank_rows)
@@ -81,16 +81,16 @@ def packed_mimo(request, tmp_path_factory):
                 (weight * scale.repeat_interleave(12, dim=0)[:rank_rows].repeat_interleave(16, dim=1)).split(rank_widths)
                 for weight, scale in zip(weights, scales)
             ]
-            canonical[attention + ".fused_qkv"] = torch.cat(
+            canonical[attn + ".fused_qkv"] = torch.cat(
                 [part for same_projection in zip(*parts) for part in same_projection]
             ).bfloat16()
         else:
-            projection(attention + ".q_proj", q_rows, 64)
-            projection(attention + ".k_proj", k_rows, 64, row_segment=16 if i == 0 else None)
-            projection(attention + ".v_proj", v_rows, 64)
-        tensors[attention + ".o_proj.weight"] = dense(64, out_width)
+            projection(attn + ".q_proj", q_rows, 64)
+            projection(attn + ".k_proj", k_rows, 64, row_segment=16 if i == 0 else None)
+            projection(attn + ".v_proj", v_rows, 64)
+        tensors[attn + ".o_proj.weight"] = dense(64, out_width)
         if i:
-            tensors[attention + ".attention_sink_bias"] = torch.linspace(-2, 2, 4, dtype=torch.bfloat16)
+            tensors[attn + ".attention_sink_bias"] = torch.linspace(-2, 2, 4, dtype=torch.bfloat16)
             tensors[layer + ".mlp.gate.weight"] = dense(4, 64).float()
             tensors[layer + ".mlp.gate.e_score_correction_bias"] = torch.tensor([0.1, -0.1, 0.15, 0.0])
         widths = ((layer + ".mlp", 96),) if i == 0 else tuple((layer + f".mlp.experts.{e}", 64) for e in range(4))

@@ -488,7 +488,7 @@ def test_headroom_probe_capture_and_native_norm_share_operands(monkeypatch, dtyp
         qcfg = processor.qcfg
         install_w4a_llama_stream(
             runtime, qcfg.activation_mode, qcfg.activation_recipe, fused_norms=fused_norms,
-            attention_mode=qcfg.activation_attention_mode, attention_recipe=qcfg.activation_attention_recipe,
+            attention_mode=qcfg.activation_attn_mode, attention_recipe=qcfg.activation_attn_recipe,
             mlp_fp8_layers=qcfg.activation_mlp_fp8_layers,
         )
         boundary = "input" if group == "self_attn" else "attention_residual"
@@ -631,8 +631,8 @@ def _mixed_replay(dtype, attention_mode, mlp_fp8_layers, scales, packed):
         model.model.layers, [True, True], attention_mode=attention_mode or "w4a_nvfp4",
         mode="w4a_nvfp4", recipe="least_squares", mlp_fp8_layers=tuple(mlp_fp8_layers))}
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None,
         activation_mlp_fp8_layers=tuple(mlp_fp8_layers) or None,
         dynamic_get=lambda **_kwargs: None,
     )
@@ -724,8 +724,8 @@ def test_mixed_replay_matches_runtime_operands(dtype):
             weight_scales[name] = module.scales.float().clone()
     _install_trainable_gptq_codes(replay, codes, weight_scales)
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
         dynamic_get=lambda **_kwargs: None,
     )
     install_w4a_llama_replay(replay, qcfg)
@@ -782,8 +782,8 @@ def test_fp8_boundary_operands_keep_fp32(dtype):
     layer.mlp.up_proj.register_forward_hook(
         lambda _module, _args, out: up_out.append(out.detach().clone()))
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
         dynamic_get=lambda **_kwargs: None,
     )
     install_w4a_llama_replay(model, qcfg)
@@ -982,8 +982,8 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
     restored = _tiny_packed_nvfp4(dtype=dtype)
     install_w4a_llama_stream(
         restored, restored_config.activation_mode, restored_config.activation_recipe,
-        attention_mode=restored_config.activation_attention_mode,
-        attention_recipe=restored_config.activation_attention_recipe,
+        attention_mode=restored_config.activation_attn_mode,
+        attention_recipe=restored_config.activation_attn_recipe,
         global_scales=restored_config.activation_global_scales,
     )
     with torch.inference_mode():

@@ -74,10 +74,10 @@ class MiniCPM5Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        query_width = self.head_dim * config.attention_heads
+        query_width = self.head_dim * config.attn_heads
         kv_width = self.head_dim * config.key_value_heads
         self.q_gate_proj = nn.Linear(config.hidden_size, query_width * 2, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -156,6 +156,6 @@ class MiniCPM5MoeForCausalLM(Glm4MoeForCausalLM):
     def __init__(self, config):
         Glm4MoeModelBase.__init__(self, config)
         self.model = MiniCPM5MoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

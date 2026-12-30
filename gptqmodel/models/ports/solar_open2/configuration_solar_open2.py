@@ -179,7 +179,7 @@ class SolarOpen2Config(KimiDeltaConfigMixin, ModelingConfig):
             raise ValueError("layer_types must contain one full_attention/linear_attention entry per decoder layer")
         if self.num_attention_heads % self.num_key_value_heads:
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
-        if self.linear_attention_heads % self.linear_key_value_heads or self.linear_attn_config["short_conv_kernel_size"] < 1:
+        if self.linear_attn_heads % self.linear_key_value_heads or self.linear_attn_config["short_conv_kernel_size"] < 1:
             raise ValueError("Invalid KDA head grouping or convolution size")
         if self.first_k_dense_replace < self.num_hidden_layers:
             if self.n_routed_experts < 2 or not 1 <= self.num_experts_per_tok <= self.n_routed_experts:
@@ -192,8 +192,8 @@ class SolarOpen2Config(KimiDeltaConfigMixin, ModelingConfig):
                 raise ValueError("Selected groups cannot supply the requested expert top-k")
 
     @property
-    def linear_attention_heads(self):
-        return self.linear_attn_config.attention_heads
+    def linear_attn_heads(self):
+        return self.linear_attn_config.attn_heads
 
     @property
     def linear_key_value_heads(self):

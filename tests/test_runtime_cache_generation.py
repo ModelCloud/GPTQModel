@@ -41,7 +41,7 @@ def test_cache_exports_are_package_owned_with_distinct_framework_identity(name):
     if isinstance(value, type):
         assert value.__module__ == cache.__name__
         # Only shared names have a foreign class to check against.
-        foreign = getattr(CACHE_SOURCE, name, None)
+        foreign = getattr(CACHE_SOURCE, name.replace("Attn", "Attention"), None)
         if isinstance(foreign, type):
             assert not issubclass(foreign, value)
 
@@ -76,8 +76,8 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
     if name in _PACKAGE_GENERATION_CONFIG_NAMES:
         assert getattr(generation, name) is getattr(generation_config, name)
         return
-    if name == "PagedAttentionCache":
-        assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
+    if name == "PagedAttnCache":
+        assert generation.PagedAttnCache is paged_attention_cache.PagedAttnCache
         return
     if name == "GenerationMixin":
         assert generation.GenerationMixin is generation_mixin.GenerationMixin
@@ -90,11 +90,11 @@ def test_paged_attention_cache_is_package_owned_with_distinct_framework_identity
         PagedAttentionCache as FrameworkPagedAttentionCache,
     )
 
-    assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
-    assert generation.PagedAttentionCache is not FrameworkPagedAttentionCache
-    assert not issubclass(FrameworkPagedAttentionCache, generation.PagedAttentionCache)
-    assert not isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
-    assert not isinstance(object.__new__(generation.PagedAttentionCache), FrameworkPagedAttentionCache)
+    assert generation.PagedAttnCache is paged_attention_cache.PagedAttnCache
+    assert generation.PagedAttnCache is not FrameworkPagedAttentionCache
+    assert not issubclass(FrameworkPagedAttentionCache, generation.PagedAttnCache)
+    assert not isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttnCache)
+    assert not isinstance(object.__new__(generation.PagedAttnCache), FrameworkPagedAttentionCache)
 
 
 def test_generation_mixin_is_package_owned_with_distinct_framework_identity():

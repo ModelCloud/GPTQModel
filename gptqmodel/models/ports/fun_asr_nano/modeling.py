@@ -31,8 +31,8 @@ class FunAsrNanoAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_dim = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.scaling = self.head_dim ** -0.5
@@ -49,10 +49,10 @@ class FunAsrNanoAttn(nn.Module):
 
     def forward(self, states, attention_mask=None, input_features_mask=None, **kwargs):
         batch, frames, _ = states.shape
-        q = self.q(states).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
-        k = self.k(states).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        q = self.q(states).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
+        k = self.k(states).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
         values = self.v(states)
-        v = values.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        v = values.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, encoder_eager_attn
         )

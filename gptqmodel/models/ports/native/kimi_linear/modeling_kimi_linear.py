@@ -60,7 +60,7 @@ class KimiLinearAttn(DeepseekV3Attn):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.num_key_value_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -71,19 +71,19 @@ class KimiLinearAttn(DeepseekV3Attn):
         self.g_proj = None
         self.scaling = self.qk_head_dim**-0.5
         if self.q_lora_rank is None:
-            self.q = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, self.attn_heads * self.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = KimiLinearRMSNorm(self.q_lora_rank)
-            self.q_b_proj = nn.Linear(self.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
+            self.q_b_proj = nn.Linear(self.q_lora_rank, self.attn_heads * self.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = KimiLinearRMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         return query, key
@@ -127,9 +127,9 @@ class KimiLinearDeltaAttn(nn.Module):
         super().__init__()
         self.layer_idx = layer_idx
         self.head_dim = dim = config.linear_head_dim
-        self.num_heads = config.linear_num_heads
+        self.attn_heads = config.linear_num_heads
         self.conv_kernel_size = config.linear_conv_kernel_dim
-        width = self.num_heads * dim
+        width = self.attn_heads * dim
         self.q = nn.Linear(config.hidden_size, width, bias=False)
         self.k = nn.Linear(config.hidden_size, width, bias=False)
         self.v = nn.Linear(config.hidden_size, width, bias=False)
@@ -142,7 +142,7 @@ class KimiLinearDeltaAttn(nn.Module):
             bias=False,
         )
         self.forget_gate = KimiLinearForgetGate(config)
-        self.b_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+        self.b_proj = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         self.g_a_proj = nn.Linear(config.hidden_size, dim, bias=False)
         self.g_b_proj = nn.Linear(dim, width, bias=False)
         self.o_norm = KimiLinearRMSNormGated(dim, config.rms_norm_eps)
@@ -161,7 +161,7 @@ class KimiLinearDeltaAttn(nn.Module):
         else:
             mixed = self.conv1d(packed)[..., : packed.size(-1)]
         q, k, v = [
-            t.unflatten(-1, (self.num_heads, self.head_dim))
+            t.unflatten(-1, (self.attn_heads, self.head_dim))
             for t in F.silu(mixed[..., -length:]).transpose(1, 2).chunk(3, -1)
         ]
         values, memory = _delta_rule(q, k, v, self.forget_gate(state), self.b_proj(state).sigmoid(), memory)

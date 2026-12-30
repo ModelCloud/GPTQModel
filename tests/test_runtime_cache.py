@@ -43,11 +43,11 @@ _EXPECTED_LAYER_KINDS = {
     "QuantoQuantizedLayer": "quanto_quantized",
     "HQQQuantizedLayer": "hqq_quantized",
     "Fp8QuantizedLayer": "fp8_quantized",
-    "LinearAttentionLayer": "linear_attention",
-    "LinearAttentionAndFullAttentionLayer": "linear_attention_and_full_attention",
-    "LinearAttentionAndSlidingWindowAttentionLayer": "linear_attention_and_sliding_window_attention",
-    "LinearAttentionAndStaticFullAttentionLayer": "linear_attention_and_static_full_attention",
-    "LinearAttentionAndStaticSlidingWindowAttentionLayer": "linear_attention_and_static_sliding_window_attention",
+    "LinearAttnLayer": "linear_attention",
+    "LinearAttnAndFullAttnLayer": "linear_attention_and_full_attention",
+    "LinearAttnAndSlidingWindowAttnLayer": "linear_attention_and_sliding_window_attention",
+    "LinearAttnAndStaticFullAttnLayer": "linear_attention_and_static_full_attention",
+    "LinearAttnAndStaticSlidingWindowAttnLayer": "linear_attention_and_static_sliding_window_attention",
     "DummyLayer": "dummy",
 }
 
@@ -58,7 +58,7 @@ def test_package_cache_classes_are_owned_and_reject_framework_instances():
         if name in {"CacheLayerStorageSnapshot", "CacheStorageSnapshot", "snapshot_cache_storage"}:
             assert value.__module__ == cache.__name__
             continue
-        framework_value = getattr(framework, name)
+        framework_value = getattr(framework, name.replace("Attn", "Attention"))
         if not isinstance(value, type):
             assert value == framework_value
             continue
@@ -308,7 +308,7 @@ def test_sliding_window_compressed_layer_retains_zero_tokens(device):
 def test_cache_layer_kind_only_matches_native_classes():
     for name, kind in _EXPECTED_LAYER_KINDS.items():
         package_cls = getattr(cache, name)
-        framework_cls = getattr(framework, name)
+        framework_cls = getattr(framework, name.replace("Attn", "Attention"))
         assert cache_layer_kind(package_cls) == kind, name
         assert cache_layer_kind(framework_cls) is None, name
 

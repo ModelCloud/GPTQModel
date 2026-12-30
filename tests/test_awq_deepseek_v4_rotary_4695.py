@@ -45,7 +45,7 @@ class _TypedRotary(nn.Module):
         return torch.ones(shape), torch.zeros(shape)
 
 
-class _DecoupledAttention(nn.Module):
+class _DecoupledAttn(nn.Module):
     def __init__(self, *, rope_layer_type="main"):
         super().__init__()
         self.proj = nn.Linear(8, 8)
@@ -75,22 +75,22 @@ def _processor(rotary: nn.Module) -> AWQProcessor:
 )
 def test_selector_prefers_decoupled_rope_layer_type(rope_layer_type, expected):
     rotary = _TypedRotary()
-    attention = _DecoupledAttention(rope_layer_type=rope_layer_type)
+    attn = _DecoupledAttn(rope_layer_type=rope_layer_type)
 
-    assert _processor(rotary)._rotary_layer_type_kwargs(rotary, attention) == expected
+    assert _processor(rotary)._rotary_layer_type_kwargs(rotary, attn) == expected
 
 
 def test_architecture_layer_type_is_not_passed_when_rotary_cannot_resolve_it():
     rotary = _TypedRotary()
-    attention = _DecoupledAttention()
-    del attention.rope_layer_type
+    attn = _DecoupledAttn()
+    del attn.rope_layer_type
 
-    assert _processor(rotary)._rotary_layer_type_kwargs(rotary, attention) is None
+    assert _processor(rotary)._rotary_layer_type_kwargs(rotary, attn) is None
 
 
 def test_mapping_position_embeddings_are_rebuilt_per_rope_type():
     rotary = _TypedRotary()
-    attention = _DecoupledAttention()
+    attn = _DecoupledAttn()
     processor = _processor(rotary)
     stale = {
         name: (torch.ones(1, 48, 4), torch.zeros(1, 48, 4))
@@ -99,7 +99,7 @@ def test_mapping_position_embeddings_are_rebuilt_per_rope_type():
 
     new_x, kwargs = processor._prepare_module_forward(
         torch.randn(20, 8),
-        attention,
+        attn,
         {
             "position_ids": torch.arange(48).unsqueeze(0),
             "position_embeddings": stale,
@@ -117,13 +117,13 @@ def test_mapping_position_embeddings_are_rebuilt_per_rope_type():
 
 def test_unresolvable_selector_keeps_matching_captured_embeddings():
     rotary = _TypedRotary()
-    attention = _DecoupledAttention()
-    del attention.rope_layer_type
+    attn = _DecoupledAttn()
+    del attn.rope_layer_type
     captured = (torch.ones(1, 20, 4), torch.zeros(1, 20, 4))
 
     _, kwargs = _processor(rotary)._prepare_module_forward(
         torch.randn(20, 8),
-        attention,
+        attn,
         {
             "position_ids": torch.arange(20).unsqueeze(0),
             "position_embeddings": captured,

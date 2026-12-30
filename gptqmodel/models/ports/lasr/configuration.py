@@ -41,10 +41,10 @@ class LasrEncoderConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         if self.rope_parameters is None:
             self.rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
-        if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
+        if self.attn_heads <= 0 or self.hidden_size % self.attn_heads:
             raise ValueError("LASR attention heads must divide the hidden width")
-        self.head_dim = self.head_dim or self.hidden_size // self.attention_heads
-        self.key_value_heads = self.attention_heads
+        self.head_dim = self.head_dim or self.hidden_size // self.attn_heads
+        self.key_value_heads = self.attn_heads
         if min(self.mel_bins, self.subsampling_conv_channels, self.subsampling_conv_kernel_size,
                self.subsampling_conv_stride, self.conv_kernel_size, self.head_dim) < 1 or self.head_dim % 2:
             raise ValueError("LASR requires positive convolution sizes and even rotary head width")

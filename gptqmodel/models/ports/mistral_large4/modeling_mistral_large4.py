@@ -917,7 +917,7 @@ class MistralLarge4Attn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.qk_head_dim = config.qk_head_dim
@@ -935,10 +935,10 @@ class MistralLarge4Attn(nn.Module):
         self.has_kv_readers = layer_idx in config.kv_source_layers[layer_idx + 1 :]
         self.full_indexer = config.indexer_types[layer_idx] == "full"
         self.q = nn.Linear(
-            config.hidden_size, self.heads * self.qk_head_dim, bias=config.attention_bias
+            config.hidden_size, self.attn_heads * self.qk_head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(
-            self.heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias
+            self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias
         )
         if self.is_owner:
             self.kv_a_proj_with_mqa = nn.Linear(
@@ -955,10 +955,10 @@ class MistralLarge4Attn(nn.Module):
         )
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.heads * (key_content_width + self.v_head_dim),
+            self.attn_heads * (key_content_width + self.v_head_dim),
             bias=False,
         )
-        self.softmax_scaling = MistralLarge4SoftmaxScaling(self.heads)
+        self.softmax_scaling = MistralLarge4SoftmaxScaling(self.attn_heads)
         if self.full_indexer:
             self.indexer = MistralLarge4Indexer(config)
 
@@ -1022,7 +1022,7 @@ class MistralLarge4Attn(nn.Module):
         batch, length, _ = hidden_states.shape
         q = (
             self.q(hidden_states)
-            .view(batch, length, self.heads, self.qk_head_dim)
+            .view(batch, length, self.attn_heads, self.qk_head_dim)
             .transpose(1, 2)
         )
         if self.rotary:
@@ -1073,7 +1073,7 @@ class MistralLarge4Attn(nn.Module):
         expanded = expanded.view(
             batch,
             keys.shape[2],
-            self.heads,
+            self.attn_heads,
             key_content_width + self.v_head_dim,
         ).permute(0, 2, 1, 3)
         key_content = expanded[..., :key_content_width]
@@ -1082,7 +1082,7 @@ class MistralLarge4Attn(nn.Module):
             positional_keys = (
                 values.squeeze(1)
                 .unsqueeze(1)
-                .expand(-1, self.heads, -1, -1)
+                .expand(-1, self.attn_heads, -1, -1)
             )
             key = torch.cat((key_content, positional_keys), dim=-1)
         else:
@@ -1473,7 +1473,7 @@ class MistralLarge4VisionAttn(nn.Module):
     def __init__(self, config: MistralLarge4VisionConfig):
         super().__init__()
         self.config = config
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.hidden_size = config.hidden_size
         self.scaling = self.head_dim**-0.5
@@ -1493,7 +1493,7 @@ class MistralLarge4VisionAttn(nn.Module):
         output_attentions: bool,
     ):
         batch, length, _ = hidden_states.shape
-        shape = (batch, length, self.heads, self.head_dim)
+        shape = (batch, length, self.attn_heads, self.head_dim)
         q = self.q(hidden_states).view(shape).transpose(1, 2)
         k = self.k(hidden_states).view(shape).transpose(1, 2)
         v = self.v(hidden_states).view(shape).transpose(1, 2)
@@ -2206,7 +2206,7 @@ class MistralLarge4ForCausalLM(MistralLarge4ModelBase, GenerationMixin):
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__(config)
         self.model = MistralLarge4TextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(
             config.hidden_size, config.vocab, bias=False
         )

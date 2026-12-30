@@ -185,12 +185,12 @@ def test_config_defaults_and_runtime_properties():
     assert config.use_rope_layers == []
     assert config.vocab == 128815
     assert config.layers_hidden == 45
-    assert config.attention_heads == 64
+    assert config.attn_heads == 64
     assert config.key_value_heads == 8
     assert config.moe_layers == list(range(3, 45))
-    assert config.sliding_attention_heads == 64
-    assert config.sliding_attention_key_value_heads == 8
-    assert config.sliding_attention_head_dim == 128
+    assert config.sliding_attn_heads == 64
+    assert config.sliding_attn_key_value_heads == 8
+    assert config.sliding_attn_head_dim == 128
 
 
 def test_config_released_layout_and_rope_normalization():
@@ -254,11 +254,11 @@ def test_config_released_layout_and_rope_normalization():
     assert config.layers_hidden == 45
     assert config.num_nextn_predict_layers == 3
     assert config.max_position_embeddings == config.max_seq_len == 262144
-    assert config.attention_heads == 64
+    assert config.attn_heads == 64
     assert config.key_value_heads == 8
-    assert config.sliding_attention_heads == 96
-    assert config.sliding_attention_key_value_heads == 8
-    assert config.sliding_attention_head_dim == 128
+    assert config.sliding_attn_heads == 96
+    assert config.sliding_attn_key_value_heads == 8
+    assert config.sliding_attn_head_dim == 128
     assert config.moe_router_scaling_factor == 3.0
     assert config.bos_token_id == 0
     assert config.eos_token_id == [1, 2, 128007]
@@ -702,6 +702,7 @@ def test_checkpoint_keys_shapes_and_values(tmp_path):
     weights = load_file(str(ROOT / "hybrid.weights.safetensors"))
     model = _load(_write_checkpoint(tmp_path / "hybrid", "hybrid"))
     state = model.state_dict()
+    weights = {k.replace(".post_attention_layernorm.", ".post_attn_layernorm."): v for k, v in weights.items()}
     assert set(state) == set(weights)
     for key, value in weights.items():
         assert state[key].shape == value.shape, key
@@ -759,6 +760,7 @@ def test_save_roundtrip(tmp_path):
     saved = {}
     for shard in destination.glob("*.safetensors"):
         saved.update(load_file(str(shard)))
+    saved = {k.replace(".post_attention_layernorm.", ".post_attn_layernorm."): v for k, v in saved.items()}
     assert set(saved) == set(model.state_dict())
     assert "model.token_embedding.weight" in saved
     assert "model.embed_tokens.weight" not in saved

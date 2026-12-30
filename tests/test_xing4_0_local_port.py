@@ -328,9 +328,9 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     assert captures
     torch.testing.assert_close(captures[0], expected_capture, atol=0, rtol=0)
     for index, layer in enumerate(wrapper.model.model.layers):
-        attention = ("self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa")
+        attn = ("self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa")
         groups = dict(applied[index])
-        assert groups["input_layernorm"] == attention
+        assert groups["input_layernorm"] == attn
         # Equal Q/KV LoRA ranks make the planner's latent-norm group unsafe; it
         # is dropped. Without Q LoRA the KV latent norm folds into kv_b_proj.
         latent = {name for name in groups if name.startswith("self_attn.") and name.endswith("layernorm")}

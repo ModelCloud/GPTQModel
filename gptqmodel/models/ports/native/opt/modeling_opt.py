@@ -43,15 +43,15 @@ class OPTAttn(nn.Module):
         self.is_causal = True
         self.pre_scale_query = pre_scale_query
         width = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = width // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.scaling = self.head_dim**-0.5
         for name in ("k", "v", "q", "out"):
             setattr(self, name, nn.Linear(width, width, bias=config.enable_bias))
 
     def forward(self, hidden_states, attention_mask, cache=None, **kwargs):
         def heads(projection):
-            return projection(hidden_states).unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+            return projection(hidden_states).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         query = heads(self.q)
         if self.pre_scale_query:

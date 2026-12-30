@@ -23,7 +23,7 @@ def internlm3_config(config):
             "hidden_size": 4096,
             "intermediate_size": 10240,
             "layers_hidden": 48,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "key_value_heads": 2,
             "head_dim": 128,
             "rms_norm_eps": 1e-5,
@@ -48,7 +48,7 @@ def iquestcoder_config(config):
             "hidden_size": 5120,
             "intermediate_size": 27648,
             "layers_hidden": 80,
-            "attention_heads": 40,
+            "attn_heads": 40,
             "key_value_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-5,
@@ -67,7 +67,7 @@ def emu3_config(config):
         "hidden_size": 4096,
         "intermediate_size": 14336,
         "layers_hidden": 32,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "key_value_heads": 8,
         "max_position_embeddings": 9216,
         "rope_theta": 1_000_000.0,
@@ -88,7 +88,7 @@ def yi_config(config):
             "hidden_size": 4096,
             "intermediate_size": 11008,
             "layers_hidden": 32,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "key_value_heads": 4,
             "rope_theta": 5_000_000,
             "max_position_embeddings": 4096,
@@ -105,7 +105,7 @@ def cwm_config(config):
         "hidden_size": 6144,
         "intermediate_size": 21504,
         "layers_hidden": 64,
-        "attention_heads": 48,
+        "attn_heads": 48,
         "key_value_heads": 8,
         "head_dim": 128,
         "rms_norm_eps": 1e-5,
@@ -134,7 +134,7 @@ def mllama_text_config(config):
         "vocab": 128256,
         "hidden_size": 4096,
         "layers_hidden": 40,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "key_value_heads": 8,
         "intermediate_size": 14336,
         "rms_norm_eps": 1e-5,
@@ -165,7 +165,7 @@ def mllama_modal_configs(config):
         "hidden_act": "gelu",
         "layers_hidden": 32,
         "global_layers": 8,
-        "attention_heads": 16,
+        "attn_heads": 16,
         "channels": 3,
         "intermediate_size": 5120,
         "vision_output_dim": 7680,
@@ -179,5 +179,5 @@ def mllama_modal_configs(config):
     vision["max_aspect_ratio_id"] = (
         len(vision["supported_aspect_ratios"]) if vision.get("supported_aspect_ratios") is not None else 8
     )
-    vision.setdefault("attention_heads", vision["attention_heads"])
+    vision.setdefault("attn_heads", vision["attn_heads"])
     return text, vision

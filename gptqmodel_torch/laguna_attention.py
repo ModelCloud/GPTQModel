@@ -30,7 +30,7 @@ class LagunaRotary(LayerRotaryEmbedding):
 
 class LagunaAttn(BoundedMathAttn, _PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        schedule = config.get("attention_heads_per_layer")
+        schedule = config.get("attn_heads_per_layer")
         heads = heads if schedule is None else schedule[index]
         kind = config["layer_types"][index]
         if kind == "sliding_attention" and config.get("swa_attention_sink_enabled", False):

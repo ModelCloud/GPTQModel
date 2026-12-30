@@ -15,7 +15,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -54,11 +54,11 @@ class HybridAttn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query = config.attention_heads * self.head_dim
+        query = config.attn_heads * self.head_dim
         kv = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, 2 * query, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
@@ -199,7 +199,7 @@ class HybridTextModel(HybridModelBase):
         else:
             masks = {
                 "full_attention": create_causal_mask(self.config, x, attention_mask, cache, position_ids=text_positions),
-                "linear_attention": create_recurrent_attention_mask(self.config, x, attention_mask, cache),
+                "linear_attention": create_recurrent_attn_mask(self.config, x, attention_mask, cache),
             }
         for layer in self.layers:
             x = layer(x, position_embeddings=rotary, attention_mask=masks[layer.block_type],

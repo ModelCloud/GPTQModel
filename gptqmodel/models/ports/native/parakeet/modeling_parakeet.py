@@ -124,7 +124,7 @@ class ParakeetEncoderAttn(nn.Module):
         self.config = config
         self.is_causal = False
         self.layer_idx = layer_idx
-        heads = config.attention_heads
+        heads = config.attn_heads
         width = config.hidden_size
         self.head_dim = width // heads
         self.bias_u = nn.Parameter(torch.empty(heads, self.head_dim))

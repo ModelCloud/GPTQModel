@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from benchmark_sealkv_codec import (
     MODEL,
     ROOT,
-    attention_metrics,
+    attn_metrics,
     k3v2_cases,
     k3v3_cases,
     load_codec,
@@ -53,9 +53,9 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
         MODEL, config=config, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval().model
     first = model.layers[0]
-    attention = first.self_attn
-    dim = attention.head_dim
-    group = attention.num_key_value_groups
+    attn = first.self_attn
+    dim = attn.head_dim
+    group = attn.num_key_value_groups
     if not 0 <= head < config.num_key_value_heads:
         raise ValueError("KV head is out of range")
 
@@ -77,9 +77,9 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
     for start in range(0, length, 4096):
         chunk = tokens[:, start:start + 4096]
         hidden = first.input_layernorm(model.token_embedding(chunk))
-        q = attention.q_norm(project(hidden, attention.q, head * group, group)).transpose(1, 2)
-        k = attention.k_norm(project(hidden, attention.k, head, 1)).transpose(1, 2)
-        v = project(hidden, attention.v, head, 1)
+        q = attn.q_norm(project(hidden, attn.q, head * group, group)).transpose(1, 2)
+        k = attn.k_norm(project(hidden, attn.k, head, 1)).transpose(1, 2)
+        v = project(hidden, attn.v, head, 1)
         positions = torch.arange(start, start + chunk.shape[1])[None, :]
         q, k = apply_rotary_pos_emb(q, k, *model.rotary_emb(hidden, positions))
         queries.append(q[0])
@@ -151,7 +151,7 @@ def main():
             trial_k, trial_v = k[:length].clone(), v[:length].clone()
             trial_k[sink:sealed_end] = kq[sink:sealed_end]
             trial_v[sink:sealed_end] = value_cache[value_variant][sink:sealed_end]
-            metrics = attention_metrics(q[:, :length], k[:length], v[:length], trial_k, trial_v, sink, sealed_end, queries)
+            metrics = attn_metrics(q[:, :length], k[:length], v[:length], trial_k, trial_v, sink, sealed_end, queries)
             print(f"{length},{args.head},{label}," + ",".join(f"{value:.9g}" for value in metrics), flush=True)
 
 

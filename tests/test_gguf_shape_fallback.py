@@ -304,11 +304,11 @@ def test_saved_fallback_rule_does_not_shadow_prefix_neighbor(tmp_path: Path):
     owner.model = torch.nn.Module()
     owner.model.model = torch.nn.Module()
     owner.model.model.layers = torch.nn.ModuleList([torch.nn.Module()])
-    attention = owner.model.model.layers[0].self_attn = torch.nn.Module()
-    attention.q_proj = _gguf_module(
+    attn = owner.model.model.layers[0].self_attn = torch.nn.Module()
+    attn.q_proj = _gguf_module(
         clone_weight_only_config_for_module(config, NAME, in_features=896)
     )
-    attention.q_proj_extra = _gguf_module(
+    attn.q_proj_extra = _gguf_module(
         clone_weight_only_config_for_module(config, neighbor_name, in_features=1024),
         in_features=1024,
     )

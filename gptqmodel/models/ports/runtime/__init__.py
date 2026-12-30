@@ -11,7 +11,7 @@ generation runtime. Modeling code imports from here, never from
 """
 
 from . import constants, initialization, logging
-from .attention import ALL_ATTENTION_FUNCTIONS, AttentionInterface, slice_logits_to_keep
+from .attention import ALL_ATTENTION_FUNCTIONS, AttnInterface, slice_logits_to_keep
 from .audio_utils import (
     AudioInput,
     amplitude_to_db,
@@ -43,9 +43,9 @@ from .cache import (
     DynamicSlidingWindowLayer,
     EncoderDecoderCache,
     KVSharingDict,
-    LinearAttentionAndFullAttentionLayer,
-    LinearAttentionCacheLayerMixin,
-    LinearAttentionLayer,
+    LinearAttnAndFullAttnLayer,
+    LinearAttnCacheLayerMixin,
+    LinearAttnLayer,
     MtpCache,
     QuantizedCache,
     StaticCache,
@@ -163,7 +163,7 @@ from .generation import (
     MinPLogitsWarper,
     NoBadWordsLogitsProcessor,
     NoRepeatNGramLogitsProcessor,
-    PagedAttentionCache,
+    PagedAttnCache,
     PrefixConstrainedLogitsProcessor,
     RepetitionPenaltyLogitsProcessor,
     SequenceBiasLogitsProcessor,
@@ -193,7 +193,7 @@ from .generic import (
     PaddingStrategy,
     TensorType,
     TruncationStrategy,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     is_numpy_array,
     is_torch_device,
     is_torch_dtype,
@@ -301,7 +301,7 @@ from .import_utils import (
     requires_backends,
 )
 from .io import safe_load_json_file
-from .kwargs import FlashAttentionKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
+from .kwargs import FlashAttnKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
 from .layers import (
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -318,9 +318,9 @@ from .masking import (
     create_chunked_causal_mask,
     create_compression_mask,
     create_masks_for_generate,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
-    find_first_full_attention_index,
+    find_first_full_attn_index,
     sliding_window_bidirectional_overlay,
 )
 from .moe import ALL_EXPERTS_FUNCTIONS, ExpertsInterface, use_experts_implementation
@@ -411,7 +411,7 @@ from .video_utils import (
 )
 from .vision import (
     get_max_seqlen,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_cu_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_merged_shape,
@@ -424,7 +424,7 @@ from .vision import (
 __all__ = [
     "ModelOutput",
     "ALL_ATTENTION_FUNCTIONS",
-    "AttentionInterface",
+    "AttnInterface",
     "slice_logits_to_keep",
     "AudioTokenizerBase",
     "ModelBase",
@@ -476,7 +476,7 @@ __all__ = [
     "is_weight_converter",
     "is_weight_renaming",
     "register_checkpoint_conversion_mapping",
-    "FlashAttentionKwargs",
+    "FlashAttnKwargs",
     "TransformersKwargs",
     "Unpack",
     "accepts_precomputed_kwargs",
@@ -658,7 +658,7 @@ __all__ = [
     "interval",
     "logging",
     "get_max_seqlen",
-    "get_vision_attention_seqlens",
+    "get_vision_attn_seqlens",
     "get_vision_cu_seqlens",
     "get_vision_interpolation_indices_and_weights",
     "get_vision_merged_shape",
@@ -708,9 +708,9 @@ __all__ = [
     "InfNanRemoveLogitsProcessor",
     "KVSharingDict",
     "LOGITS_PROCESSOR_INPUTS_DOCSTRING",
-    "LinearAttentionAndFullAttentionLayer",
-    "LinearAttentionCacheLayerMixin",
-    "LinearAttentionLayer",
+    "LinearAttnAndFullAttnLayer",
+    "LinearAttnCacheLayerMixin",
+    "LinearAttnLayer",
     "LogitNormalization",
     "LogitsProcessor",
     "LogitsProcessorList",
@@ -725,7 +725,7 @@ __all__ = [
     "MtpModel",
     "NoBadWordsLogitsProcessor",
     "NoRepeatNGramLogitsProcessor",
-    "PagedAttentionCache",
+    "PagedAttnCache",
     "PrefixConstrainedLogitsProcessor",
     "QuantizedCache",
     "RepetitionPenaltyLogitsProcessor",
@@ -764,11 +764,11 @@ __all__ = [
     "create_chunked_causal_mask",
     "create_compression_mask",
     "create_masks_for_generate",
-    "create_recurrent_attention_mask",
+    "create_recurrent_attn_mask",
     "create_sliding_window_causal_mask",
-    "find_first_full_attention_index",
+    "find_first_full_attn_index",
     "sliding_window_bidirectional_overlay",
-    "is_flash_attention_requested",
+    "is_flash_attn_requested",
     "maybe_autocast",
     "is_torchdynamo_compiling",
     "is_tracing",

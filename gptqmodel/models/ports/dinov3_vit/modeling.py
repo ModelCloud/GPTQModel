@@ -21,7 +21,7 @@ class DINOv3Embeddings(nn.Module):
         self.register_embedding = nn.Parameter(torch.empty(1, config.num_register_tokens, width))
         self.mask_embedding = nn.Parameter(torch.empty(1, 1, width))
         self.patch_embedding = nn.Conv2d(config.num_channels, width, config.patch_size, stride=config.patch_size)
-        self.bands = width // config.attention_heads // 4
+        self.bands = width // config.attn_heads // 4
         self.theta = config.rope_theta
 
     def forward(self, pixels, mask):
@@ -56,7 +56,7 @@ class DINOv3Attn(DinoV2Attn):
             self.k.register_parameter("bias", None)
 
     def forward(self, hidden_states, attention_mask=None, *, position_embeddings):
-        shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query, key, value = (projection(hidden_states).reshape(shape).transpose(1, 2)
                              for projection in (self.q, self.k, self.v))
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)

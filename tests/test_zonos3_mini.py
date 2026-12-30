@@ -33,7 +33,7 @@ def test_backbone_inventory():
     with torch.device("meta"):
         model = Zonos3Mini(Zonos3MiniConfig(**source()))
     inventory = {
-        k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): list(v.shape)
+        k.replace(".post_attn_layernorm.", ".post_attention_layernorm.").replace(".fused_gate_up", ".gate_up"): list(v.shape)
         for k, v in model.state_dict().items()
     }
     assert len(inventory) == 195

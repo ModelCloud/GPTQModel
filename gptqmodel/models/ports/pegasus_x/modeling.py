@@ -45,7 +45,7 @@ class PegasusXEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.shift = block_size // 2 if stagger else 0
         self.self_attn = PegasusXGlobalLocalAttn(
-            config.hidden_size, config.attention_heads, block_size, config.attention_dropout,
+            config.hidden_size, config.attn_heads, block_size, config.attention_dropout,
         )
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
         self.global_input_layernorm = nn.LayerNorm(config.hidden_size)

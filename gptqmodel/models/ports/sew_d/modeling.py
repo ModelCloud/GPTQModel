@@ -45,7 +45,7 @@ class SEWDPositionEmbedding(SEWPositionEmbedding):
 class SEWDAttn(nn.Module):
     def __init__(self, width, heads, dropout, *, config, layer_idx):
         super().__init__()
-        self.num_heads = heads
+        self.attn_heads = heads
         self.head_dim, remainder = divmod(width, heads)
         if remainder:
             raise ValueError("SEW-D attention heads must divide the hidden width")
@@ -65,7 +65,7 @@ class SEWDAttn(nn.Module):
         self.use_position_bias = config.relative_attention and (self.c2p or self.p2c)
 
     def split_heads(self, state):
-        return state.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+        return state.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def position_bias(self, query, key, embedding, offsets, scale):
         position = self.position_dropout(embedding)

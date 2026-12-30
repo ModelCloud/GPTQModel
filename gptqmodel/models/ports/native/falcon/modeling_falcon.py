@@ -60,15 +60,15 @@ class FalconAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.is_causal = True
-        self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
-        self.num_kv_heads = (
-            config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
+        self.key_value_heads = (
+            config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.attn_heads)
         )
-        self.num_key_value_groups = self.num_heads // self.num_kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.fused_qkv = FalconLinear(
-            config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
+            config.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim, bias=config.bias
         )
         self.out = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
 
@@ -84,11 +84,11 @@ class FalconAttn(nn.Module):
         **kwargs,
     ):
         batch, length, width = hidden_states.shape
-        groups = self.num_heads // self.num_kv_heads
+        groups = self.attn_heads // self.key_value_heads
         packed = self.fused_qkv(hidden_states).reshape(
-            batch, length, self.num_kv_heads, groups + 2, self.head_dim
+            batch, length, self.key_value_heads, groups + 2, self.head_dim
         )
-        query = packed[:, :, :, :groups].reshape(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        query = packed[:, :, :, :groups].reshape(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         key, value = (packed[:, :, :, index].transpose(1, 2) for index in (-2, -1))
         if position_embeddings is not None:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
@@ -223,9 +223,9 @@ class FalconModel(FalconModelBase):
         rotations = self.rotary_emb(hidden, position_ids) if self.rotary_emb is not None else None
         if self.config.alibi:
             padding = alibi_key_padding(attention_mask, mask, hidden.size(0), hidden.size(1) + offset)
-            bias = build_alibi_tensor(padding, self.config.attention_heads, hidden.dtype)
+            bias = build_alibi_tensor(padding, self.config.attn_heads, hidden.dtype)
             mask = (
-                bias.reshape(hidden.size(0), self.config.attention_heads, 1, -1) * self.h[0].self_attn.scaling
+                bias.reshape(hidden.size(0), self.config.attn_heads, 1, -1) * self.h[0].self_attn.scaling
                 + mask
             )
         for layer in self.h:
@@ -242,7 +242,7 @@ class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationM
     def __init__(self, config):
         super().__init__(config)
         self.transformer = FalconModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

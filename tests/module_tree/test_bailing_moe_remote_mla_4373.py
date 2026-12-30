@@ -31,7 +31,7 @@ QC = SimpleNamespace(dynamic=None)
 CONFIG = SimpleNamespace(num_experts=2, num_local_experts=2, num_shared_experts=1)
 
 
-class _RemoteMLAttention(nn.Module):
+class _RemoteMLAttn(nn.Module):
     def __init__(self, hidden_size: int = 8, rank: int = 4):
         super().__init__()
         self.q_a_proj = nn.Linear(hidden_size, rank, bias=False)
@@ -43,7 +43,7 @@ class _RemoteMLAttention(nn.Module):
         self.kv_a_layernorm = nn.LayerNorm(rank)
 
 
-class _RemoteLinearAttention(nn.Module):
+class _RemoteLinearAttn(nn.Module):
     def __init__(self, hidden_size: int = 8):
         super().__init__()
         self.query_key_value = nn.Linear(hidden_size, hidden_size * 3, bias=False)
@@ -54,7 +54,7 @@ class _RemoteLinearAttention(nn.Module):
         self.g_norm = nn.LayerNorm(hidden_size)
 
 
-class _NativeAttention(nn.Module):
+class _NativeAttn(nn.Module):
     def __init__(self, hidden_size: int = 8, rank: int = 4):
         super().__init__()
         self.q_proj = nn.Linear(hidden_size, hidden_size, bias=False)
@@ -76,7 +76,7 @@ class _NativeLayer(nn.Module):
     def __init__(self):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(8)
-        self.self_attn = _NativeAttention()
+        self.self_attn = _NativeAttn()
         self.post_attn_layernorm = nn.LayerNorm(8)
 
 
@@ -128,7 +128,7 @@ def _has_module(module: nn.Module, path: str) -> bool:
 
 
 def test_remote_mla_state_dict_owners_resolve_to_quantizable_specs():
-    shell = _shell(_Layer(_RemoteMLAttention()), _Layer(_RemoteLinearAttention()))
+    shell = _shell(_Layer(_RemoteMLAttn()), _Layer(_RemoteLinearAttn()))
     plan = _plan()
 
     expected_remote = {

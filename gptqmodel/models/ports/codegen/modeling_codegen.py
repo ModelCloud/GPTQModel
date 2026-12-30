@@ -86,7 +86,7 @@ class CodeGen2Model(NativeCodeGenModel):
     def __init__(self, config):
         NativeCodeGenModelBase.__init__(self, config)
         self.embed_dim = config.n_embd
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(CodeGen2Block(config, i) for i in range(config.layers_hidden))

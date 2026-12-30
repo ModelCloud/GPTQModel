@@ -139,13 +139,13 @@ class _InternVLProjector(_Projector):
 def _internvl_vision_config(vision_config):
     vision = {
         "image_size": 448, "patch_size": 14, "channels": 3, "hidden_size": 1024, "intermediate_size": 4096,
-        "attention_heads": 16, "layers_hidden": 24, "attention_bias": True, "hidden_act": "gelu",
+        "attn_heads": 16, "layers_hidden": 24, "attention_bias": True, "hidden_act": "gelu",
         "layer_norm_eps": 1e-6, "norm_type": "layer_norm", "use_absolute_position_embeddings": True,
         "use_mean_pooling": True, "use_qk_norm": False, **vision_config,
     }
     if vision["norm_type"] not in ("layer_norm", "rms_norm"):
         raise ValueError("Unsupported InternVL vision norm_type")
-    for key in ("hidden_size", "intermediate_size", "attention_heads", "layers_hidden", "channels"):
+    for key in ("hidden_size", "intermediate_size", "attn_heads", "layers_hidden", "channels"):
         _positive_int(vision[key], f"vision {key}")
     for key in ("image_size", "patch_size"):
         pair = vision[key] = _pair(vision[key])

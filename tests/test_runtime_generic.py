@@ -14,7 +14,7 @@ from gptqmodel.models.ports.runtime import (
     ExplicitEnum,
     PaddingStrategy,
     TensorType,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     maybe_autocast,
     to_py_obj,
 )
@@ -49,22 +49,22 @@ def test_explicit_enum_reports_the_valid_values():
 
 
 def test_is_flash_attention_requested_reads_the_config_flag():
-    assert is_flash_attention_requested(SimpleNamespace(_attn_implementation="flash_attention_2"))
-    assert not is_flash_attention_requested(SimpleNamespace(_attn_implementation="sdpa"))
-    assert not is_flash_attention_requested(SimpleNamespace(_attn_implementation=None))
+    assert is_flash_attn_requested(SimpleNamespace(_attn_implementation="flash_attention_2"))
+    assert not is_flash_attn_requested(SimpleNamespace(_attn_implementation="sdpa"))
+    assert not is_flash_attn_requested(SimpleNamespace(_attn_implementation=None))
 
 
 def test_is_flash_attention_requested_accepts_a_direct_name_and_versions():
-    assert is_flash_attention_requested(requested_attention_implementation="flash_attention_2")
-    assert not is_flash_attention_requested(requested_attention_implementation="eager")
-    assert is_flash_attention_requested(requested_attention_implementation="flash_attention_2", version=2)
-    assert not is_flash_attention_requested(requested_attention_implementation="flash_attention_2", version=3)
-    assert is_flash_attention_requested(requested_attention_implementation="flash_attention_2", version=[1, 3]) is False
+    assert is_flash_attn_requested(requested_attention_implementation="flash_attention_2")
+    assert not is_flash_attn_requested(requested_attention_implementation="eager")
+    assert is_flash_attn_requested(requested_attention_implementation="flash_attention_2", version=2)
+    assert not is_flash_attn_requested(requested_attention_implementation="flash_attention_2", version=3)
+    assert is_flash_attn_requested(requested_attention_implementation="flash_attention_2", version=[1, 3]) is False
 
 
 def test_is_flash_attention_requested_rejects_ambiguous_input():
     with pytest.raises(ValueError, match="ambiguous"):
-        is_flash_attention_requested(SimpleNamespace(_attn_implementation="flash_attention_2"), "flash_attention_2")
+        is_flash_attn_requested(SimpleNamespace(_attn_implementation="flash_attention_2"), "flash_attention_2")
 
 
 def test_maybe_autocast_is_a_no_op_when_disabled():

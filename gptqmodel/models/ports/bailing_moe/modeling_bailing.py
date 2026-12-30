@@ -36,7 +36,7 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -197,21 +197,21 @@ class DenseAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads, self.head_dim = config.attention_heads, config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads, self.head_dim = config.attn_heads, config.head_dim
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.fused_qkv = nn.Linear(
-            config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim,
+            config.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim,
             bias=config.use_qkv_bias,
         )
         if config.use_qk_norm:
             self.query_layernorm = RMSNorm(self.head_dim, config.rms_norm_eps)
             self.key_layernorm = RMSNorm(self.head_dim, config.rms_norm_eps)
-        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
 
     def project(self, x, positions):
         qkv = self.fused_qkv(x).view(*x.shape[:-1], -1, self.head_dim)
-        q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=2)
+        q, k, v = qkv.split((self.attn_heads, self.key_value_heads, self.key_value_heads), dim=2)
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if self.config.use_qk_norm:
             q, k = self.query_layernorm(q), self.key_layernorm(k)
@@ -235,19 +235,19 @@ class MLAttn(nn.Module):
         self.config, self.layer_idx = config, layer_idx
         self.num_key_value_groups = 1
         if config.q_lora_rank is None:
-            self.q = nn.Linear(config.hidden_size, config.attention_heads * config.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, config.attn_heads * config.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.use_qkv_bias)
             self.q_a_layernorm = RMSNorm(config.q_lora_rank)
-            self.q_b_proj = nn.Linear(config.q_lora_rank, config.attention_heads * config.qk_head_dim, bias=False)
+            self.q_b_proj = nn.Linear(config.q_lora_rank, config.attn_heads * config.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, config.kv_lora_rank + config.qk_rope_head_dim, bias=config.use_qkv_bias,
         )
         self.kv_a_layernorm = RMSNorm(config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            config.kv_lora_rank, config.attention_heads * (config.qk_nope_head_dim + config.v_head_dim), bias=False,
+            config.kv_lora_rank, config.attn_heads * (config.qk_nope_head_dim + config.v_head_dim), bias=False,
         )
-        self.out = nn.Linear(config.attention_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
+        self.out = nn.Linear(config.attn_heads * config.v_head_dim, config.hidden_size, bias=config.use_qkv_bias)
         self.scaling = config.qk_head_dim ** -0.5
         scaling = config.rope_parameters
         if scaling.get("mscale_all_dim", 0) and scaling["factor"] > 1:
@@ -259,12 +259,12 @@ class MLAttn(nn.Module):
         q = self.q(hidden_states) if c.q_lora_rank is None else self.q_b_proj(
             self.q_a_layernorm(self.q_a_proj(hidden_states))
         )
-        q = q.view(batch, length, c.attention_heads, c.qk_head_dim).transpose(1, 2)
+        q = q.view(batch, length, c.attn_heads, c.qk_head_dim).transpose(1, 2)
         q_pass, q_rot = q.split((c.qk_nope_head_dim, c.qk_rope_head_dim), dim=-1)
         compressed = self.kv_a_proj_with_mqa(hidden_states)
         latent, k_rot = compressed.split((c.kv_lora_rank, c.qk_rope_head_dim), dim=-1)
         kv = self.kv_b_proj(self.kv_a_layernorm(latent)).view(
-            batch, length, c.attention_heads, c.qk_nope_head_dim + c.v_head_dim,
+            batch, length, c.attn_heads, c.qk_nope_head_dim + c.v_head_dim,
         ).transpose(1, 2)
         k_pass, v = kv.split((c.qk_nope_head_dim, c.v_head_dim), dim=-1)
         k_rot = k_rot.view(batch, 1, length, c.qk_rope_head_dim)
@@ -296,14 +296,14 @@ class LinearAttn(DenseAttn):
     def __init__(self, config, layer_idx):
         # Ling's linear branch uses all heads for K/V, regardless of dense GQA.
         super().__init__(config, layer_idx)
-        self.num_key_value_heads = config.attention_heads
+        self.key_value_heads = self.attn_heads
         self.num_key_value_groups = 1
-        self.fused_qkv = nn.Linear(config.hidden_size, self.num_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
-        self.g_proj = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.g_norm = RMSNorm(self.num_heads * self.head_dim, config.rms_norm_eps, groups=config.group_norm_size)
+        self.fused_qkv = nn.Linear(config.hidden_size, self.attn_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
+        self.g_proj = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.g_norm = RMSNorm(self.attn_heads * self.head_dim, config.rms_norm_eps, groups=config.group_norm_size)
         # Kept for checkpoint/module compatibility; frequencies are shared by the model.
         self.rotary_emb = RotaryEmbedding(config)
-        slope = -torch.tensor(lightning_slopes(self.num_heads)) * (
+        slope = -torch.tensor(lightning_slopes(self.attn_heads)) * (
             1 - (layer_idx - 1) / max(config.layers_hidden - 1, 1) + 1e-5
         )
         self.register_buffer("slope", slope, persistent=False)
@@ -313,7 +313,7 @@ class LinearAttn(DenseAttn):
         state = None if cache is None else cache.get_recurrent_state(self.layer_idx)
         if state is None:
             state = torch.zeros(
-                q.shape[0], self.num_heads, self.head_dim, self.head_dim, device=q.device, dtype=torch.float32,
+                q.shape[0], self.attn_heads, self.head_dim, self.head_dim, device=q.device, dtype=torch.float32,
             )
         decay = self.slope.to(q.device).float().exp()[None, :, None, None]
         outputs = []
@@ -343,7 +343,7 @@ def is_linear_layer(config, layer_idx):
     )
 
 
-class BailingRecurrentLayer(LinearAttentionLayer):
+class BailingRecurrentLayer(LinearAttnLayer):
     """Lightning-attention state: a native linear-attention cache layer without conv state."""
 
     def update_recurrent_state(self, recurrent_states, state_idx=0, num_new_tokens=0, **kwargs):
@@ -486,7 +486,7 @@ class BailingModelBase(TypedModelBase):
             frequency, _ = module._parameters_for_length(module.config.max_position_embeddings)
             init.copy_(module.inv_freq, frequency.to(module.inv_freq.device))
         elif isinstance(module, LinearAttn):
-            slope = -torch.tensor(lightning_slopes(module.num_heads), device=module.slope.device) * (
+            slope = -torch.tensor(lightning_slopes(module.attn_heads), device=module.slope.device) * (
                 1 - (module.layer_idx - 1) / max(module.config.layers_hidden - 1, 1) + 1e-5
             )
             init.copy_(module.slope, slope)

@@ -737,7 +737,6 @@ _NESTED_SELF_ATTENTION = (
     ("self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"),
     ("self_attn.attn.out",),
 )
-_GPTJ_MLP = (("mlp.fc_in",), ("mlp.fc_out",))
 _GPT2_MLP = (("mlp.up",), ("mlp.down",))
 _GPT2 = CalibrationPlan(
     (("self_attn.fused_qkv",), ("self_attn.out",), *_GPT2_MLP),
@@ -774,7 +773,7 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
 _CALIBRATION_PLANS.update(dict.fromkeys(("iquest_q1", "mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS["dbrx"] = _RoutedGatedPlan(
     (("norm_attn_norm.self_attn.fused_qkv",), ("norm_attn_norm.self_attn.out",)),
-    layers="transformer.blocks", routed_path="ffn", expert_path="experts", expert_groups=(("gate", "up"), ("down",)),
+    layers="transformer.blocks", routed_path="mlp", expert_path="experts", expert_groups=(("gate", "up"), ("down",)),
 )
 _CALIBRATION_PLANS["interns1"] = replace(
     _ROUTED_GATED, layers="model.language_model.layers",
@@ -896,7 +895,7 @@ _CALIBRATION_PLANS.update({
         _BLOOM.groups, _BLOOM.layers, ("transformer.token_embedding_layernorm",),
     ),
     "codegen": CalibrationPlan(
-        (("self_attn.fused_qkv",), ("self_attn.out",), *_GPTJ_MLP),
+        (("self_attn.fused_qkv",), ("self_attn.out",), *_GPT2_MLP),
         "transformer.h",
     ),
     "ctrl": CalibrationPlan((
@@ -915,7 +914,7 @@ _CALIBRATION_PLANS.update({
     "gpt_neox": _NEOX,
     "gpt_neox_japanese": CalibrationPlan(_NEOX.groups, "gpt_neox_japanese.layers"),
     "gptj": CalibrationPlan(
-        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), *_GPTJ_MLP),
+        (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), *_GPT2_MLP),
         "transformer.h",
     ),
     "minicpm5_moe": _RoutedGatedPlan(

@@ -20,7 +20,7 @@ def _inputs(dtype, repeats):
     return query, key, value, bias, sinks
 
 
-def _reference_attention(query, key, value, mask, scaling, position_bias, sinks, num_key_value_groups, dropout):
+def _reference_attn(query, key, value, mask, scaling, position_bias, sinks, num_key_value_groups, dropout):
     keys = key.repeat_interleave(num_key_value_groups, dim=1)
     values = value.repeat_interleave(num_key_value_groups, dim=1)
     scores = (query @ keys.transpose(2, 3)) * scaling + position_bias + mask
@@ -52,7 +52,7 @@ def test_eager_attention_matches_reference_forward_and_gradients(dtype, repeats,
         return (output, *gradients)
 
     bits = torch.int32 if dtype == torch.float32 else torch.int16
-    for expected, actual in zip(run(_reference_attention), run(modeling._attend), strict=True):
+    for expected, actual in zip(run(_reference_attn), run(modeling._attend), strict=True):
         assert torch.equal(expected.contiguous().view(bits), actual.contiguous().view(bits))
 
 

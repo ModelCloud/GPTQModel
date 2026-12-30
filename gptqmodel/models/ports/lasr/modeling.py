@@ -56,7 +56,7 @@ class LasrAttn(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         hidden = config.hidden_size
-        attention_width = config.attention_heads * self.head_dim
+        attention_width = config.attn_heads * self.head_dim
         self.q = nn.Linear(hidden, attention_width, bias=config.attention_bias)
         self.k = nn.Linear(hidden, attention_width, bias=config.attention_bias)
         self.v = nn.Linear(hidden, attention_width, bias=config.attention_bias)

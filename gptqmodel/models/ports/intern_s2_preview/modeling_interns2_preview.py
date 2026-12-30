@@ -91,7 +91,7 @@ class InternS2PreviewTimeSeriesAttn(nn.Module):
     ):
         super().__init__()
         self.embed_dim = embed_dim
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.dropout = dropout
         self.head_dim = embed_dim // num_heads
         self.config = config

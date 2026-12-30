@@ -19,7 +19,7 @@ from ..runtime import (
     OutputRecorder,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
@@ -68,8 +68,8 @@ class ZayaCCAProjection(nn.Module):
         super().__init__()
         self.layer_idx = idx
         self.dim = config.head_dim
-        self.groups = config.attention_heads // config.key_value_heads
-        qwidth = self.dim * config.attention_heads
+        self.groups = config.attn_heads // config.key_value_heads
+        qwidth = self.dim * config.attn_heads
         kwidth = self.dim * config.key_value_heads
         self.q = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kwidth, bias=config.attention_bias)
@@ -126,8 +126,8 @@ class ZayaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.out = nn.Linear(config.attention_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.out = nn.Linear(config.attn_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
         self.fused_qkv = ZayaCCAProjection(config, idx)
         self.qk_norm = ZayaQKNorm(config)
         self.scaling = config.head_dim**-0.5
@@ -175,7 +175,7 @@ class ZayaRouter(nn.Module):
         biases = torch.zeros(config.experts + 1)
         biases[-1] = -1.0
         self.balancing_biases = nn.Buffer(biases)
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
 
     def forward(self, x, previous):
         state = self.down(x)
@@ -185,7 +185,7 @@ class ZayaRouter(nn.Module):
         probs = logits.softmax(-1)
         indices = (probs.float() + self.balancing_biases).topk(1, dim=-1).indices
         weights = probs.gather(-1, indices).to(x.dtype)
-        discard = indices == self.num_experts
+        discard = indices == self.routed_experts
         return logits, weights.masked_fill(discard, 0), indices.masked_fill(discard, 0), state
 
 
@@ -268,7 +268,7 @@ class ZayaModel(MellumModelBase):
         kinds = set(self.config.layer_types)
         masks = {kind: (create_sliding_window_causal_mask if kind == "hybrid_sliding" else create_causal_mask)(**opts)
                  for kind in kinds}
-        conv_mask = create_recurrent_attention_mask(**opts)
+        conv_mask = create_recurrent_attn_mask(**opts)
         rotary = {kind: self.rotary_emb(x, position_ids, kind) for kind in kinds}
         x = ((x + self.input_hidden_states_bias) * self.input_hidden_states_scale).float()
         state = None
@@ -288,8 +288,8 @@ class ZayaForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
         MellumModelBase.__init__(self, config)
         self.model = ZayaModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
-        self.vocab_size = config.vocab
-        self.num_experts = config.experts
-        self.num_experts_per_tok = 1
+        self.vocab = config.vocab
+        self.routed_experts = config.experts
+        self.experts_per_token = 1
         self.router_aux_loss_coef = 0.0
         self.post_init()

@@ -42,9 +42,9 @@ def test_axk2_packed_dispatch(packed, tmp_path, device):
 
     model = load_checkpoint(packed, device=device, dtype=torch.float16)
     for layer in model.model.layers:
-        attention = layer.self_attn
-        assert attention.q_gate_proj.in_features == 64
-        assert attention.q_gate_proj.out_features == 160
-        assert attention.indexer.wq_b.weight.dtype == attention.indexer.wk.weight.dtype == torch.float16
-        assert attention.indexer.weights_proj.weight.dtype == torch.float32
+        attn = layer.self_attn
+        assert attn.q_gate_proj.in_features == 64
+        assert attn.q_gate_proj.out_features == 160
+        assert attn.indexer.wq_b.weight.dtype == attn.indexer.wk.weight.dtype == torch.float16
+        assert attn.indexer.weights_proj.weight.dtype == torch.float32
         assert layer.input_layernorm.mlp.fc1.weight.dtype == torch.float16

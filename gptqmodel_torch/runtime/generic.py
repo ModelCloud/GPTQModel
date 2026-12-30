@@ -128,7 +128,7 @@ def to_py_obj(obj):
 
 
 
-def is_flash_attention_requested(
+def is_flash_attn_requested(
     config=None, requested_attention_implementation: str | None = None, version: int | list[int] | None = None
 ) -> bool:
     """Whether a flash-attention implementation is requested, optionally a specific version.
@@ -186,7 +186,7 @@ __all__ = [
     "PaddingStrategy",
     "TensorType",
     "TruncationStrategy",
-    "is_flash_attention_requested",
+    "is_flash_attn_requested",
     "is_numpy_array",
     "is_tensor_or_array_like",
     "is_torch_device",

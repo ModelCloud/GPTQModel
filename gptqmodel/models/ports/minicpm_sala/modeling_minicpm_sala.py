@@ -139,10 +139,10 @@ class MiniCPMSALAAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.attention_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attention_heads // self.key_value_heads
-        self.q_dim = self.attention_heads * self.head_dim
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.q_dim = self.attn_heads * self.head_dim
         self.kv_dim = self.key_value_heads * self.head_dim
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.is_causal = True
@@ -235,7 +235,7 @@ class MiniCPMSALAAttn(nn.Module):
             selected_tokens = selected_blocks * min(tokens, block_size)
             elements_per_query = max(
                 selected_tokens * self.key_value_heads * self.head_dim,
-                compressed_k1.shape[1] * self.attention_heads,
+                compressed_k1.shape[1] * self.attn_heads,
             )
             chunk = max(1, min(128, (8 * 1024 * 1024) // elements_per_query))
             visible_lengths = attention_mask[row].cumsum(dim=-1)[past_len:]
@@ -266,7 +266,7 @@ class MiniCPMSALAAttn(nn.Module):
             current_mask = current_mask != 0
         batch, length, _ = hidden_states.shape
         q = self.q(hidden_states).view(
-            batch, length, self.attention_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         k = self.k(hidden_states).view(
             batch, length, self.key_value_heads, self.head_dim
@@ -324,10 +324,10 @@ class MiniCPMSALALightningAttn(nn.Module):
         self.layer_idx = layer_idx
         lightning = config.lightning
         self.head_dim = lightning.head_dim
-        self.attention_heads = lightning.attention_heads
+        self.attn_heads = lightning.attn_heads
         self.key_value_heads = lightning.key_value_heads
-        self.num_key_value_groups = self.attention_heads // self.key_value_heads
-        self.q_dim = self.attention_heads * self.head_dim
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.q_dim = self.attn_heads * self.head_dim
         self.kv_dim = self.key_value_heads * self.head_dim
         if lightning.scale == "1/sqrt(d)":
             self.output_scale = 1.0 / math.sqrt(self.head_dim)
@@ -357,7 +357,7 @@ class MiniCPMSALALightningAttn(nn.Module):
             self.o_norm = None
 
         # Preserve exact FP32 decay rates when loading or moving a half-precision model.
-        self.register_buffer("slope_bits", lightning_head_rates(self.attention_heads).view(torch.int32), persistent=False)
+        self.register_buffer("slope_bits", lightning_head_rates(self.attn_heads).view(torch.int32), persistent=False)
 
     def _attend(self, q, k, v, recurrent_state, valid):
         slope = self.slope_bits.to(q.device).view(torch.float32)[:, None, None]
@@ -397,7 +397,7 @@ class MiniCPMSALALightningAttn(nn.Module):
             current_mask = current_mask != 0
         batch, length, _ = hidden_states.shape
         q = self.q(hidden_states).view(
-            batch, length, self.attention_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         k = self.k(hidden_states).view(
             batch, length, self.key_value_heads, self.head_dim
@@ -424,7 +424,7 @@ class MiniCPMSALALightningAttn(nn.Module):
             if recurrent_state is not None and recurrent_state.shape[0] != batch:
                 raise ValueError("Lightning cache batch size changed without reset")
         if recurrent_state is None:
-            recurrent_state = q.new_zeros((batch, self.attention_heads, self.head_dim, self.head_dim))
+            recurrent_state = q.new_zeros((batch, self.attn_heads, self.head_dim, self.head_dim))
 
         context, recurrent_state = self._attend(q, k, v, recurrent_state, current_mask)
         context = context * self.output_scale
@@ -513,7 +513,7 @@ class MiniCPMSALAModel(MiniCPMSALAModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = MiniCPMSALATokenEmbedding(
             config.vocab,
             config.hidden_size,
@@ -561,8 +561,8 @@ class MiniCPMSALAModel(MiniCPMSALAModelBase):
                 raise ValueError("attention_mask batch size does not match inputs")
             if custom.shape[-2] != query_len or custom.shape[-1] != total:
                 raise ValueError("custom 4D attention_mask must match query and cached lengths")
-            if custom.shape[1] not in (1, self.config.attention_heads):
-                raise ValueError("custom 4D attention_mask head dimension must be 1 or match attention_heads")
+            if custom.shape[1] not in (1, self.config.attn_heads):
+                raise ValueError("custom 4D attention_mask head dimension must be 1 or match attn_heads")
             if custom.dtype != torch.bool and not custom.is_floating_point():
                 raise ValueError("custom 4D attention_mask must be boolean or floating point")
             return None, custom, None

@@ -47,7 +47,7 @@ from .cache import (
     Cache,
     DynamicCache,
     EncoderDecoderCache,
-    LinearAttentionCacheLayerMixin,
+    LinearAttnCacheLayerMixin,
     QuantizedCache,
     StaticCache,
     StaticCompressedLayer,
@@ -131,7 +131,7 @@ from .generation_stopping import (
     MaxTimeCriteria,
     StopStringCriteria,
 )
-from .generic import is_flash_attention_requested
+from .generic import is_flash_attn_requested
 from .import_utils import is_torch_greater_or_equal
 from .kwargs import TransformersKwargs
 from .logging import get_logger
@@ -301,7 +301,7 @@ class DeferredStopCheck(StopCheck):
         else:
             decoder_cache = cache.self_attention_cache if isinstance(cache, EncoderDecoderCache) else cache
             return cache.is_croppable and not any(
-                isinstance(layer, (LinearAttentionCacheLayerMixin, StaticCompressedLayer))
+                isinstance(layer, (LinearAttnCacheLayerMixin, StaticCompressedLayer))
                 for layer in decoder_cache.layers
             )
 
@@ -2300,7 +2300,7 @@ class GenerationMixin(ContinuousMixin):
 
         if can_compile:
             # If we use FA and a static cache, we cannot compile with fullgraph
-            if is_flash_attention_requested(self.config):
+            if is_flash_attn_requested(self.config):
                 # only raise warning if the user passed an explicit compile-config
                 if generation_config.compile_config is not None and generation_config.compile_config.fullgraph:
                     logger.warning_once(
@@ -2715,7 +2715,7 @@ class GenerationMixin(ContinuousMixin):
         if (
             not self.config.is_encoder_decoder
             and accepts_attention_mask
-            and not (is_flash_attention_requested(self.config) and using_static_cache)
+            and not (is_flash_attn_requested(self.config) and using_static_cache)
             and (model_kwargs["attention_mask"] == 1).all()
         ):
             # Record the length to slice correctly in `_prefill` if restarting from existing Cache

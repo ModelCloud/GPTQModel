@@ -95,8 +95,8 @@ class SmolLM3Model(SmolLM3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(SmolLM3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = SmolLM3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = SmolLM3RotaryEmbedding(config)
@@ -154,8 +154,8 @@ class SmolLM3ForCausalLM(IndexedCausalLMForward, SmolLM3ModelBase, GenerationMix
     def __init__(self, config):
         super().__init__(config)
         self.model = SmolLM3Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

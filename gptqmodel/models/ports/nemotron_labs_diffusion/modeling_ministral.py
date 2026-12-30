@@ -99,13 +99,13 @@ class Ministral3Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         # The pinned source ignores attention_bias, including when serialized True.
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=False)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None,
                 use_cache=False, scale_position_ids=None, diffusion_lm=True, block_training=False, **kwargs):

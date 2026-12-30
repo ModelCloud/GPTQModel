@@ -162,8 +162,8 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.num_experts = config.local_experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.local_experts
+        self.experts_per_token = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.logits_scaling = config.logits_scaling
 
@@ -177,11 +177,11 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(result.last_hidden_state[:, selection]) / self.logits_scaling
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                              vocab_size=self.vocab_size, **kwargs)
+                                                              vocab_size=self.vocab, **kwargs)
         auxiliary = None
         if capture_router:
-            auxiliary = load_balancing_loss_func(result.router_logits, self.num_experts,
-                                                 self.num_experts_per_tok, attention_mask)
+            auxiliary = load_balancing_loss_func(result.router_logits, self.routed_experts,
+                                                 self.experts_per_token, attention_mask)
             if loss is not None:
                 loss = loss + self.router_aux_loss_coef * auxiliary.to(loss.device)
         return MoeCausalLMOutputWithPast(loss=loss, aux_loss=auxiliary, logits=logits, cache=result.cache,

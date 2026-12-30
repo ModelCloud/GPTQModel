@@ -149,8 +149,8 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
             out = F.scaled_dot_product_attention(q, k[:, mapping], v[:, mapping], attn_mask=allowed)
         else:
             out = torch.matmul(scores.softmax(-1, dtype=torch.float32).to(q.dtype), v[:, mapping])
-        attention = linear(out.transpose(1, 2).reshape(batch, length, -1), p + "self_attn.out", c.pretraining_tp > 1)
-        h = h + attention * (c.scale_depth * c.num_hidden_layers ** -0.5)
+        attn = linear(out.transpose(1, 2).reshape(batch, length, -1), p + "self_attn.out", c.pretraining_tp > 1)
+        h = h + attn * (c.scale_depth * c.num_hidden_layers ** -0.5)
         normalized = norm(h, p + "post_attn_layernorm.weight")
         if c.num_experts:
             flat = normalized.reshape(-1, c.hidden_size)
@@ -477,9 +477,9 @@ def test_minicpm_stored_head_dim_reaches_attention_projections():
     assert config.head_dim == 8
     with torch.device("meta"):
         model = MiniCPMForCausalLM(config)
-    attention = model.model.layers[0].self_attn
-    assert attention.q.out_features == config.num_attention_heads * config.head_dim
-    assert attention.k.out_features == config.num_key_value_heads * config.head_dim
+    attn = model.model.layers[0].self_attn
+    assert attn.q.out_features == config.num_attention_heads * config.head_dim
+    assert attn.k.out_features == config.num_key_value_heads * config.head_dim
     with pytest.raises(ValueError, match="head_dim"):
         _config(head_dim=4)
 
@@ -632,13 +632,13 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
     expected_linears = 4 + (9 if moe else 3)
     assert sum(isinstance(m, AwqTorchLinear) for m in model.model.modules()) == expected_linears
     # Scale search ran for every branch (GQA kv=2 leaves v -> out).
-    attention = [("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))]
+    attn = [("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))]
     if moe:
         mlp = [("post_attn_layernorm", tuple(f"mlp.experts.{i}.{n}" for i in range(3) for n in ("w1", "w3")))]
         mlp += [(f"mlp.experts.{i}.w3", (f"mlp.experts.{i}.w2",)) for i in range(3)]
     else:
         mlp = [("post_attn_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))]
-    assert applied == attention + mlp
+    assert applied == attn + mlp
     state = {name: value.clone() for name, value in model.model.state_dict().items()}
     assert sum(name.endswith(".qweight") for name in state) == expected_linears
     if moe:

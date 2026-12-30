@@ -455,7 +455,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
     def forward():
         return language(input_ids=ids).last_hidden_state
 
-    attention = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])
+    attn = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])
     for layer in language.layers:
         # Production plans against the effective (MoE-expanded) tree.
         with InternS1QModel._module_tree_context(tree):
@@ -463,7 +463,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
         if hasattr(layer.mlp, "experts"):
             experts = range(model.config.text_config.num_experts)
             expected = [
-                attention,
+                attn,
                 ("post_attn_layernorm",
                  [f"mlp.experts.{e}.{leaf}" for e in experts for leaf in ("gate", "up")],
                  ["mlp.router"]),
@@ -471,7 +471,7 @@ def test_awq_text_folds_preserve_dense_and_routed_layer_output(layout, tokenizer
             ]
         else:
             expected = [
-                attention,
+                attn,
                 ("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
                 ("mlp.up", ["mlp.down"], []),
             ]

@@ -74,7 +74,7 @@ class MiniCPM3Model(MiniCPM3ModelBase, granite.GraniteModel):
     def __init__(self, config):
         MiniCPM3ModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.embedding_multiplier = 1.0
         self.token_embedding = MiniCPM3ScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, config.scale_emb

@@ -22,9 +22,9 @@ class FunAsrNanoAdaptorConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if min(self.hidden_size, self.intermediate_size, self.attention_heads, self.layers_hidden) < 1:
+        if min(self.hidden_size, self.intermediate_size, self.attn_heads, self.layers_hidden) < 1:
             raise ValueError("Fun-ASR-Nano requires positive layer dimensions")
-        if self.hidden_size % self.attention_heads:
+        if self.hidden_size % self.attn_heads:
             raise ValueError("Fun-ASR-Nano attention heads must divide the hidden width")
 
 

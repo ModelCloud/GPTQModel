@@ -189,7 +189,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma3TextScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
         )
@@ -299,7 +299,7 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.text_class(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

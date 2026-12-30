@@ -30,7 +30,7 @@ def exaone_config(config):
     settings = {
         "vocab": 102400,
         "hidden_size": width,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "layers_hidden": config.get("layers_hidden", 32),
         "rms_norm_eps": config.get("rms_norm_eps", config.get("layer_norm_epsilon", 1e-5)),
         "hidden_act": config.get("hidden_act", config.get("activation_function", "silu")),
@@ -56,7 +56,7 @@ def exaone4_config(config):
         "vocab": 102400,
         "layers_hidden": 32,
         "intermediate_size": 16384,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "key_value_heads": 32,
         "rms_norm_eps": 1e-5,
         "sliding_window": 4096,

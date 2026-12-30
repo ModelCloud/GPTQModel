@@ -155,9 +155,9 @@ def test_missing_relative_position_table_keeps_its_checkpoint_sibling(tmp_path):
     saved_vertical = weights[f"{slot}.rel_pos_w"].fill_(0.125)
     model.save(tmp_path, state_dict=weights)
     loaded = PPFormulaNetForConditionalGeneration.load(tmp_path, dtype=torch.float32)
-    attention = loaded.model.encoder.layers[0].self_attn
-    torch.testing.assert_close(attention.rel_pos_h, torch.zeros_like(attention.rel_pos_h), atol=0, rtol=0)
-    torch.testing.assert_close(attention.rel_pos_w, saved_vertical, atol=0, rtol=0)
+    attn = loaded.model.encoder.layers[0].self_attn
+    torch.testing.assert_close(attn.rel_pos_h, torch.zeros_like(attn.rel_pos_h), atol=0, rtol=0)
+    torch.testing.assert_close(attn.rel_pos_w, saved_vertical, atol=0, rtol=0)
 
 
 def test_nested_formula_processor_loads_its_assets(tmp_path, monkeypatch):

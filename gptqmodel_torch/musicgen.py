@@ -83,12 +83,12 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         self.config = dict(config)
         self.config.setdefault("audio_channels", 1)
         self.config.setdefault("activation_function", "gelu")
-        for key in ("codebooks", "audio_channels", "layers_hidden", "attention_heads", "ffn_dim",
+        for key in ("codebooks", "audio_channels", "layers_hidden", "attn_heads", "ffn_dim",
                     "hidden_size", "vocab"):
             _positive_int(self.config.get(key), key)
         options = self._codebook_config = SimpleNamespace(**self.config)
         width, vocab = options.hidden_size, options.vocab
-        if width < 4 or width % options.attention_heads or options.codebooks % options.audio_channels:
+        if width < 4 or width % options.attn_heads or options.codebooks % options.audio_channels:
             raise ValueError("Invalid MusicGen attention or audio channel geometry")
         if options.pad_token_id != vocab or self.config.get("tie_word_embeddings", False):
             raise ValueError("MusicGen requires a terminal padding index and separate codebook heads")

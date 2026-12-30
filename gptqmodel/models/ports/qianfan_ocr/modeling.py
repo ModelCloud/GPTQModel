@@ -24,10 +24,10 @@ class QianfanOCRVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.head_dim = width // config.attention_heads
-        if self.head_dim * config.attention_heads != width:
+        self.head_dim = width // config.attn_heads
+        if self.head_dim * config.attn_heads != width:
             raise ValueError(
-                f"hidden_size ({width}) must be divisible by attention heads ({config.attention_heads})"
+                f"hidden_size ({width}) must be divisible by attention heads ({config.attn_heads})"
             )
         self.num_key_value_groups = 1
         self.is_causal = False

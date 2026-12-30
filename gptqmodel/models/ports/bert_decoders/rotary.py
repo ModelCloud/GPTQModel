@@ -8,7 +8,7 @@ from ..runtime import ALL_ATTENTION_FUNCTIONS
 
 
 def sinusoidal_positions(config):
-    width = config.hidden_size // config.attention_heads
+    width = config.hidden_size // config.attn_heads
     inverse = 10000.0 ** (-torch.arange(0, width, 2, dtype=torch.float) / width)
     angles = torch.outer(torch.arange(config.max_position_embeddings, dtype=torch.float), inverse)
     result = nn.Embedding.from_pretrained(
@@ -30,7 +30,7 @@ class RotaryAttn(RobertaSelfAttn):
         self.rotary_value = config.rotary_value
 
     def forward(self, hidden_states, attention_mask=None, cache=None, rotary_angles=None, **kwargs):
-        shape = (*hidden_states.shape[:2], self.num_attention_heads, self.attention_head_size)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.attention_head_size)
         query = self.q(hidden_states).view(shape).transpose(1, 2)
         key = self.k(hidden_states).view(shape).transpose(1, 2)
         value = self.v(hidden_states).view(shape).transpose(1, 2)

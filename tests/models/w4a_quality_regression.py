@@ -95,7 +95,7 @@ def prepare_reference(checkpoint: Path, reference: Path) -> Path:
     return reference
 
 
-def prepare_attention_split_view(checkpoint: Path, view: Path,
+def prepare_attn_split_view(checkpoint: Path, view: Path,
                                  attention_mode: str = "w4afp8") -> Path:
     """Create a metadata-only mixed FP8-attention / NVFP4-MLP view.
 
@@ -115,11 +115,11 @@ def prepare_attention_split_view(checkpoint: Path, view: Path,
         raise ValueError("The attention split requires an NVFP4 W4A checkpoint.")
     if config.get("bits") != 4 or config.get("pack_dtype") != "int32":
         raise ValueError("The source must retain INT32-packed GPTQ INT4 weights.")
-    attention = {"mode": attention_mode}
+    attn = {"mode": attention_mode}
     if attention_mode == "w4a_nvfp4":
-        attention["recipe"] = activation.get("recipe", "least_squares")
+        attn["recipe"] = activation.get("recipe", "least_squares")
     split = dict(activation)
-    split["attention"] = attention
+    split["attention"] = attn
     config["activation"] = split
     view.mkdir(parents=True, exist_ok=True)
     for item in source.iterdir():
@@ -138,7 +138,7 @@ def prepare_attention_split_view(checkpoint: Path, view: Path,
     target.write_text(payload)
     if not (view / "model.safetensors").samefile(source / "model.safetensors"):
         raise AssertionError("The split view must preserve the exact packed-weight tensor file.")
-    print(json.dumps({"source": str(source), "view": str(view), "attention": attention}))
+    print(json.dumps({"source": str(source), "view": str(view), "attention": attn}))
     return view
 
 
@@ -532,7 +532,7 @@ def main() -> None:
     elif args.command == "freeze-date":
         prepare_dated_view(args.checkpoint, args.view, args.baseline)
     elif args.command == "split-view":
-        prepare_attention_split_view(args.checkpoint, args.view, args.attention_mode)
+        prepare_attn_split_view(args.checkpoint, args.view, args.attention_mode)
     elif args.command == "mlp-view":
         prepare_mlp_override_view(args.checkpoint, args.view, args.layers)
     elif args.command == "eval":

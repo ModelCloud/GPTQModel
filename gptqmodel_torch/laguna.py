@@ -57,7 +57,7 @@ class StandaloneLaguna(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "attention_heads": 48, "key_value_heads": 8, "head_dim": 128,
+            "attn_heads": 48, "key_value_heads": 8, "head_dim": 128,
             "experts": 256, "experts_per_token": 8, "shared_expert_intermediate_size": 512,
             "moe_intermediate_size": 512, "sliding_window": 512, "gating": True,
             "norm_topk_prob": True, "rms_norm_eps": 1e-6, "tie_word_embeddings": False,
@@ -73,7 +73,7 @@ class StandaloneLaguna(_StandaloneDecoder):
             raise ValueError("Laguna requires a dense or sparse MLP type for every layer")
         config["mlp_layer_types"] = mlp
         kv = _positive_int(config["key_value_heads"], "key_value_heads")
-        heads = config.get("attention_heads_per_layer")
+        heads = config.get("attn_heads_per_layer")
         if heads is not None and (not isinstance(heads, list) or len(heads) != layers or any(
             type(count) is not int or count <= 0 or count % kv for count in heads
         )):
@@ -112,7 +112,8 @@ class StandaloneLaguna(_StandaloneDecoder):
     def normalize_checkpoint_index(self, index):
         config = self.config
         index = rename_checkpoint_keys(
-            index, lambda name: name.replace(".mlp.shared_expert.", ".mlp.shared_experts.").replace(
+            index, lambda name: name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+            .replace(".mlp.shared_expert.", ".mlp.shared_experts.").replace(
                 ".mlp.experts.e_score_correction_bias", ".mlp.router.e_score_correction_bias",
             ), "Laguna",
         )

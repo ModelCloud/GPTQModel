@@ -79,7 +79,7 @@ class IQuestLoopCoderAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.kv_heads = config.key_value_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
@@ -88,7 +88,7 @@ class IQuestLoopCoderAttn(nn.Module):
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.query_gate = QueryGate(self.heads, self.head_dim)
+        self.query_gate = QueryGate(self.attn_heads, self.head_dim)
 
     def _backend(self):
         backend = self.config._attn_implementation

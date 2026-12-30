@@ -129,7 +129,7 @@ class StandaloneBeam(_GroupedExpertDecoder):
             "hidden_size": 5120,
             "intermediate_size": 20480,
             "layers_hidden": 52,
-            "attention_heads": 48,
+            "attn_heads": 48,
             "key_value_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-6,

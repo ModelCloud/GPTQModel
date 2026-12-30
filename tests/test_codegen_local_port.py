@@ -92,11 +92,11 @@ def oracle_logits(model, ids, partitions, attention_mask=None):
             else:
                 scores = scores.masked_fill(~attention_mask[:, None, None, :].bool(), torch.finfo(scores.dtype).min)
         values = scores.softmax(-1).to(v.dtype) @ v
-        attention = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.self_attn.out.weight)
+        attn = torch.nn.functional.linear(values.transpose(1, 2).reshape(hidden.shape), block.self_attn.out.weight)
         mlp = torch.nn.functional.linear(norm, block.mlp.up.weight, block.mlp.up.bias)
         mlp = .5 * mlp * (1 + torch.tanh(math.sqrt(2 / math.pi) * (mlp + .044715 * mlp.pow(3))))
         mlp = torch.nn.functional.linear(mlp, block.mlp.down.weight, block.mlp.down.bias)
-        hidden = attention + mlp + hidden
+        hidden = attn + mlp + hidden
     return model.lm_head(model.transformer.final_layernorm(hidden))
 
 

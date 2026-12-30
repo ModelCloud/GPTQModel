@@ -238,20 +238,20 @@ class V41Attn(nn.Module):
         ratio, kv_source, index_source = schedule
         self.ratio = ratio
         self.window = config.sliding_window
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.groups = config.o_groups
         self.rotary = V41Rotary(config, compressed=bool(ratio))
-        self.attn_sink = nn.Parameter(torch.empty(self.heads, dtype=torch.float32))
+        self.attn_sink = nn.Parameter(torch.empty(self.attn_heads, dtype=torch.float32))
 
         width, rank = config.hidden_size, config.q_lora_rank
         self.wq_a = V41PackedLinear(width, rank)
         self.q_norm = V41RMSNorm(rank, config.rms_norm_eps, dtype)
-        self.wq_b = V41PackedLinear(rank, self.heads * self.head_dim)
+        self.wq_b = V41PackedLinear(rank, self.attn_heads * self.head_dim)
         self.wkv = V41PackedLinear(width, self.head_dim)
         self.kv_norm = V41RMSNorm(self.head_dim, config.rms_norm_eps, dtype)
         output_rank = self.groups * config.o_lora_rank
-        self.wo_a = V41PackedLinear(self.heads * self.head_dim // self.groups, output_rank, groups=self.groups)
+        self.wo_a = V41PackedLinear(self.attn_heads * self.head_dim // self.groups, output_rank, groups=self.groups)
         self.wo_b = V41PackedLinear(output_rank, width)
 
         self.compressor = V41Compressor(config, dtype, ratio) if layer_id == kv_source else None
@@ -293,7 +293,7 @@ class V41Attn(nn.Module):
             scores = torch.einsum("bqhd,bqkd->bqhk", query[:, start:stop].float(), values.float())
             scores = scores * (self.head_dim ** -0.5)
             scores.masked_fill_(~valid.unsqueeze(-2), -torch.inf)
-            sink = self.attn_sink.expand(*scores.shape[:2], self.heads).unsqueeze(-1)
+            sink = self.attn_sink.expand(*scores.shape[:2], self.attn_heads).unsqueeze(-1)
             probabilities = torch.cat((scores, sink), dim=-1).softmax(dim=-1)[..., :-1]
             outputs.append(torch.einsum("bqhk,bqkd->bqhd", probabilities, values.float()).to(query.dtype))
         return torch.cat(outputs, dim=1)
@@ -301,7 +301,7 @@ class V41Attn(nn.Module):
     def forward(self, hidden, positions, history, state):
         coefficients = self.rotary(positions)
         residual = self.q_norm(self.wq_a(hidden))
-        query = self.wq_b(residual).unflatten(-1, (self.heads, self.head_dim))
+        query = self.wq_b(residual).unflatten(-1, (self.attn_heads, self.head_dim))
         query = _rotate(query, coefficients)
         kv = fp8_roundtrip(_rotate(self.kv_norm(self.wkv(hidden)), coefficients))
 
@@ -343,11 +343,11 @@ class V41DraftAttn(V41Attn):
     def forward(self, hidden, positions, accepted, state):
         coefficients = self.rotary(positions)
         residual = self.q_norm(self.wq_a(hidden))
-        query = _rotate(self.wq_b(residual).unflatten(-1, (self.heads, self.head_dim)), coefficients)
+        query = _rotate(self.wq_b(residual).unflatten(-1, (self.attn_heads, self.head_dim)), coefficients)
         draft = fp8_roundtrip(_rotate(self.kv_norm(self.wkv(hidden)), coefficients))
         bank = torch.cat((accepted, draft), dim=1).float()
         scores = torch.einsum("bqhd,bkd->bqhk", query.float(), bank) * self.head_dim**-0.5
-        sink = self.attn_sink.expand(*scores.shape[:2], self.heads).unsqueeze(-1)
+        sink = self.attn_sink.expand(*scores.shape[:2], self.attn_heads).unsqueeze(-1)
         probabilities = torch.cat((scores, sink), dim=-1).softmax(dim=-1)[..., :-1]
         attended = torch.einsum("bqhk,bkd->bqhd", probabilities, bank).to(hidden.dtype)
         return self._project_output(attended, coefficients)

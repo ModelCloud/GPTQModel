@@ -19,12 +19,12 @@ class _VisionAttn(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.fused_qkv = nn.Linear(width, 3 * width, dtype=dtype)
         self.out = nn.Linear(width, width, dtype=dtype)
 
     def forward(self, x, cos, sin):
-        q, k, v = (t.unflatten(-1, (self.heads, -1)).transpose(0, 1) for t in self.fused_qkv(x).chunk(3, dim=-1))
+        q, k, v = (t.unflatten(-1, (self.attn_heads, -1)).transpose(0, 1) for t in self.fused_qkv(x).chunk(3, dim=-1))
         q, k = _rotate_2d(q, cos, sin), _rotate_2d(k, cos, sin)
         output = F.scaled_dot_product_attention(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))
         return self.out(output.squeeze(0).transpose(0, 1).flatten(-2))
@@ -58,7 +58,7 @@ class _VisionBlock(nn.Module):
 class V41VisionTower(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
-        self.rope_width = config.hidden_size // config.attention_heads // 2
+        self.rope_width = config.hidden_size // config.attn_heads // 2
         if self.rope_width % 2:
             raise ValueError("DeepSeek V4.1 vision head width must be divisible by four")
         self.theta = config.rope_theta

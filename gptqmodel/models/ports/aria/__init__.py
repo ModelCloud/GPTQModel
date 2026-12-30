@@ -56,7 +56,7 @@ class _CrossAttn(nn.Module):
         self.q = nn.Linear(size, size, bias=False)
         self.k = nn.Linear(size, size, bias=False)
         self.v = nn.Linear(size, size, bias=False)
-        self.multihead_attn = nn.MultiheadAttention(size, config.attention_heads, batch_first=True)
+        self.multihead_attn = nn.MultiheadAttention(size, config.attn_heads, batch_first=True)
         self.linear = nn.Linear(size, size)
 
     def forward(self, queries, features, padding_mask):

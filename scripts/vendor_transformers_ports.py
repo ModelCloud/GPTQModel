@@ -404,7 +404,7 @@ RUNTIME_MOVES = {
             "TransformersKwargs",
             "can_return_tuple",
             "accepts_precomputed_kwargs",
-            "is_flash_attention_requested",
+            "is_flash_attn_requested",
             "is_numpy_array",
             "is_torch_device",
             "is_torch_dtype",

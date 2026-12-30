@@ -22,7 +22,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     create_compression_mask,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_position_ids,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -108,11 +108,11 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
 class Glm5NextVisionAttn(vision.VisionAttn):
     def __init__(self, config, width):
         super().__init__(config, width)
-        self.q_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
-        self.k_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
+        self.q_norm = Glm5NextRMSNorm(width // self.attn_heads, config.rms_norm_eps)
+        self.k_norm = Glm5NextRMSNorm(width // self.attn_heads, config.rms_norm_eps)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.q_norm.weight.numel()).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.q_norm.weight.numel()).unbind(1)
         q, k = vision.apply_rotary_pos_emb_vision(self.q_norm(q), self.k_norm(k), *position_embeddings)
         attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         lengths = cu_seqlens.diff().tolist()
@@ -175,7 +175,7 @@ class Glm5NextVisionModel(Glm5NextModelBase):
         x = self.patch_embed(hidden_states)
         pos = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rope = self.rotary_emb(x, pos)
-        cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        cu, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
         x = self.final_layernorm(x)
@@ -427,7 +427,7 @@ class Glm5NextTextAttn(nn.Module):
         self.layer_idx, self.config = layer_idx, config
         self.num_key_value_groups = 1
         self.is_causal = False
-        d, h = config.qk_head_dim, config.attention_heads
+        d, h = config.qk_head_dim, config.attn_heads
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = Glm5NextTextRMSNorm(config.q_lora_rank, config.rms_norm_eps)
         self.q_b_proj = nn.Linear(config.q_lora_rank, d * h, bias=False)
@@ -444,13 +444,13 @@ class Glm5NextTextAttn(nn.Module):
             raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
         cfg = self.config
         latent = self.q_a_layernorm(self.q_a_proj(hidden_states))
-        q = self.q_b_proj(latent).unflatten(-1, (cfg.attention_heads, cfg.qk_head_dim)).transpose(1, 2)
+        q = self.q_b_proj(latent).unflatten(-1, (cfg.attn_heads, cfg.qk_head_dim)).transpose(1, 2)
         kv = self.kv_a_layernorm(self.kv_a_proj_with_mqa(hidden_states)).unsqueeze(1)
         if cache is not None:
             kv, _ = cache.update(kv, kv[..., :0], self.layer_idx)
         k, v = (
             self.kv_b_proj(kv.squeeze(1))
-            .unflatten(-1, (cfg.attention_heads, -1))
+            .unflatten(-1, (cfg.attn_heads, -1))
             .transpose(1, 2)
             .split([cfg.qk_head_dim, cfg.v_head_dim], -1)
         )

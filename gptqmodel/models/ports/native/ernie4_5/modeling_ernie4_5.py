@@ -36,10 +36,10 @@ class Ernie4_5Attn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = self.attn_head_dim(config)
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.attention_dropout = 0.0
         self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
+        query_width = config.attn_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.use_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.use_bias)
@@ -94,8 +94,8 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Ernie4_5DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Ernie4_5RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Ernie4_5RotaryEmbedding(config)
@@ -112,7 +112,7 @@ class Ernie4_5ForCausalLM(SlicedCausalLMForward, Ernie4_5ModelBase, GenerationMi
     def __init__(self, config):
         super().__init__(config)
         self.model = Ernie4_5Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

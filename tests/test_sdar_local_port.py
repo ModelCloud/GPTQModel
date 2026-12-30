@@ -121,7 +121,7 @@ def test_config_normalization_and_validation():
     assert config.hidden_size == 256
     assert config.intermediate_size == 512
     assert config.layers_hidden == config.num_hidden_layers == 2
-    assert config.attention_heads == config.num_attention_heads == 2
+    assert config.attn_heads == config.num_attention_heads == 2
     assert config.key_value_heads == config.num_key_value_heads == 1
     assert config.head_dim == 128
     assert config.rms_norm_eps == 1e-6
@@ -138,7 +138,7 @@ def test_config_normalization_and_validation():
 
     released = SDARConfig.load(RELEASE)
     assert (released.vocab, released.hidden_size, released.intermediate_size) == (151936, 2048, 6144)
-    assert (released.layers_hidden, released.attention_heads, released.key_value_heads) == (28, 16, 8)
+    assert (released.layers_hidden, released.attn_heads, released.key_value_heads) == (28, 16, 8)
     assert released.head_dim == 128 and released.rope_theta == 1e6
     assert released.bos_token_id == released.eos_token_id == released.pad_token_id == 151643
     serialized = released.to_dict()
@@ -147,7 +147,7 @@ def test_config_normalization_and_validation():
 
     defaults = SDARConfig()
     assert (defaults.vocab, defaults.hidden_size, defaults.intermediate_size) == (151936, 4096, 22016)
-    assert (defaults.layers_hidden, defaults.attention_heads, defaults.key_value_heads) == (32, 32, 32)
+    assert (defaults.layers_hidden, defaults.attn_heads, defaults.key_value_heads) == (32, 32, 32)
     assert defaults.head_dim == 128 and defaults.sliding_window == 4096
     assert defaults.layer_types == ["full_attention"] * 32
     assert defaults.rope_parameters == {"rope_type": "default", "rope_theta": 10000.0}

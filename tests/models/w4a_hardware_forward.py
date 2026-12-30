@@ -165,13 +165,13 @@ class HardwareForward:
             def capture_layer_output(_module, _args, value, *, prefix=prefix):
                 if self.capture_active:
                     self.values[("producer", f"{prefix}.output")] = _pristine(value)
-            def capture_post_attention(_module, args, *, prefix=prefix):
+            def capture_post_attn(_module, args, *, prefix=prefix):
                 if self.capture_active and args:
                     self.values[("producer", f"{prefix}.post_attention_residual")] = _pristine(args[0])
             self.handles.extend([
                 layer.register_forward_pre_hook(capture_layer_input),
                 layer.register_forward_hook(capture_layer_output),
-                layer.post_attn_layernorm.register_forward_pre_hook(capture_post_attention),
+                layer.post_attn_layernorm.register_forward_pre_hook(capture_post_attn),
             ])
         self.producer_keys = sorted(set(self.producer_keys))
 

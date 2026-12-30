@@ -114,8 +114,8 @@ class SVTRAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_dim = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.scale = self.head_dim ** -0.5
         self.is_causal = False
         self.attention_dropout = config.attention_dropout
@@ -124,7 +124,7 @@ class SVTRAttn(nn.Module):
 
     def forward(self, state, attention_mask=None, **kwargs):
         batch, tokens, width = state.shape
-        qkv = self.fused_qkv(state).unflatten(-1, (3, self.heads, self.head_dim))
+        qkv = self.fused_qkv(state).unflatten(-1, (3, self.attn_heads, self.head_dim))
         query, key, value = qkv.permute(2, 0, 3, 1, 4).unbind()
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, encoder_eager_attn

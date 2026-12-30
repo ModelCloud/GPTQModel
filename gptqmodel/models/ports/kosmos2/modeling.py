@@ -61,7 +61,7 @@ class Kosmos2TextLayer(GradientCheckpointingLayer):
         width, eps = config.hidden_size, config.layer_norm_eps
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.self_attn = self.attn_cls(
-            width, config.attention_heads, config.attention_dropout, is_causal=True, is_decoder=True,
+            width, config.attn_heads, config.attention_dropout, is_causal=True, is_decoder=True,
             config=config, layer_idx=index, context_layer_norm_eps=self.context_layer_norm_eps(config),
         )
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=eps)
@@ -152,7 +152,7 @@ class Kosmos2ImageProjection(nn.Module):
         width = text.hidden_size
         self.input_projection = nn.Linear(vision.hidden_size, width)
         self.query_embeddings = nn.Parameter(torch.empty(config.latent_query_num, width))
-        self.cross_attn = self.attn_cls(width, text.attention_heads, text.attention_dropout, config=text)
+        self.cross_attn = self.attn_cls(width, text.attn_heads, text.attention_dropout, config=text)
 
     def forward(self, features):
         projected = self.input_projection(features)

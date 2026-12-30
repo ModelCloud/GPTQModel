@@ -9,7 +9,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import (
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
 )
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
@@ -179,7 +179,7 @@ class LFM3QModel(BaseQModel):
         raw_mask = nested_move_to(raw_mask, device=target_device)
         layer_types = getattr(text_config, "layer_types", ())
         if layer_type == "conv":
-            return create_recurrent_attention_mask(
+            return create_recurrent_attn_mask(
                 config=text_config,
                 inputs_embeds=hidden_states,
                 attention_mask=raw_mask,

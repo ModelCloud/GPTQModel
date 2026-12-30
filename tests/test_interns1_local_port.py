@@ -95,7 +95,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
         owner = key.rsplit(".", 1)[0]
         torch.testing.assert_close(loaded.get_parameter(owner + ".weight"), state[owner + ".weight"], rtol=0, atol=0)
         assert not loaded.get_parameter(key).any()
-    # Vision attention dispatches through AttentionInterface, so it can be switched after loading.
+    # Vision attention dispatches through AttnInterface, so it can be switched after loading.
     assert InternS1ForConditionalGeneration._can_set_attn_implementation()
     loaded.set_attn_implementation("eager")
     assert loaded.model.vision_tower.config._attn_implementation == "eager"

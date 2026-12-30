@@ -66,7 +66,7 @@ class Ovis2VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.attention_heads
+        self.head_dim = d // config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.k = nn.Linear(d, d, bias=config.qkv_bias)

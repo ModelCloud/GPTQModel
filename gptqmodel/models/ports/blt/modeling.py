@@ -101,14 +101,14 @@ class _CrossAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attn_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=False)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.k_norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
@@ -357,6 +357,6 @@ class BltForCausalLM(NativeModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = BltModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.decoder_config.hidden_size, config.vocab, bias=False)
         self.post_init()

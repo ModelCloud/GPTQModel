@@ -781,18 +781,18 @@ class NanbeigeAttn(nn.Module):
             )
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.rope_theta = config.rope_theta
         self.is_causal = True
         self.scaling = self.head_dim ** (-0.5)
-        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         if config.qk_layernorm:
             self.q_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
             self.k_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -842,9 +842,9 @@ class NanbeigeAttn(nn.Module):
         loop_share_kv_repeat_idx = kwargs.pop("loop_share_kv_repeat_idx", None)
         depth_attention_kv_cache = kwargs.pop("depth_attention_kv_cache", None)
         bsz, q_len, _ = hidden_states.size()
-        query_states = self.q(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        query_states = self.q(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.key_value_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.key_value_heads, self.head_dim).transpose(1, 2)
         if self.q_norm is not None:
             query_states = self.q_norm(query_states)
         if self.k_norm is not None:
@@ -897,7 +897,7 @@ class NanbeigeAttn(nn.Module):
         if not record_attention:
             # Only the final loop's attention maps are reported (see `NanbeigeModel.forward`).
             attn_weights = None
-        attn_output = attn_output.reshape(bsz, q_len, self.num_heads * self.head_dim)
+        attn_output = attn_output.reshape(bsz, q_len, self.attn_heads * self.head_dim)
         return self.out(attn_output), attn_weights
 
 
@@ -1108,7 +1108,7 @@ class NanbeigeModel(NanbeigeModelBase):
     def __init__(self, config: NanbeigeConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         if config.ngram_embedding.enabled:
             self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.token_embedding)
@@ -1351,7 +1351,7 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = NanbeigeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

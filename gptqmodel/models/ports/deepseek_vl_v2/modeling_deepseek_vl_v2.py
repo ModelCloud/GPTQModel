@@ -117,7 +117,7 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2ModelBase, GenerationMixin):
             patch_size=vision_config.patch_size,
             embed_dim=vision_config.width,
             depth=vision_config.layers_hidden,
-            num_heads=vision_config.attention_heads,
+            num_heads=vision_config.attn_heads,
             mlp_ratio=vision_config.mlp_ratio,
             class_token=vision_config.class_token,
             global_pool=vision_config.global_pool,

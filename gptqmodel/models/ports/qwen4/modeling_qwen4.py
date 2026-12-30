@@ -33,13 +33,13 @@ from ..runtime import (
     GenerationMixin,
     GenerationMode,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -52,7 +52,7 @@ class Qwen4Cache(DynamicCache):
     @property
     def is_croppable(self):
         # The recurrent mixer publishes only the final state of each forward.
-        return super().is_croppable and not any(isinstance(layer, LinearAttentionLayer) for layer in self.layers)
+        return super().is_croppable and not any(isinstance(layer, LinearAttnLayer) for layer in self.layers)
 
     def reorder_cache(self, beam_idx):
         super().reorder_cache(beam_idx)
@@ -67,7 +67,7 @@ class Qwen4Cache(DynamicCache):
 
     def _batch_indices(self):
         for layer in self.layers:
-            if isinstance(layer, LinearAttentionLayer):
+            if isinstance(layer, LinearAttnLayer):
                 states = (*layer.conv_states.values(), *layer.recurrent_states.values())
                 sample = next((state for state in states if state is not None), None)
             else:
@@ -117,9 +117,9 @@ class Qwen4IndexedAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.is_causal = True
-        q_width = config.attention_heads * self.head_dim
+        q_width = config.attn_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, 2 * q_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -266,7 +266,7 @@ class Qwen4TextModel(Qwen4ExpModelBase):
             torch.ones((batch, full_length), device=embeddings.device, dtype=torch.bool)
             if attention_mask is None else attention_mask[:, -full_length:].to(device=embeddings.device, dtype=torch.bool)
         )
-        conv_mask = create_recurrent_attention_mask(self.config, embeddings, attention_mask, cache)
+        conv_mask = create_recurrent_attn_mask(self.config, embeddings, attention_mask, cache)
         if self.config.ple.layer_ids:
             if ple_input_ids is None:
                 ple_input_ids = input_ids if input_ids is not None else self.embedding_ids(embeddings)

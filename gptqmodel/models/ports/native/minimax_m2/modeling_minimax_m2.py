@@ -64,10 +64,10 @@ class MiniMaxM2Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        q_width = config.attention_heads * self.head_dim
+        q_width = config.attn_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)

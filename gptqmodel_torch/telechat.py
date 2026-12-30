@@ -40,7 +40,7 @@ class _TelechatAttn(_Attn):
         self.index, self.head_dim = index, head_dim
         width = cfg["hidden_size"]
         kv_heads = cfg["key_value_heads"]
-        self.repeats = cfg["attention_heads"] // kv_heads
+        self.repeats = cfg["attn_heads"] // kv_heads
         self.scale = None
         self.per_head_qk_norm = False
         self.q = packed_linear(cfg, width, width, group, False)

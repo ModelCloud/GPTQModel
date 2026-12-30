@@ -7,7 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast, OutputRecorder
+from ...runtime import FlashAttnKwargs, MoeModelOutputWithPast, OutputRecorder
 from ..granite_swa.modeling_granite_swa import (
     GraniteSWAAttn,
     GraniteSWAModel,
@@ -31,7 +31,7 @@ from ..granitemoe.modeling_granitemoe import (
 from .configuration_granitemoe_swa import GraniteMoeSWAConfig
 
 
-class GraniteFlashAttnKwargs(FlashAttentionKwargs, total=False):
+class GraniteFlashAttnKwargs(FlashAttnKwargs, total=False):
     pass
 
 

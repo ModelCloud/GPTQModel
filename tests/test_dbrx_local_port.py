@@ -144,11 +144,11 @@ def test_public_quantization_and_packed_reload(tmp_path, method):
         prefix = f"transformer.blocks.{index}."
         # Searched scales fold into both norm gains; the router reading norm_2
         # is compensated with the same scale.
-        for name in ("norm_attn_norm.norm_1.weight", "norm_attn_norm.norm_2.weight", "ffn.router.layer.weight"):
+        for name in ("norm_attn_norm.norm_1.weight", "norm_attn_norm.norm_2.weight", "mlp.router.layer.weight"):
             assert not torch.equal(wrapped.model.state_dict()[prefix + name], native[prefix + name].half()), name
     assert all(module.qweight.dtype == torch.int32 for module in packed.values())
     for layer in wrapped.model.transformer.blocks:
-        assert isinstance(layer.ffn.router.layer, torch.nn.Linear)
+        assert isinstance(layer.mlp.router.layer, torch.nn.Linear)
         assert isinstance(layer.norm_attn_norm.norm_1, torch.nn.LayerNorm)
     with torch.inference_mode():
         expected = wrapped.model(**calibration[0], use_cache=False).logits
@@ -199,3 +199,14 @@ def test_native_router_auxiliary_loss_uses_only_current_queries(capacity):
     selected = F.one_hot(routing.topk(top_k, dim=-1).indices, num_experts).float()
     expected = (selected.mean(0) * routing.mean(0)).sum() * num_experts
     torch.testing.assert_close(result.aux_loss, expected)
+
+
+def test_dbrx_released_ffn_loads_into_mlp(tmp_path):
+    model = make_model()
+    state = model.state_dict()
+    assert "transformer.blocks.0.mlp.router.layer.weight" in state
+    released = {name.replace(".mlp.", ".ffn.", 1): tensor for name, tensor in state.items()}
+    model.save(tmp_path, state_dict=released)
+    loaded, info = type(model).load(tmp_path, output_loading_info=True)
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    torch.testing.assert_close(loaded.state_dict(), state, rtol=0, atol=0)

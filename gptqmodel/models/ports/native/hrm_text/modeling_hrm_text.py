@@ -49,7 +49,7 @@ class HrmTextAttn(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        width = config.attention_heads * self.head_dim
+        width = config.attn_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
@@ -123,7 +123,7 @@ class HrmTextModel(HrmTextModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.rotary_emb = HrmTextRotaryEmbedding(config)
         self.L_module = HrmTextStack(config)

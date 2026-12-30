@@ -55,7 +55,7 @@ class VPTQProcessor(SharedInputCaptureProcessor):
     ):
         """Initializes VPTQ processing and optional weight-delta tracking."""
 
-        if calibration is not None and calibration.has_attention_sink_exclusion:
+        if calibration is not None and calibration.has_attn_sink_exclusion:
             # Dropping the sink rows from the VPTQ Hessian made wikitext-2 PPL
             # 4.5-4.7x worse on Llama-3.2-1B and Llama-3.2-1B-Instruct, so
             # refuse instead of producing a much worse checkpoint.

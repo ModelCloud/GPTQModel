@@ -33,7 +33,7 @@ from ..runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
     Cache,
-    FlashAttentionKwargs,
+    FlashAttnKwargs,
     GenerationMixin,
     GradientCheckpointingLayer,
     ModelOutput,
@@ -87,12 +87,12 @@ class InternS1VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        if self.head_dim * self.attn_heads != self.embed_dim:
             raise ValueError(
                 f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`:"
-                f" {self.num_heads})."
+                f" {self.attn_heads})."
             )
         self.scale = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -102,9 +102,9 @@ class InternS1VisionAttn(nn.Module):
         # Needed for flash attention
         self.is_causal = False
 
-        self.q = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(self.embed_dim, self.num_heads * self.head_dim, bias=config.attention_bias)
+        self.q = nn.Linear(self.embed_dim, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.embed_dim, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.embed_dim, self.attn_heads * self.head_dim, bias=config.attention_bias)
         self.projection_layer = nn.Linear(self.embed_dim, self.embed_dim)
         self.projection_dropout = nn.Dropout(proj_dropout) if proj_dropout > 0 else nn.Identity()
 
@@ -115,7 +115,7 @@ class InternS1VisionAttn(nn.Module):
             self,
             hidden_states: torch.Tensor,
             attention_mask: Optional[torch.Tensor] = None,
-            **kwargs: Unpack[FlashAttentionKwargs],
+            **kwargs: Unpack[FlashAttnKwargs],
     ):
         batch_size, seq_len, _ = hidden_states.size()
 
@@ -126,9 +126,9 @@ class InternS1VisionAttn(nn.Module):
         query_states = self.q_norm(query_states)
         key_states = self.k_norm(key_states)
 
-        query_states = query_states.reshape(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = key_states.reshape(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
-        value_states = value_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+        query_states = query_states.reshape(batch_size, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        key_states = key_states.reshape(batch_size, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        value_states = value_states.view(batch_size, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
 
         attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
@@ -616,7 +616,7 @@ class InternS1Model(InternS1ModelBase):
             vision_feature_layer: Optional[Union[int, list[int]]] = None,
             vision_feature_select_strategy: Optional[str] = None,
             use_cache: Optional[bool] = None,
-            **kwargs: Unpack[FlashAttentionKwargs],
+            **kwargs: Unpack[FlashAttnKwargs],
     ) -> InternS1ModelOutputWithPast:
         vision_feature_layer = (
             vision_feature_layer if vision_feature_layer is not None else self.config.vision_feature_layer

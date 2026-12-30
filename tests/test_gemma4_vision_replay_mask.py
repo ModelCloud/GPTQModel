@@ -91,7 +91,7 @@ def _attach_visibility_hooks(qmodel, implementation):
     layers = qmodel.model.model.language_model.layers
     visible = {layer.self_attn.layer_idx: [] for layer in layers}
 
-    def record_attention(module, args):
+    def record_attn(module, args):
         length = args[0].shape[1]
         # Uniform scores and identity values expose every visible token, without
         # confusing underflow in the model's logits with masked attention.
@@ -102,7 +102,7 @@ def _attach_visibility_hooks(qmodel, implementation):
         output, _ = attend(module, query, key, value, args[2], scaling=1.0, dropout=0.0)
         visible[module.layer_idx].append((output > 0).transpose(1, 2).detach().cpu())
 
-    handles = [layer.self_attn.register_forward_pre_hook(record_attention) for layer in layers]
+    handles = [layer.self_attn.register_forward_pre_hook(record_attn) for layer in layers]
     return visible, handles
 
 

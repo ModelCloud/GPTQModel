@@ -73,7 +73,7 @@ class BartAttn(nn.Module):
                  config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
         self.embed_dim = embed_dim
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.head_dim = embed_dim // num_heads
         if self.head_dim * num_heads != embed_dim:
             raise ValueError("Attention heads must divide the embedding width")
@@ -96,7 +96,7 @@ class BartAttn(nn.Module):
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
-            return projected.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         cross = key_value_states is not None
         if cross:

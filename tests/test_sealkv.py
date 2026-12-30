@@ -1826,7 +1826,7 @@ def _decode_sealkv_record(codes, mean, scale, step, bits, signs, codebook, walsh
     return ((rotated * signs) @ walsh) / math.sqrt(width)
 
 
-def _sealed_cache_attention_oracle(layer, query, mask):
+def _sealed_cache_attn_oracle(layer, query, mask):
     width = query.shape[-1]
     walsh = torch.tensor(
         [[(-1) ** ((i & j).bit_count()) for j in range(width)] for i in range(width)], dtype=torch.float64
@@ -1888,7 +1888,7 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch, seed):
     def checked_decode(module, query, key, value, mask, options):
         context = native_decode(module, query, key, value, mask, options)
         assert context is not None
-        wide = _sealed_cache_attention_oracle(fused.layers[module.layer_idx], query, mask)
+        wide = _sealed_cache_attn_oracle(fused.layers[module.layer_idx], query, mask)
         torch.testing.assert_close(context.cpu().double(), wide, atol=0.002, rtol=0.002)
         checked_layers.add(module.layer_idx)
         return context

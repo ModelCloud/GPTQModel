@@ -227,11 +227,11 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     changed = tokens.clone()
     changed[:, -1] = 12
     torch.testing.assert_close(model(changed).logits[:, :-1], baseline[:, :-1], atol=2e-7, rtol=1e-5)
-    attention = model(tokens, output_attentions=True, output_hidden_states=True)
-    torch.testing.assert_close(attention.logits, baseline, atol=2e-7, rtol=1e-5)
+    attn = model(tokens, output_attentions=True, output_hidden_states=True)
+    torch.testing.assert_close(attn.logits, baseline, atol=2e-7, rtol=1e-5)
     # Attention probabilities are only materialized by the eager interface.
-    assert len(attention.attentions) == (2 if implementation == "eager" else 0)
-    assert len(attention.hidden_states) == 3
+    assert len(attn.attentions) == (2 if implementation == "eager" else 0)
+    assert len(attn.hidden_states) == 3
     for beams in (1, 3):
         args = {"max_new_tokens": 3, "do_sample": False, "num_beams": beams, "eos_token_id": None}
         assert torch.equal(model.generate(tokens, **args), model.generate(tokens, use_cache=False, **args))

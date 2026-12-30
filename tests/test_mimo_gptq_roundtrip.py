@@ -191,11 +191,11 @@ def make_source(
             dense[name] = (table[codes.long()] / 128).bfloat16()
         elif name.endswith("fused_qkv.weight"):
             layer = model.model.layers[int(name.split(".")[2])]
-            attention = layer.self_attn
+            attn = layer.self_attn
             sizes = (
-                attention.q_size // tp,
-                attention.k_size // tp,
-                attention.v_size // tp,
+                attn.q_size // tp,
+                attn.k_size // tp,
+                attn.v_size // tp,
             )
             raw = torch.randint(-4, 5, value.shape).to(torch.float8_e4m3fn)
             weights[source_name] = raw

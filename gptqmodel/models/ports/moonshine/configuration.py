@@ -31,14 +31,14 @@ class MoonshineTowerConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        head_dim, remainder = divmod(self.hidden_size, self.attention_heads)
+        head_dim, remainder = divmod(self.hidden_size, self.attn_heads)
         if self.head_dim is None:
             if remainder:
                 raise ValueError("Invalid Moonshine attention head geometry")
             self.head_dim = head_dim
-        self.num_key_value_heads = self.key_value_heads or self.attention_heads
+        self.num_key_value_heads = self.key_value_heads or self.attn_heads
         multiple = self.pad_head_dim_to_multiple_of or 1
-        if self.head_dim < 1 or self.attention_heads % self.key_value_heads or multiple < 1:
+        if self.head_dim < 1 or self.attn_heads % self.key_value_heads or multiple < 1:
             raise ValueError("Invalid Moonshine attention head geometry")
         self.head_dim_padding = (-self.head_dim) % multiple
         if self.attention_output_bias is None:

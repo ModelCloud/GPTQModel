@@ -13,9 +13,9 @@ class _AttnProjections(nn.Module):
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
-        if width % self.heads:
-            raise ValueError("Attention hidden_size must be divisible by attention_heads")
+        self.attn_heads = config["attn_heads"]
+        if width % self.attn_heads:
+            raise ValueError("Attention hidden_size must be divisible by attn_heads")
         self.fused_qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
         if self.fused_qkv is None:
             self.k = nn.Linear(width, width, bias=qkv_bias)

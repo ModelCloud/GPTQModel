@@ -79,7 +79,7 @@ def test_config_defaults_and_derived_layer_types():
     )
     assert len(config.layer_types) == config.layers_hidden == 88
     assert config.vocab == 160000
-    assert config.attention_heads == 48
+    assert config.attn_heads == 48
     assert config.key_value_heads == 8
     assert config.experts == 256
     assert config.experts_per_token == 8

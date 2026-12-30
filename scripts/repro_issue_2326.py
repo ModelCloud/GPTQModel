@@ -52,7 +52,7 @@ class _Expert(torch.nn.Module):
         return self.down_proj(self.gate_proj(hidden_states) + self.up_proj(hidden_states))
 
 
-class _SelfAttention(torch.nn.Module):
+class _SelfAttn(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.q_proj = torch.nn.Linear(4, 4, bias=False)
@@ -71,7 +71,7 @@ class _SelfAttention(torch.nn.Module):
 class _ToyLayer(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.self_attn = _SelfAttention()
+        self.self_attn = _SelfAttn()
         self.mlp = torch.nn.Module()
         self.mlp.experts = torch.nn.ModuleList([_Expert(), _Expert()])
 

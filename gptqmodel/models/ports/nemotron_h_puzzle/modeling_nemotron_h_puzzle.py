@@ -139,14 +139,14 @@ class NemotronHPuzzleAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim or config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.head_dim or config.hidden_size // config.attn_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape

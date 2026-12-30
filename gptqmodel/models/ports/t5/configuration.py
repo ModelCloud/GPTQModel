@@ -74,14 +74,14 @@ class T5Config(ModelingConfig):
             activation = self.dense_act_fn
         if self.decoder_layers is None:
             self.decoder_layers = self.layers_hidden
-        self.num_key_value_heads = self.attention_heads
-        if min(self.hidden_size, self.head_dim, self.intermediate_size, self.attention_heads,
+        self.num_key_value_heads = self.attn_heads
+        if min(self.hidden_size, self.head_dim, self.intermediate_size, self.attn_heads,
                self.layers_hidden, self.decoder_layers) < 1:
             raise ValueError("T5 stack dimensions and layer counts must be positive")
         common = {
             "hidden_size": self.hidden_size, "intermediate_size": self.intermediate_size,
-            "attention_head_dim": self.head_dim, "num_attention_heads": self.attention_heads,
-            "num_key_value_heads": self.attention_heads, "vocab_size": self.vocab,
+            "attention_head_dim": self.head_dim, "num_attention_heads": self.attn_heads,
+            "num_key_value_heads": self.attn_heads, "vocab_size": self.vocab,
             "relative_attention_num_buckets": buckets,
             "relative_attention_max_distance": self.relative_attention_max_distance,
             "relative_attention_per_layer": self._relative_attention_per_layer,

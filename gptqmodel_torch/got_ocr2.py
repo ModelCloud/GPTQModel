@@ -17,8 +17,8 @@ class _GridAttn(nn.Module):
     def __init__(self, config, side):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
-        self.head_dim = width // self.heads
+        self.attn_heads = config["attn_heads"]
+        self.head_dim = width // self.attn_heads
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config["qkv_bias"])
         self.proj = nn.Linear(width, width)
         shape = (2 * side - 1, self.head_dim)
@@ -27,7 +27,7 @@ class _GridAttn(nn.Module):
 
     def forward(self, grid):
         context, _ = grid_attn(
-            self.fused_qkv(grid), self.heads, self.rel_pos_h, self.rel_pos_w,
+            self.fused_qkv(grid), self.attn_heads, self.rel_pos_h, self.rel_pos_w,
         )
         return self.proj(context)
 
@@ -133,7 +133,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
             raise ValueError("Expected a GOT-OCR2 text configuration")
         text = {
             "model_type": "qwen2", "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24,
-            "attention_heads": 16, "key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
+            "attn_heads": 16, "key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
             **(text_config or {}),
         }
         if text["model_type"] != "qwen2":

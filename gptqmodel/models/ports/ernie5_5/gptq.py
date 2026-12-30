@@ -209,8 +209,8 @@ def quantize_projections(wrapper, calibration, projections):
     if not isinstance(calibration, CalibrationConfig) or calibration.dataset is None:
         raise TypeError("ERNIE projection quantization requires CalibrationConfig with a dataset")
     if (
-        calibration.has_attention_sink_exclusion
-        or calibration.has_attention_sink_weight
+        calibration.has_attn_sink_exclusion
+        or calibration.has_attn_sink_weight
         or calibration.adapter_dataset is not None
     ):
         raise ValueError("ERNIE projection calibration supports supplied token rows directly")

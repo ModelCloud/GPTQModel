@@ -15,7 +15,7 @@ def hunyuan_config(config):
         raise ValueError("Hunyuan requires full causal attention")
     if config.get("use_cla") or config.get("use_qk_norm") is False:
         raise ValueError("Hunyuan requires per-head query and key normalization and distinct layer KV projections")
-    heads = _positive_int(config.get("attention_heads"), "attention_heads")
+    heads = _positive_int(config.get("attn_heads"), "attn_heads")
     width = _positive_int(config.get("hidden_size"), "hidden_size")
     head_dim = config.get("head_dim")
     head_dim = _positive_int(width // heads if head_dim is None else head_dim, "head_dim")

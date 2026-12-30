@@ -227,7 +227,7 @@ class Idefics2Model(Idefics2ModelBase):
         self.text_model = NativeModel.build(config.text_config)
         self.image_seq_len = self.image_sequence_length(config)
         self.image_token_id = config.image_token_id
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.padding_idx = config.text_config.pad_token_id
         self.post_init()
 

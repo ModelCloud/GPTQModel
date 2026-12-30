@@ -24,7 +24,7 @@ class IndexedCausalLMForward:
         selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(output.last_hidden_state[:, selection])
         loss = None if labels is None else self.loss_function(
-            logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs,
+            logits=logits, labels=labels, vocab_size=self.vocab, **kwargs,
         )
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                       hidden_states=output.hidden_states, attentions=output.attentions)
@@ -39,10 +39,10 @@ class RoutedCausalLMForward:
         output = self.model(output_router_logits=output_router_logits, input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                             cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs) if labels is not None else None
         aux_loss = None
         if output_router_logits:
-            aux_loss = load_balancing_loss_func(output.router_logits, self.num_experts, self.num_experts_per_tok, attention_mask)
+            aux_loss = load_balancing_loss_func(output.router_logits, self.routed_experts, self.experts_per_token, attention_mask)
             if loss is not None:
                 loss = loss + self.router_aux_loss_coef * aux_loss.to(loss.device)
         return MoeCausalLMOutputWithPast(loss=loss, aux_loss=aux_loss, router_logits=output.router_logits, logits=logits, cache=output.cache,
@@ -78,7 +78,7 @@ class TransformerCausalLMForward:
         logits = self._project_logits(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithCrossAttentions(
             loss=loss,
             logits=logits,
@@ -95,6 +95,6 @@ class SlicedCausalLMForward:
         output = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                             cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
         logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
                                       attentions=output.attentions)

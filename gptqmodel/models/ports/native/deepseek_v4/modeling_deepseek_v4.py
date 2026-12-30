@@ -145,14 +145,14 @@ class DeepseekV4Attn(ops.V4AttnForward, nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
-        self.num_heads = config.attention_heads
-        self.num_key_value_groups = config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.num_key_value_groups = config.attn_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
-        self.sinks = nn.Parameter(torch.zeros(self.num_heads))
+        self.sinks = nn.Parameter(torch.zeros(self.attn_heads))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_norm = DeepseekV4RMSNorm(config.q_lora_rank, config.rms_norm_eps)
-        self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.head_dim, bias=False)
+        self.q_b_proj = nn.Linear(config.q_lora_rank, self.attn_heads * self.head_dim, bias=False)
         self.q_b_norm = DeepseekV4UnweightedRMSNorm(config.rms_norm_eps)
         self.kv_proj = nn.Linear(config.hidden_size, self.head_dim, bias=config.attention_bias)
         self.kv_norm = DeepseekV4RMSNorm(self.head_dim, config.rms_norm_eps)

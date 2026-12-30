@@ -206,7 +206,7 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
     def __init__(self, config: Qwen2Config):
         Qwen2ModelBase.__init__(self, config)
         self.model = LocateAnythingQwen2Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

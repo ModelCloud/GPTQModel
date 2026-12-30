@@ -35,7 +35,7 @@ pytestmark = [pytest.mark.cpu]
 WIDTH = 8
 
 
-class _RemoteAttention(nn.Module):
+class _RemoteAttn(nn.Module):
     """Ling 2.0 remote-code attention: `query_key_value` + `dense` only."""
 
     def __init__(self, *, with_mla: bool):
@@ -56,7 +56,7 @@ class _RemoteLayer(nn.Module):
     def __init__(self, *, with_mla: bool):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(WIDTH)
-        self.attention = _RemoteAttention(with_mla=with_mla)
+        self.attention = _RemoteAttn(with_mla=with_mla)
         self.post_attn_layernorm = nn.LayerNorm(WIDTH)
 
     def forward(self, hidden_states):
@@ -165,7 +165,7 @@ def test_folding_the_reported_groups_preserves_the_layer_output():
     torch.testing.assert_close(after, before, rtol=1e-5, atol=1e-6)
 
 
-class _KeqVAttention(nn.Module):
+class _KeqVAttn(nn.Module):
     """Gemma 4 `attention_k_eq_v` shape: values reuse `k_proj` when `v_proj` is absent."""
 
     def __init__(self, *, with_v: bool):
@@ -188,7 +188,7 @@ class _KeqVLayer(nn.Module):
     def __init__(self, *, with_v: bool):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(WIDTH)
-        self.self_attn = _KeqVAttention(with_v=with_v)
+        self.self_attn = _KeqVAttn(with_v=with_v)
 
     def forward(self, hidden_states):
         return hidden_states + self.self_attn(self.input_layernorm(hidden_states))

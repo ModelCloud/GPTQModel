@@ -35,7 +35,7 @@ _VISUAL_TABLE = "model.multi_modal_projector.visual_embeddings_table.weight"
 _BOUNDARIES = ("image_start_token_id", "image_end_token_id", "video_start_token_id", "video_end_token_id")
 _MODALITIES = ("image", "video")
 _VISION_DEFAULTS = {
-    "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27, "attention_heads": 16,
+    "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27, "attn_heads": 16,
     "patch_size": 16, "image_size": 512, "window_size": 112, "channels": 3, "patches": -1,
     "hidden_stride": 2, "hidden_act": "gelu_pytorch_tanh", "layer_norm_eps": 1e-6,
     "preserve_original_pe": True, "use_rope": True, "temporal_patch_size": 1,
@@ -45,7 +45,7 @@ _VISION_DEFAULTS = {
 class _NaViTAttn(_VisionAttn):
     def forward(self, tokens, attention_mask=None):
         tables, lengths = attention_mask
-        q, k, v = (value.reshape(tokens.size(0), self.heads, -1) for value in self.project_qkv(tokens))
+        q, k, v = (value.reshape(tokens.size(0), self.attn_heads, -1) for value in self.project_qkv(tokens))
         if tables is not None:
             q, k = (apply_rotary(value.float(), *tables).to(value.dtype) for value in (q, k))
         attended = _segmented_vision_attn(q, k, v, lengths)
@@ -97,7 +97,7 @@ class _NaViT(nn.Module):
     def __init__(self, config, post_norm):
         super().__init__()
         width = _positive_int(config["hidden_size"], "vision hidden_size")
-        heads = _positive_int(config["attention_heads"], "vision num_attention_heads")
+        heads = _positive_int(config["attn_heads"], "vision num_attention_heads")
         count = _positive_int(config["layers_hidden"], "vision num_hidden_layers")
         self.head_dim = width // heads
         self.merge = _positive_int(config["hidden_stride"], "vision hidden_stride")

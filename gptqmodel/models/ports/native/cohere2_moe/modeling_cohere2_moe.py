@@ -82,7 +82,7 @@ class Cohere2MoeTopKRouter(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(torch.empty(config.experts, config.hidden_size))
         self.top_k = config.experts_per_token
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.expert_selection_fn = config.expert_selection_fn
         self.norm_topk_prob = config.norm_topk_prob
 
@@ -103,18 +103,18 @@ class Cohere2MoeTopKRouter(nn.Module):
 class Cohere2MoeSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_shared_experts = config.shared_experts
+        self.shared_experts = None
         self.shared_expert_combination_strategy = config.shared_expert_combination_strategy
         self.router = Cohere2MoeTopKRouter(config)
         self.experts = Cohere2MoeExperts(config)
-        if self.num_shared_experts:
-            self.shared_experts = Cohere2MoeMLP(config, self.num_shared_experts * config.intermediate_size)
+        if config.shared_experts:
+            self.shared_experts = Cohere2MoeMLP(config, config.shared_experts * config.intermediate_size)
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, hidden_states.size(-1))
         _, weights, ids = self.router(flat)
         output = self.experts(flat, ids, weights)
-        if self.num_shared_experts:
+        if self.shared_experts is not None:
             output = output + self.shared_experts(flat)
             if self.shared_expert_combination_strategy == "average":
                 output = output * 0.5

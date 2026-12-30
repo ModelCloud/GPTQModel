@@ -77,12 +77,12 @@ class MiniMaxLightningAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.num_attention_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.layers_hidden = config.layers_hidden
         self.head_dim = config.head_dim
         self.block_size = config.block_size
         self.layer_type = "linear_attention"
-        width = self.num_attention_heads * self.head_dim
+        width = self.attn_heads * self.head_dim
         self.act_fn = ACT2FN[config.hidden_act]
         self.norm = MiniMaxRMSNorm(width)
         self.fused_qkv = nn.Linear(config.hidden_size, width * 3, bias=False)
@@ -94,7 +94,7 @@ class MiniMaxLightningAttn(nn.Module):
             self.register_buffer(name, value)
 
     def get_slope_rate(self, device=None):
-        heads = self.num_attention_heads
+        heads = self.attn_heads
         base = 2 ** math.floor(math.log2(heads))
 
         def powers(n, seq):
@@ -115,7 +115,7 @@ class MiniMaxLightningAttn(nn.Module):
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, seq, _ = hidden_states.shape
         packed = self.act_fn(self.fused_qkv(hidden_states)).reshape(
-            batch, seq, self.num_attention_heads, 3 * self.head_dim
+            batch, seq, self.attn_heads, 3 * self.head_dim
         )
         q, k, v = packed.transpose(1, 2).chunk(3, dim=-1)
         q, k, v = q.float(), k.float(), v.float()
@@ -125,7 +125,7 @@ class MiniMaxLightningAttn(nn.Module):
             v = v * valid
         memory = cache.get_linear_cache(self.layer_idx) if cache is not None else None
         if not torch.is_tensor(memory):
-            memory = q.new_zeros(batch, self.num_attention_heads, self.head_dim, self.head_dim)
+            memory = q.new_zeros(batch, self.attn_heads, self.head_dim, self.head_dim)
         if seq == 1:
             memory = memory * (-self.slope_rate).exp() + k.transpose(-1, -2) @ v
             result = q @ memory

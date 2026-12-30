@@ -129,9 +129,9 @@ class Llama4TextAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_attention_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attn_temperature_tuning = config.attn_temperature_tuning
         self.floor_scale = config.floor_scale
@@ -139,8 +139,8 @@ class Llama4TextAttn(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.use_rope = config.no_rope_layers[layer_idx]
-        q_width = self.num_attention_heads * self.head_dim
-        kv_width = self.num_key_value_heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)

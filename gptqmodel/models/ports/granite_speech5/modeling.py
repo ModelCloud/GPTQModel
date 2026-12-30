@@ -43,7 +43,7 @@ class GraniteSpeech5Attn(nn.Module):
         super().__init__()
         self.config = config
         self.scaling = config.head_dim ** -0.5
-        self.projected_width = config.head_dim * config.attention_heads
+        self.projected_width = config.head_dim * config.attn_heads
         self.q = nn.Linear(config.hidden_size, self.projected_width, bias=False)
         self.k = nn.Linear(config.hidden_size, self.projected_width, bias=False)
         self.v = nn.Linear(config.hidden_size, self.projected_width, bias=False)
@@ -59,7 +59,7 @@ class GraniteSpeech5Attn(nn.Module):
         def blocks(projection):
             projected = projection(hidden)
             return F.pad(projected, (0, 0, 0, pad)).reshape(
-                -1, window, self.config.attention_heads, self.config.head_dim,
+                -1, window, self.config.attn_heads, self.config.head_dim,
             ).transpose(1, 2)
 
         q, k, v = (blocks(projection) for projection in (self.q, self.k, self.v))
@@ -71,7 +71,7 @@ class GraniteSpeech5Attn(nn.Module):
         relative_windows = relative_keys.unfold(0, window, 1)
         positions_first = q.permute(2, 0, 1, 3).flatten(1, 2)
         bias = (positions_first @ relative_windows).reshape(
-            window, q.shape[0], self.config.attention_heads, window,
+            window, q.shape[0], self.config.attn_heads, window,
         ).permute(1, 2, 0, 3).index_select(-1, positions.flip(0))
         if keep is not None or pad:
             if keep is None:

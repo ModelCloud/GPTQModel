@@ -27,7 +27,7 @@ class VideoLlama3VisionConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads <= 0 or self.hidden_size % (4 * self.attention_heads):
+        if self.attn_heads <= 0 or self.hidden_size % (4 * self.attn_heads):
             raise ValueError("VideoLLaMA3 vision head width must be divisible by four")
         if self.rope_parameters["rope_type"] != "axial":
             raise ValueError("VideoLLaMA3 vision uses axial rotary positions")

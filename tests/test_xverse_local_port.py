@@ -792,8 +792,8 @@ def test_optional_outputs_labels_router_loss_and_four_dimensional_mask(moe, tupl
             torch.testing.assert_close(output.aux_loss.double(), aux, rtol=2e-5, atol=1e-6)
             expected_loss += model.config.router_aux_loss_coef * aux
         torch.testing.assert_close(output.loss.double(), expected_loss, rtol=2e-5, atol=1e-6)
-        for attention in output.attentions:
-            assert torch.count_nonzero(torch.triu(attention, diagonal=1)) == 0
+        for attn in output.attentions:
+            assert torch.count_nonzero(torch.triu(attn, diagonal=1)) == 0
         mask = torch.zeros(2, 1, 4, 4).masked_fill(torch.ones(4, 4).triu(1).bool(), torch.finfo(torch.float32).min)
         torch.testing.assert_close(
             model(inputs_embeds=model.model.token_embedding(ids), attention_mask=mask).logits,

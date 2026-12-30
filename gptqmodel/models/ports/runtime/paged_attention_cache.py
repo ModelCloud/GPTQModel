@@ -6,7 +6,7 @@ Adapted from ``transformers.generation.continuous_batching.cache`` and its
 supporting allocator, request, distributed and utility helpers (Apache-2.0,
 Copyright The HuggingFace Team).
 
-The package owns :class:`PagedAttentionCache` and its allocators.
+The package owns :class:`PagedAttnCache` and its allocators.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ import torch
 
 from .configuration import ConfigBase
 from .generation_config import ContinuousBatchingConfig
-from .generic import is_flash_attention_requested
+from .generic import is_flash_attn_requested
 from .import_utils import is_torch_distributed_available, is_torch_xpu_available
 from .logging import get_logger
 
@@ -863,7 +863,7 @@ class CacheAllocator(ABC):
     def get_cache_for_block_table(self, layer_idx: int) -> tuple[torch.Tensor, torch.Tensor]: ...
 
 
-class FullAttentionCacheAllocator(CacheAllocator):
+class FullAttnCacheAllocator(CacheAllocator):
     """Cache allocator for a group of full attention layers."""
 
     supports_block_sharing = True
@@ -1008,7 +1008,7 @@ class FullAttentionCacheAllocator(CacheAllocator):
         return self._kv_page_views[layer_idx]
 
 
-class SlidingAttentionCacheAllocator(FullAttentionCacheAllocator):
+class SlidingAttnCacheAllocator(FullAttnCacheAllocator):
     """Cache allocator for a group of sliding attention layers."""
 
     supports_block_sharing = False
@@ -1109,7 +1109,7 @@ class SlidingAttentionCacheAllocator(FullAttentionCacheAllocator):
         raise NotImplementedError("Not implemented for sliding attention cache allocator")
 
 
-class MLACacheAllocator(FullAttentionCacheAllocator):
+class MLACacheAllocator(FullAttnCacheAllocator):
     """Cache allocator for a group of MLA layers."""
 
     supports_block_table = False
@@ -1176,12 +1176,12 @@ class MLACacheAllocator(FullAttentionCacheAllocator):
 
 # Maps each attention type to the allocator class handling its cache
 ATTN_TYPE_TO_ALLOCATOR = {
-    FullAttentionCacheAllocator.layer_type: FullAttentionCacheAllocator,
-    SlidingAttentionCacheAllocator.layer_type: SlidingAttentionCacheAllocator,
+    FullAttnCacheAllocator.layer_type: FullAttnCacheAllocator,
+    SlidingAttnCacheAllocator.layer_type: SlidingAttnCacheAllocator,
 }
 
-FULL_ATTENTION = FullAttentionCacheAllocator.layer_type
-SLIDING_ATTENTION = SlidingAttentionCacheAllocator.layer_type
+FULL_ATTENTION = FullAttnCacheAllocator.layer_type
+SLIDING_ATTENTION = SlidingAttnCacheAllocator.layer_type
 
 
 def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
@@ -1201,7 +1201,7 @@ def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
     return layer_counts
 
 
-class PagedAttentionCache:
+class PagedAttnCache:
     """High-level manager for the cache used by continuous batching."""
 
 
@@ -1246,7 +1246,7 @@ class PagedAttentionCache:
         )
         bytes_per_block = sum(ca.bytes_per_block for ca in self.cache_allocators.values())
 
-        max_batch_tokens, num_sectors = PagedAttentionMemoryHandler(
+        max_batch_tokens, num_sectors = PagedAttnMemoryHandler(
             config=config,
             cb_config=continuous_batching_config,
             dtype=self.dtype,
@@ -1534,7 +1534,7 @@ class PagedAttentionCache:
         return self._block_table_key
 
 
-class PagedAttentionMemoryHandler:
+class PagedAttnMemoryHandler:
     """Determine max batch tokens and cache sectors from available memory."""
 
     _default_max_batch_tokens = 8192
@@ -1565,7 +1565,7 @@ class PagedAttentionMemoryHandler:
 
         self.num_attention_heads = self.config.num_attention_heads // kv_tp_size
         self.num_key_value_heads = find_num_key_value_heads(self.config) // kv_tp_size
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             self.num_attention_masks = 0
             self.kv_heads_at_peak = 2 * self.num_key_value_heads
         else:
@@ -1588,7 +1588,7 @@ class PagedAttentionMemoryHandler:
             return self.kv_heads_at_peak * find_head_dim(config)
         qk_head_dim = config.qk_nope_head_dim + config.qk_rope_head_dim
         expanded_dim = config.qk_nope_head_dim + config.v_head_dim + qk_head_dim
-        if is_flash_attention_requested(config) and config.v_head_dim != qk_head_dim:
+        if is_flash_attn_requested(config) and config.v_head_dim != qk_head_dim:
             expanded_dim += qk_head_dim
         return config.kv_lora_rank + config.qk_rope_head_dim + config.num_attention_heads * expanded_dim
 
@@ -1637,7 +1637,7 @@ class PagedAttentionMemoryHandler:
             overhead += max_logit_rows * lm_head_row
         return overhead
 
-    def attention_mask_bytes(self, max_batch_tokens: int, num_sectors: int) -> int:
+    def attn_mask_bytes(self, max_batch_tokens: int, num_sectors: int) -> int:
         num_readable_tokens = num_sectors * self.tokens_per_sector
         mask_numel = max_batch_tokens * (num_readable_tokens + max_batch_tokens)
         return self.io_multiplier * self.num_attention_masks * self.activation_dtype.itemsize * mask_numel
@@ -1665,8 +1665,8 @@ class PagedAttentionMemoryHandler:
             cache_memory = self.available_memory - self.fixed_overhead_bytes
             cache_memory -= max_batch_tokens * self.bytes_per_batch_token
             num_sectors = cache_memory // self.bytes_per_cache_sector
-            mask_bytes = self.attention_mask_bytes(max_batch_tokens, num_sectors)
-            mask_bytes_per_sector = self.attention_mask_bytes(max_batch_tokens, num_sectors + 1) - mask_bytes
+            mask_bytes = self.attn_mask_bytes(max_batch_tokens, num_sectors)
+            mask_bytes_per_sector = self.attn_mask_bytes(max_batch_tokens, num_sectors + 1) - mask_bytes
             num_sectors -= ceil(mask_bytes / (self.bytes_per_cache_sector + mask_bytes_per_sector))
 
         return self._check_footprint(max_batch_tokens, num_sectors)
@@ -1686,7 +1686,7 @@ class PagedAttentionMemoryHandler:
             self.fixed_overhead_bytes
             + max_batch_tokens * self.bytes_per_batch_token
             + num_sectors * self.bytes_per_cache_sector
-            + self.attention_mask_bytes(max_batch_tokens, num_sectors)
+            + self.attn_mask_bytes(max_batch_tokens, num_sectors)
         )
 
 
@@ -1698,15 +1698,15 @@ __all__ = [
     "CacheAllocator",
     "CachePool",
     "DistributedHelper",
-    "FullAttentionCacheAllocator",
+    "FullAttnCacheAllocator",
     "GenerationOutput",
     "MLACacheAllocator",
-    "PagedAttentionCache",
-    "PagedAttentionMemoryHandler",
+    "PagedAttnCache",
+    "PagedAttnMemoryHandler",
     "RegularTrees",
     "RequestState",
     "RequestStatus",
-    "SlidingAttentionCacheAllocator",
+    "SlidingAttnCacheAllocator",
     "compute_block_hash",
     "exact_div",
     "find_head_dim",

@@ -103,7 +103,7 @@ class _TextAttn(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.layer_idx = layer_idx
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         latent = config.latent_projection
         self.content_dim = latent.content_dim
         self.rotary_dim = latent.rotary_dim
@@ -112,17 +112,17 @@ class _TextAttn(nn.Module):
         self.scale = 1.0 / math.sqrt(self.content_dim + self.rotary_dim)
         hidden = config.hidden_size
 
-        self.q = nn.Linear(hidden, self.heads * (self.content_dim + self.rotary_dim), bias=False)
+        self.q = nn.Linear(hidden, self.attn_heads * (self.content_dim + self.rotary_dim), bias=False)
         self.wkv_a = nn.Linear(
             hidden, self.key_value_rank + self.rotary_dim, bias=False
         )
         self.kv_a_layernorm = LlamaRMSNorm(self.key_value_rank, _KV_A_NORM_EPS)
         self.wkv_b = nn.Linear(
             self.key_value_rank,
-            self.heads * (self.content_dim + self.value_dim),
+            self.attn_heads * (self.content_dim + self.value_dim),
             bias=False,
         )
-        self.out = nn.Linear(self.heads * self.value_dim, hidden, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.value_dim, hidden, bias=False)
 
     def forward(
         self,
@@ -136,7 +136,7 @@ class _TextAttn(nn.Module):
         cos = cos.to(device=hidden.device, dtype=hidden.dtype)
         sin = sin.to(device=hidden.device, dtype=hidden.dtype)
         q = self.q(hidden).reshape(
-            batch, length, self.heads, self.content_dim + self.rotary_dim
+            batch, length, self.attn_heads, self.content_dim + self.rotary_dim
         ).transpose(1, 2)
         q_content, q_rotary = q.split((self.content_dim, self.rotary_dim), dim=-1)
         cos = cos.unsqueeze(1)
@@ -147,11 +147,11 @@ class _TextAttn(nn.Module):
         latent, k_rotary = compressed.split((self.key_value_rank, self.rotary_dim), dim=-1)
         latent = self.kv_a_layernorm(latent)
         kv = self.wkv_b(latent).reshape(
-            batch, length, self.heads, self.content_dim + self.value_dim
+            batch, length, self.attn_heads, self.content_dim + self.value_dim
         ).transpose(1, 2)
         k_content, v = kv.split((self.content_dim, self.value_dim), dim=-1)
         k_rotary = apply_rotary_prefix(k_rotary.unsqueeze(1), cos, sin, input_interleaved=True)
-        k_rotary = k_rotary.expand(batch, self.heads, length, self.rotary_dim)
+        k_rotary = k_rotary.expand(batch, self.attn_heads, length, self.rotary_dim)
 
         k = torch.cat((k_content, k_rotary), dim=-1)
         q = torch.cat((q_content, q_rotary), dim=-1)
@@ -167,7 +167,7 @@ class _TextAttn(nn.Module):
             attn_mask=attention_mask,
             scale=self.scale,
         )
-        context = context.transpose(1, 2).reshape(batch, length, self.heads * self.value_dim)
+        context = context.transpose(1, 2).reshape(batch, length, self.attn_heads * self.value_dim)
         return self.out(context)
 
 
@@ -318,15 +318,15 @@ class _VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         hidden = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_dim = hidden // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = hidden // self.attn_heads
         self.scale = 1.0 / math.sqrt(self.head_dim)
         self.fused_qkv = nn.Linear(hidden, 3 * hidden, bias=True)
         self.out = nn.Linear(hidden, hidden, bias=True)
 
     def forward(self, tokens, cos, sin):
         length = tokens.size(0)
-        qkv = self.fused_qkv(tokens).reshape(length, 3, self.heads, self.head_dim)
+        qkv = self.fused_qkv(tokens).reshape(length, 3, self.attn_heads, self.head_dim)
         query, key, value = qkv.unbind(dim=1)
         query = query.transpose(0, 1)
         key = key.transpose(0, 1)
@@ -338,7 +338,7 @@ class _VisionAttn(nn.Module):
         scores = torch.matmul(query, key.transpose(-1, -2)) * self.scale
         weights = torch.softmax(scores, dim=-1)
         context = torch.matmul(weights, value)
-        context = context.transpose(0, 1).reshape(length, self.heads * self.head_dim)
+        context = context.transpose(0, 1).reshape(length, self.attn_heads * self.head_dim)
         return self.out(context)
 
 
@@ -384,7 +384,7 @@ class _VisionTower(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        head_dim = config.hidden_size // config.attention_heads
+        head_dim = config.hidden_size // config.attn_heads
         self.rotary_embeddings = VisionRotaryEmbedding(head_dim // 2)
         self.patch_embedding = _PatchEmbedding(config)
         self.position_embedding = _PositionEmbedding(

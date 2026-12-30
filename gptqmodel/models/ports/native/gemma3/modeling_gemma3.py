@@ -136,9 +136,9 @@ class Gemma3TextModel(Gemma3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma3TextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma3DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -180,8 +180,8 @@ class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3TextModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     forward = Gemma2ForCausalLM.forward
@@ -250,7 +250,7 @@ class Gemma3Model(Gemma3ModelBase):
         self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = Gemma3MultiModalProjector(config)
         self.language_model = Gemma3TextModel(config.text_config)
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.post_init()
 
     @can_return_tuple
@@ -276,7 +276,7 @@ class Gemma3Model(Gemma3ModelBase):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
             ids = input_ids
-            if self.config.image_token_id >= self.vocab_size:
+            if self.config.image_token_id >= self.vocab:
                 ids = ids.masked_fill(ids == self.config.image_token_id, 0)
             inputs_embeds = self.language_model.token_embedding(ids)
         encoded = mm_encoder_outputs or {}

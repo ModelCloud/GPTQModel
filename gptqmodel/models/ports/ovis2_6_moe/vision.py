@@ -48,8 +48,8 @@ class Siglip2Attn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
         self.scale = self.head_dim**-0.5
         self.dropout = config.attention_dropout
         self.is_causal = False
@@ -61,7 +61,7 @@ class Siglip2Attn(nn.Module):
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
         seq_length = hidden_states.shape[0]
-        shape = (seq_length, self.num_heads, self.head_dim)
+        shape = (seq_length, self.attn_heads, self.head_dim)
         queries = self.q(hidden_states).view(shape)
         keys = self.k(hidden_states).view(shape)
         values = self.v(hidden_states).view(shape)
@@ -113,7 +113,7 @@ class Siglip2Encoder(PackedVisionEncoder, nn.Module):
         self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
         self.gradient_checkpointing = False
 
-        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2)
+        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.attn_heads // 2)
         self.patch_size = config.patch_size
         self.hidden_stride = config.hidden_stride
         self.window_size = config.window_size

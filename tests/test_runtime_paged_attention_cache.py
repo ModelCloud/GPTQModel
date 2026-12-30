@@ -17,7 +17,7 @@ from gptqmodel.models.ports.runtime.paged_attention_cache import (
     FULL_ATTENTION,
     SLIDING_ATTENTION,
     DistributedHelper,
-    PagedAttentionCache,
+    PagedAttnCache,
     RequestState,
 )
 
@@ -65,7 +65,7 @@ def _cb_config(**overrides):
 def _cache(config=None, cb_config=None, dtype=torch.float32):
     config = config or _config()
     cb_config = cb_config or _cb_config()
-    return PagedAttentionCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
+    return PagedAttnCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
 
 
 def test_construction_builds_allocators_pool_and_cache_tensor():
@@ -174,9 +174,9 @@ def test_paged_cache_has_native_identity():
     framework_cache = object.__new__(FrameworkPagedAttentionCache)
     package_cache = _cache()
 
-    assert isinstance(package_cache, PagedAttentionCache)
-    assert not issubclass(FrameworkPagedAttentionCache, PagedAttentionCache)
-    assert not isinstance(framework_cache, PagedAttentionCache)
+    assert isinstance(package_cache, PagedAttnCache)
+    assert not issubclass(FrameworkPagedAttentionCache, PagedAttnCache)
+    assert not isinstance(framework_cache, PagedAttnCache)
     assert not isinstance(package_cache, FrameworkPagedAttentionCache)
 
 

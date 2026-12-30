@@ -34,8 +34,8 @@ class PPFormulaNetVisionAttn(nn.Module):
     def __init__(self, config, extent):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_dim = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.dropout = nn.Dropout(config.attention_dropout)
         self.fused_qkv = nn.Linear(width, width * 3, bias=config.qkv_bias)
         self.out = nn.Linear(width, width)
@@ -44,7 +44,7 @@ class PPFormulaNetVisionAttn(nn.Module):
 
     def forward(self, hidden, output_attentions=True):
         context, weights = grid_attn(
-            self.fused_qkv(hidden), self.heads, self.rel_pos_h, self.rel_pos_w,
+            self.fused_qkv(hidden), self.attn_heads, self.rel_pos_h, self.rel_pos_w,
             dropout=self.dropout.p if self.training else 0.0, output_attentions=output_attentions,
         )
         return self.out(context), weights

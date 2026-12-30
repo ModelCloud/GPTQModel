@@ -228,13 +228,13 @@ def calibrate_nvfp4_producers(core, samples, *, quantize_config=None, progress=N
             or (attention_mode == "w4a_nvfp4" and attention_recipe not in allowed_recipes)):
         raise ValueError("Producer calibration cannot use legacy headroom recipes")
     if quantize_config is not None:
-        saved_attention_mode = quantize_config.activation_attention_mode or quantize_config.activation_mode
-        saved_attention_recipe = ((quantize_config.activation_attention_recipe or quantize_config.activation_recipe)
-                                  if saved_attention_mode == "w4a_nvfp4" else None)
+        saved_attn_mode = quantize_config.activation_attn_mode or quantize_config.activation_mode
+        saved_attn_recipe = ((quantize_config.activation_attn_recipe or quantize_config.activation_recipe)
+                                  if saved_attn_mode == "w4a_nvfp4" else None)
         if (quantize_config.activation_mode != stream_mode
                 or quantize_config.activation_recipe != recipe
-                or saved_attention_mode != attention_mode
-                or saved_attention_recipe != attention_recipe
+                or saved_attn_mode != attention_mode
+                or saved_attn_recipe != attention_recipe
                 or tuple(quantize_config.activation_mlp_fp8_layers or ()) != mlp_fp8_layers):
             raise ValueError("The save configuration must match the installed producer policy")
     # Enumerate only the boundaries the installed policy actually stages as

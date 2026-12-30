@@ -21,8 +21,8 @@ class KimiDeltaAttn(nn.Module):
         super().__init__()
         linear = config["linear_attn_config"]
         self.index = index
-        self.heads = linear.attention_heads
-        self.kv_heads = linear.key_value_heads
+        self.attn_heads = linear.attn_heads
+        self.key_value_heads = linear.key_value_heads
         self.dim = linear.head_dim
         self.kernel = linear.conv_kernel
         kimi = config["model_type"] == "kimi_linear"
@@ -37,12 +37,12 @@ class KimiDeltaAttn(nn.Module):
         self.beta_scale = 2 if config["kda_allow_neg_eigval"] else 1
 
         hidden = config["hidden_size"]
-        width, kv_width = self.heads * self.dim, self.kv_heads * self.dim
+        width, kv_width = self.attn_heads * self.dim, self.key_value_heads * self.dim
         self.q = packed_linear(config, hidden, width, group, False)
         self.k = packed_linear(config, hidden, kv_width, group, False)
         self.v = packed_linear(config, hidden, kv_width, group, False)
         self.out = packed_linear(config, width, hidden, group, False)
-        self.b_proj = packed_linear(config, hidden, self.heads, group if kimi else None, False)
+        self.b_proj = packed_linear(config, hidden, self.attn_heads, group if kimi else None, False)
         for name, channels in (("q_conv1d", width), ("k_conv1d", kv_width), ("v_conv1d", kv_width)):
             self.add_module(name, nn.Conv1d(channels, channels, self.kernel, groups=channels, bias=False))
         gate_group = group if kimi else None
@@ -53,7 +53,7 @@ class KimiDeltaAttn(nn.Module):
             else:
                 self.add_module(f"{gate}_a_proj", packed_linear(config, hidden, self.dim, gate_group, False))
                 self.add_module(f"{gate}_b_proj", packed_linear(config, self.dim, width, gate_group, False))
-        decay_shape = (self.heads,) if ling else (1, 1, self.heads, 1)
+        decay_shape = (self.attn_heads,) if ling else (1, 1, self.attn_heads, 1)
         self.A_log = nn.Parameter(torch.zeros(decay_shape))
         self.dt_bias = nn.Parameter(torch.zeros(width))
         self.o_norm = _RMSNorm(self.dim, config["rms_norm_eps"])
@@ -91,10 +91,10 @@ class KimiDeltaAttn(nn.Module):
             mixed = causal_convolution(self.convolve, self.kernel, signal, cache, self.index)
         else:
             mixed = self.masked_convolution(signal, lengths, cache)
-        widths = (self.heads * self.dim, self.kv_heads * self.dim, self.kv_heads * self.dim)
+        widths = (self.attn_heads * self.dim, self.key_value_heads * self.dim, self.key_value_heads * self.dim)
         q, k, v = (t.unflatten(-1, (-1, self.dim)) for t in F.silu(mixed).transpose(1, 2).split(widths, dim=-1))
-        if self.heads != self.kv_heads:
-            repeat = self.heads // self.kv_heads
+        if self.attn_heads != self.key_value_heads:
+            repeat = self.attn_heads // self.key_value_heads
             k, v = (t.repeat_interleave(repeat, dim=2) for t in (k, v))
 
         decay = self.f_proj(x) if self.full_forget_projection else self.f_b_proj(self.f_a_proj(x))
@@ -105,8 +105,8 @@ class KimiDeltaAttn(nn.Module):
         if self.fp32_beta:
             rate = rate.float()
         rate = rate.sigmoid() * self.beta_scale
-        decay = (decay.float() + self.dt_bias.float()).unflatten(-1, (self.heads, self.dim))
-        scale = self.A_log.float().view(1, 1, self.heads, 1).exp()
+        decay = (decay.float() + self.dt_bias.float()).unflatten(-1, (self.attn_heads, self.dim))
+        scale = self.A_log.float().view(1, 1, self.attn_heads, 1).exp()
         if self.safe_gate:
             log_decay = self.lower_bound * (scale * decay).sigmoid()
         else:
@@ -161,7 +161,7 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
         ):
             raise ValueError("layer_types must declare full or linear attention for each decoder layer")
         linear = config["linear_attn_config"]
-        heads = _positive_int(linear.attention_heads, "linear_attn_config.num_heads")
+        heads = _positive_int(linear.attn_heads, "linear_attn_config.num_heads")
         kv_heads = _positive_int(linear.key_value_heads, "linear_attn_config.num_kv_heads")
         if heads % kv_heads:
             raise ValueError("KDA query heads must be divisible by key/value heads")

@@ -87,7 +87,7 @@ def deepseek_config(config, family):
             settings["norm_topk_prob"] = False
     if v2 and not settings.get("use_mla", True):
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
-        heads = _positive_int(settings.get("attention_heads"), "attention_heads")
+        heads = _positive_int(settings.get("attn_heads"), "attn_heads")
         settings["head_dim"] = attn_head_dim(None, width, heads)
         return expert_layer_config(settings)
     settings["head_dim"] = settings["qk_rope_head_dim"]
@@ -99,7 +99,7 @@ def deepseek_v4_config(config):
         "hidden_size": 4096,
         "head_dim": 512,
         "q_lora_rank": 1024,
-        "attention_heads": 64,
+        "attn_heads": 64,
         "layers_hidden": 43,
         "hc_mult": 4,
         "hc_sinkhorn_iters": 20,
@@ -200,7 +200,7 @@ def sarvam_mla_config(config):
         raise ValueError("Sarvam MLA requires a bias-corrected expert router and no MTP layers")
     settings = {
         "vocab": 262144, "hidden_size": 4096, "intermediate_size": 16384,
-        "layers_hidden": 32, "attention_heads": 64, "q_lora_rank": None,
+        "layers_hidden": 32, "attn_heads": 64, "q_lora_rank": None,
         "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, **config,
         "model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"],
     }
@@ -258,7 +258,7 @@ def dots1_config(config):
 def flint_config(config):
     settings = {
         "vocab": 150144, "hidden_size": 2048, "intermediate_size": 6144,
-        "layers_hidden": 49, "attention_heads": 32, "key_value_heads": 4,
+        "layers_hidden": 49, "attn_heads": 32, "key_value_heads": 4,
         "head_dim": 128, "sliding_window": 513, "moe_intermediate_size": 512,
         "shared_expert_intermediate_size": 1024, "experts": 256, "experts_per_token": 6,
         "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False,
@@ -362,7 +362,7 @@ def glm4_moe_lite_config(config):
         raise ValueError("Expected a Glm4MoeLiteForCausalLM checkpoint")
     settings = {
         "vocab": 154880, "hidden_size": 2048, "intermediate_size": 10240,
-        "layers_hidden": 47, "attention_heads": 20, "key_value_heads": 20,
+        "layers_hidden": 47, "attn_heads": 20, "key_value_heads": 20,
         "moe_intermediate_size": 1536, "n_routed_experts": 64, "experts_per_token": 4,
         "routed_scaling_factor": 1.8, "q_lora_rank": 768, "qk_nope_head_dim": 192,
         "v_head_dim": 256, "rms_norm_eps": 1e-5, "n_group": 1, "topk_group": 1,

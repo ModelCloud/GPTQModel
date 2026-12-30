@@ -63,7 +63,7 @@ class Phi4MMConfig(Phi4MultimodalConfig):
             names = {
                 "attention_dim": "hidden_size",
                 "linear_units": "intermediate_size",
-                "attention_heads": "num_attention_heads",
+                "attn_heads": "num_attention_heads",
                 "depthwise_seperable_out_channel": "depthwise_separable_out_channel",
             }
             direct = (

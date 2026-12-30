@@ -44,7 +44,7 @@ class Olmo3Attn(DenseGqaAttn):
         super().__init__(config, layer_idx)
         self.attention_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.attention_type == "sliding_attention" else None
-        self.q_norm = Olmo3RMSNorm(config.attention_heads * self.head_dim, config.rms_norm_eps)
+        self.q_norm = Olmo3RMSNorm(config.attn_heads * self.head_dim, config.rms_norm_eps)
         self.k_norm = Olmo3RMSNorm(config.key_value_heads * self.head_dim, config.rms_norm_eps)
 
     @lpcd_gqa(norm_layout="flat")
@@ -104,8 +104,8 @@ class Olmo3Model(Olmo3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Olmo3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Olmo3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Olmo3RotaryEmbedding(config)
@@ -148,7 +148,7 @@ class Olmo3ForCausalLM(SlicedCausalLMForward, Olmo3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Olmo3Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

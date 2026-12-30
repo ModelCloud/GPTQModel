@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional
 import torch
 import torch.nn.functional as F
 
-from ..models.ports.runtime import DynamicCache, GenerationMixin, GenerationMode, LinearAttentionLayer
+from ..models.ports.runtime import DynamicCache, GenerationMixin, GenerationMode, LinearAttnLayer
 from .metal_linalg import cholesky as _metal_cholesky
 from .metal_linalg import eigh as _metal_eigh
 from .metal_linalg import svd as _metal_svd
@@ -988,7 +988,7 @@ class LeapQuantState:
         self.__dict__.update(tensors)
 
 
-class LeapQuantLinearAttnLayer(LinearAttentionLayer):
+class LeapQuantLinearAttnLayer(LinearAttnLayer):
     """Transformers linear-attention cache layer with a packed LeapQuant state."""
 
     @property
@@ -1127,12 +1127,12 @@ class LeapQuantDynamicCache(LeapQuantCacheMixin, DynamicCache):
         if state_quant is None:
             return
         for index, layer in enumerate(self.layers):
-            if type(layer) is LinearAttentionLayer:
+            if type(layer) is LinearAttnLayer:
                 self.layers[index] = LeapQuantLinearAttnLayer(
                     number_of_states=layer.number_of_states,
                     state_quant=state_quant,
                 )
-            elif isinstance(layer, LinearAttentionLayer):
+            elif isinstance(layer, LinearAttnLayer):
                 raise ValueError("LeapQuant does not support combined linear/full-attention cache layers")
 
     def reorder_cache(self, beam_idx: torch.Tensor) -> None:

@@ -15,7 +15,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections import deque
 
-from ..paged_attention_cache import PagedAttentionCache
+from ..paged_attention_cache import PagedAttnCache
 from .requests import FutureRequestState, RequestState, RequestStatus
 from .utils import logger
 
@@ -27,7 +27,7 @@ class Scheduler(ABC):
     schedulers implement different strategies for prioritizing and batching requests.
     """
 
-    def __init__(self, cache: PagedAttentionCache, safety_margin: float, max_requests_per_batch: int):
+    def __init__(self, cache: PagedAttnCache, safety_margin: float, max_requests_per_batch: int):
         """Initializes the scheduler. The safety margin is the percentage of free blocks under which we stop
         scheduling new prefill requests, so safety_margin = 0.1 means that when there is less than 10% of free blocks,
         or equivalently when more than 90% of blocks are already allocated, we stop scheduling new prefill requests.
@@ -309,7 +309,7 @@ class FIFOScheduler(Scheduler):
     """This scheduler processes requests in the order they arrive, meaning decoding requests has priority over
     prefilling requests."""
 
-    def __init__(self, cache: PagedAttentionCache, safety_margin: float | None, max_requests_per_batch: int):
+    def __init__(self, cache: PagedAttnCache, safety_margin: float | None, max_requests_per_batch: int):
         """Initializes the FIFO scheduler, with a default safety margin of 0.15 (ie. 15% of free blocks)."""
         if safety_margin is None:
             safety_margin = 0.15
@@ -359,7 +359,7 @@ class PrefillFirstScheduler(Scheduler):
     prefill requests (which are continuations of partially processed prompts) are completed before processing new
     decoding requests."""
 
-    def __init__(self, cache: PagedAttentionCache, safety_margin: float | None, max_requests_per_batch: int):
+    def __init__(self, cache: PagedAttnCache, safety_margin: float | None, max_requests_per_batch: int):
         """Initializes the prefill first scheduler, with a default safety margin of 0.0 (no safety margin)."""
         if safety_margin is None:
             safety_margin = 0.0

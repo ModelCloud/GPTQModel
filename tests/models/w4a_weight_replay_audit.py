@@ -108,9 +108,9 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
                 value = value.decode(torch.float32)
             tensors[key] = value.detach().float().cpu().contiguous().clone()
         try:
-            attention = core.model.layers[0].self_attn
-            quantizer = getattr(attention, "_w4a_output_quantizer", None)
-            def raw_attention(_module, args):
+            attn = core.model.layers[0].self_attn
+            quantizer = getattr(attn, "_w4a_output_quantizer", None)
+            def raw_attn(_module, args):
                 from gptqmodel.quantization.activation_floatx import nvfp4_global_scale
                 value = args[0]
                 record("attention_before_pack", value)
@@ -118,8 +118,8 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
                     16 if value.dtype == torch.bfloat16 else 32 if value.dtype == torch.float32 else -1)
                 tensors["attention_dynamic_global_scale"] = nvfp4_global_scale(
                     value.detach().abs().amax(), grid_dtype=value.dtype, recipe="least_squares").cpu()
-            handles.append((quantizer if quantizer is not None else attention.o_proj)
-                           .register_forward_pre_hook(raw_attention, prepend=True))
+            handles.append((quantizer if quantizer is not None else attn.o_proj)
+                           .register_forward_pre_hook(raw_attn, prepend=True))
             for name in names:
                 module = core.get_submodule(name)
                 def before(_module, args, kwargs, *, name=name):

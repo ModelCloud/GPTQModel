@@ -211,11 +211,18 @@ _FFN_CONTAINERS = {
     "feed_forward_in",
     "feed_forward_out",
 }
-_FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})
+_FFN_PROJECTIONS = frozenset({"gate", "up", "down", "fused_gate_up"})
 
 
 def _leaf_location(name):
     parts = name.split(".")
+    # AXK2 gated norms own their internal MLP. Its fc1/fc2 are not block FFN leaves.
+    if ".mlp.fc" in name:
+        for index, part in enumerate(parts):
+            if part in {"post_attention_layernorm", "post_attn_layernorm", "input_layernorm"} and (
+                parts[index + 1:index + 3] in (["mlp", "fc1"], ["mlp", "fc2"])
+            ):
+                return parts, index
     dense_index = None
     for index in range(len(parts) - 1, -1, -1):
         if parts[index] in _ALIAS_TO_CANONICAL or parts[index] in DEFAULT_CHECKPOINT_LEAVES:
@@ -574,7 +581,7 @@ def is_canonical_checkpoint_leaf_module(name, model):
         return False
     if leaf not in _FFN_PROJECTIONS:
         return True
-    if leaf == "gate_up":
+    if leaf == "fused_gate_up":
         return True
     parent = parts[leaf_index - 1] if leaf_index else ""
     if leaf == "up" and parent == "dense" and "feed_forward" in parts[:leaf_index]:
@@ -593,7 +600,7 @@ def is_canonical_checkpoint_leaf_module(name, model):
         _ALIAS_TO_CANONICAL.get(name, name) for name, _ in parent.named_parameters(recurse=False)
     }
     projections = siblings | parameters
-    return bool((_FFN_PROJECTIONS - {leaf}) & projections or "fused_gate_up" in projections)
+    return bool((_FFN_PROJECTIONS - {leaf}) & projections)
 
 
 def checkpoint_leaf_candidates(name, model=None):

@@ -126,7 +126,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5ModelBase):
         self.embeddings = Siglip2VisionEmbeddings(navit)
         self.layers = nn.ModuleList(Siglip2EncoderLayer(navit) for _ in range(navit.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2,
+        self.rotary_emb = VisionRotaryEmbedding(config.hidden_size // config.attn_heads // 2,
                                               theta=config.rope_parameters["rope_theta"])
         self.fullatt_block_indexes = navit.fullatt_block_indexes
         self.patch_size = navit.patch_size

@@ -102,20 +102,20 @@ def test_awq_folds_are_neutral_on_full_linear_dense_and_moe_layers(kv_heads, ful
         # The attention output (sigmoid-gated or KDA gated-norm) never reads the
         # input norm, so out may not join its group on either layer type.
         assert all("self_attn.out" not in targets for _source, targets in groups)
-        attention = ["self_attn.q", "self_attn.k", "self_attn.v"]
+        attn = ["self_attn.q", "self_attn.k", "self_attn.v"]
         if layer.layer_type == "full_attention":
             if config.use_gqa_gate:
-                attention.append("self_attn.g_proj")
-            assert groups[("input_layernorm", tuple(attention))] == []
+                attn.append("self_attn.g_proj")
+            assert groups[("input_layernorm", tuple(attn))] == []
         else:
             # Dense KDA decay/beta/gate projections read the same normed input
             # and absorb the inverse scale; the conv/recurrence path never folds.
             if full_proj:
-                attention.append("self_attn.g_proj")
+                attn.append("self_attn.g_proj")
                 consumers = ["self_attn.b_proj", "self_attn.f_proj"]
             else:
                 consumers = ["self_attn.b_proj", "self_attn.f_a_proj", "self_attn.g_a_proj"]
-            assert groups[("input_layernorm", tuple(attention))] == consumers
+            assert groups[("input_layernorm", tuple(attn))] == consumers
         assert all(not source.startswith("self_attn.") for source, _targets in groups)
         if hasattr(layer.mlp, "experts"):
             gate_up = [f"mlp.shared_experts.{p}" for p in ("gate", "up")]

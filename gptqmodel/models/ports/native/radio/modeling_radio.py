@@ -128,7 +128,7 @@ class RadioAttn(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.attention_heads
+        self.head_dim = d // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.num_key_value_groups = 1

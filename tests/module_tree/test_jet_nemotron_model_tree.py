@@ -143,9 +143,9 @@ def test_real_decoder_weight_owners_resolve_in_plan():
             else:
                 assert "!" in spec.flags, (owner, spec.flags)
 
-    jet, attention, sliding = model.model.layers
+    jet, attn, sliding = model.model.layers
     assert type(jet.self_attn).__name__ == "JetNemotronMixer"
-    assert type(attention.self_attn).__name__ == "JetNemotronAttn"
+    assert type(attn.self_attn).__name__ == "JetNemotronAttn"
     assert type(sliding.self_attn).__name__ == "JetNemotronAttn"
     assert {name for name, _ in jet.named_children()} == {
         "input_layernorm",

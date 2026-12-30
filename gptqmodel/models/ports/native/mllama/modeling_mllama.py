@@ -91,8 +91,8 @@ class MllamaTextSelfAttn(LlamaAttn):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attn_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout
         self.is_causal = True
@@ -254,8 +254,8 @@ class MllamaForCausalLM(LlamaForCausalLM):
     def __init__(self, config):
         NativeModelBase.__init__(self, config)
         self.model = MllamaTextModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     def forward(

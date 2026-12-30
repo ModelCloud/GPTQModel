@@ -7,7 +7,7 @@ import copy
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
+from ...runtime import get_vision_attn_seqlens, get_vision_position_ids
 
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .. import _qwen2_vision as vision
@@ -80,7 +80,7 @@ class Glm4vVisionModel(Glm4vModelBase):
         pos = get_vision_position_ids(grid_thw, merge, kwargs=kwargs)
         rope = self.rotary_emb(x, pos)
         x = self.embeddings(x, grid_thw.prod(-1), grid_thw, *pos.T)
-        cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        cu, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
         x = self.final_layernorm(x)

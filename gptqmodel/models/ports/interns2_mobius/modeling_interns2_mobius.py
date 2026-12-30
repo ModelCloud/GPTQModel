@@ -43,10 +43,10 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -108,10 +108,10 @@ class InternS2MobiusRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.top_k = config.experts_per_token
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.norm_topk_prob = config.norm_topk_prob
         self.hidden_dim = config.hidden_size
-        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
+        self.weight = nn.Parameter(torch.empty(self.routed_experts, self.hidden_dim))
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, self.hidden_dim)
@@ -382,17 +382,17 @@ class InternS2MobiusVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.scaling = (config.hidden_size // self.num_heads) ** -0.5
+        self.scaling = (config.hidden_size // self.attn_heads) ** -0.5
         self.fused_qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def project(self, hidden_states):
         return (
             self.fused_qkv(hidden_states)
-            .reshape(hidden_states.size(0), 3, self.num_heads, -1)
+            .reshape(hidden_states.size(0), 3, self.attn_heads, -1)
             .unbind(1)
         )
 
@@ -405,7 +405,7 @@ class InternS2MobiusVisionAttn(nn.Module):
         )
         q, k, v = [tensor.transpose(0, 1).unsqueeze(0) for tensor in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             values, _ = attn(
                 self,
                 q,
@@ -484,7 +484,7 @@ class InternS2MobiusVisionModel(InternS2MobiusModelBase):
         ).sum(1).to(x.dtype)
         positions = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rotary = self.rotary_emb(x, positions)
-        lengths, maximum = get_vision_attention_seqlens(
+        lengths, maximum = get_vision_attn_seqlens(
             grid_thw, self.config, kwargs=kwargs
         )
         for block in self.blocks:
@@ -937,10 +937,10 @@ class InternS2MobiusForCausalLM(LeapQuantGenerationMixin, RoutedCausalLMForward,
     def __init__(self, config):
         super().__init__(config)
         self.model = InternS2MobiusTextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.post_init()
         describe_text_model(self)

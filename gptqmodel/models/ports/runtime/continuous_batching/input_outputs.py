@@ -20,14 +20,14 @@ import torch
 
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig
-from ..paged_attention_cache import FULL_ATTENTION, SLIDING_ATTENTION, PagedAttentionCache
+from ..paged_attention_cache import FULL_ATTENTION, SLIDING_ATTENTION, PagedAttnCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
 from .requests import TMP_TOKEN_ID, FutureRequestState
 from .utils import (
     CudaGraphBuffer,
     aligned_divide,
     attn_mask_is_needed,
-    build_attention_mask,
+    build_attn_mask,
     create_device_stream,
     get_available_devices,
     logger,
@@ -37,7 +37,7 @@ from .utils import (
 )
 
 
-class PagedAttentionArgs(TypedDict):
+class PagedAttnArgs(TypedDict):
     """The keyword arguments for a forward pass using paged attention, passed directly as model forward kwargs.
 
     Attributes:
@@ -53,7 +53,7 @@ class PagedAttentionArgs(TypedDict):
         write_index: List of tensors indicating where to write new KV states in the cache, one per attention group.
         read_index: List of tensors indicating which cache positions to read from, one per attention group.
         logits_indices: Tensor indicating which positions in the output should be used for next-token prediction.
-        cache: The [`PagedAttentionCache`] instance managing the KV cache.
+        cache: The [`PagedAttnCache`] instance managing the KV cache.
         block_table: Block table for paged KV cache. If provided, uses `flash_attn_with_kvcache` for fused attention +
             cache update. More information in src/transformers/integrations/flash_attention.py
         logits_processor_args: List of tensors containing the arguments for the logits processors, one per request.
@@ -71,7 +71,7 @@ class PagedAttentionArgs(TypedDict):
     write_index: list[torch.Tensor]
     read_index: list[torch.Tensor]
     logits_indices: torch.Tensor
-    cache: PagedAttentionCache
+    cache: PagedAttnCache
     block_table: torch.Tensor | None
     logits_processor_args: torch.Tensor
     use_cache: bool
@@ -88,7 +88,7 @@ class ContinuousBatchingIOs:
 
     def __init__(
         self,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
@@ -96,7 +96,7 @@ class ContinuousBatchingIOs:
         logit_processor: ContinuousBatchingLogitsProcessorList,
     ) -> None:
         """Initialize the continuous batching I/O manager. Args:
-        - cache: The [`PagedAttentionCache`] instance managing the KV cache. Meant to be unique.
+        - cache: The [`PagedAttnCache`] instance managing the KV cache. Meant to be unique.
         - config: The model's pretrained configuration.
         - continuous_batching_config: The continuous batching configuration.
         - device: The device to allocate tensors on. If the device is CPU, then the memory is pinned.
@@ -440,7 +440,7 @@ class ContinuousBatchingIOs:
                 sliding_window = (
                     getattr(self.config, "sliding_window", None) if layer_type == "sliding_attention" else 1
                 )
-                build_attention_mask(
+                build_attn_mask(
                     attention_mask=self.attention_mask[layer_type],
                     cumulative_seqlens_q=cumulative_seqlens_q,
                     cumulative_seqlens_k=layer_type_seqlens_k,
@@ -495,7 +495,7 @@ class ContinuousBatchingIOs:
             return min(self.num_q_tokens, self.max_requests_per_batch)
         return self.num_request_in_batch
 
-    def get_model_kwargs(self, use_padding: bool = False) -> PagedAttentionArgs:
+    def get_model_kwargs(self, use_padding: bool = False) -> PagedAttnArgs:
         """Get model keyword arguments for the current batch, eventually padding the query dimension and KV dimensions
         if use_padding is True. The padding is only useful if we want static shapes, like when using cuda graphs."""
         q_size = self.num_q_tokens
@@ -503,7 +503,7 @@ class ContinuousBatchingIOs:
         num_sequences = self._get_num_sequences(use_padding=use_padding)
 
         # Prepare the kwargs, the attributes that are either tensors or dict of tensors are initialized to empty dicts.
-        kwargs = PagedAttentionArgs(
+        kwargs = PagedAttnArgs(
             input_ids=self.input_ids[:q_size].unsqueeze(0),
             position_ids=self.position_ids[:q_size].unsqueeze(0),
             cu_seq_lens_q=self.cumulative_seqlens_q[: num_sequences + 1],
@@ -591,7 +591,7 @@ class ContinuousBatchingIOs:
 class HostDeviceIOPair:
     def __init__(
         self,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
@@ -683,7 +683,7 @@ class ContinuousBatchingAsyncIOs:
 
     def __init__(
         self,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
@@ -767,7 +767,7 @@ class ContinuousBatchingAsyncIOs:
         return torch.tensor(carry_over_ids, dtype=torch.int32)
 
     # The get_model_kwargs method is where the H2D transfer happens
-    def get_model_kwargs(self, use_padding: bool = False) -> PagedAttentionArgs:
+    def get_model_kwargs(self, use_padding: bool = False) -> PagedAttnArgs:
         io_pair = self.io_pairs[self.current_pair]
         io_pair.transfer_inputs_h2d(self.h2d_stream)
         self.h2d_stream.record_event(io_pair.h2d_over)

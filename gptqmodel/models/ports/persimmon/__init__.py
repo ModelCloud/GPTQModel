@@ -34,7 +34,7 @@ class PersimmonAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = index
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = True
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
@@ -108,5 +108,5 @@ class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
         super().__init__(config)
         self.model = PersimmonModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.post_init()

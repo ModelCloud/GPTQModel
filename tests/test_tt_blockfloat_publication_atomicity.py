@@ -17,13 +17,13 @@ from gptqmodel.utils.tt_blockfloat_quant import (
     BLOCKFLOAT_SAVE_FORMAT_VERSION,
     save_blockfloat_model,
 )
-from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attention
+from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attn
 
 
 def _model(seed):
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
-        model, _ = _packed_attention()
+        model, _ = _packed_attn()
     return model
 
 

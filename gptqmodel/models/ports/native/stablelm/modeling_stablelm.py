@@ -41,11 +41,11 @@ class StableLmAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query_width = self.head_dim * config.attention_heads
+        query_width = self.head_dim * config.attn_heads
         kv_width = self.head_dim * config.key_value_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.use_qkv_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.use_qkv_bias)
@@ -54,7 +54,7 @@ class StableLmAttn(nn.Module):
         self.qk_layernorm = config.qk_layernorm
         if self.qk_layernorm:
             self.q_norm = StableLmLayerNormPerHead(
-                self.head_dim, config.attention_heads, config.layer_norm_eps
+                self.head_dim, config.attn_heads, config.layer_norm_eps
             )
             self.k_norm = StableLmLayerNormPerHead(
                 self.head_dim, config.key_value_heads, config.layer_norm_eps
@@ -147,8 +147,8 @@ class StableLmModel(DenseDecoderForward, StableLmModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(StableLmDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.rotary_emb = StableLmRotaryEmbedding(config)
@@ -165,8 +165,8 @@ class StableLmForCausalLM(IndexedCausalLMForward, StableLmModelBase, GenerationM
     def __init__(self, config):
         super().__init__(config)
         self.model = StableLmModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

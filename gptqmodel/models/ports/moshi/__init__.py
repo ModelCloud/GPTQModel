@@ -102,6 +102,6 @@ class MoshiForCausalLM(LlamaForCausalLM):
                              "Save the composite model's decoder with decoder.save_pretrained() first.")
         LlamaModelBase.__init__(self, config)
         self.model = MoshiModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

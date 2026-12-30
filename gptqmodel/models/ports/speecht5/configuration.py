@@ -93,7 +93,7 @@ class SpeechT5Config(ModelingConfig):
             mask_time_prob=self.mask_time_prob, mask_feature_prob=self.mask_feature_prob,
         )
         self.decoder = SpeechT5DecoderConfig(
-            **shared, num_hidden_layers=self.layers_hidden, num_attention_heads=self.attention_heads,
+            **shared, num_hidden_layers=self.layers_hidden, num_attention_heads=self.attn_heads,
             intermediate_size=self.decoder_ffn_dim, layerdrop=self.decoder_layerdrop,
             positional_dropout=self.positional_dropout, scale_embedding=self.scale_embedding,
             vocab_size=self.vocab, is_causal=True, use_cache=self.use_cache,

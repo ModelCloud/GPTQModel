@@ -25,7 +25,7 @@ def _llada_config(config):
         "use_qkv_bias": False, "use_bias": True, "use_qk_norm": True, "rms_norm_eps": 1e-5,
         **config, "architectures": None, "sliding_window": None,
     }
-    settings["key_value_heads"] = config.get("key_value_heads") or config.get("attention_heads")
+    settings["key_value_heads"] = config.get("key_value_heads") or config.get("attn_heads")
     signature = [config.get(key) for key in ("expert_capacity", "block_size", "delete_token_id", "split_token_id")]
     version = settings.get("llada_version")
     if any(value is not None for value in signature):

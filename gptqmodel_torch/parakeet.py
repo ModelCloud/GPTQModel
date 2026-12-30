@@ -74,9 +74,9 @@ class _RelativeAttn(_AttnProjections):
         bias = config["attention_bias"]
         super().__init__(config, qkv_bias=bias, out_bias=bias)
         width = config["hidden_size"]
-        self.head_dim = width // self.heads
-        self.bias_u = nn.Parameter(torch.empty(self.heads, self.head_dim))
-        self.bias_v = nn.Parameter(torch.empty(self.heads, self.head_dim))
+        self.head_dim = width // self.attn_heads
+        self.bias_u = nn.Parameter(torch.empty(self.attn_heads, self.head_dim))
+        self.bias_v = nn.Parameter(torch.empty(self.attn_heads, self.head_dim))
         self.relative_k_proj = nn.Linear(width, width, bias=False)
 
     def forward(self, hidden, positions, valid):
@@ -140,12 +140,12 @@ class ParakeetEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         config = {
-            "hidden_size": 1024, "attention_heads": 8, "layers_hidden": 24, "intermediate_size": 4096,
+            "hidden_size": 1024, "attn_heads": 8, "layers_hidden": 24, "intermediate_size": 4096,
             "attention_bias": False, "convolution_bias": True, "hidden_act": "silu", "conv_kernel_size": 9,
             **model_dimensions(config),
         }
         width = _positive_int(config["hidden_size"], "Parakeet hidden_size")
-        heads = _positive_int(config["attention_heads"], "Parakeet attention_heads")
+        heads = _positive_int(config["attn_heads"], "Parakeet attn_heads")
         kernel = _positive_int(config["conv_kernel_size"], "Parakeet convolution kernel")
         _positive_int(config["intermediate_size"], "Parakeet intermediate_size")
         if width % 2 or width % heads or not kernel % 2:

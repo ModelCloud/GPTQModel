@@ -176,7 +176,7 @@ class Raon1MiniConfig(ModelingConfig):
     def recurrent_attention(self) -> RaonDeltaAttnConfig:
         # The public checkpoint mapping is mutable; normalize its current values at block construction.
         return RaonDeltaAttnConfig.from_layout(
-            self.rda_config, self.rda_decay_rank, self.attention_heads, self.head_dim,
+            self.rda_config, self.rda_decay_rank, self.attn_heads, self.head_dim,
         )
 
     @recurrent_attention.setter
@@ -188,7 +188,7 @@ class Raon1MiniConfig(ModelingConfig):
 
     @property
     def rda_num_heads(self) -> int:
-        return int(self.rda_config.get("num_heads", self.attention_heads))
+        return int(self.rda_config.get("num_heads", self.attn_heads))
 
     @property
     def rda_head_dim(self) -> int:

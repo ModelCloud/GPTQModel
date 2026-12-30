@@ -41,7 +41,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attn):
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q) * (self.config.hidden_size / self.q_lora_rank) ** 0.5
         q, qr = (
-            query.reshape(batch, length, self.num_heads, -1)
+            query.reshape(batch, length, self.attn_heads, -1)
             .transpose(1, 2)
             .split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         )
@@ -146,7 +146,7 @@ class LongcatFlashModel(LongcatFlashModelBase, mla.DeepseekV3Model):
     def __init__(self, config):
         LongcatFlashModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(LongcatFlashDecoderLayer(config, idx) for idx in range(config.layers_paired))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)

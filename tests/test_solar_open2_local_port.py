@@ -126,7 +126,7 @@ def moe_oracle(x, module):
     return out.reshape(shape)
 
 
-def attention_oracle(x, module, positions, padding):
+def attn_oracle(x, module, positions, padding):
     batch, seq, _ = x.shape
     cfg = module.config
     q = linear(x, module.q).reshape(batch, seq, cfg.num_attention_heads, cfg.head_dim)
@@ -163,9 +163,9 @@ def kda_oracle(x, module, padding):
     batch, seq, _ = x.shape
     tensors = []
     for projection, convolution, heads in [
-        (module.q, module.q_conv1d, module.num_heads),
-        (module.k, module.k_conv1d, module.num_kv_heads),
-        (module.v, module.v_conv1d, module.num_kv_heads),
+        (module.q, module.q_conv1d, module.attn_heads),
+        (module.k, module.k_conv1d, module.key_value_heads),
+        (module.v, module.v_conv1d, module.key_value_heads),
     ]:
         raw = linear(x, projection)
         convolved = torch.zeros_like(raw)
@@ -181,12 +181,12 @@ def kda_oracle(x, module, padding):
     raw_gate = (
         linear(x, module.f_proj) if module.use_full_proj else linear(linear(x, module.f_a_proj), module.f_b_proj)
     )
-    raw_gate = raw_gate.reshape_as(q) + module.dt_bias.double().reshape(module.num_heads, module.head_dim)
+    raw_gate = raw_gate.reshape_as(q) + module.dt_bias.double().reshape(module.attn_heads, module.head_dim)
     decay = -F.softplus(raw_gate) * module.A_log.double().exp()
     if module.gate_lower_bound is not None:
         decay = decay.clamp_min(module.gate_lower_bound)
     beta = linear(x, module.b_proj).sigmoid() * (2 if module.allow_neg_eigval else 1)
-    state = torch.zeros(batch, module.num_heads, module.head_dim, module.head_dim, dtype=torch.float64)
+    state = torch.zeros(batch, module.attn_heads, module.head_dim, module.head_dim, dtype=torch.float64)
     result = []
     for t in range(seq):
         state = state * decay[:, t, :, :, None].exp()
@@ -233,7 +233,7 @@ def test_independent_float64_full_decoder(kv_heads, full_proj, bias):
             if layer.is_linear_attn:
                 contribution, _ = kda_oracle(normalized, layer.self_attn, padding)
             else:
-                contribution = attention_oracle(normalized, layer.self_attn, positions, padding)
+                contribution = attn_oracle(normalized, layer.self_attn, positions, padding)
             expected += contribution
             expected += moe_oracle(norm(expected, layer.post_attn_layernorm), layer.mlp)
         expected = linear(norm(expected, model.model.norm), model.lm_head)
@@ -508,13 +508,13 @@ def test_independent_kda_final_state_and_interleaved_cache_ownership(full_proj):
         kda_gate_lower_bound=-0.5,
         kda_allow_neg_eigval=False,
     )
-    attention = model.model.layers[0].self_attn
+    attn = model.model.layers[0].self_attn
     inputs = torch.randn(2, 6, 32) * 1.7
     padding = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]])
     with torch.no_grad():
-        expected, state = kda_oracle(inputs.double(), attention, padding)
+        expected, state = kda_oracle(inputs.double(), attn, padding)
         cache = SolarOpen2DynamicCache(model.config)
-        actual, _ = attention(inputs, attention_mask=padding, cache=cache)
+        actual, _ = attn(inputs, attention_mask=padding, cache=cache)
         torch.testing.assert_close(actual.double(), expected, atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(cache.layers[0].recurrent_states[0].double(), state, atol=1e-6, rtol=1e-5)
         ids = torch.tensor([[1, 7, 8, 9, 10, 11], [1, 12, 6, 4, 7, 8]])
@@ -627,7 +627,7 @@ def test_tuple_hidden_states_attentions_and_partial_rope():
             (cos.float(), sin.float()),
             attention_mask=torch.triu(torch.full((4, 4), -torch.inf), 1)[None, None],
         )
-        expected = attention_oracle(embed, model.model.layers[0].self_attn, positions, torch.ones_like(ids))
+        expected = attn_oracle(embed, model.model.layers[0].self_attn, positions, torch.ones_like(ids))
         torch.testing.assert_close(actual.double(), expected, atol=1e-6, rtol=1e-5)
 
 

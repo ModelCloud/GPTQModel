@@ -125,9 +125,9 @@ class Gemma2Model(Gemma2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma2TextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -147,8 +147,8 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma2Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -160,7 +160,7 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
         softcap = self.config.final_logit_softcapping
         if softcap is not None:
             logits = (logits / softcap).tanh() * softcap
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
                                       attentions=output.attentions)
 

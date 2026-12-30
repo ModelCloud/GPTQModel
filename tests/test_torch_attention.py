@@ -54,11 +54,11 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
     from gptqmodel.models.ports.native.llama import modeling_llama as llama
 
     config = llama.LlamaConfig(hidden_size=32, num_attention_heads=4, num_key_value_heads=2, head_dim=8)
-    attention = llama.LlamaAttn(config, layer_idx=1)
-    attention.attention_dropout = 0.25
+    attn = llama.LlamaAttn(config, layer_idx=1)
+    attn.attention_dropout = 0.25
     events = []
     for name in ("q", "k", "v", "out"):
-        getattr(attention, name).register_forward_hook(lambda *args, name=name: events.append(name))
+        getattr(attn, name).register_forward_hook(lambda *args, name=name: events.append(name))
 
     class Cache:
         def update(self, key, value, layer_idx):
@@ -82,7 +82,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
 
     monkeypatch.setattr(llama.ALL_ATTENTION_FUNCTIONS, "get_interface", select_interface)
     rotations = torch.ones(1, 3, 8), torch.zeros(1, 3, 8)
-    context, weights = attention(torch.randn(1, 3, 32), rotations, mask, Cache(), test_argument=7)
+    context, weights = attn(torch.randn(1, 3, 32), rotations, mask, Cache(), test_argument=7)
     assert events == ["q", "k", "v", "cache", "attention", "out"]
     assert context.shape == (1, 3, 32) and weights.shape == (1, 4, 3, 6)
 
@@ -90,7 +90,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
 def test_standalone_projection_modules_register_canonical_slots():
     from gptqmodel_torch.llama import _CanonicalAttn
 
-    class FusedAttention(_CanonicalAttn):
+    class FusedAttn(_CanonicalAttn):
         is_fused_qkv = True
 
     config = {"hidden_size": 16, "model_type": "llama"}
@@ -103,7 +103,7 @@ def test_standalone_projection_modules_register_canonical_slots():
         torch.testing.assert_close(actual, projected)
     assert list(split.state_dict()) == ["q.weight", "k.weight", "v.weight", "out.weight"]
 
-    fused = FusedAttention(config, 0, 2, 1, 8, None)
+    fused = FusedAttn(config, 0, 2, 1, 8, None)
     fused.fused_qkv = torch.nn.Linear(16, 32, bias=False)
     torch.testing.assert_close(torch.cat(fused.project_qkv(hidden), dim=-1), fused.fused_qkv(hidden))
     assert list(fused.state_dict()) == ["fused_qkv.weight", "out.weight"]

@@ -18,7 +18,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -307,7 +307,7 @@ class FalconH1Model(FalconH1ModelBase):
                 torch.arange(x.size(1), device=x.device) + (cache.get_seq_length() if cache is not None else 0)
             ).unsqueeze(0)
         mask = create_causal_mask(self.config, x, attention_mask, cache, position_ids)
-        ssm_mask = create_recurrent_attention_mask(self.config, x, attention_mask, cache)
+        ssm_mask = create_recurrent_attn_mask(self.config, x, attention_mask, cache)
         rotations = self.rotary_emb(x, position_ids)
         for layer in self.layers:
             x = layer(

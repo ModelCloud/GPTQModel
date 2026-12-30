@@ -195,7 +195,7 @@ class MiniMaxText01Model(MiniMaxModel):
     def __init__(self, config):
         MiniMaxModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [MiniMaxText01DecoderLayer(config, idx) for idx in range(config.layers_hidden)]
@@ -253,9 +253,9 @@ class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
             config._attn_implementation = implementation
         MiniMaxModelBase.__init__(self, config)
         self.model = MiniMaxText01Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.local_experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.local_experts
+        self.experts_per_token = config.experts_per_token
         self.post_init()

@@ -38,14 +38,14 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     MoeModelOutputWithPast,
     TransformersKwargs,
     Unpack,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -161,20 +161,20 @@ class SolarOpen2LinearAttn(nn.Module):
         linear = config.linear_attn_config
         self.conv_size = linear.conv_kernel
         self.head_dim = linear.head_dim
-        self.num_heads = linear.attention_heads
-        self.num_kv_heads = linear.key_value_heads
-        self.n_rep = self.num_heads // self.num_kv_heads
+        self.attn_heads = linear.attn_heads
+        self.key_value_heads = linear.key_value_heads
+        self.n_rep = self.attn_heads // self.key_value_heads
         self.use_full_proj = config.kda_use_full_proj
         self.gate_lower_bound = config.kda_gate_lower_bound
         self.allow_neg_eigval = config.kda_allow_neg_eigval
 
-        projection_size = self.head_dim * self.num_heads
-        kv_projection_size = self.head_dim * self.num_kv_heads
+        projection_size = self.head_dim * self.attn_heads
+        kv_projection_size = self.head_dim * self.key_value_heads
 
         self.q = nn.Linear(self.hidden_size, projection_size, bias=False)
         self.k = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
         self.v = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
-        self.b_proj = nn.Linear(self.hidden_size, self.num_heads, bias=False)
+        self.b_proj = nn.Linear(self.hidden_size, self.attn_heads, bias=False)
 
         # depthwise causal short convolutions (weight `[channels, 1, kernel]`), applied with silu, no bias.
         self.q_conv1d = nn.Conv1d(
@@ -212,7 +212,7 @@ class SolarOpen2LinearAttn(nn.Module):
             self.g_b_proj = nn.Linear(self.head_dim, projection_size, bias=False)
 
         self.dt_bias = nn.Parameter(torch.empty(projection_size))
-        self.A_log = nn.Parameter(torch.empty(1, 1, self.num_heads, 1))
+        self.A_log = nn.Parameter(torch.empty(1, 1, self.attn_heads, 1))
 
         self.o_norm = SolarOpen2RMSNormGated(self.head_dim, eps=config.rms_norm_eps)
         self.out = nn.Linear(projection_size, self.hidden_size, bias=False)
@@ -259,15 +259,15 @@ class SolarOpen2LinearAttn(nn.Module):
         q, k, v = torch.split(
             mixed, [self.q.out_features, self.k.out_features, self.v.out_features], dim=-1
         )
-        q = q.reshape(batch_size, -1, self.num_heads, self.head_dim)
-        k = k.reshape(batch_size, -1, self.num_kv_heads, self.head_dim)
-        v = v.reshape(batch_size, -1, self.num_kv_heads, self.head_dim)
+        q = q.reshape(batch_size, -1, self.attn_heads, self.head_dim)
+        k = k.reshape(batch_size, -1, self.key_value_heads, self.head_dim)
+        v = v.reshape(batch_size, -1, self.key_value_heads, self.head_dim)
         if self.n_rep > 1:
             k = k.repeat_interleave(self.n_rep, dim=2)
             v = v.repeat_interleave(self.n_rep, dim=2)
 
         g_raw = self.f_proj(hidden_states) if self.use_full_proj else self.f_b_proj(self.f_a_proj(hidden_states))
-        g_raw = g_raw.reshape(batch_size, -1, self.num_heads, self.head_dim)
+        g_raw = g_raw.reshape(batch_size, -1, self.attn_heads, self.head_dim)
         beta = self.b_proj(hidden_states).sigmoid()
         if self.allow_neg_eigval:
             beta = beta * 2.0
@@ -288,7 +288,7 @@ class SolarOpen2LinearAttn(nn.Module):
             cache.update_recurrent_state(recurrent_state, self.layer_idx)
 
         g_out = self.g_proj(hidden_states) if self.use_full_proj else self.g_b_proj(self.g_a_proj(hidden_states))
-        g_out = g_out.reshape(batch_size, -1, self.num_heads, self.head_dim)
+        g_out = g_out.reshape(batch_size, -1, self.attn_heads, self.head_dim)
         core_attn_out = self.o_norm(core_attn_out, g_out)
         core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1)
         return self.out(core_attn_out), None
@@ -302,14 +302,14 @@ class SolarOpen2Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.rope_parameters = config.rope_parameters
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
         self.q = nn.Linear(
-            config.hidden_size, config.attention_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias
         )
         self.k = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
@@ -317,7 +317,7 @@ class SolarOpen2Attn(nn.Module):
         self.v = nn.Linear(
             config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
         )
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.use_qk_norm = config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = SolarOpen2RMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -326,7 +326,7 @@ class SolarOpen2Attn(nn.Module):
         self.use_gqa_gate = config.use_gqa_gate
         if self.use_gqa_gate:
             self.g_proj = nn.Linear(
-                config.hidden_size, config.attention_heads * self.head_dim, bias=config.use_gqa_gate_bias
+                config.hidden_size, config.attn_heads * self.head_dim, bias=config.use_gqa_gate_bias
             )
 
     def forward(
@@ -510,7 +510,7 @@ class SolarOpen2ModelBase(TypedModelBase):
             init.ones_(module.weight)
 
 
-class SolarOpen2LinearAttnLayer(LinearAttentionLayer):
+class SolarOpen2LinearAttnLayer(LinearAttnLayer):
     """KDA cache layer that also reports how many tokens its recurrent state has absorbed.
 
     Pure-KDA layouts have no attention layer from which `Cache.get_seq_length` could read a length, so the
@@ -546,7 +546,7 @@ class SolarOpen2DynamicCache(DynamicCache):
     def __init__(self, config, **kwargs):
         super().__init__(config=config, **kwargs)
         self.layers = [
-            SolarOpen2LinearAttnLayer() if type(layer) is LinearAttentionLayer else layer for layer in self.layers
+            SolarOpen2LinearAttnLayer() if type(layer) is LinearAttnLayer else layer for layer in self.layers
         ]
 
     def get_seq_length(self, layer_idx: int = 0) -> int:
@@ -561,7 +561,7 @@ class SolarOpen2Model(SolarOpen2ModelBase):
         if config.hc_rate > 0:
             raise NotImplementedError("Hyper-Connections (hc_rate > 0) are not supported by this implementation.")
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
@@ -611,7 +611,7 @@ class SolarOpen2Model(SolarOpen2ModelBase):
             # Create the masks
             causal_mask_mapping = {
                 "full_attention": create_causal_mask(**mask_kwargs) if has_full_attention else None,
-                "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
+                "linear_attention": create_recurrent_attn_mask(**mask_kwargs),
             }
 
         hidden_states = inputs_embeds
@@ -649,7 +649,7 @@ class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = SolarOpen2Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing

@@ -24,7 +24,7 @@ class ZoeAttn(DinoV2Attn):
         super().__init__(config, qkv_bias=qkv_bias)
         self.k.register_parameter("bias", None)
         self.side = config.image_size // config.patch_size
-        self.relative_position_bias = nn.Parameter(torch.empty((2 * self.side - 1) ** 2 + 3, self.num_heads))
+        self.relative_position_bias = nn.Parameter(torch.empty((2 * self.side - 1) ** 2 + 3, self.attn_heads))
 
     def forward(self, hidden_states, grid):
         height, width = grid
@@ -32,7 +32,7 @@ class ZoeAttn(DinoV2Attn):
         offsets = torch.arange(height * width, device=hidden_states.device)
         linear = (offsets // width) * span + offsets % width
         table = self.relative_position_bias
-        square = table[:-3].T.reshape(1, self.num_heads, 2 * self.side - 1, 2 * self.side - 1)
+        square = table[:-3].T.reshape(1, self.attn_heads, 2 * self.side - 1, 2 * self.side - 1)
         resized = F.interpolate(square, size=(2 * height - 1, span), mode="bilinear", align_corners=False).flatten(2)
         bias = F.pad(resized[:, :, linear[:, None] - linear[None, :] + resized.shape[-1] // 2], (1, 0, 1, 0))
         bias[:, :, 0, 1:] = table[-3, :, None]

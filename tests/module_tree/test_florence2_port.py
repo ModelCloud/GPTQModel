@@ -44,8 +44,10 @@ def test_released_base_tensor_inventory():
             },
         ))
     # Preserve the original inventory spelling for the pinned digest.
-    tensors = {name.replace(".attn_conv.", ".attention_conv."): list(value.shape) for name, value in model.state_dict().items()
-               if name not in model.all_tied_weights_keys}
+    tensors = {
+        name.replace(".attn_conv.", ".attention_conv.").replace(".self_attn.fused_qkv.", ".self_attn.qkv."): list(value.shape)
+        for name, value in model.state_dict().items() if name not in model.all_tied_weights_keys
+    }
     assert len(tensors) == 665
     digest = hashlib.sha256(json.dumps(tensors, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "b5c7d35583f700b06e78ec8c477fb365a73f58f41140b27711a56d5f0df359a0"
@@ -100,9 +102,10 @@ def source(tmp_path):
         model = Florence2ForConditionalGeneration(Florence2Config(**_settings())).eval()
     names = {
         "model.vision_tower.patch_projections.0.proj.weight": "model.vision_tower.convs.0.conv.weight",
-        "model.vision_tower.stages.0.0.1.self_attn.qkv.weight": "model.vision_tower.blocks.0.0.channel_block.channel_attn.qkv.weight",
+        "model.vision_tower.stages.0.0.1.self_attn.fused_qkv.weight": "model.vision_tower.blocks.0.0.channel_block.channel_attn.qkv.weight",
         "model.language_model.decoder.layers.0.cross_attn.k.weight": "model.language_model.decoder.layers.0.encoder_attn.k_proj.weight",
     }
+    assert names.keys() <= model.state_dict().keys()
     weights = {names.get(name, name): value for name, value in model.state_dict().items()
                if name not in model.all_tied_weights_keys}
     model.save(root, state_dict=weights)

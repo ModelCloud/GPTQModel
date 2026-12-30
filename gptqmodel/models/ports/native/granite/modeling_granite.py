@@ -43,11 +43,11 @@ class GraniteAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = config.attention_multiplier
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        queries = config.attention_heads * self.head_dim
+        queries = config.attn_heads * self.head_dim
         keys = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, queries, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
@@ -128,7 +128,7 @@ class GraniteModel(GraniteModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.padding_idx = config.pad_token_id
         self.embedding_multiplier = config.embedding_multiplier
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
@@ -175,8 +175,8 @@ class GraniteForCausalLM(GraniteModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -189,7 +189,7 @@ class GraniteForCausalLM(GraniteModelBase, GenerationMixin):
         logits = self.lm_head(result.last_hidden_state[:, indices]) / self.config.logits_scaling
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=result.cache,
                                       hidden_states=result.hidden_states, attentions=result.attentions)
 

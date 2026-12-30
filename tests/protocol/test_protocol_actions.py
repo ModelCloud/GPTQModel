@@ -45,8 +45,8 @@ class _TinyBlock(nn.Module):
         query = self.q_proj(hidden)
         key = self.k_proj(hidden)
         value = self.v_proj(hidden)
-        attention = self.o_proj(query * torch.sigmoid(key) + value)
-        x = x + attention
+        attn = self.o_proj(query * torch.sigmoid(key) + value)
+        x = x + attn
         mlp_input = self.post_attn_layernorm(x)
         mlp = self.down_proj(F.gelu(self.gate_proj(mlp_input)) * self.up_proj(mlp_input))
         return x + mlp

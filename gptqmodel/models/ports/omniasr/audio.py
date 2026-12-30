@@ -79,7 +79,7 @@ class AudioAttn(nn.Module):
     def forward(self, x, attention_mask, **kwargs):
         b, t, width = x.shape
         def split(proj):
-            return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
+            return proj(x).view(b, t, self.config.attn_heads, -1).transpose(1, 2)
 
         q, k, v = split(self.q), split(self.k), split(self.v)
         fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)

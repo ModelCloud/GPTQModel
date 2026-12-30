@@ -451,11 +451,11 @@ def test_attention_without_v_proj_never_folds_o_proj(family, overrides):
     checked = 0
     saw_nodes = False
     for layer in layers:
-        attention = getattr(layer, "self_attn", None)
-        if attention is None:
+        attn = getattr(layer, "self_attn", None)
+        if attn is None:
             continue
-        if getattr(attention, "is_kv_shared_layer", False) or getattr(
-            attention, "use_alternative_attention", False
+        if getattr(attn, "is_kv_shared_layer", False) or getattr(
+            attn, "use_alternative_attention", False
         ):
             checked += 1
             nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})

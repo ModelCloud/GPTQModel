@@ -46,8 +46,8 @@ class CodeGenAttn(nn.Module):
         self.layer_idx = layer_idx
         self.is_causal = True
         self.embed_dim = config.n_embd
-        self.num_attention_heads = config.attention_heads
-        self.head_dim = self.embed_dim // config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attn_pdrop
         self.rotary_dim = config.rotary_dim
@@ -61,7 +61,7 @@ class CodeGenAttn(nn.Module):
         packed = self.fused_qkv(hidden_states).reshape(batch, length, self.mp_num, -1)
         shard_parts = packed.chunk(3, dim=-1)
         query, value, key = [
-            part.reshape(batch, length, self.num_attention_heads, self.head_dim) for part in shard_parts
+            part.reshape(batch, length, self.attn_heads, self.head_dim) for part in shard_parts
         ]
 
         def rotate(states):
@@ -132,9 +132,9 @@ class CodeGenModelBase(NativeModelBase):
 class CodeGenModel(CodeGenModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.embed_dim = config.n_embd
-        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(CodeGenBlock(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
@@ -159,7 +159,7 @@ class CodeGenForCausalLM(CodeGenModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = CodeGenModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 

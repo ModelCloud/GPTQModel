@@ -90,7 +90,7 @@ class InternVLVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.attention_heads
+        self.head_dim = d // config.attn_heads
         self.is_causal = False
         self.num_key_value_groups = 1
         self.q = nn.Linear(d, d, bias=config.attention_bias)

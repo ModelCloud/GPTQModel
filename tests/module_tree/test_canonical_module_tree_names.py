@@ -81,7 +81,7 @@ FORBIDDEN_ATTENTION = {
     "query_key_value",
     "v_proj",
 }
-FORBIDDEN_FFN = {"down_proj", "gate_proj", "up_proj"}
+FORBIDDEN_FFN = {"fc_in", "fc_out", "down_proj", "gate_proj", "up_proj"}
 # ``c_attn`` is the GPT-2 Conv1D release spelling and remains a documented
 # checkpoint-boundary exception for the GPT-2 backbone (DecisionTransformer).
 FORBIDDEN_FUSED = {"W_pack", "Wqkv", "gate_up", "kv", "qk", "qkv", "wqkv"}
@@ -101,10 +101,10 @@ def _walk(node, path, in_attention, in_ffn):
                 continue
             name, _flags = split_spec(key)
             child = join_path(path, "#" if name == "#" else name)
-            attention = in_attention or name in ATTENTION_CONTAINERS
+            attn = in_attention or name in ATTENTION_CONTAINERS
             ffn = in_ffn or name in FFN_CONTAINERS
-            yield child, name, in_attention, attention, ffn
-            yield from _walk(value, child, attention, ffn)
+            yield child, name, in_attention, attn, ffn
+            yield from _walk(value, child, attn, ffn)
         return
     if isinstance(node, (list, tuple)):
         for item in node:
@@ -119,7 +119,7 @@ def _walk(node, path, in_attention, in_ffn):
             yield from _walk([], child, in_attention, in_ffn)
 
 
-def _declares_bert_attention_decomposition(tree):
+def _declares_bert_attn_decomposition(tree):
     names = set()
     for variant in iter_variants(tree):
         for _path, name, _parent_attention, _in_attention, _in_ffn in _walk(variant, "", False, False):
@@ -133,7 +133,7 @@ def _violations(model_type, definition):
         return []
     bert_attention_exception = (
         model_type in BERT_ROBERTA_ATTENTION_MODEL_TYPES
-        and _declares_bert_attention_decomposition(tree)
+        and _declares_bert_attn_decomposition(tree)
     )
     found = []
     for variant in iter_variants(tree):
@@ -144,6 +144,8 @@ def _violations(model_type, definition):
                 and not bert_attention_exception
             ):
                 found.append((model_type, path, "self_attention_container"))
+            elif name in {"ffn", "feed_forward", "feedforward", "mlp_block", "ff"} and "mlp" not in path.split("."):
+                found.append((model_type, path, "mlp_container"))
             elif in_attention and name in FORBIDDEN_ATTENTION:
                 found.append((model_type, path, "attention"))
             elif in_ffn and name in FORBIDDEN_FFN:

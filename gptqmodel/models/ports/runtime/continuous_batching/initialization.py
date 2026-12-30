@@ -22,7 +22,7 @@ import torch
 
 from ..configuration import ConfigBase
 from ..generation_config import CompileConfig, ContinuousBatchingConfig
-from ..generic import is_flash_attention_requested
+from ..generic import is_flash_attn_requested
 from ..import_utils import is_torch_xpu_available
 from ..paged_attention_cache import ATTN_TYPE_TO_ALLOCATOR, group_layers_by_attn_type
 from .utils import WorkloadHints, get_accelerator_graph_name, logger
@@ -85,12 +85,12 @@ def resolve_continuous_batching_config(
     resolve_compile_configs(
         cb_config=cb_config,
         fallback_compile_config=getattr(config, "compile_config", None),
-        is_flash_attn=is_flash_attention_requested(config),
+        is_flash_attn=is_flash_attn_requested(config),
         decode_fast_path_available=cb_config.max_blocks_per_request > 0,
     )
 
     # Decide if CUDA graphs should be used. Should happen after compile configs are decided.
-    is_attn_mask_needed = not is_flash_attention_requested(config)
+    is_attn_mask_needed = not is_flash_attn_requested(config)
     decide_use_cuda_graphs(
         cb_config=cb_config, is_attn_mask_needed=is_attn_mask_needed, cuda_graph_requested=cuda_graph_requested
     )
@@ -155,10 +155,10 @@ def ensure_decode_fast_path_is_available(
     # Then, if the decode fast path is not turned off, check if it is available
     if cb_config.max_blocks_per_request != 0:
         cuda_available = torch.cuda.is_available()
-        fa_cuda = is_flash_attention_requested(config, version=[2, 3]) and cuda_available
+        fa_cuda = is_flash_attn_requested(config, version=[2, 3]) and cuda_available
         # XPU support is given through its kernel variation `kernels-community/flash-attn2`
         xpu_available = is_torch_xpu_available()
-        fa_xpu = is_flash_attention_requested(config, version=2) and xpu_available
+        fa_xpu = is_flash_attn_requested(config, version=2) and xpu_available
         if fa_cuda or fa_xpu:  # Block table is only supported on these
             flash_attn_with_kvcache = _flash_attn_with_kvcache(config._attn_implementation)
             # Throw a warning only if the decode fast path was requested by the user

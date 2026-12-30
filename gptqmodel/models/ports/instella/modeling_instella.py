@@ -48,7 +48,7 @@ class InstellaRotaryEmbedding(nn.Module):
         self.rope_type = parameters["rope_type"]
         self.base = parameters["rope_theta"]
         self.scaling_factor = parameters.get("factor", 1.0)
-        self.dim = config.hidden_size // config.attention_heads
+        self.dim = config.hidden_size // config.attn_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.register_buffer("inv_freq", self.default_inv_freq(), persistent=False)
 
@@ -115,20 +115,20 @@ class InstellaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attn_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
         kv_width = config.key_value_heads * self.head_dim
         bias = config.attention_bias
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=bias)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=bias)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=bias)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=bias)
         # Q/K norms span the full projected width, applied before the head split.
-        self.q_norm = LlamaRMSNorm(config.attention_heads * self.head_dim, eps=config.rms_norm_eps)
+        self.q_norm = LlamaRMSNorm(config.attn_heads * self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = LlamaRMSNorm(kv_width, eps=config.rms_norm_eps)
         self.rotary_emb = InstellaRotaryEmbedding(config)
 
@@ -232,7 +232,7 @@ class InstellaModel(InstellaModelBase):
     def __init__(self, config: InstellaConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [InstellaDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
@@ -301,7 +301,7 @@ class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
     def __init__(self, config: InstellaConfig):
         super().__init__(config)
         self.model = InstellaModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

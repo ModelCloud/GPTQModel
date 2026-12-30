@@ -115,9 +115,9 @@ class GemmaModel(CausalMaskDecoderForward, GemmaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = GemmaTextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(GemmaDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -135,8 +135,8 @@ class GemmaForCausalLM(SlicedCausalLMForward, GemmaModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = GemmaModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

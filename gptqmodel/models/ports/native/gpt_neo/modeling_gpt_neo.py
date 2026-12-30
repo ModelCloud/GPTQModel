@@ -34,8 +34,8 @@ class GPTNeoSelfAttn(nn.Module):
         self.is_causal = True
         self.layer_id = layer_id
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
         self.attn_dropout = nn.Dropout(config.attention_dropout)
         self.resid_dropout = nn.Dropout(config.resid_dropout)
         self.k = nn.Linear(self.embed_dim, self.embed_dim, bias=False)
@@ -69,7 +69,7 @@ class GPTNeoSelfAttn(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, layer_past=None, use_cache=False, output_attentions=False, **kwargs):
         def project(layer):
-            return self._split_heads(layer(hidden_states), self.num_heads, self.head_dim)
+            return self._split_heads(layer(hidden_states), self.attn_heads, self.head_dim)
         query, key, value = project(self.q), project(self.k), project(self.v)
         query_offset = key_offset = 0
         if layer_past is not None:
@@ -78,7 +78,7 @@ class GPTNeoSelfAttn(nn.Module):
             _, key_offset = layer_past.get_mask_sizes(query.size(-2), self.layer_id)
             key, value = layer_past.update(key, value, self.layer_id)
         context, weights = self._attn(query, key, value, attention_mask, query_offset, key_offset)
-        merged = self._merge_heads(context, self.num_heads, self.head_dim)
+        merged = self._merge_heads(context, self.attn_heads, self.head_dim)
         return self.resid_dropout(self.out(merged)), weights
 
 
@@ -149,9 +149,9 @@ class GPTNeoModelBase(NativeModelBase):
 class GPTNeoModel(GPTNeoModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.embed_dim = config.hidden_size
-        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embed_dropout)
         self.h = nn.ModuleList(GPTNeoBlock(config, i) for i in range(config.layers_hidden))
@@ -219,7 +219,7 @@ class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTNeoModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -250,7 +250,7 @@ class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

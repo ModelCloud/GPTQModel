@@ -63,9 +63,9 @@ class MaskedLayer(nn.Module):
     def __init__(self, c):
         super().__init__()
         width = c.hidden_size
-        self.cross_attn = nn.MultiheadAttention(width, c.attention_heads, batch_first=True)
+        self.cross_attn = nn.MultiheadAttention(width, c.attn_heads, batch_first=True)
         self.cross_attn_layer_norm = nn.LayerNorm(width)
-        self.self_attn = DetrAttn(c, width, c.attention_heads, c.dropout)
+        self.self_attn = DetrAttn(c, width, c.attn_heads, c.dropout)
         self.input_layernorm = nn.LayerNorm(width)
         self.mlp = DFineFeedForward(width, c.intermediate_size, c.activation_function)
         self.pre_mlp_layernorm = nn.LayerNorm(width)
@@ -109,7 +109,7 @@ class Mask2FormerForUniversalSegmentation(SwinMaskBackbone):
             # Empty predicted regions fall back to the entire feature map.
             blocked = blocked & ~blocked.all(-1, keepdim=True)
             state = layer(
-                state, queries, memory[j], positions[j], blocked.repeat_interleave(self.config.attention_heads, 0)
+                state, queries, memory[j], positions[j], blocked.repeat_interleave(self.config.attn_heads, 0)
             )
         raw = state
         state = self.decoder.layernorm(state)

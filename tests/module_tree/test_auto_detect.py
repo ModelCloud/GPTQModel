@@ -15,7 +15,7 @@ from gptqmodel.quantization.config import METHOD
 from gptqmodel.utils.model import get_layers_with_prefixes
 
 
-class DummyAttention(nn.Module):
+class DummyAttn(nn.Module):
     def __init__(self):
         super().__init__()
         self.q_proj = nn.Linear(4, 4)
@@ -32,7 +32,7 @@ class DummyMLP(nn.Module):
 class DummyBlock(nn.Module):
     def __init__(self):
         super().__init__()
-        self.self_attn = DummyAttention()
+        self.self_attn = DummyAttn()
         self.mlp = DummyMLP()
 
 

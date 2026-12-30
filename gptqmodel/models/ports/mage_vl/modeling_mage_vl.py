@@ -27,7 +27,7 @@ from ..runtime import (
     auto_docstring,
     can_return_tuple,
     capture_outputs,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -100,7 +100,7 @@ class VisionRotaryEmbedding(nn.Module):
     def __init__(self, config: MageVLVisionConfig):
         super().__init__()
         self.config = config
-        head_dim = config.hidden_size // config.attention_heads
+        head_dim = config.hidden_size // config.attn_heads
         base = config.rope_theta
 
         assert head_dim % 2 == 0, "head_dim must be even for rotary."
@@ -381,11 +381,11 @@ class MageVLVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        if self.head_dim * self.attn_heads != self.embed_dim:
             raise ValueError(
-                f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`: {self.num_heads})."
+                f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`: {self.attn_heads})."
             )
 
         self.num_key_value_groups = 1  # required by repeat_kv-aware eager paths
@@ -409,7 +409,7 @@ class MageVLVisionAttn(nn.Module):
         # (B, L, 3*H*D) -> (B, L, 3, H, D) -> 3 x (B, L, H, D) -> 3 x (B, H, L, D)
         q, k, v = (
             self.fused_qkv(hidden_states)
-            .reshape(batch_size, q_len, 3, self.num_heads, self.head_dim)
+            .reshape(batch_size, q_len, 3, self.attn_heads, self.head_dim)
             .permute(2, 0, 1, 3, 4)
             .unbind(0)
         )
@@ -426,7 +426,7 @@ class MageVLVisionAttn(nn.Module):
         dropout = 0.0 if not self.training else self.attention_dropout
         attn_weights = None
 
-        if cu_seqlens is not None and is_flash_attention_requested(self.config):
+        if cu_seqlens is not None and is_flash_attn_requested(self.config):
             # Flash Attention varlen path: pass cu_seq_lens / max_length kwargs.
             if max_seqlen is None:
                 max_seqlen = int((cu_seqlens[1:] - cu_seqlens[:-1]).max().item())
@@ -597,7 +597,7 @@ class Siglip2MultiheadAttnPoolingHead(nn.Module):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
+        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attn_heads, batch_first=True)
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = SiglipMLP(config)
 

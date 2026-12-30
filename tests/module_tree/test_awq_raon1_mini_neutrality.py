@@ -45,12 +45,12 @@ def test_raon_awq_folds_preserve_rda_mla_dense_and_moe_output(layout, settings, 
     for layer, (mixer, mlp) in zip(model.model.layers, expected):
         assert ("rda" if layer.is_rda else "mla", "moe" if layer.is_moe else "dense") == (mixer, mlp)
         checked = assert_awq_folds_neutral(Raon1MiniQModel, model, layer, forward)
-        attention = RDA_INPUTS if layer.is_rda else MLA_INPUTS
+        attn = RDA_INPUTS if layer.is_rda else MLA_INPUTS
         if layer.is_moe:
             ffn = ("post_attn_layernorm", MOE_GATE_UP, ["moe.router"])
         else:
             ffn = ("post_attn_layernorm", ["mlp.gate", "mlp.up"], [])
-        assert checked == [("input_layernorm", attention, []), ffn]
+        assert checked == [("input_layernorm", attn, []), ffn]
 
 
 @pytest.mark.parametrize(

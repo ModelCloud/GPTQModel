@@ -67,8 +67,8 @@ class DotsVisionAttn(nn.Module):
     def __init__(self, config: DotsVisionConfig):
         super().__init__()
         self.config = config
-        self.attention_heads = config.attention_heads
-        self.head_dim = config.embed_dim // self.attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.embed_dim // self.attn_heads
         self.is_causal = False
         self.scaling = self.head_dim**-0.5
         self.fused_qkv = nn.Linear(
@@ -85,7 +85,7 @@ class DotsVisionAttn(nn.Module):
     ) -> torch.Tensor:
         total = hidden_states.shape[0]
         qkv = self.fused_qkv(hidden_states).reshape(
-            total, 3, self.attention_heads, self.head_dim
+            total, 3, self.attn_heads, self.head_dim
         )
         q, k, v = qkv.unbind(dim=1)
         cos = cos.float().unsqueeze(-2)
@@ -171,7 +171,7 @@ class DotsVisionTower(NativeModelBase):
         self.final_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
         self.merger = DotsVisionMerger(config)
         self.rotary_emb = VisionRotaryEmbedding(
-            config.embed_dim // config.attention_heads // 2, theta=10000.0
+            config.embed_dim // config.attn_heads // 2, theta=10000.0
         )
         self.spatial_merge_size = config.spatial_merge_size
         self.post_init()
@@ -286,7 +286,7 @@ class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
         super().__init__(config)
         self.model = DotsOCRTextModel(config)
         self.vision_tower = DotsVisionTower(config.vision_config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         from gptqmodel_torch.model_nodes import describe_multimodal_model
 

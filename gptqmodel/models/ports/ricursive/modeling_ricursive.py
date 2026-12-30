@@ -83,15 +83,15 @@ class RicursiveAttn(nn.Module):
         self.layer_type = config.layer_types[layer_idx]
 
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.num_kv_heads = config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
-        self.num_kv_groups = self.num_heads // self.num_kv_heads
+        self.num_kv_groups = self.attn_heads // self.key_value_heads
 
-        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=False)
         if config.use_valres:
             self.value_res_lambda = nn.Parameter(torch.zeros(1))
 
@@ -101,7 +101,7 @@ class RicursiveAttn(nn.Module):
 
         # Gated attention
         if config.use_gated_attention:
-            self.g_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
+            self.g_proj = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
 
         # RoPE only for local (sliding_attention) layers
         if self.layer_type == "sliding_attention":

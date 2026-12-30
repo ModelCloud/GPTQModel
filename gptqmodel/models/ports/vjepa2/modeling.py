@@ -55,7 +55,7 @@ def _select(tokens, indices):
 
 class VJEPA2Attn(ViTAttn):
     def forward(self, hidden_states, position_embeddings, attention_mask=None):
-        shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)
@@ -81,7 +81,7 @@ class VJEPA2Encoder(ViTEncoder):
     layer_class = VJEPA2Layer
 
     def forward(self, states, indices, side, output_hidden_states=False, output_attentions=False):
-        positions = _positions(indices, side, self.config.hidden_size // self.config.attention_heads, states.dtype)
+        positions = _positions(indices, side, self.config.hidden_size // self.config.attn_heads, states.dtype)
         trace = (states,) if output_hidden_states else None
         attentions = () if output_attentions else None
         for layer in self.layers:

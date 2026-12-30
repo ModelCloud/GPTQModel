@@ -261,10 +261,10 @@ class DeciLMAttn(nn.Module):
     def __init__(self, config, part, layer_idx):
         super().__init__()
         self.config, self.part, self.layer_idx = config, part, layer_idx
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.num_key_value_groups = part["n_heads_in_group"]
-        self.num_key_value_heads = self.num_heads // self.num_key_value_groups
+        self.num_key_value_heads = self.attn_heads // self.num_key_value_groups
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
@@ -277,7 +277,7 @@ class DeciLMAttn(nn.Module):
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
-        q = project(self.q, hidden_states, tp).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        q = project(self.q, hidden_states, tp).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         k = project(self.k, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         v = project(self.v, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         seen = cache.get_seq_length(self.layer_idx) if cache is not None else 0

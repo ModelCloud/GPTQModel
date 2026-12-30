@@ -75,8 +75,8 @@ class _ProjectedAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_attention_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
         self.attention_head_size = self.head_dim
@@ -88,7 +88,7 @@ class _ProjectedAttn(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, encoder_hidden_states=None, **kwargs):
         def heads(tensor):
-            return tensor.unflatten(-1, (self.num_attention_heads, self.head_dim)).transpose(1, 2)
+            return tensor.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         cross = encoder_hidden_states is not None
         source = encoder_hidden_states if cross else hidden_states

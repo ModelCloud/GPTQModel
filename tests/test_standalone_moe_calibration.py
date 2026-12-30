@@ -247,11 +247,11 @@ def _check_mla_grams(model):
     for name in paths:
         assert torch.equal(model.get_submodule(name).g_idx, _column_groups(rows[name])), name
     for i, layer in enumerate(model.model.layers):
-        attention = f"model.layers.{i}.self_attn"
+        attn = f"model.layers.{i}.self_attn"
         query = next(
             name for name in ("q_a_proj", "q", "q_proj") if hasattr(layer.self_attn, name)
         )
-        for query_rows, kv_rows in zip(rows[f"{attention}.{query}"], rows[f"{attention}.kv_a_proj_with_mqa"], strict=True):
+        for query_rows, kv_rows in zip(rows[f"{attn}.{query}"], rows[f"{attn}.kv_a_proj_with_mqa"], strict=True):
             torch.testing.assert_close(query_rows, kv_rows, atol=0, rtol=0)
 
 
@@ -474,8 +474,8 @@ def _run_family(root, family, expected_projections):
         save_file(checkpoint, source / "model.safetensors")
         with pytest.raises(ValueError, match="Invalid Kimi K2 rotary frequency buffer"):
             quantize_checkpoint(source, root / "invalid", group_size=_GROUP, checkpoint_format="gptq_v2")
-    attention = shell.model.layers[0].self_attn
-    query = "q_a_proj" if hasattr(attention, "q_a_proj") else ("q" if hasattr(attention, "q") else "q_proj")
+    attn = shell.model.layers[0].self_attn
+    query = "q_a_proj" if hasattr(attn, "q_a_proj") else ("q" if hasattr(attn, "q") else "q_proj")
     q_groups = packed[f"model.layers.0.self_attn.{query}.g_idx"]
     assert not torch.equal(q_groups, torch.arange(q_groups.numel(), dtype=torch.int32) // _GROUP)
     for device in ("cpu", "cuda") if torch.cuda.is_available() else ("cpu",):
@@ -483,7 +483,7 @@ def _run_family(root, family, expected_projections):
         _check_dispatch(model, device)
         if device == "cpu" and any(".shared_" in name for name in projections):
             _check_shared_grams(model, weights)
-        if device == "cpu" and hasattr(attention, "kv_a_proj_with_mqa"):
+        if device == "cpu" and hasattr(attn, "kv_a_proj_with_mqa"):
             _check_mla_grams(model)
         if shared_indexers:
             ids = torch.tensor([_SAMPLES[0]], device=device)

@@ -126,7 +126,7 @@ def aligned_divide(x: int, divide_by: int, align_to: int) -> int:
     return x
 
 
-def build_attention_mask(
+def build_attn_mask(
     attention_mask: torch.Tensor,
     cumulative_seqlens_q: list[int],
     cumulative_seqlens_k: list[int],
@@ -353,7 +353,7 @@ __all__ = [
     "accelerator_graph_capture_context",
     "aligned_divide",
     "attn_mask_is_needed",
-    "build_attention_mask",
+    "build_attn_mask",
     "create_accelerator_graph",
     "create_device_stream",
     "create_warmup_future_states",

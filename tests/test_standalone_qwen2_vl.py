@@ -194,9 +194,9 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
         # Keep attention from being nearly uniform in the first tiny layer so
         # its saved activation order distinguishes media and text positions.
         with torch.no_grad():
-            attention = model.model.language_model.layers[0].self_attn
-            attention.q_proj.weight.mul_(6)
-            attention.k_proj.weight.mul_(6)
+            attn = model.model.language_model.layers[0].self_attn
+            attn.q_proj.weight.mul_(6)
+            attn.k_proj.weight.mul_(6)
     if family.endswith("_moe") or family in _QWEN4_ROUTED:
         with torch.no_grad():
             router = "router" if family in _QWEN4_ROUTED else "gate"

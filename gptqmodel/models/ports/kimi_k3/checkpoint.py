@@ -42,7 +42,7 @@ class KimiCheckpointMixin:
         weight_mapping = list(load_config.weight_mapping or [])
         weight_mapping.append(WeightRenaming(r"\.self_attention_res_", ".self_attn_res_"))
         heads = self.config.get_text_config().linear_attn_config
-        heads = heads.attention_heads if heads is not None else None
+        heads = heads.attn_heads if heads is not None else None
         if heads is not None:
             validator = ActiveKDAHeads(heads)
             if (

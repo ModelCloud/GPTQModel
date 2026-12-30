@@ -96,7 +96,7 @@ class LongT5EncoderAttn(T5Attn):
         padding = -length % block
 
         def split(projected):
-            return projected.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         def windows(projected):
             padded = F.pad(split(projected), (0, 0, block, block + padding))
@@ -127,7 +127,7 @@ class LongT5EncoderAttn(T5Attn):
             self, query.flatten(0, 1), key.flatten(0, 1), value.flatten(0, 1), bias, scaling=1.0,
             dropout=self.config.dropout if self.training else 0.0, **kwargs,
         )
-        context = context.reshape(batch, -1, self.heads * self.head_dim)[:, :length]
+        context = context.reshape(batch, -1, self.attn_heads * self.head_dim)[:, :length]
         return self.out(context), None if weights is None else weights.unflatten(0, (batch, -1))
 
 

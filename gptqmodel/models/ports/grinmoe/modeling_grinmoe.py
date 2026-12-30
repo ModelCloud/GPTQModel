@@ -113,7 +113,7 @@ class GRINMoESparseMoeBlock(nn.Module):
 class GRINMoERotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.attention_heads
+        self.dim = config.hidden_size // config.attn_heads
         self.base = config.rope_theta
         self.register_buffer("inv_freq", self.frequencies(), persistent=False)
 
@@ -134,25 +134,25 @@ class GRINMoEAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim,
                                 bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = GRINMoERotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask, position_ids, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
-        query = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        key = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        value = self.v(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        query = self.q(hidden_states).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
+        key = self.k(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
+        value = self.v(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
         cos, sin = self.rotary_emb(value, position_ids)
         query = query * cos + rotate_half(query) * sin
         key = key * cos + rotate_half(key) * sin
@@ -281,7 +281,7 @@ class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = GRINMoEModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.lm_head_bias)
         self.post_init()
 
@@ -317,7 +317,7 @@ class GRINMoEForCausalLM(GRINMoEModelBase, GenerationMixin):
         logits = self.lm_head(outputs.last_hidden_state[:, indices]).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(

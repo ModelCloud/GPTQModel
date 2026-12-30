@@ -23,16 +23,16 @@ class Experts(nn.Module):
         super().__init__()
         width = cfg.moe_latent_size
         inner = cfg.moe_intermediate_size
-        self.gate_up = nn.Parameter(torch.empty(cfg.num_experts, 2 * inner, width))
+        self.fused_gate_up = nn.Parameter(torch.empty(cfg.num_experts, 2 * inner, width))
         self.down = nn.Parameter(torch.empty(cfg.num_experts, width, inner))
-        nn.init.normal_(self.gate_up, std=cfg.initializer_range)
+        nn.init.normal_(self.fused_gate_up, std=cfg.initializer_range)
         nn.init.normal_(self.down, std=cfg.initializer_range)
 
     def forward(self, x, indices, weights):
         output = torch.zeros_like(x)
         for expert in indices.unique().tolist():
             row, slot = torch.where(indices == expert)
-            gate, up = F.linear(x[row], self.gate_up[expert]).chunk(2, dim=-1)
+            gate, up = F.linear(x[row], self.fused_gate_up[expert]).chunk(2, dim=-1)
             value = F.linear(F.silu(gate) * up, self.down[expert])
             output.index_add_(0, row, value * weights[row, slot, None].to(value))
         return output
@@ -64,16 +64,16 @@ class GatedAttn(nn.Module):
         super().__init__()
         self.index = index
         self.dim = cfg.head_dim
-        self.groups = cfg.attention_heads // cfg.key_value_heads
+        self.groups = cfg.attn_heads // cfg.key_value_heads
         self.eps = cfg.qk_norm_eps
         self.theta = cfg.rope_parameters["rope_theta"]
         width = cfg.hidden_size
-        self.q = nn.Linear(width, cfg.attention_heads * self.dim, bias=False)
+        self.q = nn.Linear(width, cfg.attn_heads * self.dim, bias=False)
         self.k = nn.Linear(width, cfg.key_value_heads * self.dim, bias=False)
         self.v = nn.Linear(width, cfg.key_value_heads * self.dim, bias=False)
-        self.gate = nn.Linear(width, cfg.attention_heads, bias=False)
-        self.out = nn.Linear(cfg.attention_heads * self.dim, width, bias=False)
-        self.temperature = nn.Parameter(torch.ones(cfg.attention_heads))
+        self.gate = nn.Linear(width, cfg.attn_heads, bias=False)
+        self.out = nn.Linear(cfg.attn_heads * self.dim, width, bias=False)
+        self.temperature = nn.Parameter(torch.ones(cfg.attn_heads))
 
     def forward(self, x, cache=None):
         past = cache.get_seq_length(self.index) if cache is not None else 0
@@ -186,6 +186,8 @@ class Zonos3Mini(nn.Module):
     @staticmethod
     def checkpoint_key(key):
         key = key.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+        if key.endswith(".experts.gate_up"):
+            key = key.removesuffix(".gate_up") + ".fused_gate_up"
         if not key.startswith("model."):
             return key
         key = key.removeprefix("model.")
@@ -194,7 +196,7 @@ class Zonos3Mini(nn.Module):
         key = key.replace("mlp.gate.", "mlp.router.")
         for old, new in (("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v"), ("o_proj", "out"),
                          ("g_proj", "gate"), ("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down"),
-                         ("gate_up_proj", "gate_up")):
+                         ("gate_up_proj", "fused_gate_up")):
             key = key.replace("." + old, "." + new)
         return key
 

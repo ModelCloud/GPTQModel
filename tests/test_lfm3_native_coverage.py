@@ -98,12 +98,12 @@ def _fixture(kind, *, device="cpu", layout="native", dtype=torch.float32, fallba
     if layout == "legacy_gate":
         for layer in layers.values():
             if hasattr(layer, "self_attn"):
-                attention = layer.get_submodule("self_attn")
-                gate = attention.get_submodule("g_proj")
-                del attention.g_proj
-                attention.gate = gate
+                attn = layer.get_submodule("self_attn")
+                gate = attn.get_submodule("g_proj")
+                del attn.g_proj
+                attn.gate = gate
                 # Preserve the native forward without a second state_dict owner.
-                object.__setattr__(attention, "g_proj", gate)
+                object.__setattr__(attn, "g_proj", gate)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
     # Compile the real decoder contract without unrelated media/tokenizer I/O.
     wrapper = definition.__new__(definition)
@@ -242,12 +242,12 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         assert {f"{prefix}.{name}" for name in QUANTIZED[layer_type]} <= features.keys()
         local_features = {name.removeprefix(prefix + "."): value.clone() for name, value in features.items()}
         processor._module_forward_kwargs = dict(layer_kwargs)
-        attention = getattr(layer, "self_attn", None)
+        attn = getattr(layer, "self_attn", None)
         if kind == "lfm3_vl":
             # VL calls the generic planner directly, so it keeps the
             # `operator_norm` fold and its explicit value-to-output fold.
             fold_sources = {"operator_norm", "ffn_norm", "mlp.up"}
-            if attention is not None and attention.v.out_features == attention.out.in_features:
+            if attn is not None and attn.v.out_features == attn.out.in_features:
                 fold_sources.add("self_attn.v")
         elif layer_type == "conv":
             # Conv layers have no gate, so both input norms fold.
@@ -259,14 +259,14 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         groups = wrapper.awq_get_modules_for_scaling(layer, local_features, {})
         assert {node["prev_op"] for node in groups} == {layer.get_submodule(name) for name in fold_sources}
         if layer_type != "conv":
-            assert [node["prev_op"] for node in groups if attention.out in node["layers"]] == (
-                [attention.v] if "self_attn.v" in fold_sources else []
+            assert [node["prev_op"] for node in groups if attn.out in node["layers"]] == (
+                [attn.v] if "self_attn.v" in fold_sources else []
             )
             ffn_group = next(node for node in groups if node["prev_op"] is layer.ffn_norm)
             assert ffn_group["layers"] == [layer.mlp.gate, layer.mlp.up]
             if "operator_norm" in fold_sources:
                 norm_group = next(node for node in groups if node["prev_op"] is layer.operator_norm)
-                assert norm_group["layers"] == [attention.q, attention.k, attention.v]
+                assert norm_group["layers"] == [attn.q, attn.k, attn.v]
                 gate = "gate" if kind == "lfm3_omni" or layout == "legacy_gate" else "g_proj"
                 assert norm_group.get("_scale_consumers", []) == (
                     [f"self_attn.{gate}"] if config.use_attention_gate else []

@@ -144,7 +144,7 @@ def _linear(x, state, prefix):
     return F.linear(x, state[prefix + ".weight"].double(), None if bias is None else bias.double())
 
 
-def _attention(x, state, prefix, config, mask, positions):
+def _attn(x, state, prefix, config, mask, positions):
     batch, seq, _ = x.shape
     heads, kv = config.num_attention_heads, config.num_key_value_heads
     dim = getattr(config, "head_dim", config.hidden_size // heads)
@@ -180,7 +180,7 @@ def independent_logits(model, ids, mask, positions):
     for index in range(config.num_hidden_layers):
         prefix = f"model.layers.{index}"
         y = _norm(x, state[prefix + ".input_layernorm.weight"], config.rms_norm_eps)
-        x = x + _attention(y, state, prefix + ".self_attn", config, mask, positions)
+        x = x + _attn(y, state, prefix + ".self_attn", config, mask, positions)
         y = _norm(x, state[prefix + ".post_attn_layernorm.weight"], config.rms_norm_eps)
         x = x + _mlp(y, state, prefix + ".mlp")
     return _linear(_norm(x, state["model.norm.weight"], config.rms_norm_eps), state, "lm_head")
@@ -298,7 +298,7 @@ def test_mtp_equations_rotary_api_and_separate_cache(kv):
                    _norm(embeds.double(), state["token_layernorm.weight"], config.rms_norm_eps)], -1)
     x = _linear(x, state, "input_proj")
     positions = torch.arange(5).expand(2, -1)
-    x = x + _attention(_norm(x, state["input_layernorm.weight"], config.rms_norm_eps),
+    x = x + _attn(_norm(x, state["input_layernorm.weight"], config.rms_norm_eps),
                        state, "self_attn", config, torch.ones(2, 5), positions)
     x = x + _mlp(_norm(x, state["post_attn_layernorm.weight"], config.rms_norm_eps), state, "mlp")
     expected = _norm(x, state["final_layernorm.weight"], config.rms_norm_eps)

@@ -64,11 +64,11 @@ class SpeechT5Layer(GradientCheckpointingLayer):
         super().__init__()
         width = config.hidden_size
         attn = {"config": config, "layer_idx": index, "is_decoder": decoder}
-        self.self_attn = SpeechT5Attn(width, config.attention_heads, config.attention_dropout,
+        self.self_attn = SpeechT5Attn(width, config.attn_heads, config.attention_dropout,
                                            is_causal=decoder, **attn)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if decoder:
-            self.cross_attn = SpeechT5Attn(width, config.attention_heads, config.attention_dropout, **attn)
+            self.cross_attn = SpeechT5Attn(width, config.attn_heads, config.attention_dropout, **attn)
             self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -125,7 +125,7 @@ class SpeechT5Encoder(SpeechT5Stack):
         self.position_embedding = Wav2Vec2PositionEmbedding(config)
         self.token_positions = TokenPositions(config.hidden_size, config.pad_token_id)
         self.relative_position_embedding = nn.Embedding(2 * config.relative_position_limit,
-                                                         config.hidden_size // config.attention_heads)
+                                                         config.hidden_size // config.attn_heads)
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.dropout)
         self.mask_embedding = (

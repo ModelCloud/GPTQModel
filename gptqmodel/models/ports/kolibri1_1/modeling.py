@@ -130,17 +130,17 @@ class Attn(nn.Module):
         self.config, self.layer_idx = c, i
         self.head_dim = c.head_dim
         self.scaling = c.head_dim**-0.5
-        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.num_key_value_groups = c.attn_heads // c.key_value_heads
         self.indexed = c.layer_types[i] == "indexed_attention"
         self.apply_rope = c.layer_types[i] == "sliding_attention"
         self.source = c.kv_source_layers[i]
-        self.q = nn.Linear(c.hidden_size, c.attention_heads * c.head_dim, bias=False)
+        self.q = nn.Linear(c.hidden_size, c.attn_heads * c.head_dim, bias=False)
         self.q_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
         if self.source == i:
             self.k = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
             self.v = nn.Linear(c.hidden_size, c.key_value_heads * c.head_dim, bias=False)
             self.k_norm = Qwen3RMSNorm(c.head_dim, c.rms_norm_eps)
-        self.out = nn.Linear(c.attention_heads * c.head_dim, c.hidden_size, bias=False)
+        self.out = nn.Linear(c.attn_heads * c.head_dim, c.hidden_size, bias=False)
 
     def forward(self, x, rope, mask, cache, shared, pools, **kwargs):
         c = self.config

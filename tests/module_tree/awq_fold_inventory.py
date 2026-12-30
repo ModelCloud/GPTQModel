@@ -450,8 +450,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "nas_layouts": {"overrides": {
             "vocab_size": 32, "hidden_size": 32, "num_hidden_layers": 10, "num_attention_heads": 4,
             "max_position_embeddings": 32, "rms_norm_eps": 1e-5, "block_configs": [
-                {"attention": attention, "ffn": ffn}
-                for attention in ({"n_heads_in_group": 1}, {"replace_with_linear": True}, {"no_op": True})
+                {"attention": attn, "ffn": ffn}
+                for attn in ({"n_heads_in_group": 1}, {"replace_with_linear": True}, {"no_op": True})
                 for ffn in ({"ffn_mult": 2.0}, {"replace_with_linear": True}, {"no_op": True})
             ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
         }},

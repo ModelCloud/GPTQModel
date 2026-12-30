@@ -47,7 +47,7 @@ class Phi4MultimodalAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout_rate
         self.is_causal = True
@@ -166,7 +166,7 @@ class Phi4MultimodalAudioRelativeAttnBias(nn.Module):
         self.max_distance = config.bias_max_distance
         self.symmetric = config.bias_symmetric
         self.num_buckets = self.max_distance if self.symmetric else 2 * self.max_distance
-        self.bias_values = nn.Embedding(self.num_buckets, config.attention_heads)
+        self.bias_values = nn.Embedding(self.num_buckets, config.attn_heads)
 
     def forward(self, x):
         positions = torch.arange(x.shape[1], device=x.device)

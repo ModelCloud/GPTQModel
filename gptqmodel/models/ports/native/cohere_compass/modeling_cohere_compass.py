@@ -34,7 +34,7 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
     merge_with_config_defaults,
@@ -227,7 +227,7 @@ class CohereCompassVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        width = config.hidden_size // config.attention_heads // 2
+        width = config.hidden_size // config.attn_heads // 2
         return (
             config.rope_parameters["rope_theta"] ** (torch.arange(0, width, 2, dtype=torch.float32) / width)
         ).reciprocal(), 1.0
@@ -255,8 +255,8 @@ class CohereCompassVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.dim // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.dim // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.num_key_value_groups = 1
         self.is_causal = False
@@ -265,7 +265,7 @@ class CohereCompassVisionAttn(nn.Module):
         self.proj = nn.Linear(self.dim, self.dim)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
-        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.head_dim).unbind(1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [t.transpose(0, 1).unsqueeze(0) for t in (q, k, v)]
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
@@ -351,7 +351,7 @@ class CohereCompassVisionModel(CohereCompassModelBase):
         x = x + (self.pos_embed(inds) * weights.unsqueeze(-1).to(x.dtype)).sum(1)
         coords = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rotary = self.rotary_emb(x, coords)
-        boundaries, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        boundaries, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         features = []
         for i, block in enumerate(self.blocks):
             x = block(x, cu_seqlens=boundaries, position_embeddings=rotary, max_seqlen=maximum, **kwargs)

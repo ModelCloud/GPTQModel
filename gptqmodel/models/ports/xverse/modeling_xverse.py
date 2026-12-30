@@ -50,7 +50,7 @@ class XverseRotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.dim = config.hidden_size // config.attention_heads
+        self.dim = config.hidden_size // config.attn_heads
         inv_freq = 1.0 / (config.rope_parameters["rope_theta"] ** (torch.arange(0, self.dim, 2, dtype=torch.float32) / self.dim))
         self.register_buffer("inv_freq", inv_freq, persistent=config.xverse_rope_persistent)
 
@@ -117,7 +117,7 @@ class XverseMoEMLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.top_k = config.moe_top_k
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.router = nn.Linear(config.hidden_size, config.experts, bias=False, dtype=torch.float32)
         self.experts = nn.ModuleList([XverseMLP(config) for _ in range(config.experts)])
         self.has_shared_experts = config.shared_experts is not None
@@ -157,18 +157,18 @@ class XverseAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.head_dim = config.hidden_size // self.num_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.head_dim = config.hidden_size // self.attn_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.k = nn.Linear(
-            config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.v = nn.Linear(
-            config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = XverseRotaryEmbedding(config)
@@ -185,9 +185,9 @@ class XverseAttn(nn.Module):
                 )
             return out.view(b, t, heads, self.head_dim).transpose(1, 2)
 
-        q = project(self.q, self.num_heads)
-        k = project(self.k, self.num_key_value_heads)
-        v = project(self.v, self.num_key_value_heads)
+        q = project(self.q, self.attn_heads)
+        k = project(self.k, self.key_value_heads)
+        v = project(self.v, self.key_value_heads)
         length = t + (cache.get_seq_length(self.layer_idx) if cache is not None else 0)
         cos, sin = self.rotary_emb(v, position_ids, length)
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin

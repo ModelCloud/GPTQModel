@@ -41,8 +41,8 @@ from ..models.ports.runtime import (
     DynamicCache,
     DynamicLayer,
     DynamicSlidingWindowLayer,
-    LinearAttentionAndFullAttentionLayer,
-    LinearAttentionLayer,
+    LinearAttnAndFullAttnLayer,
+    LinearAttnLayer,
 )
 
 
@@ -779,11 +779,11 @@ class TurboQuantDynamicCache(DynamicCache):
                 raise ValueError(
                     "TurboQuant KV cache does not support sliding-window attention yet"
                 )
-            elif isinstance(layer, LinearAttentionAndFullAttentionLayer):
+            elif isinstance(layer, LinearAttnAndFullAttnLayer):
                 raise ValueError(
                     "TurboQuant KV cache does not support combined linear/full-attention layers"
                 )
-            elif isinstance(layer, LinearAttentionLayer):
+            elif isinstance(layer, LinearAttnLayer):
                 raise ValueError("TurboQuant KV cache does not support linear-attention cache layers")
             elif isinstance(layer, DummyLayer):
                 continue

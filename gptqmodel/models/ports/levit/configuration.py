@@ -28,7 +28,7 @@ class LevitConfig(ModelingConfig):
         for values in (
             self.hidden_sizes,
             self.depths,
-            self.attention_heads,
+            self.attn_heads,
             self.key_dim,
             self.attention_ratio,
             self.mlp_ratio,

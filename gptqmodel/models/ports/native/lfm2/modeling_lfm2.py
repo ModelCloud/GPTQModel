@@ -90,7 +90,7 @@ class Lfm2Attn(nn.Module):
         self.layer_idx = index
         self.head_dim = c.head_dim
         h = c.hidden_size
-        heads = c.attention_heads_per_layer[index]
+        heads = c.attn_heads_per_layer[index]
         q = heads * self.head_dim
         kv = c.key_value_heads * self.head_dim
         self.num_key_value_groups = heads // c.key_value_heads

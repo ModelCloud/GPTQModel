@@ -5,13 +5,13 @@
 Each ``create_*`` helper turns a cache, an attention mask and the layer pattern
 into the additive/boolean mask a backend consumes. The functions are pure
 tensor math; the cache classes are package-owned in :mod:`runtime.cache`, and
-``PagedAttentionCache`` is package-owned in
+``PagedAttnCache`` is package-owned in
 :mod:`runtime.paged_attention_cache`.
 
 Adapted from ``transformers.masking_utils`` (Apache-2.0, Copyright 2025 The
 HuggingFace Inc. team) so modeling code does not import the framework for mask
 construction. ``is_tracing`` and
-``is_flash_attention_requested`` come from the package modules that already own
+``is_flash_attn_requested`` come from the package modules that already own
 them.
 """
 
@@ -22,13 +22,13 @@ import torch.nn.functional as F
 from torch._dynamo._trace_wrapped_higher_order_op import TransformGetItemToIndex
 
 from . import logging
-from .attention import attention_backend_name
+from .attention import attn_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
 from .configuration import ConfigBase
-from .generic import GeneralInterface, is_flash_attention_requested
+from .generic import GeneralInterface, is_flash_attn_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
-from .paged_attention_cache import PagedAttentionCache
+from .paged_attention_cache import PagedAttnCache
 
 
 if is_torch_flex_attn_available():
@@ -618,7 +618,7 @@ def eager_mask(
     return mask
 
 
-def flash_attention_mask(
+def flash_attn_mask(
     batch_size: int,
     q_length: int,
     kv_length: int,
@@ -661,7 +661,7 @@ def flash_attention_mask(
     return attention_mask
 
 
-def flex_attention_mask(
+def flex_attn_mask(
     batch_size: int,
     q_length: int,
     kv_length: int,
@@ -715,21 +715,21 @@ def flex_attention_mask(
     return block_mask
 
 
-class AttentionMaskInterface(GeneralInterface):
+class AttnMaskInterface(GeneralInterface):
     # Class instance object, so that a call to `register` can be reflected into all other files correctly, even if
     # a new instance is created (in order to locally override a given function)
     _global_mapping = {
         "sdpa": sdpa_mask,
         "eager": eager_mask,
-        "flash_attention_2": flash_attention_mask,
-        "flash_attention_3": flash_attention_mask,
-        "flash_attention_4": flash_attention_mask,
-        "flex_attention": flex_attention_mask,
+        "flash_attention_2": flash_attn_mask,
+        "flash_attention_3": flash_attn_mask,
+        "flash_attention_4": flash_attn_mask,
+        "flex_attention": flex_attn_mask,
     }
 
 
-# Global AttentionMaskInterface shared by all models which do not need to overwrite any of the existing ones
-ALL_MASK_ATTENTION_FUNCTIONS: AttentionMaskInterface = AttentionMaskInterface()
+# Global AttnMaskInterface shared by all models which do not need to overwrite any of the existing ones
+ALL_MASK_ATTENTION_FUNCTIONS: AttnMaskInterface = AttnMaskInterface()
 
 
 def find_packed_sequence_indices(position_ids: torch.Tensor) -> torch.Tensor | None:
@@ -819,7 +819,7 @@ def _preprocess_mask_arguments(
         return True, attention_mask, None, None, None, None, None
 
     # If the cache is from CB, immediate exit as well, we don't need any mask
-    if isinstance(cache, PagedAttentionCache):
+    if isinstance(cache, PagedAttnCache):
         return True, None, None, None, None, None, None
 
     # For TGI/vLLM backends, or other custom attention without equivalent mask creation: we don't need a mask!
@@ -827,7 +827,7 @@ def _preprocess_mask_arguments(
     # full graph dynamo tracing (i.e. torch.export or compile with `fullgraph=True`) will fail on Python<3.11
     # with `torch._dynamo.exc.Unsupported: 'inline in skipfiles:Mapping.__contains__ | __contains__, skipped
     # according trace_rules.lookup SKIP_DIRS'` -- can be removed when we require Python>=3.11
-    if attention_backend_name(config._attn_implementation) not in ALL_MASK_ATTENTION_FUNCTIONS._global_mapping:
+    if attn_backend_name(config._attn_implementation) not in ALL_MASK_ATTENTION_FUNCTIONS._global_mapping:
         return True, None, None, None, None, None, None
 
     # Move the mask to correct device, and potentially switch dtype for efficiency
@@ -872,7 +872,7 @@ def _preprocess_mask_arguments(
     return False, attention_mask, packed_sequence_mask, q_length, kv_length, q_offset, kv_offset
 
 
-def find_first_full_attention_index(cache: Cache | None) -> int:
+def find_first_full_attn_index(cache: Cache | None) -> int:
     """
     Return the index of the first full attention layer inside `cache` if any and if possible to find it.
     Otherwise, returns 0, i.e. the first layer.
@@ -953,7 +953,7 @@ def create_causal_mask(
 
     # If we have a hybrid cache structure (i.e. sliding or linear layers), here we want to create the mask for the full layers
     if layer_idx is None:
-        layer_idx = find_first_full_attention_index(cache)
+        layer_idx = find_first_full_attn_index(cache)
 
     early_exit, attention_mask, packed_sequence_mask, q_length, kv_length, q_offset, kv_offset = (
         _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)
@@ -963,7 +963,7 @@ def create_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = causal_mask_function
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attention_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1062,7 +1062,7 @@ def create_bidirectional_mask(
             A 2D tensor of shape (batch_size, query_length) indicating the positions of each token in the sequences.
     """
     # If we have a hybrid cache structure (i.e. sliding or linear layers), here we want to create the mask for the full layers
-    layer_idx = find_first_full_attention_index(cache)
+    layer_idx = find_first_full_attn_index(cache)
 
     # We ignore a few irrelevant arguments at the end as we do not have a (growing) cache here
     early_exit, attention_mask, packed_sequence_mask, q_length, kv_length, q_offset, kv_offset = (
@@ -1080,7 +1080,7 @@ def create_bidirectional_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = bidirectional_mask_function
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attention_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1135,7 +1135,7 @@ def create_bidirectional_padding_mask(config, inputs_embeds, attention_mask, enc
     when that layout can broadcast, and retain the full query geometry for
     other backends that can use it to construct their masks.
     """
-    if attention_backend_name(config._attn_implementation) in ("eager", "sdpa"):
+    if attn_backend_name(config._attn_implementation) in ("eager", "sdpa"):
         if encoder_hidden_states is None:
             encoder_hidden_states = inputs_embeds
         inputs_embeds = inputs_embeds[:, :1]
@@ -1224,7 +1224,7 @@ def create_sliding_window_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = sliding_window_causal_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attention_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1348,7 +1348,7 @@ def create_bidirectional_sliding_window_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = sliding_window_bidirectional_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attention_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     use_vmap = False
 
@@ -1457,7 +1457,7 @@ def create_chunked_causal_mask(
         raise ValueError("Could not find an `attention_chunk_size` argument in the config, or it is not set")
 
     # Raise if using chunked attention on context too large with FA
-    if is_flash_attention_requested(config) and kv_length + kv_offset > chunk_size:
+    if is_flash_attn_requested(config) and kv_length + kv_offset > chunk_size:
         raise ValueError(
             "Flash attention cannot handle chunked attention, and the key-value length is larger than the chunk size so the "
             "chunked pattern cannot be respected. You should use another `attn_implementation` when instantiating the model"
@@ -1472,7 +1472,7 @@ def create_chunked_causal_mask(
     else:
         left_padding_tokens = torch.zeros(batch_size, device=device, dtype=int)
     mask_factory_function = chunked_causal_mask_function(chunk_size, left_padding_tokens)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attention_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1527,7 +1527,7 @@ def create_chunked_causal_mask(
     return causal_mask
 
 
-def create_recurrent_attention_mask(
+def create_recurrent_attn_mask(
     config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
@@ -1584,7 +1584,7 @@ def build_selection_mask(
     return selected_counts.ne(0)
 
 
-def build_attention_mask_from_topk(
+def build_attn_mask_from_topk(
     config,
     topk_indices: torch.Tensor,
     query_states: torch.Tensor,
@@ -1596,7 +1596,7 @@ def build_attention_mask_from_topk(
 
     NOTE: Causality and padding are accounted for by previous modules, e.g. an indexer.
     """
-    if is_flash_attention_requested(config):
+    if is_flash_attn_requested(config):
         return None
 
     mask = build_selection_mask(topk_indices, kv_length)
@@ -1604,7 +1604,7 @@ def build_attention_mask_from_topk(
         mask = mask.unsqueeze(1)
 
     # SDPA
-    if attention_backend_name(config._attn_implementation) == "sdpa":
+    if attn_backend_name(config._attn_implementation) == "sdpa":
         return mask
 
     # Eager
@@ -1719,12 +1719,12 @@ LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING = {
         "compression": create_compression_mask,
     },
     "indexed_attention": create_compression_mask,
-    "linear_attention": create_recurrent_attention_mask,
-    "conv": create_recurrent_attention_mask,
-    "hybrid": {"full_attention": create_causal_mask, "linear_attention": create_recurrent_attention_mask},
+    "linear_attention": create_recurrent_attn_mask,
+    "conv": create_recurrent_attn_mask,
+    "hybrid": {"full_attention": create_causal_mask, "linear_attention": create_recurrent_attn_mask},
     "hybrid_sliding": {
         "sliding_attention": create_sliding_window_causal_mask,
-        "linear_attention": create_recurrent_attention_mask,
+        "linear_attention": create_recurrent_attn_mask,
     },
 }
 

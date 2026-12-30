@@ -38,7 +38,7 @@ def test_decoder_prefill_cache_and_padding(cross):
         torch.testing.assert_close(b.logits, a.logits)
 
 
-def _attention_config():
+def _attn_config():
     return {
         "vocab_size": 32,
         "d_model": 32,
@@ -65,7 +65,7 @@ def test_attention_scaling_matches_reference(dtype):
     reference = ReferenceAttention(
         embed_dim=32, num_heads=4, dropout=0.0, is_decoder=True, bias=True, layer_idx=0,
     ).to(dtype).eval()
-    local = XGLMForCausalLM(XGLMConfig(**_attention_config())).to(dtype).eval().model.layers[0].self_attn
+    local = XGLMForCausalLM(XGLMConfig(**_attn_config())).to(dtype).eval().model.layers[0].self_attn
     local.load_state_dict(
         {
             "q.weight": reference.q_proj.weight,
@@ -93,7 +93,7 @@ def test_attention_scaling_matches_reference(dtype):
 def test_causal_lm_outputs_match_reference():
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
-    options = _attention_config()
+    options = _attn_config()
     torch.manual_seed(7)
     reference = Oracle(OracleConfig(**options)).eval()
     local = XGLMForCausalLM(XGLMConfig(**options)).eval()
@@ -115,7 +115,7 @@ def test_causal_lm_outputs_match_reference():
 def test_position_table_is_cached_and_grows_with_reference():
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
-    options = _attention_config()
+    options = _attn_config()
     options["max_position_embeddings"] = 8
     torch.manual_seed(17)
     reference = Oracle(OracleConfig(**options)).eval()
@@ -140,7 +140,7 @@ def test_position_table_is_cached_and_grows_with_reference():
 def test_long_sequence_logits_match_reference_on_cuda(dtype):
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
-    options = _attention_config()
+    options = _attn_config()
     options["max_position_embeddings"] = 2048
     torch.manual_seed(7)
     reference = Oracle(OracleConfig(**options)).to(device="cuda", dtype=dtype).eval()

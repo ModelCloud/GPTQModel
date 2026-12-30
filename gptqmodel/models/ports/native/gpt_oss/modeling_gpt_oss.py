@@ -131,7 +131,7 @@ class GptOssAttn(LlamaAttn):
         super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.sinks = nn.Parameter(torch.empty(config.attention_heads))
+        self.sinks = nn.Parameter(torch.empty(config.attn_heads))
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)

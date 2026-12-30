@@ -20,7 +20,7 @@ def minicpm_config(config):
     return {
         "vocab": 32000,
         "hidden_size": 4096,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "layers_hidden": 32,
         "intermediate_size": 11008,
         "tie_word_embeddings": True,
@@ -39,7 +39,7 @@ def minicpm3_config(config):
     settings = {
         "vocab": 73448,
         "hidden_size": 2560,
-        "attention_heads": 40,
+        "attn_heads": 40,
         "layers_hidden": 62,
         "intermediate_size": 6400,
         "tie_word_embeddings": True,
@@ -57,7 +57,7 @@ def minicpm3_config(config):
         **config,
     }
     width = _positive_int(settings["hidden_size"], "hidden_size")
-    heads = _positive_int(settings["attention_heads"], "attention_heads")
+    heads = _positive_int(settings["attn_heads"], "attn_heads")
     layers = _positive_int(settings["layers_hidden"], "layers_hidden")
     if width % heads or settings.get("key_value_heads", heads) not in (None, heads):
         raise ValueError("MiniCPM3 requires a whole number of channels and one expanded KV head per query head")
