@@ -218,6 +218,29 @@ flowchart TD
 | Runtime contract | Streaming is eager on CUDA/HIP. The workspace comparison uses shape and dtype metadata. |
 | Selectability | `TorchConfig(streaming=True, rocm_gemv=False, rocm_gemm=False)` selects streaming for eligible inputs. `TorchConfig(streaming=False)` uses eager dispatch. |
 
+## Dense fallback scratch contract
+
+When streaming is not active and the fused GEMV/small-M GEMM declines, the
+whole-weight fallback in `quant_matmul` bounds its scratch through
+`_dense_tile_columns`, `_tiled_dense_eligible` and `_tiled_quant_matmul`
+(`gptqmodel/nn_modules/triton_utils/dequant.py`). The tile policy, old/new
+lifecycle diagrams and measurements are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch).
+No new kernel, dispatch class or environment switch is involved.
+
+| Contract field | Behavior |
+| --- | --- |
+| Operation | GPTQ dequantization followed by the linear projection `y = x @ dequant(qweight, scales, qzeros, g_idx) + bias`. The tiled fallback decodes one output-column tile and reduces bounded input-row chunks into the preallocated activation-dtype output. |
+| Regimes | Dense fallback after fused GEMV/small-M GEMM and streaming decline. Decode/small batch (`rows <= 64` and `65..1023`), mid batch (`1024..2047`) and prefill (`rows >= 2048`) use the thresholds in the scratch page. Supports bits 2/4/8, pack bits 8/16/32, FP16/BF16, bias absent or 1-D. |
+| Dispatch domain | `quant_matmul` when `transpose=False`, grad mode off, CUDA non-ROCm, input dtype FP16/BF16, bits in 2/4/8, `pack_bits` in 8/16/32, packed-word and output-column alignment satisfied, 1-D or absent bias, shapes/devices consistent, and dense offsets fit signed 32-bit. `_dense_tile_columns` returns a plan; otherwise the untiled `dequant` + matmul path runs. No AUTO or backend ranking change. |
+| Layouts | Packed `qweight`, `qzeros`, `scales` and 1-D `g_idx` are made contiguous once; each tile is a column view of the full parent with the original row pitch. Output is contiguous activation dtype. Bias is 1-D `out_features` or absent. |
+| Numerics | Column-tiled decode is bitwise identical to full decode. GEMM accumulates in FP32 and rounds once to the activation dtype; bias uses the existing `matmul_fp32_reduce` epilogue. Tiling can change last-bit GEMM rounding relative to the untiled call; tiled output passes the FP64 oracle gate `rtol=2*eps`, `atol=2e-3`. Output dtype equals input dtype. |
+| Determinism | Output-column and row chunks iterate in ascending order with no atomics or split-K. Repeated calls are bitwise equal; CUDA graph capture and replay with changed input equal eager. |
+| Arch coverage | Measured on NVIDIA SM 89 (RTX 4090) only. ROCm is excluded and keeps the untiled path. Other NVIDIA architectures are not measured. |
+| Resources | One preallocated output plus one decoded column tile (at most the row-regime column budget) and one FP32 row-chunk product (8 MiB budget for small rows; up to 2048 rows for prefill). Tile and product are released before the next tile; no persistent dense or FP32 cache. The existing Triton dequant kernel and its shared-memory footprint are unchanged. |
+| Runtime contract | Host decisions use shapes, dtypes and alignment only; no host sync or data-dependent branch. `SUPPORTS_GRAPH_CAPTURE` remains true and the tiled path is capture-tested. Runs on the current stream with eager compile level. |
+| Selectability | No environment switch or new backend. `backend=BACKEND.GPTQ_TRITON` selects the class; the untiled reference is the base revision or the full `dequant` path used by the benchmark's old arm. Tests force the tiled path by overriding the policy constants. |
+
 ## Contracts
 
 - **Split-K off is bitwise equal** to the pre-rewrite `gptq_gemm`, for FP32 and
@@ -239,6 +262,11 @@ flowchart TD
   both backends instead of 32 `NaN` values. The gate is selected by
   `_decoded_weight_fits`, not an environment switch, and retains packed
   weights.
+- **Dense fallback scratch:** above the measured tile gates, `quant_matmul`
+  decodes aligned output-column tiles and reduces bounded row chunks directly
+  into one output; each tile is released before the next and no dense weight or
+  FP32 product survives the call. Column decode is bitwise identical to the
+  full decode, and the tiled GEMM stays inside the FP64 oracle gate.
 - Unsupported widths, v1 qzeros, non-contiguous input and autograd keep the
   portable path; no environment switch selects a path.
 
@@ -251,6 +279,10 @@ CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_dispatch.py
 CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_range_safe_decode_5738.py
+CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
+  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_dense_scratch.py
+CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
+  /opt/venvs/cu130t/bin/python scripts/bench_tritonv2_dense_scratch.py --device cuda:0
 HIP_VISIBLE_DEVICES=1 PYTHONPATH=$PWD \
   /opt/venvs/rocm101t/bin/python -m pytest -q tests/kernels/test_gptq_rocm_gemm.py
 ```

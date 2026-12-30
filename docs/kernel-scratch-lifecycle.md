@@ -1948,6 +1948,130 @@ activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
 
+### TritonV2 dense fallback scratch
+
+Releasing the decoded weight before the output cast still leaves the full
+`K x N` weight and the full `M x N` FP32 product transiently live together.
+Above the tile thresholds, `quant_matmul` now routes the dense fallback
+through `_tiled_quant_matmul` in
+`gptqmodel/nn_modules/triton_utils/dequant.py`. It preallocates the visible
+activation-dtype output once, decodes one output-column tile through
+`dequant(..., columns=(start, end))`, and reduces each bounded row chunk
+directly into that output slice. Each weight tile is released before the next
+column tile; no decoded weight, FP32 product or tile scratch is retained
+between forwards.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-layer materialization"]
+        A["QuantLinearFunction.apply<br/>quant_matmul"] --> B["dequant<br/>full K x N weight"]
+        B --> C["torch.mm / matmul_fp32_reduce<br/>full M x N FP32 product"]
+        C --> D["cast or bias epilogue<br/>full M x N output"]
+        B -.-> F["weight and FP32 product<br/>co-resident with output"]
+    end
+```
+
+```mermaid
+flowchart TD
+    S["quant_matmul"] --> P{"_dense_tile_columns<br/>rows, K, N, dtype"}
+    P -->|"None"| U["untiled dequant + mm"]:::fallback
+    P -->|"columns, row_chunk"| E{"_tiled_dense_eligible"}
+    E -->|"False"| U
+    E -->|"True"| O["torch.empty<br/>rows x N output dtype"]
+    O --> L["for start in 0..N step columns"]
+    L --> D["dequant(columns=start:end)<br/>K x columns tile"]
+    D --> R["for row_start in 0..rows step row_chunk"]
+    R --> M["torch.mm out_dtype=FP32<br/>or matmul_fp32_reduce + bias slice"]
+    M --> W["target.copy_<br/>cast into output slice"]
+    W --> R
+    R --> X["del weight_tile"]
+    X --> L
+    L --> Z["return output"]
+    classDef fallback fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+The tile plan is a host-only shape decision; no kernel or dispatch class is
+added. Columns are powers of two of at least 1024, rounded down from the tile
+byte budget and aligned to 32. The plan is skipped when its columns are
+unaligned or when the fallback would not reduce scratch:
+
+| Rows | Tiling gate | Column budget | Row chunk |
+| --- | --- | --- | --- |
+| `rows <= 64` | weight > 64 MiB or FP32 product > 16 MiB | 64 MiB for `K <= 4096`, else 48 MiB | FP32 row chunk capped at 8 MiB |
+| `65 <= rows < 1024` | weight >= 128 MiB, or `K <= 4096`, `N > K` and weight >= 64 MiB | 64 MiB for `4096 < K <= 11008`, else 48 MiB | FP32 row chunk capped at 8 MiB |
+| `1024 <= rows < 2048` | weight > 256 MiB | 4096 columns | full rows |
+| `rows >= 2048` | weight > 64 MiB or FP32 product > 16 MiB, except `K <= 4096` and `N > 12288` | 1024 columns | full rows when `rows <= 4096` and `N <= 8192`, else at most 2048 rows |
+
+`_tiled_dense_eligible` additionally requires `transpose=False`, grad mode off,
+CUDA non-ROCm, FP16/BF16 activations, bits in 2/4/8, `pack_bits` in 8/16/32,
+1-D or absent bias, aligned packed layouts, `out_features` divisible by 32,
+and all 32-bit dense offsets in range. Any failure keeps the untiled path.
+The narrow-K wide-output prefill band (`K <= 4096`, `N > 12288`) stays untiled
+because splitting it measured slower on SM 89; the other gates exist so every
+measured cell is no slower than the untiled call within the noise floor.
+
+`dequant`'s column-tile path now accepts bits 2/4/8 with pack bits 8/16/32 on
+packed-word boundaries. Its output is bitwise identical to a full decode, and
+the tiled GEMM writes the same FP32 reduction and bias epilogue per output
+element. GEMM tiling can change last-bit reduction rounding relative to the
+untiled cuBLAS call; the tiled output is checked against an independent FP64
+Torch oracle with `rtol=2*eps`, `atol=2e-3` across bits, pack dtypes, FP16/BF16,
+and absent/FP16/FP32 bias. On the measured RTX 4090 shapes the maximum
+absolute difference from the untiled formula was 0.03125 for FP16 and 0.25
+for BF16 at layer-scale outputs, within the same oracle gate.
+
+Measured on an idle RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=3`, torch
+2.15.0+cu132, Triton 3.9.0, shared host) with
+[`scripts/bench_tritonv2_dense_scratch.py`](../scripts/bench_tritonv2_dense_scratch.py)
+using 4-bit gs=128 FP16 weights, 6 rounds, 12 iterations and a 3.0% A/A noise
+floor. Peak is `torch.cuda.max_memory_allocated` delta around one call after
+warm-up; latency is the alternating `scripts/bench_ab.py` result. "Within
+noise" includes unchanged untiled cells and tiled cells inside that cell's
+noise floor (3.0-7.1%).
+
+| Shape (K x N) | M | Peak before (MiB) | Peak after (MiB) | Latency (candidate speedup) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 11008 x 4096 | 1 | 94.1 | 51.1 | 1.46x | effect |
+| 11008 x 4096 | 16 | 94.4 | 51.4 | 1.30x | effect |
+| 11008 x 4096 | 512 | 102.1 | 102.1 | 1.00x | within noise (untiled) |
+| 11008 x 4096 | 2048 | 126.1 | 53.6 | 1.05x | effect |
+| 28672 x 8192 | 1 | 456.2 | 64.1 | 1.24x | effect |
+| 28672 x 8192 | 16 | 456.6 | 64.4 | 1.39x | effect |
+| 28672 x 8192 | 512 | 472.1 | 74.1 | 1.08x | effect |
+| 28672 x 8192 | 2048 | 520.1 | 104.1 | 1.01x | within noise |
+| 4096 x 11008 | 1 | 94.2 | 72.2 | 1.02x | within noise |
+| 4096 x 11008 | 16 | 94.8 | 73.0 | 1.11x | effect |
+| 4096 x 11008 | 512 | 115.6 | 58.9 | 1.06x | effect |
+| 4096 x 11008 | 2048 | 180.1 | 67.1 | 1.22x | effect |
+| 4096 x 14336 | 1 | 120.2 | 72.2 | 1.15x | effect |
+| 4096 x 14336 | 16 | 121.0 | 73.1 | 1.31x | effect |
+| 4096 x 14336 | 512 | 148.1 | 62.1 | 1.13x | effect |
+| 4096 x 14336 | 2048 | 232.1 | 232.1 | 1.00x | within noise (untiled) |
+| 4096 x 4096 | 1 | 40.1 | 40.1 | 0.99x | within noise (untiled) |
+| 4096 x 4096 | 16 | 40.4 | 40.4 | 0.98x | within noise (untiled) |
+| 4096 x 4096 | 512 | 48.1 | 48.1 | 0.99x | within noise (untiled) |
+| 4096 x 4096 | 2048 | 72.1 | 40.1 | 1.18x | effect |
+| 8192 x 28672 | 1 | 456.2 | 40.2 | 1.75x | effect |
+| 8192 x 28672 | 16 | 457.9 | 41.1 | 1.43x | effect |
+| 8192 x 28672 | 512 | 512.1 | 108.1 | 1.05x | effect |
+| 8192 x 28672 | 2048 | 680.1 | 144.1 | 1.08x | effect |
+| 8192 x 8192 | 1 | 136.2 | 40.1 | 1.68x | effect |
+| 8192 x 8192 | 16 | 136.6 | 40.5 | 1.41x | effect |
+| 8192 x 8192 | 512 | 152.1 | 88.1 | 1.01x | within noise |
+| 8192 x 8192 | 2048 | 200.1 | 64.1 | 1.29x | effect |
+
+The untiled 4096 x 14336 rows=2048 and 4096 x 4096 rows<=512 cells show no
+peak change and no latency change; the `K <= 4096`, `N > 12288` prefill band
+was deliberately left on the untiled path. Measurements cover SM 89 only;
+other NVIDIA architectures and ROCm were not measured, and ROCm is excluded
+from the tiled path.
+
+[Tests](../tests/kernels/test_tritonv2_dense_scratch.py) pin the policy,
+bitwise column decode, oracle parity, autograd, CUDA graph capture/replay, no
+retained dense cache, and six peak ceilings. The six peak-ceiling cases fail on
+the base revision with 94.2, 94.4, 456.2, 72.1, 180.1 and 680.1 MiB peaks
+against bounds of 82, 64, 64, 56, 104 and 200 MiB.
+
 ## AWQ quantization scale folding and Triton GEMM scratch
 
 AWQ quantization writes its searched channel scale back into the live
@@ -9262,6 +9386,10 @@ and the existing MDBF quality tests pass.
 - GGUF Triton biased forwards fold bias into Q5_K, Q4_K BF16/FP32 and Q1_0
   BF16 prefill; Q6_K/Q1_0 FP32 add bias in place; the remaining cells retain
   the measured-faster two-stage path. No dense weight copy is retained.
+- TritonV2 dense fallback decodes one aligned output-column tile at a time and
+  reduces bounded row chunks into one preallocated output; each decoded tile is
+  released before the next and no dense weight or FP32 product survives the
+  call. The untiled path still releases its weight before the output cast.
 - CPU int4pack biased epilogues add the bias in place on the wide product
   plane; only an FP64 bias promotes the sum, and the output is rounded once.
 - CPU int4pack dense runtime decodes fill the call-local weight in bounded

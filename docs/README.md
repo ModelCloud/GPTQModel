@@ -264,6 +264,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Smoother applicability](smoother-applicability.md)
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
+- [TritonV2 dense fallback scratch](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)

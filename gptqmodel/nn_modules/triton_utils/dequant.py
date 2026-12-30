@@ -333,21 +333,25 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
     width = out_features
     if columns is not None:
         start, end = columns
+        pack_scale = pack_bits // bits
         if not (
-            bits == 4 and pack_bits == 32 and not implicit_zero
+            bits in (2, 4, 8) and pack_bits in (8, 16, 32)
+            and pack_scale >= 1 and 32 % pack_scale == 0
+            and not implicit_zero
             and 0 <= start < end <= out_features
-            and start % 8 == end % 8 == out_features % 8 == 0
-            and qweight.shape == (triton.cdiv(in_features, 8), out_features)
-            and qzeros.shape == (num_groups, out_features // 8)
+            and start % pack_scale == end % pack_scale == out_features % pack_scale == 0
+            and qweight.shape == (triton.cdiv(in_features, pack_scale), out_features)
+            and qzeros.shape == (num_groups, out_features // pack_scale)
+            and scales.shape == (num_groups, out_features)
             and g_idx.ndim == 1 and in_features > 0
             and qweight.device == scales.device == qzeros.device == g_idx.device
             and max(in_features * (end - start), qweight.numel(), scales.numel()) < 2**31
         ):
-            raise ValueError("Column tiles require complete INT4 words and matching row strides")
+            raise ValueError("Column tiles require aligned packed words and matching row strides")
         width = end - start
         qweight = qweight[:, start:end]
         scales = scales[:, start:end]
-        qzeros = qzeros[:, start // 8:end // 8]
+        qzeros = qzeros[:, start // pack_scale:end // pack_scale]
 
     out = torch.empty((in_features, width), device=qweight.device, dtype=dtype)
     out_dtype = dtype
@@ -379,7 +383,248 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
     return out
 
 
+_DENSE_TILE_ITEMSIZE = {
+    torch.float16: 2,
+    torch.bfloat16: 2,
+}
+
+# Above either of these full-call sizes the dense fallback tiles its output
+# columns and/or rows so the dequantized weight and FP32 product do not
+# materialize at full layer size.  The weight tile budgets bound each
+# dequantized tile, and the FP32 budget bounds the wide product independently
+# of the batch size.
+_DENSE_WEIGHT_TILE_THRESHOLD_BYTES = 64 * 1024 * 1024
+_DENSE_FP32_PRODUCT_TILE_THRESHOLD_BYTES = 16 * 1024 * 1024
+_DENSE_MID_WEIGHT_THRESHOLD_BYTES = 128 * 1024 * 1024
+_DENSE_HUGE_WEIGHT_THRESHOLD_BYTES = 256 * 1024 * 1024
+_DENSE_WEIGHT_TILE_BYTES_NARROW_K = 64 * 1024 * 1024
+_DENSE_WEIGHT_TILE_BYTES_SMALL_ROWS = 48 * 1024 * 1024
+_DENSE_MID_WIDE_K_TILE_BYTES = 64 * 1024 * 1024
+_DENSE_FP32_TILE_BYTES = 8 * 1024 * 1024
+_DENSE_ROW_TILE_SWITCH = 1024
+_DENSE_MID_ROW_SWITCH = 2048
+_DENSE_MID_COLUMNS = 4096
+_DENSE_PREFILL_COLUMNS = 1024
+_DENSE_NARROW_K_PREFILL_MAX_OUT = 12288
+_DENSE_PREFILL_ROW_CHUNK = 2048
+_DENSE_PREFILL_SMALL_ROW_MAX = 4096
+_DENSE_PREFILL_SMALL_OUT_MAX = 8192
+_DENSE_MIN_COLUMNS = 1024
+_DENSE_COLUMN_ALIGN = 32
+
+
+def _unaligned_columns(columns, out_features):
+    return columns != out_features and (
+        columns % _DENSE_COLUMN_ALIGN or out_features % _DENSE_COLUMN_ALIGN
+    )
+
+
+def _budget_columns(in_features, out_features, itemsize, budget):
+    columns = budget // (in_features * itemsize)
+    if columns >= out_features:
+        columns = out_features
+    else:
+        columns = 1 << (columns.bit_length() - 1) if columns >= 1 else 0
+        columns = max(columns, _DENSE_MIN_COLUMNS)
+        columns = min(columns, out_features)
+    return None if _unaligned_columns(columns, out_features) else columns
+
+
+def _bounded_row_chunk(rows, columns):
+    if rows * columns * 4 <= _DENSE_FP32_TILE_BYTES:
+        return rows
+    rows_per_chunk = _DENSE_FP32_TILE_BYTES // (columns * 4)
+    rows_per_chunk = max(rows_per_chunk, 64)
+    rows_per_chunk = 1 << (rows_per_chunk.bit_length() - 1)
+    return min(rows, rows_per_chunk)
+
+
+def _dense_tile_columns(in_features, out_features, rows, dtype):
+    """Return ``(columns, rows_per_chunk)`` for a tiled dense fallback, or ``None``."""
+    itemsize = _DENSE_TILE_ITEMSIZE.get(dtype)
+    if itemsize is None or in_features <= 0 or out_features <= 0 or rows <= 0:
+        return None
+    weight_bytes = in_features * out_features * itemsize
+    product_bytes = rows * out_features * 4
+    if rows < _DENSE_ROW_TILE_SWITCH:
+        up_projection = in_features <= 4096 and out_features > in_features
+        if rows <= 64:
+            if (
+                weight_bytes <= _DENSE_WEIGHT_TILE_THRESHOLD_BYTES
+                and product_bytes <= _DENSE_FP32_PRODUCT_TILE_THRESHOLD_BYTES
+            ):
+                return None
+            budget = (
+                _DENSE_WEIGHT_TILE_BYTES_NARROW_K
+                if in_features <= 4096
+                else _DENSE_WEIGHT_TILE_BYTES_SMALL_ROWS
+            )
+        else:
+            # Mid batches only tile large weights, or up-projection weights
+            # above 64 MiB where column splitting measured faster.
+            if not (
+                weight_bytes >= _DENSE_MID_WEIGHT_THRESHOLD_BYTES
+                or (
+                    up_projection
+                    and weight_bytes >= _DENSE_WEIGHT_TILE_THRESHOLD_BYTES
+                )
+            ):
+                return None
+            budget = (
+                _DENSE_MID_WIDE_K_TILE_BYTES
+                if 4096 < in_features <= 11008
+                else _DENSE_WEIGHT_TILE_BYTES_SMALL_ROWS
+            )
+        columns = _budget_columns(
+            in_features, out_features, itemsize, budget,
+        )
+        if columns is None:
+            return None
+        return columns, _bounded_row_chunk(rows, columns)
+
+    if rows < _DENSE_MID_ROW_SWITCH:
+        # Mid-size batches keep the full path unless the weight itself is huge;
+        # a wide column tile then avoids the measured narrow-tile regression.
+        if weight_bytes <= _DENSE_HUGE_WEIGHT_THRESHOLD_BYTES:
+            return None
+        columns = min(_DENSE_MID_COLUMNS, out_features)
+        if _unaligned_columns(columns, out_features):
+            return None
+        return columns, rows
+
+    if (
+        weight_bytes <= _DENSE_WEIGHT_TILE_THRESHOLD_BYTES
+        and product_bytes <= _DENSE_FP32_PRODUCT_TILE_THRESHOLD_BYTES
+    ):
+        return None
+    if (
+        in_features <= 4096
+        and out_features > _DENSE_NARROW_K_PREFILL_MAX_OUT
+    ):
+        # Measured on Ada: for narrow K, splitting very wide outputs makes
+        # the prefill GEMM slower than the single wide projection.
+        return None
+    columns = min(_DENSE_PREFILL_COLUMNS, out_features)
+    if _unaligned_columns(columns, out_features):
+        return None
+    if (
+        rows <= _DENSE_PREFILL_SMALL_ROW_MAX
+        and out_features <= _DENSE_PREFILL_SMALL_OUT_MAX
+    ):
+        row_chunk = rows
+    else:
+        row_chunk = min(rows, _DENSE_PREFILL_ROW_CHUNK)
+    return columns, row_chunk
+
+
+def _tiled_dense_eligible(
+    input, qweight, scales, qzeros, g_idx, bits, pack_bits, out_features,
+    rows, transpose, bias, columns,
+):
+    if transpose or torch.is_grad_enabled() or IS_ROCM:
+        return False
+    if input.device.type != "cuda" or input.dtype not in _DENSE_TILE_ITEMSIZE:
+        return False
+    if bias is not None and (bias.dim() != 1 or bias.shape[0] != out_features):
+        return False
+    if bits not in (2, 4, 8) or pack_bits not in (8, 16, 32) or pack_bits % bits:
+        return False
+    pack_scale = pack_bits // bits
+    if pack_scale < 1 or 32 % pack_scale:
+        return False
+    in_features = g_idx.shape[0]
+    if out_features % pack_scale or out_features % _DENSE_COLUMN_ALIGN:
+        return False
+    if (
+        qweight.shape != (triton.cdiv(in_features, pack_scale), out_features)
+        or scales.shape != (scales.shape[0], out_features)
+        or qzeros.shape != (scales.shape[0], out_features // pack_scale)
+        or g_idx.ndim != 1
+        or g_idx.shape[0] != in_features
+        or input.shape[-1] != in_features
+    ):
+        return False
+    if not (
+        qweight.device == scales.device == qzeros.device == g_idx.device == input.device
+    ):
+        return False
+    # Every tile must keep the kernel's 32-bit dense offset arithmetic in range.
+    if max(
+        in_features * columns, qweight.numel(), scales.numel(),
+        rows * out_features, out_features,
+    ) >= 2**31:
+        return False
+    return True
+
+
+def _tiled_quant_matmul(
+    input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, bias,
+    columns, row_chunk, out_features,
+):
+    flat_input = input.reshape(-1, input.shape[-1])
+    rows = flat_input.shape[0]
+    output = torch.empty(
+        (rows, out_features), device=input.device, dtype=input.dtype,
+    )
+    direct_mm = (
+        bias is None
+        and not torch.is_grad_enabled()
+        and input.dtype in (torch.float16, torch.bfloat16)
+    )
+    for start in range(0, out_features, columns):
+        end = min(start + columns, out_features)
+        weight_tile = dequant(
+            input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
+            columns=(start, end),
+        )
+        tile_bias = None if bias is None else bias[start:end]
+        for row_start in range(0, rows, row_chunk):
+            row_end = min(row_start + row_chunk, rows)
+            x_chunk = flat_input[row_start:row_end]
+            target = output[row_start:row_end, start:end]
+            if direct_mm:
+                # Same FP32 reduction and single output rounding as the
+                # untiled fast path; ``copy_`` casts into the output slice so
+                # no full-tile activation-dtype product is allocated.
+                product = torch.mm(x_chunk, weight_tile, out_dtype=torch.float32)
+                target.copy_(product)
+                del product
+            else:
+                tile = matmul_fp32_reduce(x_chunk, weight_tile, bias=tile_bias)
+                target.copy_(tile)
+                del tile
+        del weight_tile
+    shape = input.shape[:-1] + (out_features,)
+    return output if output.shape == shape else output.reshape(shape)
+
+
 def quant_matmul(input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, transpose=False, bias=None):
+    in_features = g_idx.shape[0]
+    out_features = scales.shape[1]
+    rows = (
+        input.numel() // input.shape[-1]
+        if input.dim() >= 2 and input.shape[-1]
+        else 0
+    )
+    plan = (
+        _dense_tile_columns(in_features, out_features, rows, input.dtype)
+        if not transpose and rows > 0 and input.shape[-1] == in_features
+        else None
+    )
+    if plan is not None:
+        columns, row_chunk = plan
+        if _tiled_dense_eligible(
+            input, qweight, scales, qzeros, g_idx, bits, pack_bits,
+            out_features, rows, transpose, bias, columns,
+        ):
+            qweight = qweight.contiguous()
+            scales = scales.contiguous()
+            qzeros = qzeros.contiguous()
+            g_idx = g_idx.contiguous()
+            return _tiled_quant_matmul(
+                input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq,
+                bias, columns, row_chunk, out_features,
+            )
     W = dequant(input.dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq)
     weight = W.t() if transpose else W
     # Match every other low-precision inference kernel: keep the reduction in
