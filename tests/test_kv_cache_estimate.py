@@ -205,6 +205,28 @@ def test_stage_head_counts_are_not_treated_as_scalar_attention_heads(heads):
     assert kv_cache_unavailable_reason(config) == "attention head shapes not declared"
 
 
+@pytest.mark.parametrize("field, value", [
+    ("num_attention_heads", 31.5),
+    ("num_attention_heads", float("inf")),
+    ("hidden_size", 4095.5),
+    ("head_dim", []),
+    ("head_dim", 63.5),
+    ("num_key_value_heads", ()),
+    ("num_key_value_heads", False),
+])
+def test_invalid_gqa_dimensions_leave_the_cache_estimate_unknown(field, value):
+    config = _gqa(**{field: value})
+    assert estimate_kv_cache(config, dtype=torch.float16) is None
+    assert kv_cache_unavailable_reason(config) == "attention head shapes not declared"
+
+
+@pytest.mark.parametrize("unspecified", [None, 0])
+def test_unspecified_gqa_dimensions_use_the_attention_shape(unspecified):
+    config = _gqa(head_dim=unspecified, num_key_value_heads=unspecified)
+    estimate = estimate_kv_cache(config, dtype=torch.float16)
+    assert set(_dims(estimate)) == {2 * 32 * 128}
+
+
 def test_unsupported_dtype_returns_none():
     assert estimate_kv_cache(_gqa(), dtype=torch.int8) is None
 
