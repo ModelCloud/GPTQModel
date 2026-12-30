@@ -249,6 +249,8 @@ class FORMAT(str, Enum):
     AAAC = "aaac"
     # SpQR two-level 3-bit affine grids with sparse FP16 outliers.
     SPQR = "spqr"
+    # SliM-LLM salience-driven groupwise mixed-precision layout.
+    SLIM_LLM = "slim_llm"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -347,6 +349,8 @@ class METHOD(str, Enum):
     # SpQR: GPTQ-style error compensation with two-level 3-bit grids and
     # sparse FP16 outlier storage.
     SPQR = "spqr"
+    # SliM-LLM: salience-driven groupwise mixed-precision quantization.
+    SLIM_LLM = "slim_llm"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -472,6 +476,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.AAAC: (4,),
     # SpQR v1 stores 3-bit two-level affine codes plus sparse FP16 outliers.
     METHOD.SPQR: (3,),
+    # SliM-LLM supports 2/3/4-bit average widths with +/-1-bit groups.
+    METHOD.SLIM_LLM: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1665,6 +1671,8 @@ def resolve_quant_format(
         return FORMAT.AAAC
     if method == METHOD.SPQR:
         return FORMAT.SPQR
+    if method == METHOD.SLIM_LLM:
+        return FORMAT.SLIM_LLM
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -4245,6 +4253,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.SPQR: {
         FORMAT.SPQR,
     },
+    METHOD.SLIM_LLM: {
+        FORMAT.SLIM_LLM,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -4359,6 +4370,9 @@ AAAC_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 SPQR_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.SPQR,
 )
+SLIM_LLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SLIM_LLM,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -4431,6 +4445,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.AAAC: METHOD.AAAC,
     FORMAT.SPQR: METHOD.SPQR,
+    FORMAT.SLIM_LLM: METHOD.SLIM_LLM,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -7325,6 +7340,7 @@ def _default_damp_percent(method: METHOD) -> float:
         METHOD.TESSERAQ,
         METHOD.OWQ,
         METHOD.SPQR,
+        METHOD.SLIM_LLM,
     ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
@@ -7360,6 +7376,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.OWQ,
         METHOD.GPTVQ,
         METHOD.SPQR,
+        METHOD.SLIM_LLM,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -8057,6 +8074,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.GPTVQ,
         METHOD.AAAC,
         METHOD.SPQR,
+        METHOD.SLIM_LLM,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
         METHOD.MACAQ,
@@ -16557,6 +16575,192 @@ class SpQRConfig(GPTQConfig):
         }
 
 
+SLIM_LLM_VALID_BITS: Tuple[int, ...] = (2, 3, 4)
+
+
+@dataclass
+class SlimLLMConfig(GPTQConfig):
+    """Configuration for SliM-LLM salience-driven groupwise mixed precision.
+
+    ``slim-llm-v1`` stores one average bit width per group as either ``N-1``,
+    ``N`` or ``N+1``, packed low-bit-first, plus FP16 per-row group affine
+    parameters.  The default base width is 3 bits with 128-column groups.
+    """
+
+    method: METHOD = field(default=METHOD.SLIM_LLM)
+    format: FORMAT = field(default=FORMAT.SLIM_LLM)
+    bits: int = field(default=3, metadata={"choices": list(SLIM_LLM_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    use_sba: bool = field(default=True)
+    use_sqc: bool = field(default=True)
+    salience_weight: float = field(default=1.0)
+    tau_radius: float = field(default=0.1)
+    tau_steps: int = field(default=50)
+    sba_tokens: int = field(default=512)
+    layout_version: str = field(default="slim-llm-v1")
+
+    _METHOD = METHOD.SLIM_LLM
+    _EXPORT_FORMATS = SLIM_LLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = SLIM_LLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "use_sba",
+        "use_sqc",
+        "salience_weight",
+        "tau_radius",
+        "tau_steps",
+        "sba_tokens",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        if self.desc_act not in (False, None):
+            raise ValueError("SlimLLMConfig: `desc_act` must be False for SliM-LLM.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError("SlimLLMConfig: SliM-LLM uses asymmetric affine grids; `sym` must be False.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in SLIM_LLM_VALID_BITS:
+            raise ValueError(
+                f"SlimLLMConfig: `bits` must be one of {list(SLIM_LLM_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int) or self.group_size <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `group_size` must be a positive integer, got {self.group_size!r}."
+            )
+        if not isinstance(self.use_sba, bool):
+            raise TypeError("SlimLLMConfig: `use_sba` must be a bool.")
+        if not isinstance(self.use_sqc, bool):
+            raise TypeError("SlimLLMConfig: `use_sqc` must be a bool.")
+        if (
+            isinstance(self.salience_weight, bool)
+            or not isinstance(self.salience_weight, (int, float))
+            or not math.isfinite(float(self.salience_weight))
+            or float(self.salience_weight) < 0.0
+        ):
+            raise ValueError(
+                "SlimLLMConfig: `salience_weight` must be a finite non-negative number, "
+                f"got {self.salience_weight!r}."
+            )
+        self.salience_weight = float(self.salience_weight)
+        if (
+            isinstance(self.tau_radius, bool)
+            or not isinstance(self.tau_radius, (int, float))
+            or not math.isfinite(float(self.tau_radius))
+            or not 0.0 <= float(self.tau_radius) < 1.0
+        ):
+            raise ValueError(
+                "SlimLLMConfig: `tau_radius` must be in [0, 1), "
+                f"got {self.tau_radius!r}."
+            )
+        self.tau_radius = float(self.tau_radius)
+        if isinstance(self.tau_steps, bool) or not isinstance(self.tau_steps, int) or self.tau_steps <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `tau_steps` must be a positive integer, got {self.tau_steps!r}."
+            )
+        if isinstance(self.sba_tokens, bool) or not isinstance(self.sba_tokens, int) or self.sba_tokens <= 0:
+            raise ValueError(
+                f"SlimLLMConfig: `sba_tokens` must be a positive integer, got {self.sba_tokens!r}."
+            )
+        if self.layout_version != "slim-llm-v1":
+            raise ValueError(
+                f"SlimLLMConfig: `layout_version` must be 'slim-llm-v1', got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "SlimLLMConfig: unsupported option(s) for SliM-LLM: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("SlimLLMConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "SlimLLMConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return SLIM_LLM_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        from .slim_llm_codec import slim_llm_stored_bpw
+
+        group_count = (4096 + self.group_size - 1) // self.group_size
+        bpw = slim_llm_stored_bpw(
+            4096, 4096, self.group_size, [self.bits] * group_count
+        )
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw "
+            f"for a large projection at an average {self.bits}-bit group width"
+        )
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                f"SlimLLMConfig: `{field}` must be one of {list(SLIM_LLM_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in SLIM_LLM_VALID_BITS:
+            raise ValueError(
+                f"SlimLLMConfig: `{field}` must be one of {list(SLIM_LLM_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SlimLLMConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], FORMAT.SLIM_LLM, field=f"dynamic['{layer_name}'].bits"
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+        }
+
+
 OMNIQUANT_VALID_BITS: Tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 
 
@@ -18844,6 +19048,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
     (METHOD.AAAC, FORMAT.AAAC, AAACConfig),
     (METHOD.SPQR, FORMAT.SPQR, SpQRConfig),
+    (METHOD.SLIM_LLM, FORMAT.SLIM_LLM, SlimLLMConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -18956,7 +19161,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, GPTVQConfig, SpQRConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, GPTVQConfig, SpQRConfig, SlimLLMConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

@@ -36,6 +36,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | [OWQ](owq.md) | 3- or 4-bit asymmetric row-grid codes plus high-precision weak columns | FP16/BF16/FP32; portable Torch decode with FP32 accumulation and one output cast | Required; selects weak columns from the calibration Hessian |
 | [RPTQ](rptq.md) | 2, 3, 4, or 8-bit per-cluster asymmetric affine codes | FP16/BF16, or dynamic/static 3/4/8-bit per-cluster activation fake-quantization; portable Torch decode | Required for GPTQ clusters; RTN fallback without samples |
 | [SqueezeLLM](squeezellm.md) | 3- or 4-bit per-row codebooks with sparse FP32 residuals | FP16/BF16; portable Torch decode with FP32 accumulation | Required; includes a per-sample squared-gradient Fisher pass |
+| [SliM-LLM](slim-llm.md) | 2–4-bit base width; per-group `N-1`/`N`/`N+1` assignment with FP16 per-row scales and zeros | FP16/BF16; portable Torch decode with FP32 accumulation | Required; Hessian salience, SBA, SQC, and GPTQ-style feedback |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |

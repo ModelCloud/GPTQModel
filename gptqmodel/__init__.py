@@ -545,6 +545,7 @@ from .quantization import (
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    SlimLLMConfig,
     SpQRConfig,
     SqueezeLLMConfig,
     T,

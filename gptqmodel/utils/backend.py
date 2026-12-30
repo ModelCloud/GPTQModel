@@ -123,6 +123,8 @@ class BACKEND(str, Enum):
     AAAC_TORCH = "aaac_torch"
     # SpQR two-level sparse decoder
     SPQR_TORCH = "spqr_torch"
+    # SliM-LLM mixed-precision group decoder
+    SLIM_LLM_TORCH = "slim_llm_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -265,6 +267,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "spqr": {
         BACKEND.TORCH: BACKEND.SPQR_TORCH,
+    },
+    "slim_llm": {
+        BACKEND.TORCH: BACKEND.SLIM_LLM_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {
