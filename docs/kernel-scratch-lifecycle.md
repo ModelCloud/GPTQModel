@@ -11920,6 +11920,123 @@ Scratch contract:
 - The full normalized Hessian and `eigvalsh` workspace remain live; they are
   required by every row's `addmm` and by the eigenvalue solve, respectively.
 
+## OSAQ spectral and row scratch
+
+OSAQ's preprocessor (`gptqmodel/quantization/osaq.py::osaq_preprocess`) runs
+after Hessian finalization and before GPTQ or AWQ grid fitting.  The previous
+implementation allocated a second full FP64 Hessian for `h + h.T`, validated
+the eigenvectors, selected basis and corrected weight with full-size boolean
+masks, and held five row-chunk planes for the softmax (`abs`, `logits`,
+`exp`, the unnormalized weights and the normalized replacement).  It then
+allocated a separate matmul product and add result, followed by a source-dtype
+cast plane.  GPTQ and AWQ also kept a corrected weight beside their disposable
+working weight, and AWQ built its FP64 Gram and then handed `osaq_preprocess`
+a second full copy.
+
+The solver now keeps the same arithmetic and ordering while bounding that
+scratch.  It symmetrizes the Hessian's lower triangle in row blocks using one
+scratch buffer of at most 16 MiB and at most one quarter of the matrix.  Every
+finiteness check on a 2-D tensor uses 4 MiB row tiles instead of a full boolean
+plane.  Each output-row chunk computes the softmax in place on one work plane,
+reuses that plane for `torch.mm(..., out=weights)` and the in-place correction
+add, and copies into the source dtype directly on the same device.  GPTQ hands
+its disposable working weight slice as the output buffer; AWQ hands its
+disposable FP64 Hessian as an owned input.  Public `osaq_preprocess` calls keep
+their default copy semantics and never mutate caller tensors.
+
+```mermaid
+flowchart TD
+    A["osaq_preprocess"] --> B["copy Hessian to FP64"]
+    B --> C["h + h.T full second plane"]
+    C --> D["eigh with full boolean masks"]
+    D --> E["row chunk: abs, logits, exp, weights"]
+    E --> F["matmul product, corrected plane and cast"]
+    F --> G["new corrected weight beside working copy"]
+    D -. "non-finite" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+```mermaid
+flowchart TD
+    P["GPTQ working weight"] --> O{"Owned buffers?"}
+    Q["AWQ disposable FP64 Hessian"] --> O
+    O -- "output buffer" --> A["osaq_preprocess"]
+    O -- "owned Hessian" --> A
+    O -- "public call" --> A
+    A --> B["block lower-triangle symmetrize<br/>scratch at most 16 MiB"]
+    B --> C["eigh and tiled finite checks"]
+    C --> D["row chunk: in-place softmax plane"]
+    D --> E["torch.mm out=weights then add_ w_chunk"]
+    E --> F["copy rows directly in source dtype"]
+    F --> G["return owned working weight or new copy"]
+    C -. "non-finite" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+The full FP64 `eigh` workspace still scales with the Hessian order, and the
+row correction uses PyTorch's fixed cuBLAS GEMM workspace on CUDA.  Those
+floors are unchanged; at wide inputs the eigensolve still dominates the peak.
+The bounded paths remove the extra FP64 Hessian copy, full boolean masks,
+row-chunk plane duplication, source-dtype cast plane and duplicate corrected
+weight where the caller transfers ownership.
+
+Measured on an NVIDIA GeForce RTX 4090 (physical GPU 3, `CUDA_VISIBLE_DEVICES=2`,
+driver 615.71.10, Torch 2.15.0+cu132) and the shared AMD Eng Sample
+100-000001458-01 host (4 Torch threads for CPU; the shared host was loaded
+throughout).
+GPU peak is the delta of `torch.cuda.max_memory_allocated()` around one solver
+call; CPU peak is sampled `VmRSS` with a 1 ms sampler.  GPU latency is the
+median of alternating baseline/candidate subprocess runs (seven rounds for
+`11008x1024`, three otherwise); CPU latency is the median of three alternating
+runs.  Other GPUs on the host were active, while GPU 3 was idle before each
+arm; latency has shared-host variance.
+
+| Case | Device | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| GPTQ OSAQ, 2048x1024 FP16 weight | CUDA | 99.3 MiB | **49.3 MiB** | -50.0 MiB (-50.4%) | 1.077 s | 1.129 s |
+| GPTQ OSAQ, 11008x1024 FP16 weight | CUDA | 136.6 MiB | **53.7 MiB** | -82.9 MiB (-60.7%) | 5.007 s | 5.213 s |
+| GPTQ OSAQ, 11008x4096 FP16 weight | CUDA | 772.3 MiB | 772.3 MiB | 0 (eigensolve floor) | 3.593 s | 3.596 s |
+| AWQ OSAQ, 11008x4096 weight, 8192 feature rows | CUDA | 900.3 MiB | **772.3 MiB** | -128.0 MiB (-14.2%) | 4.927 s | 4.935 s |
+| OSAQ solver, 4096x1024 FP16 weight | CPU | 206.9 MiB | **104.2 MiB** | -102.7 MiB (-49.6%) | 0.376 s | 0.364 s |
+| AWQ OSAQ, 2048x1024 weight, 2048 feature rows | CPU | 172.2 MiB | **86.4 MiB** | -85.8 MiB (-49.8%) | 0.228 s | 0.218 s |
+
+The 11008x1024 CUDA latency ranges overlapped heavily (baseline minimum
+4.735 s, candidate minimum 4.833 s), and the 2048x1024 arm's single fastest
+runs were 1.052 s and 1.059 s; the median differences are shared-host noise,
+not a kernel regression.  A later three-round confirmation reproduced every
+peak value exactly, while shared-host contention produced multi-second latency
+outliers (up to 18 s).  The row-chunk microbenchmark was faster in the
+candidate (`0.231 ms` versus `0.254 ms` per chunk), and the extra blockwise
+symmetrization kernels cost less than `0.1 ms` at order 1024.
+
+The regression is [tests/test_osaq_memory.py](../tests/test_osaq_memory.py).
+On the unmodified base commit `5d565b0f2`, the three peak-budget nodes fail at
+their intended assertions (CPU RSS 206.8 MiB > 150 MiB, CUDA peak 123.1 MiB >
+90 MiB, AWQ CPU RSS 172.2 MiB > 120 MiB), and the unpadded GPTQ ownership
+node fails because the returned tensor does not share the working weight's
+storage.  The TP-padded ownership case is a control because the baseline
+already returned the padded working tensor; it stays green.  After the change
+all ten nodes pass, including an autograd parity guard for public calls.  The public solver remains bitwise identical to the base
+on CPU and CUDA for FP32 and FP64 work dtypes, and owned-buffer calls match the
+public result bitwise.
+
+Scratch contract:
+
+- The symmetrization scratch is bounded by `min(16 MiB, size^2 * 8 / 4)`; the
+  lower triangle is updated in place and the upper entries required by later
+  blocks are untouched until read.
+- Row work uses one `_WORK_BYTES` budget of 16 MiB for the cast weight chunk
+  and one reused work plane; no full-size boolean plane is allocated for the
+  weight, Hessian, eigenvectors, basis or output.
+- Public `osaq_preprocess` keeps a new output tensor and never mutates its
+  arguments.  The GPTQ and AWQ processors opt into ownership only for tensors
+  they discard after the call.  A public call whose inputs require grad keeps
+  the out-of-place differentiable path.
+- The FP64 `eigh` workspace, the selected basis and the fixed cuBLAS GEMM
+  workspace are unchanged; the wide-input peak remains the eigensolve floor.
+
 ## OmniQuant quantization and block-training scratch
 
 OmniQuant's block trainer in `gptqmodel/quantization/omniquant.py` keeps a
