@@ -531,6 +531,31 @@ def decode_gptvq_weight(
     # ``validate_gptvq_tensors`` above already checked the table and scale;
     # decode directly instead of repeating that validation a second time.
     decoded_table = table.to(dtype) * scale.to(dtype)[:, None, None]
+    return _decode_gptvq_groups(
+        packed,
+        decoded_table,
+        out_features=out_features,
+        in_features=in_features,
+        group_rows=group_rows,
+        group_columns=group_columns,
+        vector_size=vector_size,
+        dtype=dtype,
+    )
+
+
+def _decode_gptvq_groups(
+    packed: torch.Tensor,
+    decoded_table: torch.Tensor,
+    *,
+    out_features: int,
+    in_features: int,
+    group_rows: int,
+    group_columns: int,
+    vector_size: int,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Decode already-validated packed groups with a prepared codebook."""
+
     row_blocks = out_features // group_rows
     col_blocks = in_features // group_columns
     vectors_per_row = group_columns // vector_size

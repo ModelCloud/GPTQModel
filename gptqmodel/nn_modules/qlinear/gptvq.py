@@ -27,6 +27,7 @@ from ...quantization.gptvq_codec import (
     GPTVQ_INDEX_BITS,
     GPTVQ_LAYOUT_VERSION,
     GPTVQ_VECTOR_SIZE,
+    _decode_gptvq_groups,
     decode_gptvq_weight,
     gptvq_group_count,
     validate_gptvq_tensors,
@@ -468,7 +469,11 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         )
         return decoded.to(dtype)
 
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+    ) -> torch.Tensor:
         if start % self.group_rows != 0 or stop % self.group_rows != 0:
             raise ValueError(
                 "GPTVQLinear decode tiles must align to whole row groups: "
@@ -477,16 +482,18 @@ class GPTVQLinear(WeightOnlyQuantLinear):
         groups_per_row_block = self.in_features // self.group_columns
         group_start = (start // self.group_rows) * groups_per_row_block
         group_stop = (stop // self.group_rows) * groups_per_row_block
-        return decode_gptvq_weight(
+        decoded_table = (
+            self.gptvq_codebook[group_start:group_stop].to(torch.float32)
+            * self.gptvq_codebook_scale[group_start:group_stop][:, None, None]
+        )
+        return _decode_gptvq_groups(
             self.gptvq_indices[group_start:group_stop],
-            self.gptvq_codebook[group_start:group_stop],
-            self.gptvq_codebook_scale[group_start:group_stop],
+            decoded_table,
             out_features=stop - start,
             in_features=self.in_features,
             group_rows=self.group_rows,
             group_columns=self.group_columns,
             vector_size=self.vector_size,
-            index_bits=self.index_bits,
             dtype=torch.float32,
         )
 
