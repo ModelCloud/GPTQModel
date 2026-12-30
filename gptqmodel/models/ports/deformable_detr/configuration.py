@@ -19,6 +19,10 @@ class DeformableDetrConfig(DetrConfig):
     two_stage: bool = False
     with_box_refine: bool = False
 
+    @property
+    def decoder_cross_attention_heads(self):
+        return self.decoder_attention_heads
+
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if self.two_stage or self.with_box_refine or self.feature_levels != 4:

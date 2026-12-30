@@ -4504,6 +4504,16 @@
       }
     }
   },
+  "lw_detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/lw_detr/config.json"},
+      "layers": {
+        "model.backbone.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "dab-detr": {
     "default": {
       "spec": {"fixture": "fixtures/ports/dab_detr/config.json"},
