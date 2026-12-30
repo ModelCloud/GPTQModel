@@ -272,6 +272,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
+- [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
