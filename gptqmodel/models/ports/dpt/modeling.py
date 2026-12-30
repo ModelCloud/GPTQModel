@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from functools import partial
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -13,8 +15,10 @@ from ..depth_anything.modeling import (
     RelativeDepthHead,
 )
 from ..runtime import can_return_tuple, capture_outputs
+from ..segformer.modeling import SegformerOutput
+from ..upernet.modeling import FeatureConv
 from ..vit.modeling import ViTAttn, ViTBackbone
-from .checkpoint import normalize_checkpoint_state
+from .checkpoint import normalize_checkpoint_state, segmentation_key
 from .configuration import DPTConfig
 
 
@@ -44,7 +48,7 @@ class DPTBackbone(ViTBackbone):
 
 class DPTNeck(DepthNeck):
     def __init__(self, config):
-        super().__init__(config)
+        super().__init__(config, batch_norm=config.use_batch_norm_in_fusion_residual)
         # The coarsest level has no skip input or corresponding released weights.
         self.fusion[0].skip_residual = None
         width = config.hidden_size
@@ -58,7 +62,16 @@ class DPTNeck(DepthNeck):
         return super().forward(projected, grid)
 
 
-class DPTForDepthEstimation(DinoV2ModelBase):
+class DPTMaskNeck(DPTNeck):
+    @staticmethod
+    def fusion_targets(pyramid):
+        # Double each coarser map even when a stride-two convolution rounded up an odd patch grid.
+        h, w = pyramid[-1].shape[-2:]
+        return [(h * scale, w * scale) for scale in (2, 4, 8, 16)]
+
+
+class DPTModelBase(DinoV2ModelBase):
+    neck_class = DPTNeck
     config_class = DPTConfig
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
@@ -71,10 +84,10 @@ class DPTForDepthEstimation(DinoV2ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
+        if config.architectures and config.architectures != [type(self).__name__]:
+            raise ValueError("DPT checkpoint architecture does not match the requested head")
         self.vit = DPTBackbone(config)
-        self.neck = DPTNeck(config)
-        self.depth_head = RelativeDepthHead(config)
-        self.post_init()
+        self.neck = self.neck_class(config)
 
     def get_input_embeddings(self):
         return None
@@ -85,11 +98,48 @@ class DPTForDepthEstimation(DinoV2ModelBase):
         if labels is not None:
             raise NotImplementedError("DPT supports inference without training labels")
         patch = self.config.patch_size
-        if pixel_values.ndim != 4 or min(pixel_values.shape[-2:]) < patch:
+        if pixel_values.ndim != 4 or not pixel_values.numel() or min(pixel_values.shape[-2:]) < patch:
             raise ValueError("DPT expects a batch of images containing at least one patch")
         grid = tuple(dim // patch for dim in pixel_values.shape[-2:])
         trace = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         features, states = self.vit(pixel_values, trace=trace)
         fused = self.neck(features, grid)[-1]
-        depth = self.depth_head(fused, tuple(dim * patch for dim in grid))
-        return DepthAnythingOutput(predicted_depth=depth, hidden_states=states)
+        return self.predict(fused, tuple(dim * patch for dim in grid), states)
+
+
+class DPTForDepthEstimation(DPTModelBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.depth_head = RelativeDepthHead(config)
+        self.post_init()
+
+    def predict(self, fused, size, states):
+        return DepthAnythingOutput(predicted_depth=self.depth_head(fused, size), hidden_states=states)
+
+
+class DPTMaskHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        width = config.fusion_hidden_size
+        self.features = FeatureConv(width, width)
+        self.dropout = nn.Dropout(config.semantic_classifier_dropout)
+        self.classifier = nn.Conv2d(width, config.num_labels, 1)
+
+    def forward(self, grid):
+        return self.classifier(self.dropout(self.features(grid)))
+
+
+class DPTForSemanticSegmentation(DPTModelBase):
+    neck_class = DPTMaskNeck
+    _normalize_checkpoint_state_dict = staticmethod(partial(normalize_checkpoint_state, translate=segmentation_key))
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.decode_head = DPTMaskHead(config)
+        # Preserve the training branch in exports without scoring it during inference.
+        self.auxiliary_head = DPTMaskHead(config) if config.use_auxiliary_head else None
+        self.post_init()
+
+    def predict(self, fused, size, states):
+        logits = F.interpolate(self.decode_head(fused), scale_factor=2, mode="bilinear", align_corners=True)
+        return SegformerOutput(logits=logits, hidden_states=states)

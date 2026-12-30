@@ -437,7 +437,7 @@ from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel, segformer_definition  # noqa: E402
 from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
-from .definitions.dpt import DPTQModel  # noqa: E402
+from .definitions.dpt import DPTQModel, dpt_definition  # noqa: E402
 from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
@@ -1297,6 +1297,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
+    if model_type == "dpt":
+        return dpt_definition(getattr(config, "architectures", None))
     if model_type == "beit":
         return beit_definition(getattr(config, "architectures", None))
 

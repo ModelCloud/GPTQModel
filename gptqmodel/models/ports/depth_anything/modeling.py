@@ -137,20 +137,23 @@ class DepthReassembly(nn.Module):
 
 
 class DepthResidual(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, batch_norm=False):
         super().__init__()
-        self.conv1 = nn.Conv2d(width, width, 3, padding=1)
-        self.conv2 = nn.Conv2d(width, width, 3, padding=1)
+        self.conv1 = nn.Conv2d(width, width, 3, padding=1, bias=not batch_norm)
+        self.conv2 = nn.Conv2d(width, width, 3, padding=1, bias=not batch_norm)
+        self.batch_norm1 = nn.BatchNorm2d(width) if batch_norm else nn.Identity()
+        self.batch_norm2 = nn.BatchNorm2d(width) if batch_norm else nn.Identity()
 
     def forward(self, state):
-        return state + self.conv2(F.relu(self.conv1(F.relu(state))))
+        hidden = self.batch_norm1(self.conv1(F.relu(state)))
+        return state + self.batch_norm2(self.conv2(F.relu(hidden)))
 
 
 class DepthFusion(nn.Module):
-    def __init__(self, width):
+    def __init__(self, width, batch_norm=False):
         super().__init__()
-        self.skip_residual = DepthResidual(width)
-        self.refine_residual = DepthResidual(width)
+        self.skip_residual = DepthResidual(width, batch_norm)
+        self.refine_residual = DepthResidual(width, batch_norm)
         self.projection = nn.Conv2d(width, width, 1)
 
     def forward(self, state, target, skip=None):
@@ -163,7 +166,7 @@ class DepthFusion(nn.Module):
 
 
 class DepthNeck(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, batch_norm=False):
         super().__init__()
         widths = config.neck_hidden_sizes
         fusion_width = config.fusion_hidden_size
@@ -172,7 +175,7 @@ class DepthNeck(nn.Module):
             for width, factor in zip(widths, config.reassemble_factors, strict=True)
         )
         self.laterals = nn.ModuleList(nn.Conv2d(width, fusion_width, 3, padding=1, bias=False) for width in widths)
-        self.fusion = nn.ModuleList(DepthFusion(fusion_width) for _ in widths)
+        self.fusion = nn.ModuleList(DepthFusion(fusion_width, batch_norm) for _ in widths)
 
     def forward(self, features, grid):
         pyramid = [
@@ -181,9 +184,14 @@ class DepthNeck(nn.Module):
         ]
         return self.fuse(pyramid)
 
-    def fuse(self, pyramid):
+    @staticmethod
+    def fusion_targets(pyramid):
         targets = [level.shape[-2:] for level in reversed(pyramid[:-1])]
         targets.append(tuple(2 * dim for dim in pyramid[0].shape[-2:]))
+        return targets
+
+    def fuse(self, pyramid):
+        targets = self.fusion_targets(pyramid)
         state = self.fusion[0](pyramid[-1], targets[0])
         outputs = [state]
         for fuse, target, skip in zip(self.fusion[1:], targets[1:], reversed(pyramid[:-1]), strict=True):

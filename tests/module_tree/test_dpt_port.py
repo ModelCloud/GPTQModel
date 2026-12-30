@@ -21,12 +21,14 @@ from gptqmodel import (
     HubConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.dpt import DPTQModel
+from gptqmodel.models.auto import select_model_definition
+from gptqmodel.models.definitions.dpt import DPTQModel, DPTSegmentationQModel
+from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.dpt.checkpoint import checkpoint_key, normalize_checkpoint_state
+from gptqmodel.models.ports.dpt.checkpoint import checkpoint_key, normalize_checkpoint_state, segmentation_key
 from gptqmodel.models.ports.dpt.configuration import DPTConfig
-from gptqmodel.models.ports.dpt.modeling import DPTForDepthEstimation
-from gptqmodel.models.ports.native.auto import NativeForDepthEstimation, NativeProcessor
+from gptqmodel.models.ports.dpt.modeling import DPTForDepthEstimation, DPTForSemanticSegmentation
+from gptqmodel.models.ports.native.auto import NativeForDepthEstimation, NativeForSemanticSegmentation, NativeProcessor
 
 
 _FIXTURE = Path(__file__).resolve().parent.parent / "fixtures/ports/dpt"
@@ -38,18 +40,22 @@ _TINY = {
 }
 
 
-def test_released_inventory_and_vit_plan():
-    config = DPTConfig.load(_FIXTURE)
+@pytest.mark.parametrize(("folder", "definition", "model_class", "count", "digest"), [
+    ("", DPTQModel, DPTForDepthEstimation, 458, "4ba4a5e9a3ac24fc140a30c99aef8e60e381dd98b164a662540f19d60c3c2242"),
+    ("ade", DPTSegmentationQModel, DPTForSemanticSegmentation, 524, "4dc12d0744c05254bb1fb23011224167fb88122f77d5fc51301bfcce7ce49e34"),
+])
+def test_released_inventory_and_vit_plan(folder, definition, model_class, count, digest):
+    config = DPTConfig.load(_FIXTURE / folder)
+    assert select_model_definition("dpt", config) is definition
+    assert local_model_loader_for_config(config.to_dict()) is definition.loader
     with torch.device("meta"):
-        model = DPTForDepthEstimation(config)
+        model = model_class(config)
     inventory = sorted((key, list(tensor.shape)) for key, tensor in model.state_dict().items())
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
-    assert len(inventory) == 458
-    assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
-        "4ba4a5e9a3ac24fc140a30c99aef8e60e381dd98b164a662540f19d60c3c2242"
-    )
-    plan = ModulePlan.from_tree(DPTQModel.module_tree)
-    wrapper = object.__new__(DPTQModel)
+    assert len(inventory) == count
+    assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(definition.module_tree)
+    wrapper = object.__new__(definition)
     assert len(model.vit.encoder.layers) == 24
     for layer in model.vit.encoder.layers:
         owners = {key.rpartition(".")[0] for key in layer.state_dict()}
@@ -95,27 +101,79 @@ def test_pixels_interpolated_tokens_and_depth_match_reference(implementation):
         torch.testing.assert_close(observed["predicted_depth"], external["predicted_depth"].reshape(requested))
 
 
+_ADE = dict(_TINY, architectures=["DPTForSemanticSegmentation"], num_labels=5,
+            use_batch_norm_in_fusion_residual=True, use_auxiliary_head=True)
+
+
+@pytest.mark.parametrize("side", [80, 96])
+@torch.inference_mode()
+def test_segmentation_matches_reference(side):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(82)
+        reference = oracle.DPTForSemanticSegmentation(oracle.DPTConfig(**_ADE, attn_implementation="eager")).eval()
+        model = DPTForSemanticSegmentation(DPTConfig(**_ADE, attn_implementation="eager")).eval()
+        pixels = torch.randn(2, 3, side, side)
+    state = normalize_checkpoint_state(reference.state_dict(), translate=segmentation_key)
+    skipped = {name for name in state if name.startswith("neck.fusion.0.skip_residual.")}
+    assert len(skipped) == 12
+    model.load_state_dict({k: v for k, v in state.items() if k not in skipped}, strict=True)
+    expected = reference(pixels, output_hidden_states=True)
+    actual = model(pixels, output_hidden_states=True)
+    assert actual.logits.shape == (2, 5, 96, 96)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    sizes = [(45, 27), (37, 41)]
+    processor = NativeProcessor.load(_FIXTURE / "ade", local_files_only=True)
+    external = oracle.DPTImageProcessor.from_pretrained(_FIXTURE / "ade", local_files_only=True)
+    torch.testing.assert_close(
+        processor.post_process_semantic_segmentation(actual, sizes),
+        external.post_process_semantic_segmentation(expected, sizes),
+    )
+    with pytest.raises(ValueError, match="requested head"):
+        DPTForDepthEstimation(model.config)
+    with pytest.raises(ValueError, match="batch"):
+        model(pixels[:0])
+
+
 @pytest.fixture()
-def tiny_release(tmp_path):
+def tiny_release(tmp_path, request):
+    segmentation = getattr(request, "param", False)
+    cls, fields = (DPTForSemanticSegmentation, _ADE) if segmentation else (DPTForDepthEstimation, _TINY)
     source = tmp_path / "bundle/variants/small"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(444)
-        model = DPTForDepthEstimation(DPTConfig(**_TINY, attn_implementation="eager")).eval().to(torch.bfloat16)
+        model = cls(DPTConfig(**fields, attn_implementation="eager")).eval().to(torch.bfloat16)
     state = model.state_dict()
     legacy = {
         "dpt.embeddings.patch_embeddings.projection.weight": "vit.embedder.patch_embedding.weight",
         "dpt.encoder.layer.0.attention.attention.query.weight": "vit.encoder.layers.0.self_attn.q.weight",
         "neck.reassemble_stage.readout_projects.2.0.weight": "neck.readouts.2.weight",
-        "neck.fusion_stage.layers.1.residual_layer1.convolution1.bias": "neck.fusion.1.skip_residual.conv1.bias",
-        "head.head.4.weight": "depth_head.conv3.weight",
     }
+    if segmentation:
+        legacy.update({
+            "neck.fusion_stage.layers.1.residual_layer1.batch_norm1.running_var": "neck.fusion.1.skip_residual.batch_norm1.running_var",
+            "head.head.4.weight": "decode_head.classifier.weight",
+            "auxiliary_head.head.4.weight": "auxiliary_head.classifier.weight",
+        })
+    else:
+        legacy.update({
+            "neck.fusion_stage.layers.1.residual_layer1.convolution1.bias": "neck.fusion.1.skip_residual.conv1.bias",
+            "head.head.4.weight": "depth_head.conv3.weight",
+        })
     for published, owner in legacy.items():
-        assert checkpoint_key(published) == owner
+        assert (segmentation_key if segmentation else checkpoint_key)(published) == owner
         state[published] = state.pop(owner)
     model.save(source, state_dict=state)
-    processor = json.loads((_FIXTURE / "preprocessor_config.json").read_text())
+    assets = _FIXTURE / "ade" if segmentation else _FIXTURE
+    processor = json.loads((assets / "preprocessor_config.json").read_text())
     processor["size"] = {"height": 64, "width": 96}
     (source / "preprocessor_config.json").write_text(json.dumps(processor), encoding="utf-8")
+    if segmentation:
+        native = NativeForSemanticSegmentation.load(
+            tmp_path / "bundle", subfolder="variants/small", local_files_only=True, dtype=torch.bfloat16,
+        )
+        torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
     return source, model
 
 
@@ -135,8 +193,9 @@ def test_native_nested_processor_and_depth_load(tiny_release):
     torch.testing.assert_close(wrapper(**pixels).predicted_depth, result, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("tiny_release", [False, True], indirect=True, ids=["depth", "segmentation"])
 @pytest.mark.parametrize("recipe", ["gptq", "awq"])
-def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, tmp_path, recipe):
+def test_calibration_save_and_reload_preserve_dense_dpt_owners(tiny_release, tmp_path, recipe):
     source, dense = tiny_release
     quant = (
         GPTQConfig(bits=4, group_size=-1, desc_act=False, fallback=None, device="cpu")
@@ -163,7 +222,8 @@ def test_calibration_save_and_reload_preserve_dense_depth_owners(tiny_release, t
     assert packed.processor.image_processor.size == {"height": 64, "width": 96}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
     with torch.inference_mode():
-        before = working(**working.processor(held_out)).predicted_depth
-        after = packed(**packed.processor(held_out)).predicted_depth
+        field = "logits" if isinstance(dense, DPTForSemanticSegmentation) else "predicted_depth"
+        before = working(**working.processor(held_out))[field]
+        after = packed(**packed.processor(held_out))[field]
     assert after.dtype == torch.bfloat16 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)

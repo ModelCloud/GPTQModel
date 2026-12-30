@@ -219,7 +219,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
-| [DPT Large](#dpt-large) | `dpt` |
+| [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
@@ -1709,6 +1709,37 @@ GPTQ and plain AWQ quantize six attention and MLP projections in each of
 24 encoder blocks. Patch embeddings, readouts, reassembly, fusion and the
 depth head stay dense. The first fusion block has no skip input, so the
 native model omits its unused skip branch, matching the published weights.
+
+### DPT Large ADE20K
+
+[Intel DPT Large ADE20K](https://huggingface.co/Intel/dpt-large-ade/tree/5ca59e2439c8340340eafccba2377816903f444a)
+labels pixels with one of 150 classes. Use
+`model = GPTQModel.load("Intel/dpt-large-ade", convert_bin=True)` to convert
+the legacy weights once with DataShoal. For an RGB PIL image, run
+`output = model(**model.processor(image))`. To recover the original dimensions,
+use `model.processor.post_process_semantic_segmentation(output, [(image.height, image.width)])[0]`.
+This resizes the class scores before selecting each pixel's label.
+
+| DPT checkpoint | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Depth estimation | Depth map | Same depth map |
+| Semantic segmentation | Rejected | Batch-normalized fusion and pixel classifier |
+| Hybrid backbone | Rejected | Rejected |
+
+```mermaid
+flowchart LR
+    A[DPTConfig] -->|Projected ViT| B[DPTBackbone]
+    A -->|Hybrid| C[Reject]
+    B --> D[DPTNeck]
+    D -->|Depth| E[RelativeDepthHead]
+    D -->|Segmentation| F[DPTMaskHead]
+    F --> G[Upsample class scores]
+```
+
+The released processor uses 480 × 480 inputs. Calibrate with rows from
+`model.processor(image)`. GPTQ and plain AWQ pack 144 projections across 24
+encoder blocks. Fusion, readouts, segmentation and auxiliary heads stay dense.
+The auxiliary head is retained for export and skipped during inference.
 
 ### Depth Anything V2 Small
 
