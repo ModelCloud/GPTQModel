@@ -32,7 +32,8 @@ from functools import lru_cache
 from typing import Optional
 
 import torch
-import torch.nn.functional as F
+
+from gptqmodel_torch.kv_codec import _hadamard, _pack_codes, _rotate, _unpack_codes, _unrotate
 
 from ..models.ports.runtime import (
     CacheLayerMixin,
@@ -214,61 +215,6 @@ def _sign_values(dim: int, seed: int) -> tuple[int, ...]:
     return tuple(int(value) for value in (values * 2 - 1).tolist())
 
 
-def _hadamard(x: torch.Tensor) -> torch.Tensor:
-    """Unnormalized Walsh-Hadamard transform over the last dimension."""
-
-    dim = x.shape[-1]
-    if dim <= 0 or dim & (dim - 1):
-        raise ValueError(f"TurboQuant Hadamard transform needs a power-of-two width, got {dim}")
-    shape = x.shape
-    result = x.to(torch.float32)
-    if torch.is_grad_enabled() and x.requires_grad:
-        # Autograd cannot record an out= kernel; keep the differentiable path.
-        stride = 1
-        while stride < dim:
-            result = result.reshape(*shape[:-1], dim // (2 * stride), 2, stride)
-            left = result[..., 0, :]
-            right = result[..., 1, :]
-            result = torch.cat((left + right, left - right), dim=-1).reshape(shape)
-            stride *= 2
-        return result
-    if not result.is_contiguous():
-        result = result.contiguous()
-    elif result.data_ptr() == x.data_ptr():
-        # ``to(float32)`` returns the input for an FP32 tensor. Copy it once so
-        # the ping-pong buffers below never write through to the caller's input.
-        result = result.clone()
-    # Reuse two full-size buffers across all butterfly stages instead of
-    # allocating the sum, difference and concatenation temporaries at every
-    # stage. Both operations keep the same FP32 arithmetic and order.
-    scratch = torch.empty_like(result)
-    stride = 1
-    while stride < dim:
-        pair_shape = (*shape[:-1], dim // (2 * stride), 2, stride)
-        src = result.view(pair_shape)
-        dst = scratch.view(pair_shape)
-        torch.add(src[..., 0, :], src[..., 1, :], out=dst[..., 0, :])
-        torch.sub(src[..., 0, :], src[..., 1, :], out=dst[..., 1, :])
-        result, scratch = scratch, result
-        stride *= 2
-    return result
-
-
-def _rotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
-    """Apply ``H D / sqrt(d)``, the normalized random rotation."""
-
-    return _hadamard(x * signs) / math.sqrt(x.shape[-1])
-
-
-def _unrotate(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
-    """Apply ``D H / sqrt(d)``, the inverse of :func:`_rotate`."""
-
-    result = _hadamard(x)
-    if torch.is_grad_enabled() and result.requires_grad:
-        return result * signs / math.sqrt(x.shape[-1])
-    return result.mul_(signs).div_(math.sqrt(x.shape[-1]))
-
-
 def _qjl_project(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Apply the unnormalized Hadamard QJL sketch ``H D``."""
 
@@ -282,42 +228,6 @@ def _qjl_inverse(x: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     if torch.is_grad_enabled() and result.requires_grad:
         return result * signs
     return result.mul_(signs)
-
-
-def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
-    """Pack ``bits``-wide codes along the last dimension into ``uint8`` words."""
-    if codes.shape[-1] == 0:
-        return torch.empty((*codes.shape[:-1], 0), dtype=torch.uint8, device=codes.device)
-    groups = codes.shape[-1]
-    pad = (-groups) % 8
-    if pad:
-        codes = F.pad(codes, (0, pad), value=0)
-    num_groups = (groups + pad) // 8
-    grouped = codes.reshape(*codes.shape[:-1], num_groups, 8).to(torch.int64)
-    shifts = torch.arange(8, dtype=torch.int64, device=codes.device) * bits
-    packed = torch.bitwise_left_shift(grouped, shifts).sum(dim=-1)
-    byte_shifts = torch.arange(bits, dtype=torch.int64, device=codes.device) * 8
-    return torch.stack(
-        [torch.bitwise_right_shift(packed, shift) & 0xFF for shift in byte_shifts],
-        dim=-1,
-    ).reshape(*codes.shape[:-1], num_groups * bits).to(torch.uint8)
-
-
-def _unpack_codes(packed: torch.Tensor, bits: int, width: int) -> torch.Tensor:
-    """Unpack ``bits``-wide codes and trim the padding to ``width``."""
-    if packed.shape[-1] == 0 or width == 0:
-        return torch.empty((*packed.shape[:-1], width), dtype=torch.int64, device=packed.device)
-    num_groups = packed.shape[-1] // bits
-    grouped = packed.reshape(*packed.shape[:-1], num_groups, bits).to(torch.int64)
-    byte_shifts = torch.arange(bits, dtype=torch.int64, device=packed.device) * 8
-    packed_words = torch.bitwise_left_shift(grouped, byte_shifts).sum(dim=-1)
-    shifts = torch.arange(8, dtype=torch.int64, device=packed.device) * bits
-    # Write the shifted codes directly into their final int64 buffer and mask
-    # in place, instead of materializing a second full-size int64 tensor.
-    codes = torch.empty((*packed.shape[:-1], num_groups, 8), dtype=torch.int64, device=packed.device)
-    torch.bitwise_right_shift(packed_words.unsqueeze(-1), shifts, out=codes)
-    codes.bitwise_and_((1 << bits) - 1)
-    return codes.reshape(*packed.shape[:-1], num_groups * 8)[..., :width]
 
 
 def _channel_mean(x: torch.Tensor) -> torch.Tensor:

@@ -390,6 +390,7 @@ class AXK1Model(DeepseekV3Model):
 
 
 class AXK1ForCausalLM(_Head):
+    logits_in_fp32 = DeepseekV3ForCausalLM.logits_in_fp32
     config_class = AXK1Config
     decoder = AXK1Model
     forward = DeepseekV3ForCausalLM.forward

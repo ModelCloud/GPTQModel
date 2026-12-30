@@ -1586,7 +1586,7 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
-            kv: Optional[TurboQuantConfig | SealKVConfig] = None,
+            kv: Optional[bool | TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         if dtypes is not None:
@@ -1629,6 +1629,8 @@ class GPTQModel:
         if dtype is not None:
             kwargs["dtype"] = dtype
         quantize_config = quant
+        if type(kv) is bool:
+            kv = SealKVConfig() if kv else None
         if state is not None and kv is not None:
             raise ValueError(
                 "GPTQModel.load: `state` (LeapQuant) and `kv` "

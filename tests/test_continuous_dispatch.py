@@ -231,3 +231,14 @@ def test_full_prompt_late_join_with_equal_prompt_lengths():
     assert dispatch.step() == [("first", 2, True), ("late", 5, False)]
     assert dispatch.step() == [("late", 0, True)]
     assert positions == [[[0, 1, 2]], [[3]], [[0, 1, 2]], [[3]]]
+
+
+def test_partial_prefix_replays_only_divergent_tail():
+    model = RecordingDecoder()
+    dispatch = ContinuousDispatch(model, device="cpu", dtype=torch.float32, page_size=4)
+    dispatch.submit("first", [1, 2, 3, 4, 5], max_new_tokens=1)
+    for _ in range(5):
+        dispatch.step()
+    dispatch.submit("branch", [1, 2, 8], max_new_tokens=1)
+    assert dispatch.step() == [("branch", 1, True)]
+    assert model.positions[-1] == [2]

@@ -908,8 +908,7 @@ For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/G
 ### Continuous decoding with a native KV cache
 
 For a supported text decoder on one CPU or GPU, submit requests to a
-background worker. Keep the model in evaluation mode with unquantized KV
-and no CPU offload hooks. On a multi-GPU host, load on one device such as
+background worker. Keep the model in evaluation mode without CPU offload hooks. On a multi-GPU host, load on one device such as
 `device="cuda:0"`. The futures return only the newly generated token IDs.
 
 ```python
@@ -924,6 +923,16 @@ Replace the example IDs with IDs from your tokenizer. These short prompts
 illustrate concurrent submission. For a worked example that reuses two
 complete pages, see [prefix reuse and manual scheduling](docs/continuous-decoding.md).
 The guide also covers multimodal requests and model-specific outputs.
+
+#### KV caching
+
+Paging stores KV in fixed-size blocks. Radix matching lets requests on the
+same dispatcher share complete pages and fork matching dense prefixes.
+Set `max_prefix_pages=0` to disable reuse while keeping paging. Dense KV is
+the default. Pass `kv_cache=PagedKVConfig(quantize=True)` to select SealKV
+K4V4 on supported text decoders. Use `batcher.cache_stats()` to see hits,
+reused tokens, evictions and storage savings.
+[KV caching, configuration and examples](docs/continuous-decoding.md#kv-caching)
 
 ### Standalone 4-bit conversion and inference
 

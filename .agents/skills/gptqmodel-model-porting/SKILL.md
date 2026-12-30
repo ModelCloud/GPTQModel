@@ -72,6 +72,22 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    configuration, or processor modules. The release and reference specify
    the behavior. The GPT-QModel implementation owns the code and structure.
 
+## Continuous decoder onboarding
+
+Follow the [paged KV contract](../../../contracts/model/paged-kv.md). Route new
+text heads through `resolve_dispatch_model` or the shared standalone decoder.
+Pass the supplied cache and stable layer index after positional transforms.
+Preserve the shared dispatcher defaults and forward `kv_cache` overrides.
+Use `cache.attend` for ordinary single-query softmax when available, falling
+back to `cache.update` only when it returns None. Never update twice.
+Use complete-boundary snapshots for recurrent state and keep media private.
+
+Add a native parity fixture for every new causal head. The fixture sweep in
+`tests/test_continuous_dispatch_families.py` checks late admission, actual
+reuse and cold greedy parity. Standalone and specialized ports need equivalent
+coverage. Verify with `tests/test_paged_kv.py` and the model's own fixture.
+Document replay or private-state exceptions in the model's coverage entry.
+
 ## Modeling vocabulary
 
 Read the [repository modeling vocabulary](../../../MODELING_VOCABULARY.md)

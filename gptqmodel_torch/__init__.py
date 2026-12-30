@@ -5,6 +5,11 @@
 """Torch primitives shared by GPT-QModel quantizers and inference backends."""
 
 
+from .kv_codec import KVBitsConfig as KVBitsConfig
+from .paged_kv import CacheStats as CacheStats
+from .paged_kv import PagedKVConfig as PagedKVConfig
+
+
 def load_llama_checkpoint(src, *, device="cpu", dtype=None):
     """Load a local 4-bit AWQ GEMM Llama checkpoint for token-ID inference.
 
