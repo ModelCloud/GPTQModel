@@ -239,6 +239,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
+| [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -2220,6 +2221,37 @@ flowchart LR
     E --> G["Filter and scale detections"]
     F --> G
     G --> H["Page regions in reading order"]
+```
+
+### PP-DocLayoutV3
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV3_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_safetensors/tree/e4f489dc536556fc1be02b973ba06756e0d4a2ac)
+and an RGB document page. The processor resizes pages to 800 × 800.
+Call `processor.post_process_object_detection` with the original page sizes
+to get boxes, scores, labels and `order_seq` in reading order. The detector
+also returns `out_masks` with one grid of logits per query at quarter resolution.
+Use `outputs.out_masks > 0` for binary masks. Polygon tracing is outside this port.
+
+Calibrate with document images. GPTQ and plain AWQ pack the six attention
+and feed-forward projections in the intra-scale encoder. The backbone,
+mask pyramid, decoder, shared detection heads and order head stay dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV3ImageProcessor"] --> B{"BCHW page with sides divisible by 32?"}
+    B -->|No| X["ValueError"]
+    B -->|Yes| C["DFineBackbone"]
+    C -->|Coarse stages| D["RTDetrV2HybridEncoder"]
+    C -->|Fine stage| E["Mask features"]
+    D --> F["MaskPyramid"]
+    F --> E
+    E --> G["mask_boxes"]
+    D -->|Top queries| G
+    G --> H["BoxRefinement"]
+    H --> I["Boxes, scores and reading order"]
+    E --> J["Query masks"]
+    H --> J
 ```
 
 ### RT-DETR R18
