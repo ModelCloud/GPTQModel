@@ -179,15 +179,15 @@ class Plamo3Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.attn_heads = config.attn_heads
-        self.kv_heads = config.key_value_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.attn_heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 
         q_width = self.attn_heads * self.head_dim
-        kv_width = self.kv_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         self.fused_qkv = nn.Linear(
             config.hidden_size, q_width + 2 * kv_width, bias=False
         )
@@ -209,15 +209,15 @@ class Plamo3Attn(nn.Module):
         batch, sequence_length, _ = hidden_states.shape
         qkv = self.fused_qkv(hidden_states)
         q_width = self.attn_heads * self.head_dim
-        kv_width = self.kv_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         query = qkv[..., :q_width].view(
             batch, sequence_length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         key = qkv[..., q_width : q_width + kv_width].view(
-            batch, sequence_length, self.kv_heads, self.head_dim
+            batch, sequence_length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
         value = qkv[..., q_width + kv_width :].view(
-            batch, sequence_length, self.kv_heads, self.head_dim
+            batch, sequence_length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
 
         query = self.q_norm(query)

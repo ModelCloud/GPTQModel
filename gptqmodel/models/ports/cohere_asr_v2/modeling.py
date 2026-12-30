@@ -117,12 +117,12 @@ class DecoderAttn(nn.Module):
         self.index = index
         self.cross = cross
         self.attn_heads = cfg.attn_heads
-        self.kv_heads = self.attn_heads if cross else cfg.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.kv_heads
+        self.key_value_heads = self.attn_heads if cross else cfg.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.dim = cfg.head_dim
         self.q = nn.Linear(cfg.hidden_size, self.attn_heads * self.dim, bias=cfg.attention_bias)
-        self.k = nn.Linear(cfg.hidden_size, self.kv_heads * self.dim, bias=cfg.attention_bias)
-        self.v = nn.Linear(cfg.hidden_size, self.kv_heads * self.dim, bias=cfg.attention_bias)
+        self.k = nn.Linear(cfg.hidden_size, self.key_value_heads * self.dim, bias=cfg.attention_bias)
+        self.v = nn.Linear(cfg.hidden_size, self.key_value_heads * self.dim, bias=cfg.attention_bias)
         self.out = nn.Linear(self.attn_heads * self.dim, cfg.hidden_size, bias=cfg.attention_bias)
         self.q_norm = nn.RMSNorm(self.dim, eps=cfg.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.dim, eps=cfg.rms_norm_eps)
@@ -135,8 +135,8 @@ class DecoderAttn(nn.Module):
             layer = cache.cross_attention_cache.layers[self.index]
             k, v = layer.keys, layer.values
         else:
-            k = self.k_norm(self.k(source).unflatten(-1, (self.kv_heads, self.dim))).transpose(1, 2)
-            v = self.v(source).unflatten(-1, (self.kv_heads, self.dim)).transpose(1, 2)
+            k = self.k_norm(self.k(source).unflatten(-1, (self.key_value_heads, self.dim))).transpose(1, 2)
+            v = self.v(source).unflatten(-1, (self.key_value_heads, self.dim)).transpose(1, 2)
             if not self.cross:
                 k = rotate(k, tables)
             if cache is not None:
