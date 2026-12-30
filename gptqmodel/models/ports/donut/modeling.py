@@ -248,10 +248,14 @@ class DonutVisionEncoder(TypedModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, pixel_values, **kwargs):
+    def forward(self, pixel_values, *, bool_masked_pos=None, **kwargs):
         if pixel_values is None or pixel_values.ndim != 4 or not pixel_values.numel():
             raise ValueError("Donut requires a nonempty pixel tensor with shape [batch, channels, height, width]")
         hidden, height, width = self.patch_embedding(pixel_values)
+        if bool_masked_pos is not None:
+            if not hasattr(self.patch_embedding, "mask_token"):
+                raise ValueError("Patch masking requires a mask token")
+            hidden = torch.where(bool_masked_pos.unsqueeze(-1), self.patch_embedding.mask_token, hidden)
         for stage in self.stages:
             hidden, height, width, _ = stage(hidden, height, width)
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden.mean(dim=1))

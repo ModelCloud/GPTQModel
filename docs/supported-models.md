@@ -225,7 +225,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
-| [Swin Tiny](#swin-tiny) | `swin` |
+| [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -1232,6 +1232,21 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### Swin Base SimMIM
+
+[Swin Base SimMIM](https://huggingface.co/microsoft/swin-base-simmim-window6-192/tree/d5c0bac35edfdcf83e0c9ffe063435970651990a)
+reconstructs normalized RGB pixels. Load with `GPTQModel.load`, then use
+`batch = model.processor(image)` for a 192 × 192 input. Supply one boolean
+per patch in row-major order. For example, `mask = torch.rand(1, 2304) < 0.6`
+hides about 60% of the patches. On CPU, `model(**batch, bool_masked_pos=mask)`
+returns `reconstruction` and the mean absolute error `loss` over masked pixels.
+Omitting the mask reconstructs the whole image without evaluating loss.
+
+For calibration, include `bool_masked_pos` alongside `pixel_values` in each
+sample. GPTQ and plain AWQ pack 12 projections in the last Swin stage at
+4 bits and group size 32. The patch embedding, mask token, first three
+stages, norms, relative positions and pixel shuffle decoder remain dense.
 
 ### Data2Vec Vision Base
 

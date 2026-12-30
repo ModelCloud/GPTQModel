@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the final Swin classification stage."""
+"""Quantize the final Swin stage."""
+
+from dataclasses import replace
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -33,3 +35,20 @@ class SwinQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class SwinMaskedQModel(SwinQModel):
+    loader = replace(
+        SwinQModel.loader,
+        model_class="gptqmodel.models.ports.swin.modeling.SwinForMaskedImageModeling",
+    )
+    modality = [MODALITY.MASKED_IMAGE_MODELING]
+    lm_head = "decoder.0"
+
+
+def swin_definition(architectures):
+    if architectures and list(architectures) == ["SwinForMaskedImageModeling"]:
+        return SwinMaskedQModel
+    if architectures and list(architectures) != ["SwinForImageClassification"]:
+        raise ValueError(f"Unsupported Swin architecture {architectures}")
+    return SwinQModel
