@@ -264,3 +264,38 @@ def test_cuda_k4v4_storage_matches_separate_fields(width):
         assert actual.untyped_storage().data_ptr() == packed.storage.data_ptr()
         assert torch.equal(actual, expected)
     assert torch.equal(packed.read(), reference.read())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+def test_cuda_page_table_reuse_and_fork():
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.paged_kv_cuda import decode
+
+    torch.manual_seed(91)
+    codec = PageCodec(PagedKVConfig(quantize=True), "cuda")
+    q = torch.randn(4, 1, 64, device="cuda", dtype=torch.float16)
+    layers = {(i, slot): q.new_empty(2, 16, 64).normal_() for i in range(2) for slot in range(2)}
+    packed = codec.pack_page(layers)
+    assert len({x.storage.untyped_storage().data_ptr() for x in packed.values()}) == 1
+    for name, rows in packed.items():
+        assert torch.equal(rows.read(), codec.pack(layers[name], name[1]).read())
+    tail = (layers[0, 0], layers[0, 1])
+    tables = {}
+
+    def run(branch, length):
+        pages = [(packed[branch, 0], packed[branch, 1]), tail]
+        result = decode(q, pages, length, None, tables, 0)
+        torch.testing.assert_close(result, decode(q, pages, length, None))
+        return tables[0]
+
+    first = run(0, 1)
+    assert run(0, 2) is first
+    second = run(1, 3)
+    assert second is not first
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        assert run(1, 4) is not second
+    torch.cuda.current_stream().wait_stream(stream)

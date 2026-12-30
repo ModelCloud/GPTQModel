@@ -27,8 +27,8 @@ def _check(result):
 def _kernel(device, width, bf16, packed):
     major, minor = torch.cuda.get_device_capability(device)
     flags = [f"-arch=sm_{major}{minor}", f"-DWIDTH={width}", f"-DBF16={int(bf16)}", f"-DPACKED={int(packed)}"]
-    if packed and width == 128:
-        flags.append("--maxrregcount=52")
+    if packed:
+        flags.append(f"--maxrregcount={40 if width == 64 else 52}")
     program = _check(nvrtc.nvrtcCreateProgram(_SOURCE.read_bytes(), _SOURCE.name.encode(), 0, [], []))
     try:
         status, = nvrtc.nvrtcCompileProgram(program, len(flags), [flag.encode() for flag in flags])
@@ -44,7 +44,7 @@ def _kernel(device, width, bf16, packed):
     return module, _check(driver.cuModuleGetFunction(module, b"cutlass_paged_decode"))
 
 
-def decode(q, pages, length, scale):
+def decode(q, pages, length, scale, tables=None, layer=None):
     from .paged_kv import SealedRows
 
     if (q.ndim != 3 or q.size(1) != 1 or q.stride(-1) != 1 or not q.is_cuda
@@ -68,8 +68,21 @@ def decode(q, pages, length, scale):
         # Codes and mean each use one nibble per element. BF16 step
         # and scales add one word per head and per token respectively.
         slot_bytes = heads * 17 * (width // 2 + 2)
+    # A request owns the table only until its next seal. Keep strong references
+    # to immutable slots and require identity on every hit, including forks.
+    table = None
+    if packed and tables is not None:
+        stream = torch.cuda.current_stream(q.device).cuda_stream
+        signature = (q.device, q.dtype, heads, width, stream)
+        entry = tables.get(layer)
+        if entry is not None:
+            previous, slots, candidate = entry
+            if (previous == signature and len(slots) == len(pages) - 1
+                    and all(a is c and b is d for (a, b), (c, d) in zip(slots, pages))):
+                table = candidate
     pointers = []
-    for i, pair in enumerate(pages):
+    for i in range(0 if table is None else len(pages) - 1, len(pages)):
+        pair = pages[i]
         if len(pair) != 2:
             return None
         for x in pair:
@@ -91,7 +104,11 @@ def decode(q, pages, length, scale):
     with torch.cuda.device(q.device):
         if torch.cuda.is_current_stream_capturing():
             return None
-        table = torch.tensor(pointers, dtype=torch.int64, pin_memory=True, device="cpu").to(q.device, non_blocking=True)
+        if table is None:
+            host = torch.tensor(pointers, dtype=torch.int64, pin_memory=True, device="cpu")
+            table = host.to(q.device, non_blocking=True)
+            if packed and tables is not None:
+                tables[layer] = (signature, tuple((a, b) for a, b in pages[:-1]), table)
         out = torch.empty_like(q, memory_format=torch.contiguous_format)
         with _COMPILE_LOCK:
             _, kernel = _kernel(q.device, width, q.dtype == torch.bfloat16, packed)

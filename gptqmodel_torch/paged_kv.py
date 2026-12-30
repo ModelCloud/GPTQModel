@@ -91,7 +91,33 @@ class PageCodec:
         self.device = device
         self.tables = {}
 
-    def pack(self, tensor, slot):
+    def _compact(self, tensor):
+        return (tensor.is_cuda and torch.version.hip is None and tensor.size(-1) in (64, 128)
+                and tensor.ndim == 3 and tensor.size(1) == 16 and self.config.bits == KVBitsConfig(4, 4)
+                and tensor.dtype in (torch.float16, torch.bfloat16))
+
+    def pack_page(self, layers):
+        # All slots in an immutable page share its lifetime. Allocate once
+        # per device and write fields directly into disjoint byte ranges.
+        sizes = {}
+        totals = {}
+        for name, rows in layers.items():
+            if self._compact(rows):
+                size = rows.size(0) * 17 * (rows.size(-1) // 2 + 2)
+                offset = totals.get(rows.device, 0)
+                sizes[name] = (offset, size)
+                totals[rows.device] = offset + size
+        buffers = {dev: torch.empty(n, device=dev, dtype=torch.uint8) for dev, n in totals.items()}
+        packed = {}
+        for name, rows in layers.items():
+            storage = None
+            if name in sizes:
+                offset, size = sizes[name]
+                storage = buffers[rows.device].narrow(0, offset, size)
+            packed[name] = self.pack(rows, name[1], storage)
+        return packed
+
+    def pack(self, tensor, slot, storage=None):
         width = tensor.size(-1)
         if width < 8 or width & (width - 1):
             raise ValueError("SealKV requires power-of-two KV widths of at least 8")
@@ -103,13 +129,8 @@ class PageCodec:
         bits = self.config.bits.value if slot else self.config.bits.key
         rows = _unrotate(tensor.float(), signs)
         fields = seal_rows(rows, rows.mean(-2, keepdim=True), bits, book)
-        storage = None
-        if (tensor.is_cuda and torch.version.hip is None and width in (64, 128)
-                and tensor.ndim == 3 and tensor.size(1) == 16 and self.config.bits == KVBitsConfig(4, 4)
-                and tensor.dtype in (torch.float16, torch.bfloat16)):
-            # One allocation per slot. Preserve the codec views for replay and
-            # expose a single base address to the CUDA page table.
-            storage = torch.cat([t.view(torch.uint8).reshape(-1) for t in fields])
+        if storage is not None or self._compact(tensor):
+            storage = torch.cat([t.view(torch.uint8).reshape(-1) for t in fields], out=storage)
             chunks = storage.split([t.nbytes for t in fields])
             fields = tuple(chunk.view(t.dtype).view_as(t) for chunk, t in zip(chunks, fields))
         return SealedRows(fields, bits, book, signs, tensor.dtype, tensor.nbytes, storage)

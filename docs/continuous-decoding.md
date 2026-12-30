@@ -117,6 +117,9 @@ head width 64 or 128 can use one fused CUDA kernel per request per layer. It
 reads complete 16-token pages and a dense tail. For K4V4 the kernel
 unpacks codes in registers and rotates the query and weighted result once.
 It does not reconstruct full pages in device memory.
+Each completed K4V4 page uses one allocation per device across layers.
+A request reuses its layer pointer tables while appending to the dense tail.
+A new sealed page, a different prefix or a stream change requires a rebuild.
 
 Other eligible layouts use per-page PyTorch FlashAttention or Torch math
 with FP32 log-sum-exp merging. Both paths avoid full-history concatenation.
@@ -142,7 +145,7 @@ A partial hit also counts as a hit. With no admissions the hit rate is zero.
 `dense_equivalent_bytes` using `compression_savings_bytes`. `shared_bytes`
 counts duplicate payloads avoided by concurrent active references. These
 are separate measurements. They exclude allocator overhead, codec tables,
-temporary workspace, model weights and specialized exact-prefill caches.
+CUDA pointer tables, temporary workspace, model weights and specialized exact-prefill caches.
 A page budget is not a cap on total device memory.
 
 See the [decoder contract](../contracts/model/paged-kv.md) for model onboarding.

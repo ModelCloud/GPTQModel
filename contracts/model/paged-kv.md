@@ -37,14 +37,15 @@ An unsupported model must fail explicitly or have a tested specialized dispatche
 One native CUDA block per query head consumes unmasked single-token FP16 or
 BF16 queries on NVIDIA SM80+ with contiguous 16-token pages of width 64
 or 128 and a dense final page. Earlier pages are uniformly dense or SealKV
-K4V4 with shared rotation and codebook. The pointer table belongs to this
-launch. Bound the final page by its valid length. Accumulate softmax and
+K4V4 with shared rotation and codebook. Reuse a request's per-layer
+pointer table only on the same stream with identical immutable slots and
+layout. Clear tables on sealing. Bound the final page by its valid length. Accumulate softmax and
 rotations in FP32 and return the query dtype. Compare against FP32 attention
 on replayed rows with low-precision rounding tolerance. Other layouts,
 masked queries and prefill retain their existing paths.
 
-For 16-token CUDA K4V4 pages at these widths, each key or value slot owns
-one allocation. Store all heads' codes, then all packed means, BF16 steps
+For 16-token CUDA K4V4 pages at these widths, each page shares one allocation
+per device across its layers and slots. Store all heads' codes, then all packed means, BF16 steps
 and BF16 token scales in that order. Replay must view the same bytes.
 Pass two addresses per page and keep the allocation alive through decode.
 When tuning register use, check local memory for spills and compare retained

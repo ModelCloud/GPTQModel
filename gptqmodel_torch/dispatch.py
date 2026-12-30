@@ -252,6 +252,7 @@ class _Request:
     position: int = 0
     first_page: int = 0
     window_pages: dict = field(default_factory=dict)
+    cuda_tables: dict = field(default_factory=dict)
 
 
 class _LayerView:
@@ -485,7 +486,9 @@ class _BatchCache(CompressedCacheMixin):
                     tail.layers[name] = tensor.new_empty(tensor.size(1), self.page_size, tensor.size(3))
                 tail.layers[name][:, offset].copy_(tensor[row, :, 0])
             pages = [(p.layers[layer_idx, 0], p.layers[layer_idx, 1]) for p in request.pages[:index + 1]]
-            result = decode(query[row], pages, offset + 1, scale) if decode and index else None
+            result = None
+            if decode and index:
+                result = decode(query[row], pages, offset + 1, scale, request.cuda_tables, layer_idx)
             if result is None:
                 result = paged_attn(query[row], spans(row, pages, request.position), scale)
             output[row] = result
@@ -866,7 +869,8 @@ class ContinuousDispatch:
                 ):
                     raise ValueError("Paged SealKV requires dense attention KV")
                 if (req.position + length) % self.page_size == 0:
-                    page.layers = {name: self._codec.pack(rows, name[1]) for name, rows in page.layers.items()}
+                    page.layers = self._codec.pack_page(page.layers)
+                    req.cuda_tables.clear()
         logits = logits[:, -1]
         if exact_key is not None and (self.max_prefix_position is None or length <= self.max_prefix_position):
             self._exact_prefix.publish(exact_key, cache, logits, length=length)
