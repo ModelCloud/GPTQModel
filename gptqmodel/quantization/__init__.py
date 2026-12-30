@@ -34,6 +34,7 @@ from .config import (
                      RPTQConfig,
                      KronQConfig,
                      OWQConfig,
+                     MixLLMConfig,
                      QuikConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
@@ -168,6 +169,7 @@ from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
 from .owq import OWQ
+from .mixllm import MixLLM
 from .quik import QUIK
 from .rptq import RPTQ
 from .kronq import KronQ

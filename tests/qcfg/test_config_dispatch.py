@@ -614,6 +614,7 @@ _DECLARED_CONTRACT = {
     "RPTQConfig": (METHOD.RPTQ, (FORMAT.RPTQ,), False, False, False),
     "KronQConfig": (METHOD.KRONQ, (FORMAT.KRONQ,), False, False, False),
     "OWQConfig": (METHOD.OWQ, (FORMAT.OWQ,), False, False, False),
+    "MixLLMConfig": (METHOD.MIXLLM, (FORMAT.MIXLLM,), False, False, False),
     "QuikConfig": (METHOD.QUIK, (FORMAT.QUIK,), False, False, False),
     "SqueezeLLMConfig": (METHOD.SQUEEZELLM, (FORMAT.SQUEEZELLM,), False, False, False),
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),

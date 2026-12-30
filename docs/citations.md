@@ -24,6 +24,7 @@
 * **AQLM** by Vage Egiazarian, Andrei Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, and Dan Alistarh introduced additive vector quantization for extreme LLM compression. GPT-QModel implements the method clean-room from the paper and the published Hugging Face container layout. [Paper](https://arxiv.org/abs/2401.06118v4) · [Reference implementation](https://github.com/Vahe1994/AQLM) · [AQLM guide](aqlm.md)
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [Reference implementation](https://github.com/xvyaward/owq) · [OWQ guide](owq.md)
+* **MixLLM** by Zhen Zheng, Xiaonan Song, and Chuanjie Liu introduced global bit allocation across output channels based on their importance. GPT-QModel independently implements the selection method from §3.2 with weight-only W4/W8 quantization and its own `mixllm-v1` layout. [Paper](https://arxiv.org/abs/2412.14590v2) · [Reference implementation](https://github.com/microsoft/MixLLM) · [MixLLM guide](mixllm.md)
 * **QUIK** by Saleh Ashkboos, Ilia Markov, Elias Frantar, Tingxuan Zhong, Xincheng Wang, Jie Ren, Torsten Hoefler, and Dan Alistarh introduced mixed-precision weight quantization with full-precision activation-sensitive columns, GPTQ-style error feedback, and static row-sum correction for 4-bit activations. GPT-QModel independently implements the method from the paper and defines its own `quik-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2310.09259v2) · [Reference implementation](https://github.com/IST-DASLab/QUIK) · [QUIK guide](quik.md)
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
 * **SliM-LLM** by Wei Huang, Haotong Qin, Yangdong Liu, Yawei Li, Qinshuo Liu, Xianglong Liu, Luca Benini, Michele Magno, Shiming Zhang, and Xiaojuan Qi introduced salience-determined bit allocation (SBA) and salience-weighted quantizer calibration (SQC) for mixed-precision LLM quantization. GPT-QModel independently implements the method and defines its own `slim-llm-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2405.14917v2) · [Reference implementation](https://github.com/Aaronhuang-778/SliM-LLM) · [SliM-LLM guide](slim-llm.md)
@@ -127,6 +128,15 @@
   booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
   year={2024},
   url={https://arxiv.org/abs/2306.02272}
+}
+
+# MixLLM
+@inproceedings{zheng2026mixllm,
+  title={{MixLLM}: {LLM} Quantization with Global Mixed-precision between Output-features and Highly-efficient System Design},
+  author={Zheng, Zhen and Song, Xiaonan and Liu, Chuanjie},
+  booktitle={Proceedings of Machine Learning and Systems},
+  year={2026},
+  url={https://arxiv.org/abs/2412.14590v2}
 }
 
 # QUIK

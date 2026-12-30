@@ -37,6 +37,7 @@ class ProcessorStep(str, Enum):
     RPTQ = "rptq"
     KRONQ = "kronq"
     OWQ = "owq"
+    MIXLLM = "mixllm"
     QUIK = "quik"
     SQUEEZELLM = "squeezellm"
     RECAST = "recast"
@@ -84,6 +85,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.RPTQ: ProcessorStep.RPTQ,
     METHOD.KRONQ: ProcessorStep.KRONQ,
     METHOD.OWQ: ProcessorStep.OWQ,
+    METHOD.MIXLLM: ProcessorStep.MIXLLM,
     METHOD.QUIK: ProcessorStep.QUIK,
     METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
@@ -118,6 +120,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.RPTQ: "primary",
     ProcessorStep.KRONQ: "primary",
     ProcessorStep.OWQ: "primary",
+    ProcessorStep.MIXLLM: "primary",
     ProcessorStep.QUIK: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
@@ -144,6 +147,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.RPTQ: ("rptq_processor", "RPTQProcessor"),
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
     ProcessorStep.OWQ: ("owq_processor", "OWQProcessor"),
+    ProcessorStep.MIXLLM: ("mixllm_processor", "MixLLMProcessor"),
     ProcessorStep.QUIK: ("quik_processor", "QuikProcessor"),
     ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),

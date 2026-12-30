@@ -50,6 +50,11 @@ alone, then add an equally weighted bypassed sample. The second diagonal must
 be half of the first. Track whether a projection was ever observed separately
 from the denominator so an unexercised projection can still be diagnosed.
 
+For a projection invoked more than once in a sample, sum its gradient
+contributions before applying the salience transform. Exercise a shared
+projection whose two calls contribute opposing gradients. Its salience must
+be zero after the contributions cancel.
+
 ## Resuming Hessian capture
 
 A correct row count can accompany a sum containing only the last batch.

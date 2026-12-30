@@ -71,6 +71,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "squeezellm": "SqueezeLLMConfig",
     "llvq": "LLVQConfig",
     "macaq": "MacaqConfig",
+    "mixllm": "MixLLMConfig",
     "mdbf": "MDBFConfig",
     "nf12": "NF12Config",
     "nvfp4": "NVFP4Config",

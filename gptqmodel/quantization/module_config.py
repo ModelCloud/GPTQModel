@@ -252,6 +252,8 @@ def resolve_module_constructor_config(
         elif format == FORMAT.OWQ:
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
+        elif format == FORMAT.MIXLLM:
+            options["group_size"] = int(getattr(overrides.get("group_size"), "value", overrides.get("group_size", 128)))
         elif format == FORMAT.QUIK:
             options["kept_columns"], options["keep_ratio"] = resolve_quik_column_options(
                 options.get("kept_columns"), options.get("keep_ratio", 0.0), overrides
@@ -367,6 +369,11 @@ def module_constructor_config(
         options = {
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
+    elif quant_type == "mixllm":
+        options = {
+            "group_size": int(getattr(module, "group_size", 128)),
+            "layout_version": getattr(module, "layout_version", "mixllm-v1"),
         }
     elif quant_type == "quik":
         options = {

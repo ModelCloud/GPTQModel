@@ -519,6 +519,7 @@ from .quantization import (
     MacaqConfig,
     MagRConfig,
     MDBFConfig,
+    MixLLMConfig,
     MoEQuantConfig,
     MSEConfig,
     NF12Config,
