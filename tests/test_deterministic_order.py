@@ -128,6 +128,17 @@ def test_float64_topk_matches_a_stable_sort(device, prefer_direct, kind, largest
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_float64_topk_on_lazy_negative_view(device):
+    values = torch.tensor([2j, -1j, -1j, -1j], dtype=torch.complex128, device=device).conj().imag
+    assert values.is_neg()
+
+    picked, indices = deterministic_topk(values, 2)
+
+    assert indices.tolist() == [1, 2]
+    assert picked.tolist() == [1.0, 1.0]
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("largest", [True, False])
 def test_float64_wide_topk_preserves_payloads_and_returns_compact_results(device, largest):
     levels = torch.tensor(

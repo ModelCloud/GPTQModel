@@ -100,7 +100,7 @@ def deterministic_topk(
         return torch.topk(values, k, dim=dim, largest=largest, sorted=True)
 
     if values.dtype == torch.float64:
-        bits = values.view(torch.int64)
+        bits = values.resolve_neg().view(torch.int64)
         magnitude = bits & _DOUBLE_MAGNITUDE
         # Signed magnitudes order finite values and infinities, and both zeros
         # become 0. Group every NaN above +inf regardless of sign or payload.
