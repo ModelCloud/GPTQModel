@@ -2538,7 +2538,8 @@
     },
     "klear": {
       "definition": "KlearQModel",
-      "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. Dense and shared experts stay independent."
     },
     "kyutai_speech_to_text": {
       "definition": "KyutaiSpeechToTextQModel",

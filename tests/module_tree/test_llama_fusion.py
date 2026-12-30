@@ -1094,3 +1094,54 @@ def test_registering_named_lora_retires_existing_projection_fusion():
     torch.testing.assert_close(attn.q(x), base)
     model.fuse()
     assert "request-scoped" in model.execution_plan().explain(path).fusion_reason
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+def test_routed_klear_static_lora_fuses_only_with_expert_override(dtype, device):
+    from gptqmodel.adapter.adapter import Lora
+    from gptqmodel.models.definitions.klear import KlearQModel
+    from tests.test_klear_local_port import KlearMoeForCausalLM, tiny_config
+
+    source, weights = _wrapper(dtype=dtype, device=device)
+    model = KlearMoeForCausalLM(tiny_config(
+        num_hidden_layers=1, hidden_size=64, moe_intermediate_size=128,
+        num_experts=2, num_experts_per_tok=2, decoder_sparse_step=1,
+    )).eval().to(device=device, dtype=dtype)
+    experts = model.model.layers[0].mlp.experts
+    for index, expert in enumerate(experts):
+        for rank, name in enumerate(("gate", "up"), 1):
+            module = getattr(source.model.model.layers[index].mlp, name)
+            module.adapter = Lora(
+                rank=rank,
+                lora_A=torch.randn(64, rank, dtype=dtype) / 8,
+                lora_B=torch.randn(rank, 128, dtype=dtype) / 8,
+            )
+            setattr(expert, name, module)
+    wrapper = KlearQModel(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    ids = torch.tensor([[1, 2, 3, 4]], device=device)
+    oracle = model(ids).logits
+    assert not wrapper.fuse().groups
+    plan = wrapper.fuse(overrides={"expert_gate_up": True, "model.layers.0.mlp.experts.1": False})
+    assert len(plan.groups) == 1, plan.render()
+    group = plan.groups[0]
+    assert group.parent is experts[0]
+    assert group.decision.paths == ("mlp.experts.0.gate", "mlp.experts.0.up")
+    torch.testing.assert_close(model(ids).logits, oracle)
+    assert group.calls == 1
+    # Compare the individual expert outputs with the original integer-grid
+    # weights, without reading back the packed operands from either executor.
+    x = torch.randn(3, 64, dtype=dtype, device=device)
+    for name, output in zip(("gate", "up"), group.execute(x), strict=True):
+        weight, bias = weights[f"model.layers.0.mlp.{name}"]
+        adapter = getattr(experts[0], name).adapter
+        expected = x.float() @ weight.float() + bias.float()
+        expected += (x.float() @ adapter.lora_A.float()) @ adapter.lora_B.float()
+        torch.testing.assert_close(output, expected.to(dtype), rtol=0.01, atol=0.001)
+    for name in ("gate", "up"):
+        getattr(experts[0], name).adapter = None
+    assert group.execute(x) is None
+    assert group.packed is None
+    wrapper.fuse(False)
+    assert not wrapper.fuse(overrides={"model.layers.0.mlp.experts.0": True}).groups

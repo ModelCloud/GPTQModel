@@ -28,7 +28,7 @@ from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
 from ..utils.torch import dynamo_is_compiling
-from ._const import DEVICE, normalize_device
+from ._const import DEVICE, EXPERT_INDEX_PLACEHOLDER, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
 from .ports.residual_paths import GQALayout, lpcd_gqa
@@ -777,7 +777,8 @@ class _FusionGroup:
                 return False
             if (any(self.parent._modules.get(name) is not module for name, module in zip(self.names, self.modules))
                     or any(module.training for module in self.modules) or hasattr(self.parent, "_hf_hook")
-                    or _incompatible(self.modules)):
+                    or _incompatible(self.modules)
+                    or (self.decision.family == "expert_gate_up" and self.modules[0].adapter is None)):
                 self._invalidate_locked()
                 return False
             activation_dtype = activation_dtype or self.activation_dtype
@@ -982,6 +983,31 @@ class _FusionGroup:
         self.installed_clears = []
 
 
+def _projection_targets(plan, layer, template, profiles):
+    """Expand only explicitly declared expert profiles on routed module lists."""
+    if not template:
+        return
+    if EXPERT_INDEX_PLACEHOLDER not in template:
+        if not plan.is_moe(template):
+            for profile in profiles:
+                if profile.name != "expert_gate_up":
+                    yield template, profile
+        return
+    container, _, leaf = template.rpartition(".")
+    if leaf != EXPERT_INDEX_PLACEHOLDER or not plan.is_moe(template):
+        return
+    for profile in profiles:
+        if profile.name != "expert_gate_up" or profile.roles != ("gate", "up"):
+            continue
+        try:
+            bank = layer.get_submodule(container)
+        except AttributeError:
+            continue
+        if isinstance(bank, torch.nn.ModuleList):
+            for index in range(len(bank)):
+                yield f"{container}.{index}", profile
+
+
 class FusionPlanner:
     """Inspectable decisions and optional execution for a quantized wrapper."""
 
@@ -1006,12 +1032,13 @@ class FusionPlanner:
         for ordinal, (layer_name, layer) in enumerate(zip(layer_names, layers)):
             index = layer_name.rsplit(".", 1)[-1]
             layer_index = int(index) if index.isdecimal() else ordinal
-            for parent in dict.fromkeys(spec.parent for spec in plan.specs if spec.roles):
-                if not parent or plan.is_moe(parent) or "{expert_index}" in parent:
-                    continue
-                for profile in profiles:
+            for template in dict.fromkeys(spec.parent for spec in plan.specs if spec.roles):
+                for parent, profile in _projection_targets(plan, layer, template, profiles):
                     family, roles = profile.name, profile.roles
-                    candidates = [plan.role_paths_in_parent(parent, role) for role in roles]
+                    candidates = [
+                        tuple(f"{parent}.{leaf}" for leaf in plan.child_roles(template, role))
+                        for role in roles
+                    ]
                     if not any(candidates):
                         continue
                     full_parent = f"{layer_name}.{parent}"
@@ -1039,6 +1066,8 @@ class FusionPlanner:
                             reason = "parent has offload hooks"
                         else:
                             reason = _incompatible(modules)
+                            if not reason and family == "expert_gate_up" and modules[0].adapter is None:
+                                reason = "expert gate/up fusion requires frozen static Torch GPTQ LoRA"
                             if not reason:
                                 reason = kernel_spec(modules[0]).combined_shape_error(
                                     modules, getattr(model.model, "dtype", None))

@@ -1,10 +1,10 @@
 # Post-quantization fusion planner
 
 The fusion planner consumes `model.module_plan()` and combines compatible
-Q/K/V or gate/up projections for inference. Definition-owned contracts qualify
-102 registered model types, with per-model profiles listed in the
-[qualification matrix](fusion-model-coverage.md). MoE expert paths remain
-excluded; compatible attention in MoE models can qualify independently.
+Q/K/V or gate/up projections for inference. The [qualification matrix](fusion-model-coverage.md)
+lists supported profiles. Attention, shared MLPs and routed experts have
+separate eligibility rules. Only Klear currently declares the opt-in routed
+expert profile.
 Introduced in [PR #3567](https://github.com/ModelCloud/GPTQModel/pull/3567).
 The [ExLlamaV2 descriptor lifecycle](exllamav2-descriptor-lifecycle.md)
 documents how its destructive native shuffle is preserved across cache clears,
@@ -191,8 +191,28 @@ Portable `TorchLinear` / `AwqTorchLinear` executors also remain available for
 int32-packed 2/4/8-bit weights. They require equal GPTQ group indices and
 compatible unpadded shapes. The portable Torch AWQ GQA QKV case remains
 conservatively excluded; that restriction does not apply to the validated native
-Marlin executor. Adapters, projection/offload hooks, and online projection
-rotation are excluded.
+Marlin executor. Projection and offload hooks and online projection rotation
+disable fusion.
+
+### Static LoRA and routed expert execution
+
+Torch GPTQ projections can share a base multiplication when every sibling
+has a frozen, materialized LoRA adapter. The executor splits the wide base
+result at the original output widths, applies each adapter to its own slice
+and restores the input dtype. Ranks and scales may differ. Partial coverage,
+request-scoped bindings and trainable adapters retain independent execution.
+
+For a quantized Klear model with static LoRA on routed expert gate and up
+projections, opt in after binding the adapters with
+`plan = model.fuse(overrides={"expert_gate_up": True})`. Inspect each
+decision with `plan.print()` before generating tokens.
+
+The planner expands the declared expert index over each live module list.
+Set an exact override such as `"model.layers.0.mlp.experts.1": False` to
+exclude a single expert. Router selection, shared experts, down projections
+and output mixing keep their original execution. A packed three-dimensional
+expert bank has no individual projection parents and remains ineligible.
+Calling `model.fuse()` alone leaves this profile disabled.
 
 ### Native kernel contracts
 
@@ -569,8 +589,9 @@ compiled descriptor are runtime state, not new model-definition weight obligatio
 The planner is a correctness-gated execution option, not a guarantee of speedup
 for every batch size or device. Evaluate its packed-memory cost and measured
 latency on the target workload. Full-model measurements below apply to Llama
-3.2 1B. Other models need their own workload measurements; expert fusion,
-additional backends and compiled fused execution need dedicated validation.
+3.2 1B. The Klear test compares routed logits and gate/up outputs against
+separate execution and an integer-grid reference. Measure performance on
+the intended expert distribution before enabling this path in production.
 
 ## CPU, CUDA and ROCm validation
 

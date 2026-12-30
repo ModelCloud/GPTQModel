@@ -8,11 +8,13 @@ shape, or inheritance chain does not grant eligibility.
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
 accounts for all **486 registered model types**: **75 qualified** and **411 not
-qualified for the current executor**. Qualified means the real tiny native
+qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
-mean every layer or quantization setting is compatible. In particular, expert
-paths remain excluded, and a model with an attention-only profile has no MoE
-expert fusion.
+mean every layer or quantization setting is compatible. The standard matrix
+excludes routed experts. Klear has a separate opt-in Torch GPTQ path for
+routed experts with frozen LoRA on both projections. Enable it with
+`model.fuse(overrides={"expert_gate_up": True})`. Each routed expert shares
+one base multiplication across its own gate and up projections.
 
 The native numerical matrix covers **96 qualified model/parent/family groups**, each
 with GPTQ and AWQ, FP16 and BF16: **384 cases** using symmetric INT4,
@@ -364,7 +366,7 @@ layout alone does not authorize it.
 | `kimi_k3` | `KimiK3QModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `kimi_linear` | `KimiLinearQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `kimi_vl` | `KimiVLQModel` | Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified. |
-| `klear` | `KlearQModel` | Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified. |
+| `klear` | `KlearQModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. Dense and shared experts stay independent. |
 | `kolibri1` | `Kolibri1QModel` | Definition does not opt this model type into projection fusion. |
 | `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |
 | `kosmos-2` | `Kosmos2QModel` | Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization. |
