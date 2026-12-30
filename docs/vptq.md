@@ -857,3 +857,29 @@ validation. Replacements and version changes keep the synchronous path
 until the module is prepared again. The ordinary raw operator keeps
 synchronous validation by default. The stream-ordered checks report invalid
 values before packed reduction and need no temporary status tensor.
+
+### CUDA linear output bias
+
+The direct CUDA linear operator selects a bias specialization after checking
+tensor metadata. The same Torch operator accepts an optional contiguous
+activation-dtype or FP32 bias of length `out_features` on the activation
+device. Both scalar and four-component reductions previously checked a
+pointer on the device. Their bias-free specializations now omit the output
+bias load and addition at compile time. Codebook normalization still uses
+`weight_bias` whenever enabled.
+
+```mermaid
+flowchart TD
+    A["Validate inputs and bias metadata"] --> B{"Empty batch?"}
+    B -->|Yes| C["Return empty output with logical shape"]
+    B -->|No| D{"Output bias present?"}
+    D -->|Yes| E["Reduce and add bias once before rounding"]
+    D -->|No| F["Reduce without output bias code"]
+    E --> G["Round and store on the current stream"]
+    F --> G
+```
+
+The vectorized path handles four-component vectors without outliers. All
+other supported layouts use the scalar reduction. Both paths keep the
+existing accumulator width, packed operands and activation output dtype.
+The Python module's larger-batch dequantization and GEMM path is unchanged.
