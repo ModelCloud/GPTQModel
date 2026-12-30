@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
+| [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -4343,3 +4344,17 @@ flowchart LR
     C --> D["VitsLatentFlow"]
     D --> E["VitsVocoder waveform"]
 ```
+
+### SigLIP2 Base NaFlex
+
+Load [Google SigLIP2 Base NaFlex](https://huggingface.co/google/siglip2-base-patch16-naflex/tree/b53b807d3a2d5e2b3911292f2d69e5341cdc064c)
+with `model = GPTQModel.load("google/siglip2-base-patch16-naflex", device="cpu")`.
+For image and text scoring, pass an RGB image and candidate captions to
+`inputs = model.processor(images=image, text=captions, return_tensors="pt")`.
+Read `model.model(**inputs).logits_per_image` for the image-by-caption score matrix.
+
+For GPTQ and AWQ, use image-only processor outputs as calibration rows.
+Keep `pixel_values`, `pixel_attention_mask` and `spatial_shapes` together so that
+each image retains its patch grid and padding. The 12 vision blocks pack 72
+attention and MLP projections. Patch embeddings, attention pooling, text
+encoding and scoring stay dense. AWQ uses no scale folds.

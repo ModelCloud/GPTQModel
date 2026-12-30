@@ -1068,6 +1068,16 @@
       }
     }
   },
+  "siglip2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip2/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "vit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vit/config.json"},
