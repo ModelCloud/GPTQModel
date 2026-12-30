@@ -6,6 +6,9 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [scale searches](../../gptqmodel-quantization-quality/references/storage.md#scale-candidates-and-checkpoint-storage),
   check whether every scoring branch excludes a winning fit whose scale
   fails the packer's storage requirements.
+  For [one-sided groups](../../gptqmodel-regression-test-design/references/arithmetic.md#one-sided-affine-groups),
+  can distinct inputs collapse after zero-point clamping? Check decoded
+  values and the fallback decision for neighboring rows.
 - For stochastic calibration solvers, compare saved candidates on identical
   rows and recompute the returned weight's reported loss on the declared score
   set. Replay the same row stream with different batch boundaries when capture

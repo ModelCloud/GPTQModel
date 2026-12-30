@@ -167,6 +167,40 @@ For an optional child, compare the live attribute by
 identity with its entry in `dict(model.named_modules())` when enabled.
 Check the disabled branch separately as in the [Granite hybrid fixture](../../../../tests/test_standalone_granitemoehybrid.py).
 
+#### Shared layer arithmetic
+
+Build the layer through each affected family with the same weights as its
+pinned reference. Include a sibling that needs the opposite rounding order.
+Use fresh [fixed-dtype instances](../../../../contracts/kernel/forward-dtype.md)
+for FP16 and BF16. Check that moving the operation actually changes the
+observable result beyond the test tolerance.
+
+- **Attention scaling.** Use head width 8, multiple visible keys, distinct
+  values and unsaturated scores. With dropout off and scale `s = 8**-0.5`,
+  compare `(q * s) @ k.mT` and `(q @ k.mT) * s` at the reference precision.
+  Check that the difference survives softmax and multiplication by V. A power-of-two
+  scale can hide the difference. For prescaled queries the backend scale
+  must be explicitly 1. Check eager probabilities and projected output,
+  then compare supported SDPA output with its own reference. Exercise
+  self- and cross-attention separately where present. See [OPT and BioGPT](../../../../tests/test_biogpt_local_port.py)
+  and the [shared decoders](../../../../tests/test_seq_decoders_local_port.py).
+- **Dropout.** Enable attention dropout alone, then residual or projection
+  dropout alone where supported. Compare training outputs with RNG reset
+  before each matching reference and local call on the same backend. Verify
+  eval output against a zero-dropout control. For returned post-dropout
+  probabilities, count dropped entries only among visible keys with positive
+  eval probability. Vary unrelated flags such as [ALiBi](../../../../tests/test_rw_local_port.py).
+  Prove which backend ran with attention reporting off, since requesting
+  weights can force eager execution. Include [standalone callers](../../../../tests/test_standalone_classic_gpt.py)
+  when they dispatch separately.
+- **Normalization.** Use nonuniform, non-unit gains and an active gate
+  where applicable. Compare rounding the normalized values before gain
+  with rounding the product. Follow the family's [gain order](../../../../tests/test_rmsnorm_gain_precision.py).
+  Also exercise the [whole mixer](../../../../tests/test_mamba_mixer_norm_precision.py)
+  when a scan supplies FP32 values. Check the norm input and the values
+  entering the output projection against the reference. A correct norm
+  called on an already narrowed scan loses precision.
+
 #### Encoder and cross-attention visibility
 
 A decoder hint can reach both source self-attention and cross-attention.
