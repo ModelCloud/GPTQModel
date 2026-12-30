@@ -189,7 +189,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small features and ImageNet classification](#dinov2-small) | `dinov2` |
-| [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
+| [DINOv2 Small with registers, features and ImageNet classification](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
@@ -1096,8 +1096,24 @@ AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
 scales and normalization weights stay dense. The [ImageNet-1k classifier](https://huggingface.co/facebook/dinov2-small-imagenet1k-1-layer/tree/03e870f2220b7147526b10290eadbf2341c6c30b)
 uses the same encoder plan. Load `facebook/dinov2-small-imagenet1k-1-layer` and
 read `logits` for 1,000 class scores. The dense linear head receives the class
-token followed by the mean of the patch tokens. This classifier uses the GELU
-encoder without register tokens.
+token followed by the mean of the patch tokens. The [classifier with registers](https://huggingface.co/facebook/dinov2-with-registers-small-imagenet1k-1-layer/tree/4dfbe7a8e719958cff6973d803b42e1a00374cf6)
+uses the same recipe. Load `facebook/dinov2-with-registers-small-imagenet1k-1-layer`.
+Its four registers participate in self-attention and stay out of the patch mean.
+
+| `dinov2_with_registers` architecture | Previous result | Current result |
+| --- | --- | --- |
+| `Dinov2WithRegistersModel` | Features | Features |
+| `Dinov2WithRegistersForImageClassification` | Configuration error | ImageNet logits |
+| Unknown architecture | Configuration error | Configuration error |
+
+```mermaid
+flowchart LR
+    A[dinov2_definition] --> B{Architecture}
+    B -->|Feature model| C[Dinov2WithRegistersModel]
+    B -->|Classifier| D[Dinov2WithRegistersForImageClassification]
+    B -->|Unknown| E[Configuration error]
+    D --> F[Class token and patch mean] --> G[Dense classifier]
+```
 
 ### SwinV2 Tiny
 

@@ -1297,8 +1297,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
 
-    if model_type == "dinov2":
-        return dinov2_definition(getattr(config, "architectures", None))
+    if model_type in ("dinov2", "dinov2_with_registers"):
+        return dinov2_definition(model_type, getattr(config, "architectures", None))
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
