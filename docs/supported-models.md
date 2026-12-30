@@ -2220,7 +2220,13 @@ For multiple images, supply a common list of queries or equal-length lists per i
 Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
 plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
 normalization, CLIP output projections and detection heads stay dense.
-Image-guided queries and AWQ scale folding are outside this profile.
+AWQ scale folding is outside this profile.
+
+For image-guided detection, supply one cropped exemplar per target image with
+`pair = detector.processor(images=image, query_images=exemplar)` and run
+`result = detector.model.image_guided_detection(**pair)`. Match
+`result.logits.sigmoid()` to `result.target_pred_boxes` in patch order.
+Boxes contain normalized center coordinates, width and height.
 
 ### OWLv2 Base Patch16 Ensemble
 
