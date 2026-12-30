@@ -144,14 +144,12 @@
 }
 
 # AffineQuant
-@misc{ma2024affinequant,
-  title         = {{AffineQuant}: Affine Transformation Quantization for Large Language Models},
-  author        = {Ma, Yuexiao and Li, Huixia and Zheng, Xiawu and Ling, Feng and Xiao, Xuefeng and Wang, Rui and Wen, Shilei and Chao, Fei and Ji, Rongrong},
-  year          = {2024},
-  eprint        = {2403.12544},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.LG},
-  url           = {https://arxiv.org/abs/2403.12544}
+@inproceedings{ma2024affinequant,
+  title={{AffineQuant}: Affine Transformation Quantization for Large Language Models},
+  author={Ma, Yuexiao and Li, Huixia and Zheng, Xiawu and Ling, Feng and Xiao, Xuefeng and Wang, Rui and Wen, Shilei and Chao, Fei and Ji, Rongrong},
+  booktitle={The Twelfth International Conference on Learning Representations},
+  year={2024},
+  url={https://arxiv.org/abs/2403.12544v1}
 }
 
 # GPTVQ
