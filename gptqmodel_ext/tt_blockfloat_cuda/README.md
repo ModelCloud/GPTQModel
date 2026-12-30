@@ -29,7 +29,11 @@ the grid.
 `blockfloat_linear` has two implementations behind one entry point.
 
 **Prefill** expands the packed weights once into a bf16/f16 scratch buffer and
-hands the GEMM to `cublasGemmEx` with fp32 accumulate. A hand-written
+hands the GEMM to `cublasGemmEx` with fp32 accumulate.  The FP32 result buffer
+is bounded: batches are split into at most 1024 rows (128-row aligned) under a
+64 MiB cap, so a long-context prefill cannot hold an `M x N` FP32 plane beside
+the expanded weight.  Rows are independent, so every row keeps the same
+arithmetic; decode (`M = 1`) and small batches stay in one call.  A hand-written
 128x128x32 `mma.m16n8k16` tile was measured at roughly half of what cuBLAS
 reaches on the same shape (63 vs 146 TFLOP/s at `m = 1024`), and competing with
 cuBLAS is not the interesting part of this problem.
@@ -54,7 +58,11 @@ register-prefetched dequantise for the weight tile). It is correct but slower; i
 exists so the extension still works on a bare toolkit. Passing
 `allow_cublas=False` on the op (or `KernelConfig(blockfloat_cublas=False)` through
 `gptqmodel.utils.tt_blockfloat_cuda.linear`) forces it, which is how the tests
-reach that path on a machine that does have cuBLAS.
+reach that path on a machine that does have cuBLAS.  When the fused kernel
+cannot hold the whole weight in shared memory, it expands output-column tiles
+of at most 4096 columns (128-column aligned) under a 32 MiB workspace cap
+instead of allocating the full `N x K` weight.  Output columns are independent,
+so the tile boundary does not change the arithmetic.
 
 `fp32` activations take a separate SIMT path and are not the performance target.
 
