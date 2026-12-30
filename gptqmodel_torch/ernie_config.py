@@ -91,7 +91,7 @@ def ernie45_vl_config(config):
         raise ValueError("Expected an ERNIE 4.5 VL MoE conditional generation checkpoint")
     text = {
         "hidden_size": 2560, "intermediate_size": 12288, "layers_hidden": 28, "attn_heads": 20,
-        "key_value_heads": 4, "vocab": 103424, "moe_intermediate_size": [1536, 512],
+        "kv_heads": 4, "vocab": 103424, "moe_intermediate_size": [1536, 512],
         "moe_num_experts": 64, "moe_num_shared_experts": 2, "moe_k": 6, "moe_norm_min": 1e-12,
         **(config.get("text_config") or config),
     }

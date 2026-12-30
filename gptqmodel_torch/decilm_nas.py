@@ -17,7 +17,7 @@ from .outputs import DecoderOutput
 class _NASAttn(_Attn):
     def __init__(self, config, index, part, head_dim, group):
         heads = config["attn_heads"]
-        super().__init__(config, index, heads, part["key_value_heads"], head_dim, group)
+        super().__init__(config, index, heads, part["kv_heads"], head_dim, group)
         self.window = part["window_length"]
         self.sinks = part["sink_tokens"]
         self.unshifted = part["unshifted_sink"]

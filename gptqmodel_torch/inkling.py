@@ -32,7 +32,7 @@ def inkling_text_config(config):
         raise ValueError("Expected model_type='inkling_text'")
     cfg = {
         "hidden_size": 6144, "layers_hidden": 66,
-        "attn_heads": 64, "key_value_heads": 8, "head_dim": 128,
+        "attn_heads": 64, "kv_heads": 8, "head_dim": 128,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": None, "log_scaling_alpha": 0.1,
         "intermediate_size": 24576, "moe_intermediate_size": 3072, "hidden_act": "silu",
         "n_routed_experts": 256, "n_shared_experts": 2, "experts_per_token": 6, "shared_expert_sink": True,
@@ -85,7 +85,7 @@ class _InklingAttn(_Attn):
         sliding = config["layer_types"][index] == "hybrid_sliding"
         if sliding:
             geometry = config["sliding_attention"]
-            heads, kv_heads, head_dim = geometry.attn_heads, geometry.key_value_heads, geometry.head_dim
+            heads, kv_heads, head_dim = geometry.attn_heads, geometry.kv_heads, geometry.head_dim
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = True
         self._init_qk_norms(head_dim, config["rms_norm_eps"])

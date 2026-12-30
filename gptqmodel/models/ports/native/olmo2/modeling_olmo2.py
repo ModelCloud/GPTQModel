@@ -52,7 +52,7 @@ class Olmo2Attn(DenseGqaAttn):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
         self.q_norm = self.norm_class(config.attn_heads * self.head_dim, config.rms_norm_eps)
-        self.k_norm = self.norm_class(config.key_value_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = self.norm_class(config.kv_heads * self.head_dim, config.rms_norm_eps)
 
     @lpcd_gqa(norm_layout="flat")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):

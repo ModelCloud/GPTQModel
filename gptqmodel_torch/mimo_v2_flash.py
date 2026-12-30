@@ -20,7 +20,7 @@ class _MiMoV2Attn(_PartialRotaryAttn):
         self.kind = config["layer_types"][index]
         sliding = self.kind == "sliding_attention"
         projection = config[self.kind]
-        super().__init__(config, index, projection.attn_heads, projection.key_value_heads, projection.head_dim,
+        super().__init__(config, index, projection.attn_heads, projection.kv_heads, projection.head_dim,
                          group, value_head_dim=projection.value_dim)
         sink = config["add_swa_attention_sink_bias" if sliding else "add_full_attention_sink_bias"]
         self.attn_sink_bias = nn.Parameter(torch.zeros(projection.attn_heads)) if sink else None

@@ -50,12 +50,12 @@ class BeamAttn(nn.Module):
         self.config = c
         self.layer_idx = index
         self.head_dim = c.head_dim
-        self.num_key_value_groups = c.attn_heads // c.key_value_heads
+        self.kv_groups = c.attn_heads // c.kv_heads
         self.scaling = c.head_dim ** -0.5
         self.is_causal = True
         self.sliding_window = c.sliding_window if c.layer_types[index] == "sliding_attention" else None
         q_width = c.attn_heads * c.head_dim
-        kv_width = c.key_value_heads * c.head_dim
+        kv_width = c.kv_heads * c.head_dim
         self.q = nn.Linear(c.hidden_size, q_width, bias=c.attention_bias)
         self.k = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
         self.v = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)

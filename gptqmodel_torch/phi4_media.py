@@ -245,12 +245,12 @@ class StandalonePhi4Media(_Phi3Backbone):
                 self.adapters[name] = rank, _positive_float(options["lora_alpha"], name + "_lora.lora_alpha") / rank
         text = {
             "vocab": 200064, "hidden_size": 3072, "intermediate_size": 8192, "layers_hidden": 32,
-            "attn_heads": 24 if self.legacy else 32, "key_value_heads": 8,
+            "attn_heads": 24 if self.legacy else 32, "kv_heads": 8,
             "max_position_embeddings": 131072, "original_max_position_embeddings": 4096,
             "partial_rotary_factor": 0.75 if self.legacy else 1.0, "tie_word_embeddings": self.legacy,
             **config, "model_type": "phi3", "architectures": ["Phi3ForCausalLM"], "vision_config": None,
         }
-        text["key_value_heads"] = text.get("key_value_heads") or text["attn_heads"]
+        text["kv_heads"] = text.get("kv_heads") or text["attn_heads"]
         rope = rotary_parameters(config)
         self.rope_kind = config.get("phi4mm_rope_type") or rope.get("rope_type", rope.get("type", "default"))
         if self.legacy:

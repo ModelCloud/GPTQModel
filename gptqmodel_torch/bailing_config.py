@@ -87,7 +87,7 @@ def bailing_v3_config(config):
         raise ValueError("Invalid Bailing v3 dense or auxiliary layer count")
     if (
         not settings.get("no_kda_lora", True) or settings.get("use_kda_lora", False)
-        or settings["kda_safe_gate"] is not True or settings.get("key_value_heads", heads) != heads
+        or settings["kda_safe_gate"] is not True or settings.get("kv_heads", heads) != heads
         or settings.get("sliding_window") is not None or settings["qk_rope_head_dim"] % 2
         or settings["gated_attention_proj_granularity_type"] not in (None, "head_wise", "element_wise")
         or any(settings.get(key) for key in ("use_nGPT", "value_norm", "up_proj_norm", "use_mla_nope",
@@ -103,7 +103,7 @@ def bailing_v3_config(config):
         shared_limits=_limits(settings, "share_expert_swiglu_limit_list", count, profile),
     )
     set_kda_options(settings, {
-        "attn_heads": heads, "key_value_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
+        "attn_heads": heads, "kv_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
         "short_conv_kernel_size": settings["short_conv_kernel_size"],
     })
     layer_types = settings.pop("layer_types", None)

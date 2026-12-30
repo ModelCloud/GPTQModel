@@ -926,7 +926,7 @@ class MistralLarge4Attn(nn.Module):
         self.index_n_heads = config.index_n_heads
         self.index_head_dim = config.index_head_dim
         self.index_topk = config.index_topk
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.attention_dropout = config.attention_dropout
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim ** -0.5)
         self.rotary = config.no_rope_layers[layer_idx] == 1
@@ -1477,7 +1477,7 @@ class MistralLarge4VisionAttn(nn.Module):
         self.head_dim = config.head_dim
         self.hidden_size = config.hidden_size
         self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.attention_dropout = config.attention_dropout
         self.q = nn.Linear(self.hidden_size, self.hidden_size, bias=False)
         self.k = nn.Linear(self.hidden_size, self.hidden_size, bias=False)

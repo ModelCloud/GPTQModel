@@ -301,10 +301,10 @@ class Step3p5Config(ConfigBase):
             "vocab",
             "layers_hidden",
             "attn_heads",
-            "key_value_heads",
+            "kv_heads",
             "moe_layers",
             "sliding_attn_heads",
-            "sliding_attn_key_value_heads",
+            "sliding_attn_kv_heads",
             "sliding_attn_head_dim",
         ):
             kwargs.pop(alias, None)
@@ -934,7 +934,7 @@ class Step3p5Config(ConfigBase):
         return self.num_attention_heads
 
     @property
-    def key_value_heads(self):
+    def kv_heads(self):
         return self.num_attention_groups
 
     @property
@@ -942,7 +942,7 @@ class Step3p5Config(ConfigBase):
         return self.attention_other_setting["num_attention_heads"]
 
     @property
-    def sliding_attn_key_value_heads(self):
+    def sliding_attn_kv_heads(self):
         return self.attention_other_setting["num_attention_groups"]
 
     @property
@@ -953,7 +953,7 @@ class Step3p5Config(ConfigBase):
     def sliding_attention(self):
         return SlidingAttnConfig(
             attn_heads=self.sliding_attn_heads,
-            key_value_heads=self.sliding_attn_key_value_heads,
+            kv_heads=self.sliding_attn_kv_heads,
             head_dim=self.sliding_attn_head_dim,
         )
 

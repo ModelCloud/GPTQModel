@@ -258,7 +258,7 @@ class Dots3NoteAudioAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.head_dim
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
@@ -404,7 +404,7 @@ class Dots3NoteVisionAttn(nn.Module):
         self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):

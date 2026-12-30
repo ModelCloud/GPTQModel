@@ -93,7 +93,7 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
 
     attribute_map = {
         "swa_attn_heads": "swa_num_attention_heads",
-        "swa_key_value_heads": "swa_num_key_value_heads",
+        "swa_kv_heads": "swa_num_key_value_heads",
         "sliding_window": "sliding_window_size",
         "num_local_experts": "n_routed_experts",
         "sconv_kernel_size": "conv_kernel_size",

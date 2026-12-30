@@ -81,7 +81,7 @@ def test_qwen4_indexer_checkpoint_and_runtime(family, tmp_path):
     from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
 
     cls = {"dense": Qwen4TextConfig, "moe": Qwen4MoeTextConfig, "exp": Qwen4ExpTextConfig}[family]
-    indexer = cls.IndexerConfig(heads=3, key_value_heads=1, head_dim=256, budget=12, compress_ratio=3)
+    indexer = cls.IndexerConfig(heads=3, kv_heads=1, head_dim=256, budget=12, compress_ratio=3)
     wire = indexer.to_checkpoint()
     cfg = cls(indexer=indexer)
     assert not wire.keys() & vars(cfg).keys()

@@ -97,7 +97,7 @@ class MllamaVisionAttn(nn.Module):
         self.config = config
         d = config.hidden_size
         self.head_dim = d // config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.q = nn.Linear(d, d, bias=False)
         self.k = nn.Linear(d, d, bias=False)

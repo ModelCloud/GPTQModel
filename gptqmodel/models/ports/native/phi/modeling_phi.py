@@ -40,12 +40,12 @@ class PhiAttn(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         q_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
         self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.qk_layernorm = config.qk_layernorm
         self.q = nn.Linear(width, q_width, bias=True)

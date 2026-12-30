@@ -88,7 +88,7 @@ def test_standalone_router_matches_reference_under_autocast():
         "hidden_size": 16,
         "layers_hidden": 2,
         "attn_heads": 4,
-        "key_value_heads": 2,
+        "kv_heads": 2,
         "head_dim": 8,
         "intermediate_size": 16,
         "moe_intermediate_size": 8,

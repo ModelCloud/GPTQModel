@@ -97,7 +97,7 @@ class T5Attn(nn.Module):
         self.cross = cross
         self.attention_dropout = config.dropout if attention_dropout is None else attention_dropout
         self.scaling = scaling
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.attn_heads = config.attn_heads
         self.head_dim = config.attention_head_dim
         inner = self.attn_heads * self.head_dim

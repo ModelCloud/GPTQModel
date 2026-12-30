@@ -45,7 +45,7 @@ class DbrxAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.d_model // config.attn_heads
         self.kv_width = self.head_dim * config.attn_config.kv_n_heads
-        self.num_key_value_groups = config.attn_heads // config.attn_config.kv_n_heads
+        self.kv_groups = config.attn_heads // config.attn_config.kv_n_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.fused_qkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)

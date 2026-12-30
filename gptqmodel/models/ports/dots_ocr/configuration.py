@@ -143,9 +143,9 @@ class DotsOCRConfig(ModelingConfig):
             raise ValueError("dots_ocr attention geometry must be positive")
         if self.head_dim * self.attn_heads != self.hidden_size:
             raise ValueError("dots_ocr query width must equal hidden_size")
-        if self.key_value_heads <= 0 or self.key_value_heads > self.attn_heads:
+        if self.kv_heads <= 0 or self.kv_heads > self.attn_heads:
             raise ValueError("dots_ocr num_key_value_heads must be in [1, num_attention_heads]")
-        if self.attn_heads % self.key_value_heads:
+        if self.attn_heads % self.kv_heads:
             raise ValueError("dots_ocr query heads must be evenly divisible by KV heads")
 
         super().__post_init__(**kwargs)

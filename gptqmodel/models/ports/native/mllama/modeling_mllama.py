@@ -92,12 +92,12 @@ class MllamaTextSelfAttn(LlamaAttn):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.hidden_size // config.attn_heads
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout
         self.is_causal = True
         d = config.hidden_size
-        kv = self.head_dim * config.key_value_heads
+        kv = self.head_dim * config.kv_heads
         self.q = nn.Linear(d, d, bias=False)
         self.k = nn.Linear(d, kv, bias=False)
         self.v = nn.Linear(d, kv, bias=False)

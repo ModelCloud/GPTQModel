@@ -67,7 +67,7 @@ def phi3_config(config, *, multimodal=False):
 
 
 _SPARSEMIXER_DEFAULTS = {
-    "local_experts": 16, "experts_per_token": 2, "key_value_heads": 8,
+    "local_experts": 16, "experts_per_token": 2, "kv_heads": 8,
     "rms_norm_eps": 1e-5, "rope_theta": 1000000.0, "router_jitter_noise": 0.01,
     "hidden_act": "silu", "lm_head_bias": False,
 }

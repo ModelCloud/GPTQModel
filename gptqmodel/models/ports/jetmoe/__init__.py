@@ -116,11 +116,11 @@ class JetMoeAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.width = config.key_value_heads * config.kv_channels
+        self.width = config.kv_heads * config.kv_channels
         self.head_dim = config.kv_channels
         self.experts = JetMoeExpertPair(config, self.width, self.width)
         self.kv_proj = nn.Linear(config.hidden_size, 2 * self.width, bias=False)
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
 

@@ -264,8 +264,8 @@ class MistralLarge4TextConfig(ModelingConfig):
         self.moe_intermediate_size = _integer("moe_intermediate_size", moe_intermediate_size)
         self.layers_hidden = _integer("num_hidden_layers", num_hidden_layers)
         self.attn_heads = _integer("num_attention_heads", num_attention_heads)
-        self.key_value_heads = _integer("num_key_value_heads", num_key_value_heads)
-        if self.attn_heads != self.key_value_heads:
+        self.kv_heads = _integer("num_key_value_heads", num_key_value_heads)
+        if self.attn_heads != self.kv_heads:
             raise ValueError("Mistral Large 4 requires equal attention and key/value head counts")
         self.kv_lora_rank = _integer("kv_lora_rank", kv_lora_rank)
         self.v_head_dim = _integer("v_head_dim", v_head_dim)

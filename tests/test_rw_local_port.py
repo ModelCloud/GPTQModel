@@ -551,16 +551,16 @@ def test_eager_attention_uses_configured_scaling(dtype, scaling):
         param.data.mul_(0.5)
     hidden = torch.randn(1, 17, cfg.hidden_size, dtype=dtype) * 2
     batch, length, _ = hidden.shape
-    packed = attn.fused_qkv(hidden).reshape(batch, length, attn.key_value_heads, attn.num_key_value_groups + 2, attn.head_dim)
-    query = packed[:, :, :, : attn.num_key_value_groups].reshape(batch, length, attn.attn_heads, attn.head_dim).transpose(1, 2)
+    packed = attn.fused_qkv(hidden).reshape(batch, length, attn.kv_heads, attn.kv_groups + 2, attn.head_dim)
+    query = packed[:, :, :, : attn.kv_groups].reshape(batch, length, attn.attn_heads, attn.head_dim).transpose(1, 2)
     key, value = (packed[:, :, :, idx].transpose(1, 2) for idx in (-2, -1))
     mask = torch.full((1, 1, length, length), torch.finfo(dtype).min, dtype=dtype).triu(1)
     effective_scale = attn.scaling if scaling is None else scaling
 
     out, weights = eager_attn_forward(attn, query, key, value, mask, scaling=effective_scale)
 
-    expanded_key = expand_grouped_kv(key, attn.num_key_value_groups)
-    expanded_value = expand_grouped_kv(value, attn.num_key_value_groups)
+    expanded_key = expand_grouped_kv(key, attn.kv_groups)
+    expanded_value = expand_grouped_kv(value, attn.kv_groups)
     expected_scores = (query @ expanded_key.transpose(-1, -2)) * effective_scale + mask
     expected_weights = expected_scores.softmax(-1, dtype=query.dtype)
     expected_out = (expected_weights @ expanded_value).transpose(1, 2)

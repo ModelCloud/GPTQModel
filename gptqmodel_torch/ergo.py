@@ -123,7 +123,7 @@ class StandaloneErgo(_StandaloneDecoder):
 
     def __init__(self, config):
         options = {
-            "vocab": 262144, "hidden_size": 8192, "attn_heads": 64, "key_value_heads": 8,
+            "vocab": 262144, "hidden_size": 8192, "attn_heads": 64, "kv_heads": 8,
             "layers_hidden": 64, "dense_blocks": 1, "first_dense_intermediate_size": 32768,
             "moe_intermediate_size": 4096, "shared_intermediate_size": 8192, "experts": 256,
             "experts_per_token": 8, "moe_routed_scaling_factor": 8**0.5, "rms_norm_eps": 1e-12,

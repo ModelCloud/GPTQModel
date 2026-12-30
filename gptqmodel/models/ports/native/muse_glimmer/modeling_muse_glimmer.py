@@ -62,13 +62,13 @@ class MuseGlimmerTextAttn(nn.Module):
         self.config = c
         self.layer_idx = i
         self.head_dim = c.head_dim
-        self.num_key_value_groups = c.attn_heads // c.key_value_heads
+        self.kv_groups = c.attn_heads // c.kv_heads
         self.is_causal = True
         self.is_local_attention = c.layer_types[i] == "sliding_attention"
         self.sliding_window = c.sliding_window if self.is_local_attention else None
         h = c.hidden_size
         width = c.attn_heads * c.head_dim
-        kv = c.key_value_heads * c.head_dim
+        kv = c.kv_heads * c.head_dim
         self.q = nn.Linear(h, width, bias=c.attention_bias)
         self.k = nn.Linear(h, kv, bias=c.attention_bias)
         self.v = nn.Linear(h, kv, bias=c.attention_bias)
@@ -251,7 +251,7 @@ class MuseGlimmerVisionAttn(nn.Module):
         super().__init__()
         self.config = c
         self.head_dim = c.hidden_size // c.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.proj = nn.Linear(c.hidden_size, c.hidden_size)
         self.q = nn.Linear(c.hidden_size, c.hidden_size)

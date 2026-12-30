@@ -282,17 +282,17 @@ class Step3p7Attn(nn.Module):
         self.attn_heads = (
             config.sliding_attn_heads if sliding else config.attn_heads
         )
-        self.key_value_heads = (
-            config.sliding_attn_key_value_heads
+        self.kv_heads = (
+            config.sliding_attn_kv_heads
             if sliding
-            else config.key_value_heads
+            else config.kv_heads
         )
         self.head_dim = (
             config.sliding_attn_head_dim if sliding else config.head_dim
         )
-        if self.attn_heads % self.key_value_heads:
+        if self.attn_heads % self.kv_heads:
             raise ValueError("Attention heads must be divisible by key-value heads")
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         pre_attn_scalar = getattr(config, "query_pre_attn_scalar", None)
         self.scaling = (self.head_dim if pre_attn_scalar is None else pre_attn_scalar) ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -301,7 +301,7 @@ class Step3p7Attn(nn.Module):
         self.use_rope = config.use_rope_layers[layer_idx]
 
         q_width = self.attn_heads * self.head_dim
-        kv_width = self.key_value_heads * self.head_dim
+        kv_width = self.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=False)
@@ -333,12 +333,12 @@ class Step3p7Attn(nn.Module):
         )
         key = (
             self.k(hidden_states)
-            .view(batch, length, self.key_value_heads, self.head_dim)
+            .view(batch, length, self.kv_heads, self.head_dim)
             .transpose(1, 2)
         )
         value = (
             self.v(hidden_states)
-            .view(batch, length, self.key_value_heads, self.head_dim)
+            .view(batch, length, self.kv_heads, self.head_dim)
             .transpose(1, 2)
         )
 

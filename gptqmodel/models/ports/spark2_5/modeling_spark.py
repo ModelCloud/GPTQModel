@@ -107,8 +107,8 @@ def eager_attn_forward(
     dropout: float = 0.0,
     **kwargs: Unpack[TransformersKwargs],
 ):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
 
     if scaling is None:
         scaling = 1.0 / math.sqrt(query.shape[-1])
@@ -157,13 +157,13 @@ class Spark2_5Attn(nn.Module):
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.headwise_attn_output_gate = config.headwise_attn_output_gate
         self.gate_attn_act_mode = config.gate_attn_act_mode
         self.q_dim = self.attn_heads * self.head_dim
-        self.kv_dim = self.key_value_heads * self.head_dim
+        self.kv_dim = self.kv_heads * self.head_dim
 
         qkv_out_dim = self.q_dim + 2 * self.kv_dim
         self.fused_qkv = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
@@ -193,8 +193,8 @@ class Spark2_5Attn(nn.Module):
         gate_score = self.g_proj(hidden_states) if self.g_proj is not None else None
 
         q = q.view(bsz, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
-        k = k.view(bsz, seq_len, self.key_value_heads, self.head_dim).transpose(1, 2)
-        v = v.view(bsz, seq_len, self.key_value_heads, self.head_dim).transpose(1, 2)
+        k = k.view(bsz, seq_len, self.kv_heads, self.head_dim).transpose(1, 2)
+        v = v.view(bsz, seq_len, self.kv_heads, self.head_dim).transpose(1, 2)
         if gate_score is not None:
             gate_score = gate_score.view(bsz, seq_len, self.attn_heads, 1)
 

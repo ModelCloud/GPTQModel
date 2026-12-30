@@ -258,7 +258,7 @@ def dots1_config(config):
 def flint_config(config):
     settings = {
         "vocab": 150144, "hidden_size": 2048, "intermediate_size": 6144,
-        "layers_hidden": 49, "attn_heads": 32, "key_value_heads": 4,
+        "layers_hidden": 49, "attn_heads": 32, "kv_heads": 4,
         "head_dim": 128, "sliding_window": 513, "moe_intermediate_size": 512,
         "shared_expert_intermediate_size": 1024, "experts": 256, "experts_per_token": 6,
         "norm_topk_prob": True, "decoder_sparse_step": 1, "tie_word_embeddings": False,
@@ -362,7 +362,7 @@ def glm4_moe_lite_config(config):
         raise ValueError("Expected a Glm4MoeLiteForCausalLM checkpoint")
     settings = {
         "vocab": 154880, "hidden_size": 2048, "intermediate_size": 10240,
-        "layers_hidden": 47, "attn_heads": 20, "key_value_heads": 20,
+        "layers_hidden": 47, "attn_heads": 20, "kv_heads": 20,
         "moe_intermediate_size": 1536, "n_routed_experts": 64, "experts_per_token": 4,
         "routed_scaling_factor": 1.8, "q_lora_rank": 768, "qk_nope_head_dim": 192,
         "v_head_dim": 256, "rms_norm_eps": 1e-5, "n_group": 1, "topk_group": 1,

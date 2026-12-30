@@ -23,7 +23,7 @@ class Qwen2_5OmniVisionAttn(VisionAttn):
         width = config.hidden_size
         self.config = config
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = (width // self.attn_heads) ** -0.5
         self.q = nn.Linear(width, width)

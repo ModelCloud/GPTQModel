@@ -57,17 +57,17 @@ class Exaone4_5_VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.fused_qkv = nn.Linear(config.hidden_size, self.head_dim * (self.attn_heads + 2 * self.key_value_heads))
+        self.fused_qkv = nn.Linear(config.hidden_size, self.head_dim * (self.attn_heads + 2 * self.kv_heads))
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
         qkv = self.fused_qkv(hidden_states).reshape(len(hidden_states), -1, self.head_dim)
-        q, k, v = qkv.split((self.attn_heads, self.key_value_heads, self.key_value_heads), dim=1)
+        q, k, v = qkv.split((self.attn_heads, self.kv_heads, self.kv_heads), dim=1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)

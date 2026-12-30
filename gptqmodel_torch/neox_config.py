@@ -62,8 +62,8 @@ def phi_config(config, family, architecture, defaults, activations):
     if config["hidden_act"] not in activations:
         raise ValueError(f"Unsupported {family} activation {config['hidden_act']!r}")
     width, heads = config["hidden_size"], config["attn_heads"]
-    kv_heads = config.get("key_value_heads")
-    kv_heads = heads if kv_heads is None else _positive_int(kv_heads, "key_value_heads")
+    kv_heads = config.get("kv_heads")
+    kv_heads = heads if kv_heads is None else _positive_int(kv_heads, "kv_heads")
     if heads % kv_heads or ("head_dim" not in config and width % heads):
         raise ValueError(f"Invalid {family} attention head dimensions")
     head_dim = _positive_int(config.get("head_dim", width // heads), "head_dim")
@@ -73,7 +73,7 @@ def phi_config(config, family, architecture, defaults, activations):
     rotary_width = _partial_rotary_width(config, head_dim, 0.5)
     theta = _positive_float(rope.get("rope_theta", config.get("rope_theta", 10000)), "rope_theta")
     rope = {"type": "default", "theta": theta}
-    config["key_value_heads"] = kv_heads
+    config["kv_heads"] = kv_heads
     config["head_dim"] = head_dim
     return config, rotary_width, rope
 

@@ -130,7 +130,7 @@ class Phi3SmallConfig(ModelingConfig):
         ):
             _positive_int(name, value)
         if self.num_attention_heads % self.num_key_value_heads:
-            raise ValueError("Phi3Small key_value_heads must divide attn_heads")
+            raise ValueError("Phi3Small kv_heads must divide attn_heads")
         if self.hidden_size % self.num_attention_heads:
             raise ValueError("Phi3Small hidden_size must be divisible by attn_heads")
         if self.head_dim % 2:

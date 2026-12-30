@@ -90,9 +90,9 @@ def iquest_q1_config(config):
     layers = _positive_int(config.get("layers_hidden"), "layers_hidden")
     hidden = _positive_int(config.get("hidden_size"), "hidden_size")
     heads = _positive_int(config.get("attn_heads"), "attn_heads")
-    kv_heads = _positive_int(config.get("key_value_heads"), "key_value_heads")
+    kv_heads = _positive_int(config.get("kv_heads"), "kv_heads")
     if heads % kv_heads:
-        raise ValueError("attn_heads must be divisible by key_value_heads")
+        raise ValueError("attn_heads must be divisible by kv_heads")
     head_dim = attn_head_dim(config.get("head_dim"), hidden, heads)
     if head_dim % 2:
         raise ValueError("head_dim must be even")
@@ -285,7 +285,7 @@ class _IQuestQ1Attn(nn.Module):
         super().__init__()
         self.index = index
         self.attn_heads = heads
-        self.key_value_heads = kv_heads
+        self.kv_heads = kv_heads
         self.head_dim = head_dim
         self.repeats = heads // kv_heads
         self.layer_type = config["layer_types"][index]
@@ -314,8 +314,8 @@ class _IQuestQ1Attn(nn.Module):
     def forward(self, hidden, rotations, mask, cache, positions):
         batch, length, _ = hidden.shape
         q = self.q(hidden).view(batch, length, self.attn_heads, self.head_dim)
-        k = self.k(hidden).view(batch, length, self.key_value_heads, self.head_dim)
-        v = self.v(hidden).view(batch, length, self.key_value_heads, self.head_dim)
+        k = self.k(hidden).view(batch, length, self.kv_heads, self.head_dim)
+        v = self.v(hidden).view(batch, length, self.kv_heads, self.head_dim)
         q = self.q_norm(q)
         k = self.k_norm(k)
         if rotations is not None:

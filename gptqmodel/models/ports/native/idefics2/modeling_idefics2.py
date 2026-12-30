@@ -127,10 +127,10 @@ class Idefics2PerceiverAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.resampler_head_dim
-        self.num_key_value_groups = config.resampler_n_heads // config.key_value_heads
+        self.kv_groups = config.resampler_n_heads // config.kv_heads
         self.is_causal = False
         qwidth = self.head_dim * config.resampler_n_heads
-        kvwidth = self.head_dim * config.key_value_heads
+        kvwidth = self.head_dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, qwidth, bias=False)
         self.k = nn.Linear(config.hidden_size, kvwidth, bias=False)
         self.v = nn.Linear(config.hidden_size, kvwidth, bias=False)

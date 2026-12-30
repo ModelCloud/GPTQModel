@@ -33,7 +33,7 @@ class FunAsrNanoAttn(nn.Module):
         width = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = width // self.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = self.head_dim ** -0.5
         self.dropout = config.attention_dropout

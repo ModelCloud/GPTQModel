@@ -94,7 +94,7 @@ class StandaloneXing4(StandaloneDeepseekV3):
             **config,
         }
         heads = _positive_int(settings["attn_heads"], "attn_heads")
-        kv_heads = settings.get("key_value_heads")
+        kv_heads = settings.get("kv_heads")
         if kv_heads is not None and kv_heads != heads:
             raise ValueError("Xing4.0 requires one expanded KV head per query head")
         _positive_int(settings["hc_mult"], "hc_mult")

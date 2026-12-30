@@ -44,7 +44,7 @@ class LasrEncoderConfig(ModelingConfig):
         if self.attn_heads <= 0 or self.hidden_size % self.attn_heads:
             raise ValueError("LASR attention heads must divide the hidden width")
         self.head_dim = self.head_dim or self.hidden_size // self.attn_heads
-        self.key_value_heads = self.attn_heads
+        self.kv_heads = self.attn_heads
         if min(self.mel_bins, self.subsampling_conv_channels, self.subsampling_conv_kernel_size,
                self.subsampling_conv_stride, self.conv_kernel_size, self.head_dim) < 1 or self.head_dim % 2:
             raise ValueError("LASR requires positive convolution sizes and even rotary head width")

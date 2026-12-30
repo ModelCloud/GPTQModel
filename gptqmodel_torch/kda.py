@@ -22,7 +22,7 @@ class KimiDeltaAttn(nn.Module):
         linear = config["linear_attn_config"]
         self.index = index
         self.attn_heads = linear.attn_heads
-        self.key_value_heads = linear.key_value_heads
+        self.kv_heads = linear.kv_heads
         self.dim = linear.head_dim
         self.kernel = linear.conv_kernel
         kimi = config["model_type"] == "kimi_linear"
@@ -37,7 +37,7 @@ class KimiDeltaAttn(nn.Module):
         self.beta_scale = 2 if config["kda_allow_neg_eigval"] else 1
 
         hidden = config["hidden_size"]
-        width, kv_width = self.attn_heads * self.dim, self.key_value_heads * self.dim
+        width, kv_width = self.attn_heads * self.dim, self.kv_heads * self.dim
         self.q = packed_linear(config, hidden, width, group, False)
         self.k = packed_linear(config, hidden, kv_width, group, False)
         self.v = packed_linear(config, hidden, kv_width, group, False)
@@ -91,10 +91,10 @@ class KimiDeltaAttn(nn.Module):
             mixed = causal_convolution(self.convolve, self.kernel, signal, cache, self.index)
         else:
             mixed = self.masked_convolution(signal, lengths, cache)
-        widths = (self.attn_heads * self.dim, self.key_value_heads * self.dim, self.key_value_heads * self.dim)
+        widths = (self.attn_heads * self.dim, self.kv_heads * self.dim, self.kv_heads * self.dim)
         q, k, v = (t.unflatten(-1, (-1, self.dim)) for t in F.silu(mixed).transpose(1, 2).split(widths, dim=-1))
-        if self.attn_heads != self.key_value_heads:
-            repeat = self.attn_heads // self.key_value_heads
+        if self.attn_heads != self.kv_heads:
+            repeat = self.attn_heads // self.kv_heads
             k, v = (t.repeat_interleave(repeat, dim=2) for t in (k, v))
 
         decay = self.f_proj(x) if self.full_forget_projection else self.f_b_proj(self.f_a_proj(x))
@@ -162,7 +162,7 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
             raise ValueError("layer_types must declare full or linear attention for each decoder layer")
         linear = config["linear_attn_config"]
         heads = _positive_int(linear.attn_heads, "linear_attn_config.num_heads")
-        kv_heads = _positive_int(linear.key_value_heads, "linear_attn_config.num_kv_heads")
+        kv_heads = _positive_int(linear.kv_heads, "linear_attn_config.num_kv_heads")
         if heads % kv_heads:
             raise ValueError("KDA query heads must be divisible by key/value heads")
         _positive_int(linear.head_dim, "linear_attn_config.head_dim")

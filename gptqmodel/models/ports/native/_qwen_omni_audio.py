@@ -37,7 +37,7 @@ class OmniAudioAttn(nn.Module):
         super().__init__()
         self.config = config
         self.attn_heads = config.encoder_attention_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.scaling = (config.d_model // self.attn_heads) ** -0.5
         self.is_causal = False
         self.k = nn.Linear(config.d_model, config.d_model, bias=config.spatial_convolution)

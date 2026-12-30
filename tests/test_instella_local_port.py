@@ -67,7 +67,7 @@ def test_public_surface_and_layer_layout():
     assert not hasattr(layer, "input_layernorm") and not hasattr(layer, "post_attn_layernorm")
     attn = layer.self_attn
     assert attn.q_norm.weight.shape == (32,) and attn.k_norm.weight.shape == (16,)
-    assert attn.is_causal and attn.head_dim == 8 and attn.num_key_value_groups == 2
+    assert attn.is_causal and attn.head_dim == 8 and attn.kv_groups == 2
     assert attn.rotary_emb is not model.model.layers[1].self_attn.rotary_emb
     assert attn.rotary_emb.inv_freq.dtype == torch.float32 and attn.rotary_emb.scaling_factor == 1.0
     assert not any("rotary" in key or "inv_freq" in key for key in model.state_dict())

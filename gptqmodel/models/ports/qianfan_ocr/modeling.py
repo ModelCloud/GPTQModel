@@ -29,7 +29,7 @@ class QianfanOCRVisionAttn(nn.Module):
             raise ValueError(
                 f"hidden_size ({width}) must be divisible by attention heads ({config.attn_heads})"
             )
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config.attention_bias)
         self.out = nn.Linear(width, width)

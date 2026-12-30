@@ -59,7 +59,7 @@ def minicpm3_config(config):
     width = _positive_int(settings["hidden_size"], "hidden_size")
     heads = _positive_int(settings["attn_heads"], "attn_heads")
     layers = _positive_int(settings["layers_hidden"], "layers_hidden")
-    if width % heads or settings.get("key_value_heads", heads) not in (None, heads):
+    if width % heads or settings.get("kv_heads", heads) not in (None, heads):
         raise ValueError("MiniCPM3 requires a whole number of channels and one expanded KV head per query head")
     if any(settings.get(key) for key in ("experts", "experts_per_token", "n_routed_experts")):
         raise ValueError("MiniCPM3 requires dense feed-forward layers")

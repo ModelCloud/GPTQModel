@@ -99,12 +99,12 @@ class Ministral3Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         # The pinned source ignores attention_bias, including when serialized True.
         self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.kv_heads * self.head_dim, bias=False)
         self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None,
@@ -145,8 +145,8 @@ class Ministral3Attn(nn.Module):
                     additive = attention_mask
             else:
                 raise ValueError("attention_mask must have rank 2 or 4")
-        k = k.repeat_interleave(self.num_key_value_groups, dim=1)
-        v = v.repeat_interleave(self.num_key_value_groups, dim=1)
+        k = k.repeat_interleave(self.kv_groups, dim=1)
+        v = v.repeat_interleave(self.kv_groups, dim=1)
         mask = torch.zeros(keep.shape, dtype=q.dtype, device=q.device).masked_fill(~keep, -torch.inf)
         if additive is not None:
             mask = mask + additive

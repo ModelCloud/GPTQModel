@@ -145,7 +145,7 @@ class StandaloneLlama4Text(_StandaloneDecoder):
             "layers_hidden": 48,
             "vocab": 202048,
             "attn_heads": 40,
-            "key_value_heads": 8,
+            "kv_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-5,
             "hidden_act": "silu",

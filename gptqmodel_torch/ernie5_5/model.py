@@ -695,7 +695,7 @@ class StandaloneErnie5_5(ErnieBackbone, nn.Module, metaclass=StandaloneConfigBou
         # checkpoint-facing runtime fields used by the decoder.
         aliases = (
             ("attn_heads", "num_attention_heads"),
-            ("key_value_heads", "num_key_value_heads"),
+            ("kv_heads", "num_key_value_heads"),
             ("experts_per_token", "num_experts_per_tok"),
             ("layers_hidden", "num_hidden_layers"),
             ("vocab", "vocab_size"),

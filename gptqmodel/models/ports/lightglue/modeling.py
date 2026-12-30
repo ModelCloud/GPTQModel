@@ -35,7 +35,7 @@ class LightGlueAttn(nn.Module):
         super().__init__()
         self.config = config
         self.implementation = "eager" if config is None else (config._attn_implementation or "eager")
-        self.num_key_value_groups = 1 if config is None else config.num_attention_heads // config.num_key_value_heads
+        self.kv_groups = 1 if config is None else config.num_attention_heads // config.num_key_value_heads
         self.scaling = 64**-0.5
         self.attention_dropout = 0.0 if config is None else config.attention_dropout
         self.is_causal = False

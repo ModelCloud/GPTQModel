@@ -28,8 +28,8 @@ class MptAttn(nn.Module):
         self.attn_heads = config.attn_heads
         self.head_dim = config.d_model // self.attn_heads
         is_multiquery = getattr(config.attn_config, "attn_type", None) == "multiquery_attention"
-        self.key_value_heads = 1 if is_multiquery else self.attn_heads
-        self.qkv_sizes = (config.d_model, self.key_value_heads * self.head_dim, self.key_value_heads * self.head_dim)
+        self.kv_heads = 1 if is_multiquery else self.attn_heads
+        self.qkv_sizes = (config.d_model, self.kv_heads * self.head_dim, self.kv_heads * self.head_dim)
         scale = config.attn_config.softmax_scale
         self.softmax_scale = self.head_dim**-0.5 if scale is None else scale
         self.clip_qkv = config.attn_config.clip_qkv

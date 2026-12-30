@@ -81,7 +81,7 @@ class DifferentialAttn(DifferentialMaps, LlamaAttn):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         context, probs = self.differential_context(
-            q, k, v, attention_mask, groups=self.num_key_value_groups, eps=self.config.rms_norm_eps,
+            q, k, v, attention_mask, groups=self.kv_groups, eps=self.config.rms_norm_eps,
             implementation=self.config._attn_implementation,
         )
         return self.out(context.transpose(1, 2).reshape(batch, length, -1)), probs

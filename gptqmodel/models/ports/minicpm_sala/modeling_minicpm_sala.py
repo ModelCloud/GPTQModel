@@ -82,10 +82,10 @@ def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths,
     width, stride = sparse["kernel_size"], sparse["kernel_stride"]
     block_size = sparse["block_size"]
     window_blocks = sparse["window_size"] // block_size
-    key_value_heads, tokens, _ = k.shape
-    q_grouped = q.unflatten(0, (key_value_heads, -1)).float()
+    kv_heads, tokens, _ = k.shape
+    q_grouped = q.unflatten(0, (kv_heads, -1)).float()
     fine_visible = _visible_windows(visible_lengths, compressed_k1, width, stride)
-    fine_scores = q_grouped.new_zeros((key_value_heads, q.shape[1], compressed_k1.shape[1]))
+    fine_scores = q_grouped.new_zeros((kv_heads, q.shape[1], compressed_k1.shape[1]))
     if compressed_k2.shape[1]:
         coarse_visible = _visible_windows(visible_lengths, compressed_k2, 4 * width, 4 * stride)
         coarse_scores = torch.einsum("hgqd,hkd->hgqk", q_grouped, compressed_k2.float()) * scale
@@ -124,7 +124,7 @@ def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths,
     indices = (selected[..., None] * block_size + offsets).flatten(-2)
     visible = indices < visible_lengths[None, :, None]
     indices = indices.clamp(max=tokens - 1)
-    head_ids = torch.arange(key_value_heads, device=k.device)[:, None, None]
+    head_ids = torch.arange(kv_heads, device=k.device)[:, None, None]
     selected_k = k[head_ids, indices].float()
     selected_v = v[head_ids, indices].float()
     scores = torch.einsum("hgqd,hqkd->hgqk", q_grouped, selected_k) * scale
@@ -140,10 +140,10 @@ class MiniCPMSALAAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.q_dim = self.attn_heads * self.head_dim
-        self.kv_dim = self.key_value_heads * self.head_dim
+        self.kv_dim = self.kv_heads * self.head_dim
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.is_causal = True
 
@@ -182,8 +182,8 @@ class MiniCPMSALAAttn(nn.Module):
             context, weights = attend(self, q, k, v, mask, dropout=dropout, scaling=self.scaling)
             context = context.transpose(1, 2)
         else:
-            k = repeat_kv(k, self.num_key_value_groups)
-            v = repeat_kv(v, self.num_key_value_groups)
+            k = repeat_kv(k, self.kv_groups)
+            v = repeat_kv(v, self.kv_groups)
             scores = torch.matmul(q, k.transpose(-2, -1)) * self.scaling
             scores = scores.masked_fill(~mask, -torch.inf) if mask.dtype == torch.bool else scores + mask
             scores = torch.where(has_keys, scores, 0.0)
@@ -234,7 +234,7 @@ class MiniCPMSALAAttn(nn.Module):
             selected_blocks = min(blocks, sparse["topk"] + sparse["window_size"] // block_size)
             selected_tokens = selected_blocks * min(tokens, block_size)
             elements_per_query = max(
-                selected_tokens * self.key_value_heads * self.head_dim,
+                selected_tokens * self.kv_heads * self.head_dim,
                 compressed_k1.shape[1] * self.attn_heads,
             )
             chunk = max(1, min(128, (8 * 1024 * 1024) // elements_per_query))
@@ -269,10 +269,10 @@ class MiniCPMSALAAttn(nn.Module):
             batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         k = self.k(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         ).transpose(1, 2)
         v = self.v(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         ).transpose(1, 2)
 
         if self.config.attn_use_rope and position_embeddings is not None:
@@ -325,10 +325,10 @@ class MiniCPMSALALightningAttn(nn.Module):
         lightning = config.lightning
         self.head_dim = lightning.head_dim
         self.attn_heads = lightning.attn_heads
-        self.key_value_heads = lightning.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = lightning.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.q_dim = self.attn_heads * self.head_dim
-        self.kv_dim = self.key_value_heads * self.head_dim
+        self.kv_dim = self.kv_heads * self.head_dim
         if lightning.scale == "1/sqrt(d)":
             self.output_scale = 1.0 / math.sqrt(self.head_dim)
         elif lightning.scale == "1/d":
@@ -400,10 +400,10 @@ class MiniCPMSALALightningAttn(nn.Module):
             batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         k = self.k(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         ).transpose(1, 2)
         v = self.v(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         ).transpose(1, 2)
 
         if self.q_norm is not None:
@@ -415,8 +415,8 @@ class MiniCPMSALALightningAttn(nn.Module):
             cos, sin = position_embeddings
             q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
-        k = repeat_kv(k, self.num_key_value_groups)
-        v = repeat_kv(v, self.num_key_value_groups)
+        k = repeat_kv(k, self.kv_groups)
+        v = repeat_kv(v, self.kv_groups)
         recurrent_state = None
         if cache is not None:
             layer = cache.layers[self.layer_idx]

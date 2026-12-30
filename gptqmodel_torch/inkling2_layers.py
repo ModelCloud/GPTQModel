@@ -152,10 +152,10 @@ def _attend(
     scaling: float,
     position_bias: Optional[torch.Tensor] = None,
     sinks: Optional[torch.Tensor] = None,
-    num_key_value_groups: int = 1,
+    kv_groups: int = 1,
     dropout: float = 0.0,
 ) -> torch.Tensor:
-    key = _repeat_key_value(key, num_key_value_groups)
+    key = _repeat_key_value(key, kv_groups)
     weights = torch.matmul(query, key.transpose(2, 3))
     del key
     weights = weights * scaling
@@ -174,7 +174,7 @@ def _attend(
         weights = weights[..., :-1]
     weights = weights.to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=dropout > 0.0)
-    value = _repeat_key_value(value, num_key_value_groups)
+    value = _repeat_key_value(value, kv_groups)
     return torch.matmul(weights, value).transpose(1, 2).contiguous()
 
 
@@ -468,16 +468,16 @@ class _Inkling2LoopAttn(nn.Module):
         if self.is_sliding:
             self.head_dim = config.sliding_attention.head_dim
             self.attn_heads = config.sliding_attention.attn_heads
-            self.key_value_heads = config.sliding_attention.key_value_heads
+            self.kv_heads = config.sliding_attention.kv_heads
             self.sliding_window = config.sliding_window_size
             self.rel_extent = config.sliding_window_size
         else:
             self.head_dim = config.head_dim
             self.attn_heads = config.attn_heads
-            self.key_value_heads = config.key_value_heads
+            self.kv_heads = config.kv_heads
             self.sliding_window = None
             self.rel_extent = config.rel_extent
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -487,7 +487,7 @@ class _Inkling2LoopAttn(nn.Module):
         )
         self.k = Inkling2LoopKeyValueProjection(
             config,
-            self.key_value_heads,
+            self.kv_heads,
             self.head_dim,
             layer_idx,
             conv_idx=0,
@@ -496,7 +496,7 @@ class _Inkling2LoopAttn(nn.Module):
         )
         self.v = Inkling2LoopKeyValueProjection(
             config,
-            self.key_value_heads,
+            self.kv_heads,
             self.head_dim,
             layer_idx,
             conv_idx=1,
@@ -550,7 +550,7 @@ class _Inkling2LoopAttn(nn.Module):
             self.scaling,
             position_bias=position_bias,
             sinks=sinks,
-            num_key_value_groups=self.num_key_value_groups,
+            kv_groups=self.kv_groups,
             dropout=0.0 if not self.training else self.attention_dropout,
         )
         attn_output = attn_output.reshape(*input_shape, -1).contiguous()

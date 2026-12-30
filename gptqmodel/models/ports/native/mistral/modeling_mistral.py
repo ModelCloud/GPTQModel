@@ -53,13 +53,13 @@ class MistralAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim or config.hidden_size // config.attn_heads
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         width = config.hidden_size
         q_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(width, q_width, bias=False)
         self.k = nn.Linear(width, kv_width, bias=False)
         self.v = nn.Linear(width, kv_width, bias=False)

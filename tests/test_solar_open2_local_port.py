@@ -164,8 +164,8 @@ def kda_oracle(x, module, padding):
     tensors = []
     for projection, convolution, heads in [
         (module.q, module.q_conv1d, module.attn_heads),
-        (module.k, module.k_conv1d, module.key_value_heads),
-        (module.v, module.v_conv1d, module.key_value_heads),
+        (module.k, module.k_conv1d, module.kv_heads),
+        (module.v, module.v_conv1d, module.kv_heads),
     ]:
         raw = linear(x, projection)
         convolved = torch.zeros_like(raw)

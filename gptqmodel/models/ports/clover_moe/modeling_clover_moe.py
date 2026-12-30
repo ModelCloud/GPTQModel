@@ -405,9 +405,9 @@ class CloverAttn(nn.Module):
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_bias = config.attention_bias
         self.q = nn.Linear(
@@ -417,12 +417,12 @@ class CloverAttn(nn.Module):
         )
         self.k = nn.Linear(
             self.hidden_size,
-            self.key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.v = nn.Linear(
             self.hidden_size,
-            self.key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.out = nn.Linear(
@@ -441,8 +441,8 @@ class CloverAttn(nn.Module):
         allowed: torch.Tensor,
         query_valid: torch.Tensor,
     ) -> torch.Tensor:
-        key = key.repeat_interleave(self.num_key_value_groups, dim=1)
-        value = value.repeat_interleave(self.num_key_value_groups, dim=1)
+        key = key.repeat_interleave(self.kv_groups, dim=1)
+        value = value.repeat_interleave(self.kv_groups, dim=1)
         row_valid = query_valid & allowed.any(dim=-1)
         if self.config.attention_backend == "eager":
             scores = (
@@ -485,10 +485,10 @@ class CloverAttn(nn.Module):
         )
         query, gate = qg.chunk(2, dim=-1)
         key = self.k(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         )
         value = self.v(hidden_states).view(
-            batch, length, self.key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         )
         query = self.q_norm(query).transpose(1, 2)
         key = self.k_norm(key).transpose(1, 2)
