@@ -32,6 +32,7 @@ from .config import (
     quant_bits_width,
     resolve_quant_format,
 )
+from .quik_codec import resolve_quik_column_options
 
 
 _PACK_DTYPES = frozenset({torch.int8, torch.int16, torch.int32, torch.int64})
@@ -251,6 +252,12 @@ def resolve_module_constructor_config(
         elif format == FORMAT.OWQ:
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
+        elif format == FORMAT.QUIK:
+            options["kept_columns"], options["keep_ratio"] = resolve_quik_column_options(
+                options.get("kept_columns"), options.get("keep_ratio", 0.0), overrides
+            )
+            if "activation_bits" in overrides:
+                options["activation_bits"] = int(overrides["activation_bits"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
             for key in (
                 "had_block", "activation_precision", "pre_mode", "pre_alpha",
@@ -360,6 +367,12 @@ def module_constructor_config(
         options = {
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
+    elif quant_type == "quik":
+        options = {
+            "kept_columns": int(getattr(module, "kept_columns", 0)),
+            "activation_bits": int(getattr(module, "activation_bits", 16)),
+            "layout_version": getattr(module, "layout_version", "quik-v1"),
         }
     elif quant_type == "rptq":
         options = {
