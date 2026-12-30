@@ -263,6 +263,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
 | [Audio Spectrogram Transformer](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
+| [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting) | `wav2vec2` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
@@ -3852,6 +3853,20 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Wav2Vec2 keyword spotting
+
+Load the [SUPERB keyword classifier](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+with `model = GPTQModel.load("superb/wav2vec2-base-superb-ks", convert_bin=True)`.
+DataShoal converts the released PyTorch ZIP weights to safetensors once.
+Pass 16 kHz mono samples to `inputs = model.processor(waveform, sampling_rate=16000)`.
+Read the predicted label with `model.model.config.id2label[model(**inputs).logits.argmax(-1).item()]`
+for a single clip. The classifier pools valid frames into 12 command, silence
+and unknown scores. It uses no transcript tokenizer.
+
+For calibration, supply one processor result per clip. GPTQ and plain AWQ
+pack six projections in each of the 12 encoder blocks. The convolutional
+frontend, layer weights, projector and classifier stay dense.
 
 ### Audio Spectrogram Transformer
 

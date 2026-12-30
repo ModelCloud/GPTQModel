@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Checkpoint configuration for the Wav2Vec2 acoustic encoder and CTC head."""
+"""Checkpoint configuration for the Wav2Vec2 acoustic encoder and task heads."""
 
 from ..configuration import ModelingConfig
 

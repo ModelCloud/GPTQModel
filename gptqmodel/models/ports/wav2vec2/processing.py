@@ -5,8 +5,8 @@
 import numpy as np
 import torch
 
-from ..moonshine.processing import MoonshineProcessor
 from ..audio_processing import AudioFeatureProcessor
+from ..moonshine.processing import MoonshineProcessor
 from ..runtime import BatchFeature, SequenceFeatureExtractor
 from ..runtime.audio_utils import load_audio, make_list_of_audio_chat_template
 from .configuration import Wav2Vec2Config

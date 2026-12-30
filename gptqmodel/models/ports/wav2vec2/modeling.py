@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native Wav2Vec2 CTC with convolutional audio input and greedy frame decoding."""
+"""Native Wav2Vec2 acoustic encoder, CTC decoder and audio classifier."""
 
 import torch
 from torch import nn

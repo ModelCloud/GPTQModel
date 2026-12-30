@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the six Transformer linears per block of a Wav2Vec2 CTC encoder."""
+"""Quantize the six Transformer linears per block of a Wav2Vec2 acoustic encoder."""
 
 import torch
 from torch import nn

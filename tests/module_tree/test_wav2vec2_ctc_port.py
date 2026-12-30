@@ -272,7 +272,7 @@ def test_wav2vec2_audio_classification(tmp_path, method, weighted):
     model.save(tmp_path)
     extractor.save(tmp_path)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    options = dict(dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     assert type(wrapped) is Wav2Vec2ClassificationQModel
     rows = [wrapped.processor(signal) for signal in waveforms()]
