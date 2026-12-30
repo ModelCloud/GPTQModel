@@ -290,9 +290,9 @@ def test_a4_inactive_low_columns_preserve_bias_only_output(shift, device):
     result, _, _ = task.quantize()
     module = _module_for(result, linear, torch.float32).to(device)
 
-    x = torch.full((5, 32), shift, dtype=torch.float32)
+    x = torch.full((8, 32), shift, dtype=torch.float32)
     x[:, 0] = torch.tensor(
-        [0.0, 1.0, 63422.0, 1e6, 3e38], dtype=torch.float32
+        [0.0, 1.0, 63422.0, 1e6, 3e38, -63422.0, -1e6, -3e38], dtype=torch.float32
     ) + shift
     x = x.to(device)
     with torch.inference_mode():

@@ -551,14 +551,15 @@ class QUIKLinear(WeightOnlyQuantLinear):
             x_low = flat.index_select(1, perm[:low_columns]).double()
             minimum, maximum = torch.aminmax(x_low, dim=1)
             span = (maximum - minimum).clamp_min_(15e-6)
-            unsigned = x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
-            unsigned = unsigned.round_().clamp_(0, 15)
-            d32 = (span / 15.0).float()
-            # Choose an integer grid origin near zero so that a large fixed
-            # 8*d offset cannot cancel against the centered dot in FP32.
-            shift = torch.div(-minimum, d32, rounding_mode="floor").clamp_(0, 15)
-            origin = torch.addcmul(minimum, shift, d32).float()
-            e = (unsigned - shift.unsqueeze(1)).float()
+            x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
+            x_low.round_().clamp_(0, 15)
+            # Center on the grid point nearest zero. Keep the numerator in
+            # FP64 until cancellation is complete, even at the upper endpoint.
+            scaled_min = minimum * 15
+            shift = (scaled_min / span).round_().neg_().clamp_(0, 15)
+            origin = torch.addcmul(scaled_min, shift, span).div_(15).float()
+            e = x_low.sub_(shift.unsqueeze(1)).float()
+            d32 = (span / 15).float()
             del x_low
 
         def tile_output_a4(start: int, stop: int) -> torch.Tensor:

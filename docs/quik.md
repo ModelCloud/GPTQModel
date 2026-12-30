@@ -61,10 +61,11 @@ means weight-only inference.
 For each token, the 4-bit activation path computes `m = min(x_low)` and
 `r = max(max(x_low) - m, 15e-6)` in FP64. The unsigned grid code is
 `q = clamp(round(15 * (x_low - m) / r), 0, 15)`, with rounding to nearest-even.
-The FP32 accumulation uses `d = r / 15`. It selects the integer grid origin
-`z = clamp(floor(-m / d), 0, 15)`, which places `o = m + z d` as close to
+The grid spacing is `d = r / 15`. The A4 path selects the integer grid origin
+`z = clamp(round(-15 m / r), 0, 15)`, which places `o = m + z d` as close to
 zero as the grid allows within the token's range, and the centered codes are
-`e = q - z`. The low-bit contribution is then
+`e = q - z`. The origin is computed as `(15 m + z r) / 15` in FP64
+before conversion to FP32. The low-bit contribution is then
 `o * quik_rows_sum + (e @ codes.T) * (d * scale)`, where `quik_rows_sum` is
 the static sum of decoded low-bit weights for each output row. Combining the
 centered integer dot before scaling keeps the large offset term from
