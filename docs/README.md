@@ -273,6 +273,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
+- [Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
