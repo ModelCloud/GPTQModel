@@ -191,15 +191,15 @@ def verify_tp_plan(expected_keys: list[str], tp_plan: dict[str, str] | None):
         logger.warning(f"The following layers were not sharded: {', '.join(unsharded_layers)}")
 
 
-def get_kv_heads_per_rank(tp_plan: dict[str, str], num_heads: int | list[int], tp_size: int) -> int | list[int] | None:
+def get_kv_heads_per_rank(tp_plan: dict[str, str], kv_heads: int | list[int], tp_size: int) -> int | list[int] | None:
     """Return the KV heads each rank holds under ``tp_plan``, or ``None`` if not evenly shardable."""
-    key_projections = ("k_proj", "qkv_proj", "query_key_value")
+    key_projections = ("k", "fused_qkv", "k_proj", "qkv_proj", "query_key_value")
     if not any(key.rsplit(".", 1)[-1] in key_projections and style == "colwise" for key, style in tp_plan.items()):
-        return num_heads
-    layer_heads = [num_heads] if isinstance(num_heads, int) else num_heads
+        return kv_heads
+    layer_heads = [kv_heads] if isinstance(kv_heads, int) else kv_heads
     if any(heads % tp_size for heads in layer_heads):
         return None
-    return num_heads // tp_size if isinstance(num_heads, int) else [h // tp_size for h in layer_heads]
+    return kv_heads // tp_size if isinstance(kv_heads, int) else [h // tp_size for h in layer_heads]
 
 
 class TensorParallelLayer:

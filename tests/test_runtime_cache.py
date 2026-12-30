@@ -313,6 +313,24 @@ def test_cache_layer_kind_only_matches_native_classes():
         assert cache_layer_kind(framework_cls) is None, name
 
 
+@pytest.mark.parametrize("projection", ["k", "fused_qkv"])
+def test_static_cache_per_layer_kv_heads(projection):
+    from gptqmodel.models.ports.runtime.distributed_parallel import get_kv_heads_per_rank
+
+    layers = [cache.StaticLayer(max_cache_len=5) for _ in range(2)]
+    storage = cache.Cache(layers=layers)
+    key = f"layers.*.self_attn.{projection}"
+    counts = get_kv_heads_per_rank(tp_plan={key: "colwise"}, kv_heads=[4, 8], tp_size=2)
+    assert get_kv_heads_per_rank({key: "colwise"}, 3, 2) is None
+    assert get_kv_heads_per_rank({key: "colwise_gather_output"}, 4, 2) == 4
+    args = {"batch_size": 1, "kv_heads": counts, "dtype": torch.float32, "device": torch.device("cpu")}
+    with pytest.raises(ValueError, match="head_dim.*length 1"):
+        storage.early_initialization(head_dim=[8], **args)
+    storage.early_initialization(head_dim=[8, 16], **args)
+    assert [layer.kv_heads for layer in layers] == [2, 4]
+    assert [layer.keys.shape for layer in layers] == [(1, 2, 5, 8), (1, 4, 5, 16)]
+
+
 def test_static_cache_distinct_head_dims():
     layer = cache.StaticLayer(max_cache_len=5)
     layer.lazy_initialization(torch.zeros(1, 2, 3, 8), torch.zeros(1, 2, 3, 4))
