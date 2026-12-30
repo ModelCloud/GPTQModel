@@ -36,7 +36,6 @@ OPTIONAL_IMPORT_ROOTS = {
     "timm": ("media", "timm"),
     "einops": ("media", "einops"),
     "mlx": ("mlx", "mlx"),
-    "triton": ("triton", "triton"),
 }
 MEDIA_ROOTS = ",".join(root for root, (extra, _dist) in OPTIONAL_IMPORT_ROOTS.items() if extra == "media")
 
@@ -108,7 +107,7 @@ def test_optional_import_roots_are_optional_extras():
         assert dist in declared, f"{dist} ({root}) is not declared in the `{extra}` extra"
 
 
-@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS], ids=["installed", "without-media"])
+@pytest.mark.parametrize("blocked", ["", MEDIA_ROOTS, "triton"], ids=["installed", "without-media", "without-triton"])
 def test_every_port_module_imports(blocked):
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "HF_HUB_OFFLINE": "1"}
     result = subprocess.run(
