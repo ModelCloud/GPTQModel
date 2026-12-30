@@ -169,7 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -3410,19 +3410,36 @@ calibrate with waveform batches. Both methods pack 72 encoder projections
 and keep the waveform frontend, layer weighting, time-delay layers,
 statistics pooling and speaker head dense.
 
-<details>
-<summary>How UniSpeech-SAT selects the speaker or transcription head</summary>
+### UniSpeech-SAT diarization
 
-Previously `unispeech-sat` selected the CTC loader for every checkpoint.
-Both dense and packed loads now use the declared architecture to select
-the waveform processor and output head.
+Load [Base Plus SD](https://huggingface.co/microsoft/unispeech-sat-base-plus-sd/tree/5aba16d1c7a91748fd0f08d26d57587a426aa765)
+with `model = GPTQModel.load("microsoft/unispeech-sat-base-plus-sd", convert_bin=True)`.
+Prepare mono audio with
+`inputs = model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`.
+The processor preserves amplitudes and returns a padding mask. It needs no tokenizer.
+
+`model(**inputs).logits.sigmoid()` gives two independent speaker activity
+scores per frame. Each frame spans 400 samples and starts 320 samples after
+the previous one. For padded batches, keep only frames that fit within each
+original waveform. The two speaker slots are local to the recording.
+GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
+mixture and frame classifier stay dense.
+
+<details>
+<summary>How UniSpeech-SAT selects a task head</summary>
+
+The previous loader treated frame classification as a CTC mismatch.
+Dense and packed loads now select the waveform processor and output
+head from the checkpoint architecture.
 
 ```mermaid
 flowchart TD
-    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_sat_definition receives only UniSpeechSatForXVector?"}
-    B -->|Yes| C["UniSpeechSatXVectorQModel"]
+    A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
+    I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
+    B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]
     C --> D["Wav2Vec2AudioProcessor and UniSpeechSatForXVector"]
-    B -->|No| E["UniSpeechSatCTCQModel"]
+    B -->|Other| E["UniSpeechSatCTCQModel"]
     E --> F{"DecoderCheckpointLoader accepts the architecture?"}
     F -->|Yes| G["UniSpeechSatProcessor and UniSpeechSatForCTC"]
     F -->|No| H["Reject mismatched checkpoint"]
