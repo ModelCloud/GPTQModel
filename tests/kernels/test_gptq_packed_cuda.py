@@ -125,3 +125,25 @@ def test_packed_matmul_forward_backward_and_tiles(monkeypatch, bits):
     with torch.no_grad():
         tiled = backend._tiled_quant_matmul(x, *args, None, 128, 2, 320)
         torch.testing.assert_close(tiled, y, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_whole_weight_cuda_limit(monkeypatch, bits):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.triton_utils import dequant as backend
+
+    # Keep the next larger aligned weight on the existing decoder.
+    fallback = object()
+    monkeypatch.setattr(backend, "dequant", lambda *args, **kwargs: fallback)
+    groups = torch.arange(2048, device="cuda", dtype=torch.int32) // 128
+    for width in (2048, 2080):
+        words = groups.new_full((64 * bits, width), -1)
+        scales = torch.ones((16, width), device="cuda", dtype=torch.float16)
+        zeros = groups.new_zeros((16, width // 32 * bits))
+        value = backend._decode_for_matmul(
+            torch.float16, words, scales, zeros, groups, bits, 32, (1 << bits) - 1,
+        )
+        if width == 2048:
+            assert torch.equal(value, scales.new_full((2048, width), (1 << bits) - 1))
+        else:
+            assert value is fallback
