@@ -122,6 +122,7 @@ def test_direct_native_constructor_normalizes_generic_config(omni_port):
     ["lfm3", "nemotron_h", "afmoe", "ernie4_5_vl_moe_text"],
 )
 def test_direct_native_constructor_normalizes_stock_framework_config(family):
+    pytest.importorskip("transformers")
     prefix = "gptqmodel.models.ports.native."
     if family == "lfm3":
         from transformers import Lfm3Config as FrameworkConfig
@@ -182,6 +183,40 @@ def test_direct_native_constructor_normalizes_stock_framework_config(family):
     assert model.config.vocab == 96
     assert model.config.layers_hidden == 2
     assert model.config._attn_implementation == "eager"
+
+
+def test_direct_native_constructor_preserves_stock_subconfig_implementations():
+    transformers = pytest.importorskip("transformers")
+
+    from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeConfig
+    from gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForConditionalGeneration
+
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / "qwen3_5_moe.json"
+    payload = json.loads(fixture.read_text())["config"]
+    attn_implementation = {"": "sdpa", "text_config": "eager", "vision_config": "sdpa"}
+    experts_implementation = {"": "grouped_mm", "text_config": "eager"}
+    supplied = transformers.Qwen3_5MoeConfig.from_dict(payload)
+    supplied._attn_implementation = attn_implementation
+    supplied._experts_implementation = experts_implementation
+    original = supplied.to_dict()
+
+    model = Qwen3_5MoeForConditionalGeneration(supplied).eval()
+    assert type(model.config) is Qwen3_5MoeConfig
+    assert model.get_attn_implementation() == attn_implementation
+    assert model.model.language_model.config._experts_implementation == "eager"
+    assert model.config._experts_implementation == "grouped_mm"
+    assert supplied.to_dict() == original
+    assert supplied.text_config._attn_implementation == "eager"
+    assert supplied.text_config._experts_implementation == "eager"
+
+    owned = Qwen3_5MoeConfig.from_dict(
+        payload, attn_implementation=attn_implementation, experts_implementation=experts_implementation,
+    )
+    reference = Qwen3_5MoeForConditionalGeneration(owned).eval()
+    model.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[12, 14, 19, 21]])
+    with torch.inference_mode():
+        torch.testing.assert_close(model(ids, use_cache=False).logits, reference(ids, use_cache=False).logits, atol=0, rtol=0)
 
 
 def test_query_and_kv_counts_survive_save_and_alias_mutation(tmp_path):

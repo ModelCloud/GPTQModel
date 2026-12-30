@@ -8,6 +8,19 @@ from .configuration import ModelingConfig
 from .runtime import ModelBase
 
 
+def _config_implementation(config, attribute):
+    # Config serialization omits live backend choices, including those on nested configs.
+    implementation = getattr(config, attribute, None)
+    children = {
+        name: _config_implementation(child, attribute)
+        for name in getattr(config, "sub_configs", ()) or ()
+        if (child := getattr(config, name, None)) is not None
+    }
+    if children:
+        return {"": implementation, **children}
+    return implementation
+
+
 class TypedModelBase(ModelBase):
     # Canonical input embedding module name (see MODELING_VOCABULARY.md).
     _input_embed_layer = "token_embedding"
@@ -22,11 +35,13 @@ class TypedModelBase(ModelBase):
         to_dict = getattr(config, "to_dict", None)
         if not callable(to_dict):
             return config
-        return family.from_dict(
-            to_dict(),
-            attn_implementation=getattr(config, "_attn_implementation", None),
-            experts_implementation=getattr(config, "_experts_implementation", None),
-        )
+
+        implementations = {}
+        for name in ("attn_implementation", "experts_implementation"):
+            implementation = _config_implementation(config, f"_{name}")
+            if implementation is not None:
+                implementations[name] = implementation
+        return family.from_dict(to_dict(), **implementations)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
