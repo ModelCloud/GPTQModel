@@ -23,17 +23,31 @@ config = GPTQConfig(
 ```
 
 Pass this configuration to the usual calibrated GPTQ workflow.
-`iterative=True` uses the same defaults. Omitting the option or setting
-`max_rounds=0` runs plain GPTQ. A cap of 1 only refits the initial scales.
-A larger cap includes the first fit and counts attempted rounds. With
-`None`, rejection ends the search separately for each row. A dynamic rule
-can set `iterative` to `None` to skip refinement for a projection.
+`GPTQConfig(iterative=True)` is shorthand for the defaults above.
+For a bounded run with fixed zero points, use
+`GPTQConfig(iterative=IterativeGPTQConfig(max_rounds=3, mode="symmetric"))`.
+
+| `max_rounds` | Per-row behavior |
+| --- | --- |
+| `None` (default) | Continue until the codes stop changing or the stored grid stops improving. |
+| `0` | Disable refinement, as when omitting `iterative` or setting it to `False`. |
+| `1` | Refit the initial scales once. Keep the original codes. |
+| `2` or more | Count the initial fit and each subsequent attempt toward the cap. Rows can stop earlier. |
+
+Dynamic rules use the same key. For example,
+`dynamic={"proj": {"iterative": None}}` disables refinement for matching
+projections. The saved quantization metadata uses `meta.iterative` with
+`max_rounds` and `mode`.
+
+On NVIDIA CUDA, the [two JIT kernels](#cuda-scoring-and-refinement) are
+required for supported operations. The first build needs a working CUDA
+toolchain. CPU quantization does not load this extension.
 
 Use W3 or W4, complete contiguous groups of 128, dynamic group fitting,
 group-aware ordering, and a linear layer on a device with FP64 support
 (CPU or CUDA). Both modes use symmetric initialization. Asymmetric starting
 grids, global activation order, static groups, padding and simultaneous solver
-refinements such as JointQ are unsupported. Use GPTQ or GPTQ v2 storage.
+refinements such as JointQ or OSAQ are unsupported. Use GPTQ or GPTQ v2 storage.
 Mid-quantization checkpoint recovery is unavailable for this refinement.
 
 ## Choosing an export mode
@@ -71,10 +85,11 @@ the original undamped input Gram matrix. Damping affects GPTQ's code
 proposal. The fit uses FP64 and a CPU fallback for singular or out-of-range
 systems. The solver retains the last accepted row on ties.
 
-| Decision | Before, at `fd2308b78` | With this option |
-| --- | --- | --- |
-| Packing policy | [default_pack_backend](https://github.com/ModelCloud/GPTQModel/blob/fd2308b78a402e2fb17d1e2366d2f2d5f574641a/gptqmodel/models/base.py#L3812-L3829) reads the original configuration | `iterative_gptq_storage_config` supplies the saved zero-point policy before backend selection |
-| Solver | [GPTQProcessor dispatch](https://github.com/ModelCloud/GPTQModel/blob/fd2308b78a402e2fb17d1e2366d2f2d5f574641a/gptqmodel/looper/gptq_processor.py#L479-L484) selects GPTQ for an ordinary projection | `clone_gptq_config_for_module` restores symmetric initialization. Enabled projections use `IterativeGPTQ` |
+Before selecting the packing backend, [the model](../gptqmodel/models/base.py)
+resolves the zero-point policy for the entire checkpoint.
+[The GPTQ processor](../gptqmodel/looper/gptq_processor.py) restores
+symmetric initialization for each module and selects
+[IterativeGPTQ](../gptqmodel/quantization/iterative_gptq.py) for enabled projections.
 
 ```mermaid
 flowchart TD
@@ -115,8 +130,7 @@ Check the selected backend on the target hardware before comparing latency.
 
 ### Output-row scheduling
 
-The initial GPTQ pass runs once. In `4f1e364f0`, each 256-row slice
-ran its own loop to completion. CUDA now tries all output rows of a
+The initial GPTQ pass runs once. CUDA tries all output rows of a
 projection together when the estimated workspace fits. Each row still
 stops independently and each scale still covers 128 input columns.
 
