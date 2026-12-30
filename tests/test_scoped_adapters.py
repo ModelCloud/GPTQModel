@@ -96,3 +96,32 @@ def test_generate_scopes_loaded_peft_without_double_scaling(tmp_path):
     base = model.model.self_attn.q(x)
     torch.testing.assert_close(model.generate(x, adapters="a"), base + 96)
     torch.testing.assert_close(model.generate(x), base)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU"))])
+def test_segmented_projection_matches_independent_requests_and_restores_scope(device):
+    model = torch.nn.Sequential(_linear()).to(device)
+    manager = AdapterManager(model)
+    for name, value in (("left", 1), ("right", -2)):
+        manager.register(name, {"0": _lora(value)}, dtype=torch.float32)
+    x = torch.arange(5 * 32, device=device, dtype=torch.float32).reshape(5, 32) / 16
+    base = model(x)
+    segments = [("left", 1), ("left", 1), (None, 1), ("right", 1), ("left", 1)]
+    gains = x.new_tensor([1, 1, 0, -2, 1])[:, None]
+    with manager.use("right"):
+        output = manager.project_segments("0", x, segments)
+        torch.testing.assert_close(output, base + x.sum(-1, keepdim=True) * gains)
+        with pytest.raises(ValueError, match="row count"):
+            manager.project_segments("0", x, segments[:-1])
+        torch.testing.assert_close(model(x), base - 2 * x.sum(-1, keepdim=True))
+    torch.testing.assert_close(model(x), base)
+
+
+def test_binding_rejects_a_different_locked_activation_dtype():
+    model = torch.nn.Sequential(_linear())
+    model(torch.ones(1, 32))
+    manager = AdapterManager(model)
+    with pytest.raises(ValueError, match="locked"):
+        manager.register("bad", {"0": _lora(1)}, dtype=torch.float16)
+    assert vars(model[0])["adapter"] is None

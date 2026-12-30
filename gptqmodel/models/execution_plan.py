@@ -19,6 +19,7 @@ class ProjectionExecution:
     bits: str | None
     format: str | None
     bias: bool
+    bias_policy: str | None
     bias_dtype: str | None
     activation_dtype: str | None
     adapter: str | None
@@ -58,12 +59,13 @@ class ExecutionPlan:
                 bits=_label(getattr(module, "bits", None)),
                 format=_label(getattr(module, "format", None)),
                 bias=bias is not None,
+                bias_policy=_label(getattr(module, "projection_bias", None)),
                 bias_dtype=_label(getattr(bias, "dtype", None)),
                 activation_dtype=_label(getattr(module, "_forward_dtype_lock", None)),
                 adapter=type(adapter).__name__ if adapter is not None else None,
                 rank=getattr(adapter, "rank", None),
                 fusion=decision.family if decision is not None and decision.enabled else None,
-                fusion_reason=decision.reason or None if decision is not None else None,
+                fusion_reason=decision.reason if decision and decision.reason else None,
             )
 
     def explain(self, path: str) -> ProjectionExecution:

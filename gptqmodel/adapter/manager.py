@@ -43,8 +43,8 @@ class AdapterManager:
 
     def load(self, name: str, path: str, *, targets: Sequence[str], dtype: torch.dtype):
         """Bind a PEFT checkpoint to explicit runtime module paths using LoRA's alias resolver."""
-        if isinstance(targets, str):
-            raise TypeError("targets must be a sequence of module paths")
+        if isinstance(targets, str) or len(set(targets)) != len(targets):
+            raise TypeError("targets must be a sequence of unique module paths")
         self.register(name, {target: Lora(rank=None, path=path) for target in targets}, dtype=dtype)
 
     def register(self, name: str, projections: Mapping[str, Lora], *, dtype: torch.dtype):
@@ -65,6 +65,8 @@ class AdapterManager:
             state = vars(module)
             if state.get("_adapter_binding", self._binding) is not self._binding or state.get("adapter") is not None:
                 raise ValueError(f"{path} already has another adapter binding")
+            if getattr(module, "_forward_dtype_lock", None) not in (None, dtype):
+                raise ValueError(f"{path} has already locked a different activation dtype")
             device = module.runtime_device()
             if device is None or device.type == "meta":
                 raise ValueError(f"Materialize {path} before registering adapters")
@@ -102,3 +104,51 @@ class AdapterManager:
             yield
         finally:
             _selected.reset(token)
+
+    @torch.no_grad()
+    def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | None, int]]):
+        """Run one eager Torch projection on contiguous request rows with a shared base GEMM."""
+        from ..nn_modules.qlinear.torch import TorchLinear
+
+        module = self._model.get_submodule(path)
+        if type(module) is not TorchLinear or module.training or vars(module).get("_adapter_binding") is not self._binding:
+            raise ValueError("Segmented inference requires a registered TorchLinear in eval mode")
+        if x.ndim != 2 or x.shape[1] != module.in_features:
+            raise ValueError("Expected flattened [rows, in_features] activations")
+        runs = []
+        count = 0
+        for name, length in segments:
+            if type(length) is not int or length <= 0:
+                raise ValueError("Each segment requires a positive integer row count")
+            adapter = None if name is None else self._entries[name].get(module)
+            if runs and runs[-1][0] is adapter:
+                runs[-1] = (adapter, runs[-1][1] + length)
+            else:
+                runs.append((adapter, length))
+            count += length
+        if count != x.shape[0]:
+            raise ValueError("Segment lengths must match the activation row count")
+        selected = _SegmentedLora(runs) if len(runs) > 1 else (runs[0][0] if runs else None)
+        token = _selected.set({**_selected.get(), self._binding: {module: selected}})
+        try:
+            return module(x)
+        finally:
+            _selected.reset(token)
+
+
+class _SegmentedLora:
+    """One base projection, then one low-rank update per contiguous adapter run."""
+
+    def __init__(self, runs):
+        self.runs = runs
+
+    def apply(self, x, out):
+        results = []
+        start = 0
+        for adapter, length in self.runs:
+            base = out.narrow(0, start, length)
+            if adapter is not None:
+                base = adapter.apply(x=x.narrow(0, start, length), out=base)
+            results.append(base.to(x.dtype))
+            start += length
+        return torch.cat(results, dim=0)
