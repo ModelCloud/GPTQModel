@@ -115,19 +115,25 @@ scales, the kernel applies the original scale in FP64 and keeps the scaled
 partials in FP64. A BF16 tile uses an FP64 dot if its unscaled FP32 reduction
 could overflow or its inputs contain subnormals.
 
-The scheduler's dense plan decodes temporary input-row tiles. Wide dense calls
-use FP32 GEMM for ordinary operands and evaluate a range check on the same
-stream. For extreme inputs or scales, the packed FP64 path replaces the
-intermediate product before the bias add. A requested dense plan that cannot
-use the packed repair uses FP64 decoded tiles directly. Wide input gradients
-multiply by each decoded tile's transpose in FP64. Scratch holds at most
-32 MiB of decoded weights or one row if that row alone exceeds the target.
+The scheduler's dense plan preallocates one activation-dtype output. Wide
+prefill calls decode bounded output-column weight panels and reduce bounded
+input-row chunks into that output: FP16-scale layers use 16/8 MiB panels above
+8192 output columns from 1024 rows, narrow widths use 32/16 MiB, and
+FP32/FP64-scale layers use 32/16 MiB from 2048 rows. Decode rows, non-tileable
+bias shapes and narrow FP32/FP64 layers retain the input-row K-chunk path.
+Wide dense calls use FP32 GEMM for ordinary operands and evaluate a range check on the same
+stream. For extreme inputs or scales, the packed FP64 repair replaces each
+intermediate product tile before the bias add. A requested dense plan that
+cannot use the packed repair uses FP64 decoded tiles directly. Wide input
+gradients multiply by each decoded tile's transpose in FP64. Scratch holds one
+bounded weight panel and one product tile beside the output, or one K chunk
+when tiling is disabled.
 
 ```mermaid
 flowchart TD
     A["AwqGEMMTritonLinear.forward"] --> B["select_awq_triton_plan"]
     B -->|Fused| C{"Activation and scales"}
-    B -->|Dense| D["_dense_awq_forward decodes row tiles"]
+    B -->|Dense| D["_dense_awq_forward decodes bounded panels"]
     C -->|FP16 pair| E["Existing FP16 tile arithmetic"]
     C -->|Wide| F["awq_gemm_kernel reduces codes and applies scales in FP64"]
     F --> G["Add bias and cast to the input dtype"]
@@ -147,7 +153,7 @@ flowchart TD
 | --- | --- | --- |
 | Plan selection | The module bypassed the scheduler for non-FP16 scales on ROCm. | `AwqGemmTritonFn.forward` selects a plan for every nonempty forward. |
 | Fused math | `awq_gemm_triton` accepted FP16 activations and FP16 or FP32 scales. | Accepts FP16/BF16 activations and FP16/BF16/FP32 scales. Wide tiles use an FP64 epilogue and range-safe FP64 arithmetic when a BF16 unscaled dot requires it. |
-| Dense plan and gradients | The full weight was decoded for GEMM or the input gradient. | `_dense_awq_forward` and `_dense_awq_grad_input` release each decoded row tile after use. A device-side predicate selects range repair on wide dense forwards. |
+| Dense plan and gradients | The full weight was decoded for GEMM or the input gradient. | `_dense_awq_forward` preallocates the output and decodes bounded output-column panels and input-row chunks for wide prefill; decode rows and non-tileable biases retain the K-chunk path. `_dense_awq_grad_input` releases each decoded tile after use. A device-side predicate selects range repair on wide dense forwards. |
 | Dtype declaration | The class declared FP16 activation support. | `AwqGEMMTritonLinear` declares FP16 and BF16. BF16 AUTO keeps the portable reader on ROCm. |
 
 ### Kernel contract

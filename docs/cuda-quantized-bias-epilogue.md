@@ -102,9 +102,12 @@ product widens every floating bias dtype exactly in-register, so no explicit
 bias cast copy is needed; the one exception is an FP64 stored bias added to an
 FP32 product, which keeps its out-of-place promotion. This also applies when a caller
 sets `fp32_accum=False`: bias correctness requires a wide accumulation target.
-A biased dense call passes the temporary dequantized weight and bias to
-`matmul_fp32_reduce`. Unbiased calls retain their existing output paths. The
-backward reduces the bias gradient in FP32, including zero-row inputs, and
+A biased dense call passes each bounded output-column weight panel and its
+bias slice to `matmul_fp32_reduce` per input-row chunk, or keeps the legacy
+path when the bias cannot tile by output column. The fast FP16 full-weight
+biased path fuses bias in a wide `torch.addmm` and releases the decoded weight
+before casting the output. Unbiased calls retain their existing output paths.
+The backward reduces the bias gradient in FP32, including zero-row inputs, and
 saves only packed weights, zeros, and scales for the input gradient.
 
 ```mermaid
@@ -141,7 +144,7 @@ flowchart TD
 | Path | Previous mechanism | Current mechanism |
 | --- | --- | --- |
 | Fused bias | `gemm_awq_triton.py:120-124` returned an FP16 GEMM result, then added bias | `awq_gemm_triton` returns FP32 for biased calls; bias is added before one FP16 cast |
-| Dense bias | `gemm_awq_triton.py:113-115` used FP16 `torch.matmul` before adding bias | `matmul_fp32_reduce` adds bias during FP32-output `torch.addmm` on NVIDIA CUDA |
+| Dense bias | `gemm_awq_triton.py:113-115` used FP16 `torch.matmul` before adding bias | `matmul_fp32_reduce` adds bias during FP32-output `torch.addmm` on NVIDIA CUDA; wide prefill calls apply it per bounded output-column/row tile, and the fast FP16 full-weight path releases its decoded weight before the cast |
 | Bias backward | `gemm_awq_triton.py:152-155` returned `None` for bias, including zero-row input | `AwqGemmTritonFn.backward` returns an FP32-reduced bias gradient |
 
 The line references in this table refer to the implementation before the AWQ
