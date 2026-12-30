@@ -1653,7 +1653,8 @@
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
-        ["mlp.down"]
+        ["mlp.down"],
+        ["residual:!"]
       ]
     },
     "MobileViTQModel/gptq": {

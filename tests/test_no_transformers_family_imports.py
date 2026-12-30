@@ -132,11 +132,32 @@ def test_every_vendored_definition_resolves_its_package_model_class():
     from gptqmodel.models.loader import _definition_model_class
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
+    # These ports validate the released layout, so their config has no
+    # argument-free default; load the checkpoint config their port test uses.
+    fixtures = {
+        model_type: Path(__file__).parent / "fixtures" / path
+        for model_type, path in (
+            ("granite4_vision", "ports/granite4_vision"),
+            ("sam", "ports/sam"),
+            ("sam2_video", "ports/sam2_video"),
+            ("step3p7", "cleanroom/step3p7"),
+            ("vitmatte", "ports/vitmatte"),
+            ("vitpose", "ports/vitpose"),
+        )
+    }
+
     unresolved = {}
     for model_type, definition in MODEL_MAP.items():
         if model_type not in CONFIG_MAPPING:
             continue
-        resolved = _definition_model_class(definition, CONFIG_MAPPING[model_type]())
+        config_class = CONFIG_MAPPING[model_type]
+        if model_type in fixtures:
+            config = config_class.load(fixtures[model_type])
+        elif model_type == "instructblipvideo":
+            config = config_class(video_token_index=19)
+        else:
+            config = config_class()
+        resolved = _definition_model_class(definition, config)
         if resolved is None or not resolved.__module__.startswith("gptqmodel."):
             unresolved[model_type] = resolved
     assert not unresolved, unresolved
