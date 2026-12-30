@@ -154,3 +154,15 @@ def test_decode_matches_cpu_on_accelerator(device):
     cpu = codec.decode_slim_llm_weight(packed, widths, scales, zeros, out_features=out_features, in_features=in_features, group_size=group_size)
     gpu = codec.decode_slim_llm_weight(packed.to(device), widths.to(device), scales.to(device), zeros.to(device), out_features=out_features, in_features=in_features, group_size=group_size)
     torch.testing.assert_close(gpu.cpu(), cpu, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype,bits", [(torch.int8, 7), (torch.int8, 8), (torch.uint8, 8)])
+def test_pack_codes_full_integer_range(device, dtype, bits):
+    values = [0, 1, torch.iinfo(dtype).max]
+    codes = torch.tensor([values], dtype=dtype, device=device)
+    packed = codec.pack_codes(codes, bits)
+    assert packed.tolist() == [_oracle_pack(values, bits)]
+    assert codec.unpack_codes(packed, len(values), bits).tolist() == [values]
+    with pytest.raises(ValueError, match="codes must be in"):
+        codec.pack_codes(codes, 6)

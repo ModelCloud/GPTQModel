@@ -106,7 +106,8 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     limit = 1 << bits
     if codes.numel():
         minimum, maximum = torch.aminmax(codes)
-        if bool((minimum < 0) | (maximum >= limit)):
+        # The exclusive limit can overflow the input dtype (e.g. 256 for uint8).
+        if bool((minimum < 0) | (maximum.long() >= limit)):
             raise ValueError(
                 f"SliM-LLM codes must be in [0, {limit - 1}], got min={int(minimum)} max={int(maximum)}."
             )
