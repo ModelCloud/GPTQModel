@@ -79,17 +79,11 @@ def _validate_solve_inputs(
         raise ValueError("AAAC importance contains non-finite values.")
     if bool((imp < 0).any()):
         raise ValueError("AAAC importance must be non-negative.")
-    if int(group_size) not in codec.AAAC_GROUP_SIZES:
-        raise ValueError(
-            f"AAAC group_size must be one of {codec.AAAC_GROUP_SIZES}, got {group_size}."
-        )
-    codec.scale_type_for_group_size(int(group_size))
-    codec.validate_selection_group_size(int(selection_group_size), int(group_size))
-    if int(outer_iters) <= 0:
-        raise ValueError("AAAC outer_iters must be positive.")
-    if int(inner_iters) <= 0:
-        raise ValueError("AAAC inner_iters must be positive.")
-    return out_features, in_features, int(group_size)
+    codec.validate_selection_group_size(selection_group_size, group_size)
+    for name, value in (("outer_iters", outer_iters), ("inner_iters", inner_iters)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"AAAC {name} must be a positive integer.")
+    return out_features, in_features, group_size
 
 
 def _quantile(sorted_values: torch.Tensor, q: float) -> torch.Tensor:
@@ -334,9 +328,6 @@ def aaac_solve(
         outer_iters,
         inner_iters,
     )
-    selection_group_size = int(selection_group_size)
-    outer_iters = int(outer_iters)
-    inner_iters = int(inner_iters)
     device = weight.device
     imp = importance.to(device=device, dtype=torch.float64)
     if not bool((imp > 0).any()):
@@ -550,10 +541,10 @@ class AAAC:
         start = time.time()
         weight = self._layer_weight().to(device=self.dev)
         importance = self.importance.to(device=weight.device)
-        group_size = int(getattr(self.qcfg, "group_size", 128))
-        selection_group_size = int(getattr(self.qcfg, "selection_group_size", 16))
-        outer_iters = int(getattr(self.qcfg, "outer_iters", 3))
-        inner_iters = int(getattr(self.qcfg, "inner_iters", 10))
+        group_size = getattr(self.qcfg, "group_size", 128)
+        selection_group_size = getattr(self.qcfg, "selection_group_size", 16)
+        outer_iters = getattr(self.qcfg, "outer_iters", 3)
+        inner_iters = getattr(self.qcfg, "inner_iters", 10)
         if self.nsamples == 0:
             result = aaac_solve(
                 weight,

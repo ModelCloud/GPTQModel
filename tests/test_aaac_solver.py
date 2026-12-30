@@ -243,3 +243,14 @@ def test_aaoc_solver_rejects_nonfinite_or_shape_mismatch():
         aaac_solve(torch.zeros((2, 16)), torch.ones(15), group_size=16, selection_group_size=16)
     with pytest.raises(ValueError):
         aaac_solve(torch.full((2, 16), float("nan")), torch.ones(16), group_size=16, selection_group_size=16)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("group_size", 16.5), ("selection_group_size", 8.5), ("outer_iters", True), ("inner_iters", 1.5)],
+)
+def test_aaac_solver_rejects_non_integer_settings(field, value):
+    settings = {"group_size": 16, "selection_group_size": 16, "outer_iters": 1, "inner_iters": 1}
+    settings[field] = value
+    with pytest.raises(ValueError, match=field):
+        aaac_solve(torch.ones((2, 16)), torch.ones(16), **settings)
