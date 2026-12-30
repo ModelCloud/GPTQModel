@@ -88,6 +88,7 @@ def _full_plane_reference(
     scale = torch.clamp((high - low) / maxq, min=_MIN_SCALE, max=_MAX_SCALE)
     zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
     zero = torch.clamp(zero, min=0.0, max=maxq)
+
     def repeat_groups(values):
         if group_size == -1 or group_size >= in_features:
             return values.repeat_interleave(in_features, dim=1)
@@ -217,66 +218,66 @@ def test_tiled_fake_quant_gradients_match_full_plane_reference(monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["reference", "production"])
-def test_fake_quant_gradients_repeat_bitwise(path):
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(("in_features", "group_size"), [(17, 4), (16, 4), (17, -1)])
+def test_fake_quant_gradients_repeat_bitwise(path, device, dtype, in_features, group_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
     torch.manual_seed(23)
-    out_features, in_features, group_size = 11, 17, 4
-    groups = (in_features + group_size - 1) // group_size
-    for device in ("cpu", "cuda"):
-        if device == "cuda" and not torch.cuda.is_available():
-            continue
-        for dtype in (torch.float32, torch.float64):
-            weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
-            low = torch.rand(out_features, groups, dtype=dtype, device=device)
-            up = torch.rand(out_features, groups, dtype=dtype, device=device)
-            grads = [
-                torch.randn(out_features, in_features, dtype=dtype, device=device),
-                torch.randn(out_features, groups, dtype=dtype, device=device),
-                torch.randn(out_features, groups, dtype=dtype, device=device),
-            ]
-            first = None
-            for _ in range(8):
-                w = weight.detach().clone().requires_grad_(True)
-                lo = low.detach().clone().requires_grad_(True)
-                up_grad = up.detach().clone().requires_grad_(True)
-                if path == "reference":
-                    result = _full_plane_reference(
-                        w,
-                        bits=4,
-                        group_size=group_size,
-                        low_factor=lo,
-                        up_factor=up_grad,
-                        learn=True,
-                        replay_dtype=torch.float16,
-                    )
-                    values = [result[0], result[1], result[2]]
-                else:
-                    result = fake_quant_weight(
-                        w,
-                        bits=4,
-                        group_size=group_size,
-                        low_factor=lo,
-                        up_factor=up_grad,
-                        learn=True,
-                        replay_dtype=torch.float16,
-                    )
-                    values = [result.quantized, result.scales, result.zeros]
-                loss = (
-                    (values[0] * grads[0]).sum()
-                    + (values[1] * grads[1]).sum()
-                    + (values[2] * grads[2]).sum()
-                )
-                loss.backward()
-                observed = (
-                    w.grad.clone(),
-                    lo.grad.clone(),
-                    up_grad.grad.clone(),
-                    *(value.detach().clone() for value in values),
-                )
-                if first is None:
-                    first = observed
-                else:
-                    for expected, actual in zip(first, observed):
-                        assert torch.equal(actual, expected)
+    out_features = 11
+    groups = 1 if group_size == -1 else (in_features + group_size - 1) // group_size
+    weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
+    low = torch.rand(out_features, groups, dtype=dtype, device=device)
+    up = torch.rand_like(low)
+    upstream = (torch.randn_like(weight), torch.randn_like(low), torch.randn_like(up))
+    bit_dtype = torch.int32 if dtype == torch.float32 else torch.int64
+    first = None
+    for _ in range(8):
+        w, lo, hi = (tensor.detach().requires_grad_() for tensor in (weight, low, up))
+        kwargs = {
+            "bits": 4,
+            "group_size": group_size,
+            "low_factor": lo,
+            "up_factor": hi,
+            "learn": True,
+            "replay_dtype": torch.float16,
+        }
+        if path == "reference":
+            quantized, scales, zeros, _, _ = _full_plane_reference(w, **kwargs)
+        else:
+            result = fake_quant_weight(w, **kwargs)
+            quantized, scales, zeros = result.quantized, result.scales, result.zeros
+        values = (quantized, scales, zeros)
+        gradients = torch.autograd.grad(values, (w, lo, hi), grad_outputs=upstream)
+        observed = tuple(tensor.detach().view(bit_dtype) for tensor in (*gradients, *values))
+        if first is None:
+            first = observed
+        else:
+            for actual, expected in zip(observed, first):
+                assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fp16_replay_clamps_only_out_of_range_codes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[0.0, 65504.0, 0.0, 15.0, -80000.0]], dtype=torch.float32, device=device)
+    unrestricted = fake_quant_weight(weight, bits=4, group_size=2)
+    bounded = fake_quant_weight(weight, bits=4, group_size=2, replay_dtype=torch.float16)
+    assert torch.equal(bounded.scales, unrestricted.scales)
+    assert torch.equal(bounded.zeros, unrestricted.zeros)
+
+    expected = weight.clone()
+    expected[0, 1] = 14 * weight.new_tensor(65504.0 / 15)
+    expected[0, -1] = -12 * weight.new_tensor(80000.0 / 15)
+    torch.testing.assert_close(bounded.quantized, expected, rtol=1e-6, atol=0)
+    torch.testing.assert_close(unrestricted.quantized, weight, rtol=1e-6, atol=0)
+    assert torch.equal(bounded.quantized[:, 2:4], unrestricted.quantized[:, 2:4])
+
+    stored_scales = bounded.scales.half()
+    assert torch.isinf(weight.new_tensor([15, 13]).half() * stored_scales[:, [0, 2]]).all()
+    assert torch.isfinite(weight.new_tensor([14, 12]).half() * stored_scales[:, [0, 2]]).all()
 
 
 class _ToyBlock(nn.Module):
