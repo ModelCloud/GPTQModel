@@ -5161,6 +5161,84 @@ It pins the in-place FP32 epilogue on CPU, bitwise equality with
 `linear_wide_bias`, and the peak-memory ceilings on CUDA. The native SM90 and
 SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
 
+## Swordfish wide-bias column tiling
+
+The earlier Machete/Swordfish fix released the reconstructed weight before the
+Swordfish bias add and folded the bias into the call-owned FP32 image. The
+reconstructed weight itself was still a full `[K, N]` panel and the FP32
+product a full `[M, N]` plane, so a biased `4096 x 4096` prefill held 32 MiB of
+reconstructed weight beside a 64 MiB FP32 product. Swordfish's native dequant
+decodes the packed ABI in 64-column blocks, so the Python launcher can slice
+packed blocks and the matching contiguous scale / zero-point column slices and
+reconstruct one block-aligned panel at a time.
+
+`_wide_bias_linear` now uses `linear_wide_bias_tiled` for batches of at least
+2048 rows: balanced weight panels of at most 1024 columns (up to 28 MiB for
+`K = 14336`, 8 MiB for `K = 4096`) and row chunks under a 64 MiB FP32-product
+budget. The final output
+tensor is still full size because it is returned to the caller; only the
+reconstructed weight and the FP32 product are bounded. Smaller batches keep
+the single full-width GEMM so decode latency is unchanged, and grad-enabled
+calls, non-contiguous scale tables and non-tileable biases keep the original
+path.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old biased Swordfish forward"]
+        X1["x: M x K"] --> W1["swordfish_dequant_dense: full K x N"]
+        W1 --> G1["torch.mm FP32: M x N"]
+        G1 --> B1["add bias in place"]
+        B1 --> O1["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New biased Swordfish forward (M 2048+)"]
+        X2["x: M x K"] --> T2["1024-column packed blocks"]
+        T2 --> W2["swordfish_dequant_dense: K x max-1024 panel"]
+        W2 --> G2["row-chunked torch.mm FP32"]
+        G2 --> B2["add bias slice in place"]
+        B2 --> O2["copy into full output panel"]
+        T2 -.->|"M < 2048, grad, non-contiguous scales"| F2["single full-width GEMM fallback"]
+    end
+```
+
+Measured on an idle RTX 4090 (GPU 1, shared host with another GPU busy,
+torch 2.15.0+cu132) with
+`scripts/bench_swordfish_wide_bias_scratch.py --rounds 4 --iters 10`.
+The native Swordfish extension targets SM100/SM103/SM110 and cannot execute on
+Ada, so the harness substitutes `swordfish_dequant_dense` with a call-local
+stand-in that allocates the same weight panels; the GEMM, bias add, cast and
+packed-block column slicing are the real wrapper code. Both arms run in one
+process and alternate order each round. The observed round-to-round spread was
+below 5% for latency and zero for peak memory.
+
+| Scenario (FP16, K=4096 unless noted) | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| decode M=1, N=4096 | 40.14 MiB | 40.14 MiB | 0.0635 ms | 0.0645 ms | unchanged (noise) |
+| decode M=8, N=4096 | 40.25 MiB | 40.25 MiB | 0.0430 ms | 0.0440 ms | unchanged (noise) |
+| decode M=16, N=4096 | 40.38 MiB | 40.38 MiB | 0.0584 ms | 0.0594 ms | unchanged (noise) |
+| decode M=1, K=14336, N=4096 | 120.14 MiB | 120.14 MiB | 0.3717 ms | 0.3708 ms | unchanged |
+| prefill M=2048, N=4096 | 72.12 MiB | 40.12 MiB | 0.5632 ms | 0.5120 ms | -44% peak, -9% time |
+| prefill M=4096, N=4096 | 104.12 MiB | 64.12 MiB | 0.9042 ms | 0.8233 ms | -38% peak, -9% time |
+| prefill M=4096, K=14336, N=4096 | 184.12 MiB | 72.12 MiB | 2.9798 ms | 2.9501 ms | -61% peak, -1% time |
+
+The peak deltas include an ~8 MiB cuBLAS workspace that the platform allocates
+on the first GEMM of a shape. The regression is
+[tests/kernels/test_swordfish_wide_bias_scratch.py](../tests/kernels/test_swordfish_wide_bias_scratch.py).
+On the pre-fix tree the prefill peak assertion fails at 104.12 MiB against the
+88 MiB ceiling; the branch passes at 64.12 MiB. The same test pins block-aligned
+packed/scale/zero slices, the small-batch/grad/non-contiguous fallbacks, and a
+FP64 oracle gate (FP16 within `2e-3`; BF16 carries its storage epsilon). Column
+tiling may pick a different cuBLAS kernel, so it is compared within the
+inference tolerance rather than bitwise. The native SM100/SM103/SM110 kernel
+was compiled but not executed; the residual native dense-tier `[K, N]` weight
+panel (unrelated to the bias epilogue) is unchanged. The Machete audit found
+no comparable residual: its StreamK workspace query is at most 0.50 MiB on the
+tested decode shapes and zero on prefill shapes, and its biased forward holds
+only the call-owned FP32 image plus the final activation-dtype cast.
+
 ## ExLlamaV2 and ExLlamaV2-AWQ bias epilogue
 
 `ExllamaV2Linear` and `AwqExllamaV2Linear` run their native GEMM into an FP32
@@ -7529,6 +7607,112 @@ formulation bitwise.
 | Resources | Runtime decode scratch is bounded by one 8 MiB row tile beside the call-local output weight; no dense weight is retained after the call |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
+
+## AVX512-BF16 INT4 recovery scratch
+
+The AVX512-BF16 INT4 group-scaled CPU kernel normally reduces BF16
+activations against integer residuals and applies each group's FP32 scale.
+Its rare recovery path (`gemm_int4` in
+`gptqmodel_ext/int4_qzero_group_scaled_cpu/int4_qzero_group_scaled.cpp`) takes
+over when the input contains a BF16 subnormal or the native output contains a
+non-finite value. That path previously materialised two full planes on top of
+the call-local output:
+
+1. `input.to(torch::kDouble)` built the entire `[M, K]` FP64 activation, which
+   grows without bound with batch rows.
+2. For every 128-column weight tile, `repeat_interleave` expanded `zeros` and
+   `absmax` into separate `[128, K]` FP64 planes, and `codes`, `restored` and
+   the intermediate subtract/multiply results each allocated again.
+
+`gemm_int4` now allocates one reusable activation row buffer capped at 64 MiB
+(`input_tile_bytes`), one reusable `[min(128, N), K]` FP64 decoded-weight tile,
+and broadcasts each group's zero point and scale in place over that tile. Row
+chunks only split the `M` dimension, so the `K` reduction and 128-column tile
+order are unchanged and every output stays bitwise equal to the previous
+formulation. No scratch is retained after the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD_RECOVERY["Before: full-width FP64 recovery"]
+        IN0["BF16 activation M x K"] --> W0["FP64 cast M x K"]
+        W0 --> MM0["matmul per 128-column tile"]
+        WT0["packed weight tile"] --> D0["FP64 decoded 128 x K"]
+        Z0["qzeros and scales"] --> E0["repeat_interleave<br/>128 x K planes each"]
+        E0 --> D0
+        D0 --> MM0
+        MM0 --> OUT0["BF16 output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_RECOVERY["After: reusable bounded row and column scratch"]
+        IN1["BF16 activation"] --> R1["copy rows into reusable FP64 buffer<br/>at most 64 MiB"]
+        R1 --> MM1["matmul against 128-column tile"]
+        WT1["packed weight tile"] --> D1["reusable FP64 decoded tile<br/>min(128, N) x K"]
+        Z1["qzeros and scales"] --> B1["in-place group broadcast<br/>no expanded planes"]
+        B1 --> D1
+        D1 --> MM1
+        MM1 --> OUT1["copy BF16 output slice"]
+        MM1 --> MORE1{"more column tiles or rows?"}
+        MORE1 -- "yes" --> WT1
+        MORE1 -- "no" --> DONE1["return"]
+    end
+```
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Activation cast | Full `[M, K]` FP64 copy, growing with `M` | One reusable row buffer capped at 64 MiB, filled per row chunk | `int4_qzero_group_scaled.cpp` |
+| Weight tile | New `[128, K]` FP64 decode per tile | One reusable `[min(128, N), K]` FP64 tile | `int4_qzero_group_scaled.cpp` |
+| Group metadata | `repeat_interleave` expanded zeros and scales to `[128, K]` planes | In-place broadcast `sub_`/`mul_` over the decoded tile | `int4_qzero_group_scaled.cpp` |
+| Arithmetic | `(codes - zeros) * scales` then FP64 matmul | Same `(codes - zeros) * scales` and FP64 matmul per tile, row-chunked | `int4_qzero_group_scaled.cpp` |
+| Retained state | None; scratch freed when the call returns | None; scratch freed when the call returns | n/a |
+
+### Measured impact
+
+Run on the same host (AMD Eng Sample `100-000001458-01`, 640 logical CPUs,
+AVX512-BF16 available), torch `2.15.0+cu132`, `torch.set_num_threads(32)`.
+The host was shared (load average about 16–20) and the GPU devices were idle;
+this benchmark is CPU-only. Peak is the median of three RSS-delta samples per
+call after `malloc_trim(0)`; latency is the median of seven calls after two
+warmups. Each figure is the median of three alternating baseline/candidate
+rounds. Output SHA-256 prefixes matched between the base and candidate runs
+for every row.
+
+```bash
+python scripts/bench_int4_qzero_recovery_memory.py --threads 32 \
+  --warmup 2 --iters 7 --peak-repeats 3
+```
+
+Base commit `0a5626e29` (the kernel, caller and test sources are unchanged in
+this PR's parent `d3a65edb9`):
+
+| Case (shape) | Trigger | Peak MiB before | Peak MiB after | Latency ms before | Latency ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| decode GPTQ `1x4096->4096` | subnormal | 17.82 | 5.85 | 22.13 | 19.43 |
+| decode AWQ `1x4096->4096` | subnormal | 17.82 | 5.85 | 19.63 | 19.08 |
+| prefill GPTQ `512x4096->4096` | subnormal | 42.28 | 25.81 | 51.31 | 46.74 |
+| prefill AWQ `512x4096->4096` | subnormal | 42.28 | 25.82 | 49.84 | 42.27 |
+| prefill GPTQ `2048x4096->4096` | subnormal | 101.79 | 87.82 | 92.60 | 92.31 |
+| prefill AWQ `2048x4096->4096` | subnormal | 103.79 | 87.82 | 91.15 | 92.92 |
+| prefill GPTQ `2048x4096->4096` | overflow | 103.79 | 87.82 | 102.68 | 96.21 |
+| prefill GPTQ `2048x4096->512` | subnormal | 87.79 | 73.82 | 19.24 | 18.10 |
+| prefill GPTQ `4096x4096->512` | subnormal | 153.79 | 75.82 | 36.75 | 28.97 |
+| prefill GPTQ `4096x4096->512` | overflow | 153.79 | 75.82 | 39.27 | 33.67 |
+| normal GPTQ `512x4096->4096` (control) | normal | 4.00 | 4.00 | 2.01 | 1.92 |
+
+The normal AVX512-BF16 path is unchanged. On the recovery path the peak grows
+with `M` in the old implementation (153.79 MiB at `M=4096`) and is bounded by
+the 64 MiB row buffer in the new implementation (75.82 MiB at `M=4096`).
+Run-to-run latency noise on the shared host is about ±10%; no recovery row
+showed a consistent regression.
+
+The regression tests are in
+[`tests/kernels/test_cpu_avx512_recovery_scratch.py`](../tests/kernels/test_cpu_avx512_recovery_scratch.py).
+On the unmodified base commit, the 20 peak-bound nodes fail with the old
+numbers (17.8–153.8 MiB), while the 38 correctness nodes pass; all 58 nodes
+pass after the change, and every output matches an independent FP64 Torch
+oracle or a deterministic expected result bitwise.
 
 ## CDQuant and ReCast quantization scratch
 
@@ -13105,6 +13289,7 @@ case.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
 - Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
+- A biased Swordfish forward with at least 2048 rows reconstructs packed-block column tiles (1024 columns) and chunks the FP32 product under a 64 MiB budget; smaller batches, grad-enabled calls, non-contiguous scale tables and non-tileable biases keep one full-width GEMM. Column tiling may select a different cuBLAS kernel, so parity is gated by the `2e-3` inference tolerance rather than bitwise equality.
 - ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 kernel output in place; only a wider-than-FP32 bias or a grad-enabled call keeps an out-of-place second output.
 - Legacy native AWQ GEMM releases the reconstructed weight before the final output cast and adds the bias in place on the FP32 product; the wide-scale fallback chunks the FP32 activation copy, product and bias epilogue, and the backward tiles a reconstructed weight above 64 MiB. No dense weight or chunk scratch survives the call.
 - Paro dense fallbacks dequantize bounded output-column tiles above 64 MiB, stream dtype-mismatch casts in 32 MiB tiles, and release the reconstructed weight before the output cast on large Triton batches; no dequantized weight is retained between forwards.

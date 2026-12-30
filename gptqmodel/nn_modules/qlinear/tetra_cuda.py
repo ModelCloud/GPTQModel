@@ -68,6 +68,7 @@ class TetraCudaLinear(TetraLinear):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self._validate_input_width(x)
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 

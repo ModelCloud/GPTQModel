@@ -2,6 +2,8 @@
 #include "machete_prepack_launcher.cuh"
 #include "core/scalar_type.hpp"
 
+// Kernel contract: docs/machete-kernel.md
+
 #include "core/registration.h"
 #include <torch/library.h>
 

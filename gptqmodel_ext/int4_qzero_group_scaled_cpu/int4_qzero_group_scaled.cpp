@@ -57,29 +57,60 @@ namespace int4_qzero_group_scaled_cpu
         // The rare recovery applies scales before the product and keeps
         // FP64 range through the dot and bias. This preserves small terms
         // that uniformly downscaling the BF16 activation would discard.
+        // Bound the transient FP64 planes: decode one 128-column weight tile
+        // and multiply it against reusable input row tiles capped at 64 MiB,
+        // instead of materialising the full M x K activation and expanded
+        // zero/scale planes. Splitting only M keeps the K reduction and column
+        // tiles identical to the previous arithmetic.
         const int64_t packing_block_n = 32;
         const int64_t tile_columns = 128;
+        const int64_t input_tile_bytes = 64 * 1024 * 1024;
+        const int64_t decoded_columns = std::min(tile_columns, N);
         const int64_t K_half = weight.size(1);
-        auto wide_input = input.to(torch::kDouble);
-        for (int64_t start = 0; start < N; start += tile_columns)
+        const int64_t input_rows = std::max<int64_t>(
+            1,
+            input_tile_bytes /
+                std::max<int64_t>(1, K * static_cast<int64_t>(sizeof(double))));
+        const auto options = input.options().dtype(torch::kDouble);
+        const int64_t tile_rows = std::min<int64_t>(input_rows, M);
+        // One reusable activation-row buffer and one reusable decoded-weight
+        // tile bound the call's scratch instead of allocating per chunk/tile.
+        auto wide_input = torch::empty({tile_rows, K}, options);
+        auto decoded = torch::empty({decoded_columns, K}, options);
+        auto decoded_groups = decoded.view({decoded_columns, zeros.size(0), blocksize});
+        for (int64_t row_start = 0; row_start < M; row_start += input_rows)
         {
-            const int64_t columns = std::min(tile_columns, N - start);
-            auto qw = weight.narrow(0, start, columns).reshape({-1, packing_block_n});
-            auto low = torch::bitwise_and(qw, 0x0F);
-            auto high = torch::bitwise_and(torch::bitwise_right_shift(qw, 4), 0x0F);
-            auto restored = torch::cat({low, high}, 1);
-            restored = restored.reshape({columns / packing_block_n, K_half, packing_block_n, 2});
-            restored = restored.transpose(-3, -2);
-            auto codes = restored.reshape({columns, K_half * 2}).to(torch::kDouble);
-            auto zeros_expanded = zeros.narrow(1, start, columns).t().repeat_interleave(blocksize, 1);
-            auto scales_expanded = absmax.narrow(1, start, columns).t().to(torch::kDouble).repeat_interleave(blocksize, 1);
-            auto decoded = (codes - zeros_expanded) * scales_expanded;
-            auto result = torch::matmul(wide_input, decoded.t());
-            if (bias.has_value())
+            const int64_t rows = std::min(input_rows, M - row_start);
+            auto wide_chunk = wide_input.narrow(0, 0, rows);
+            wide_chunk.copy_(input.narrow(0, row_start, rows));
+            for (int64_t start = 0; start < N; start += tile_columns)
             {
-                result.add_(bias->narrow(0, start, columns));
+                const int64_t columns = std::min(tile_columns, N - start);
+                torch::Tensor codes;
+                {
+                    auto qw = weight.narrow(0, start, columns).reshape({-1, packing_block_n});
+                    auto low = torch::bitwise_and(qw, 0x0F);
+                    auto high = torch::bitwise_and(torch::bitwise_right_shift(qw, 4), 0x0F);
+                    auto restored = torch::cat({low, high}, 1);
+                    restored = restored.reshape({columns / packing_block_n, K_half, packing_block_n, 2});
+                    restored = restored.transpose(-3, -2);
+                    codes = restored.reshape({columns, K_half * 2});
+                }
+                decoded.narrow(0, 0, columns).copy_(codes);
+                // Broadcast each group's zero point and scale over its block
+                // instead of materialising expanded [columns, K] planes.
+                auto zeros_cols = zeros.narrow(1, start, columns).t().to(torch::kDouble);
+                auto scales_cols = absmax.narrow(1, start, columns).t().to(torch::kDouble);
+                auto tile_groups = decoded_groups.narrow(0, 0, columns);
+                tile_groups.sub_(zeros_cols.unsqueeze(-1));
+                tile_groups.mul_(scales_cols.unsqueeze(-1));
+                auto result = torch::matmul(wide_chunk, decoded.narrow(0, 0, columns).t());
+                if (bias.has_value())
+                {
+                    result.add_(bias->narrow(0, start, columns));
+                }
+                out.narrow(0, row_start, rows).narrow(1, start, columns).copy_(result);
             }
-            out.narrow(1, start, columns).copy_(result);
         }
     }
 } // namespace int4_qzero_group_scaled_cpu

@@ -383,11 +383,11 @@ def test_cpu_linear_retains_no_dense_weight(monkeypatch):
             assert value.numel() * value.element_size() < dense_bytes, name
 
 
-@pytest.mark.parametrize("tile_rows", [None, 16])
+@pytest.mark.parametrize("tile_rows", [None, 32])
 def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
     code = codec.get_code("t3")
     module = FITQLinear(
-        bits=code.bits, in_features=128, out_features=32, bias=True
+        bits=code.bits, in_features=128, out_features=48, bias=True
     )
     _fill_fitq(module, code)
     module = module.eval()
@@ -403,9 +403,9 @@ def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
     with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
         out = module(x)
     assert out.numel() > 0
+    assert not saved_shapes
     assert out.grad_fn is None
     assert not out.requires_grad
-    assert not saved_shapes
     with torch.no_grad():
         expected = module(x.detach())
     torch.testing.assert_close(out, expected, rtol=0, atol=0)

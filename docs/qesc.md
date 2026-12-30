@@ -52,6 +52,9 @@ disables ambient autocast for calibration and replay. The step size is
 resolve to the lower expert index. Padding rows are excluded from teacher
 and student calibration.
 
+When the router is on MPS, calibration ranks FP64 teacher logits on their
+source device and casts the selected values to FP32 before transfer.
+
 Equation 5 in the paper uses the same `W` notation on both sides. The
 production objective above freezes the teacher at `W0`. The internal
 `shared_w` control uses `(Xq - X) Wᵀ` and sets the step size from the norm of

@@ -562,8 +562,18 @@ class TetraLinear(WeightOnlyQuantLinear):
             y = y.transpose(1, 2)
         return y.reshape(shape)
 
+    def _validate_input_width(self, x: torch.Tensor) -> None:
+        if x.ndim == 0:
+            raise ValueError("Linear input must have at least one dimension")
+        if x.shape[-1] != self.in_features:
+            raise RuntimeError(
+                f"{type(self).__name__}({self.name}) expected input width "
+                f"{self.in_features}, got {x.shape[-1]}."
+            )
+
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self._validate_input_width(x)
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
