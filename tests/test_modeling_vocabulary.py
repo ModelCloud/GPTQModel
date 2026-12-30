@@ -146,6 +146,22 @@ def test_cache_kv_head_vocabulary():
             assert name not in legacy, (filename, node.lineno, name)
 
 
+def test_runtime_head_count_locals():
+    root = Path(__file__).resolve().parents[1]
+    runtime = root / "gptqmodel/models/ports/runtime"
+    legacy = {"n_rep", "n_head", "n_kv_head", "num_heads", "num_kv_heads", "num_key_heads", "num_value_heads",
+              "num_attention_heads", "num_key_value_heads"}
+    violations = []
+    # Attribute reads and constructor keywords can reference published config fields.
+    for path in (*runtime.rglob("*.py"), root / "tests/test_runtime_gguf_quantizer.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.Name, ast.arg)):
+                name = node.id if isinstance(node, ast.Name) else node.arg
+                if name in legacy:
+                    violations.append((path.name, node.lineno, name))
+    assert not violations
+
+
 def test_kv_vocabulary():
     root = Path(__file__).resolve().parents[1]
     # Match entire identifiers, including quoted dict keys and dynamic attribute names.
