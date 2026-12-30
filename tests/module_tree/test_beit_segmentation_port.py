@@ -149,6 +149,7 @@ _MASKED = {
 }
 
 
+@torch.no_grad()
 def test_masked_beit_reference():
     reference = pytest.importorskip("transformers", minversion="5.26.0")
     with torch.random.fork_rng(devices=[]):
