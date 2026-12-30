@@ -126,9 +126,9 @@ extern "C" hipError_t nf12_rowmajor_count(
   if (tiles > std::numeric_limits<int32_t>::max()) {
     return hipErrorInvalidValue;
   }
-  nf12_rowmajor::count_collisions<<<static_cast<uint32_t>(tiles),
-                                    nf12_rowmajor::kPackThreads, 0, stream>>>(
-      source, counts);
+  nf12_rowmajor::cutlass_count_collisions<<<static_cast<uint32_t>(tiles),
+                                            nf12_rowmajor::kPackThreads, 0,
+                                            stream>>>(source, counts);
   return hipGetLastError();
 }
 
@@ -152,8 +152,8 @@ extern "C" hipError_t nf12_rowmajor_pack(
   if (num_tiles > std::numeric_limits<int32_t>::max()) {
     return hipErrorInvalidValue;
   }
-  nf12_rowmajor::pack<<<static_cast<uint32_t>(num_tiles),
-                            nf12_rowmajor::kPackThreads, 0, stream>>>(
+  nf12_rowmajor::cutlass_pack<<<static_cast<uint32_t>(num_tiles),
+                                nf12_rowmajor::kPackThreads, 0, stream>>>(
       source, original_count, k / nf12_hip::kSuperAtomCols,
       exp_base, prefix, dest, dest_escapes, invalid_escape);
   if (hipError_t error = hipGetLastError(); error != hipSuccess) {
@@ -162,7 +162,7 @@ extern "C" hipError_t nf12_rowmajor_pack(
   if (original_count != 0) {
     const uint32_t blocks = static_cast<uint32_t>(
         (original_count + 255) / 256);
-    nf12_rowmajor::split_escapes<<<blocks, 256, 0, stream>>>(
+    nf12_rowmajor::cutlass_split_escapes<<<blocks, 256, 0, stream>>>(
         original_escapes, original_count, dest_escapes);
   }
   return hipGetLastError();
