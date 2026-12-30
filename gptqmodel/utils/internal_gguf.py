@@ -484,10 +484,27 @@ def dequantize_to_torch(
     if resolved_qtype == GGMLQuantizationType.F32:
         tensor = torch.from_numpy(np.array(data, dtype=np.float32, copy=True, order="C"))
     elif resolved_qtype == GGMLQuantizationType.F16:
-        narrow = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
-        # A same-dtype destination needs only the owned narrow copy; widening to
-        # FP32 first doubles the traffic for no precision gain (#8697).
-        tensor = narrow if dtype == torch.float16 else narrow.to(torch.float32)
+        if (
+            dtype == torch.float32
+            and isinstance(data, np.ndarray)
+            and data.dtype == np.float16
+            and data.dtype.isnative
+            and data.flags.c_contiguous
+        ):
+            # ``torch.asarray`` widens directly into the owned FP32 tensor. It
+            # accepts the read-only memmap returned by ``GGUFReader`` without an
+            # intermediate narrow copy, so the old 32 MiB FP16 staging buffer
+            # no longer overlaps the 64 MiB result.
+            tensor = torch.asarray(data, dtype=torch.float32)
+        elif dtype == torch.float32:
+            narrow = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
+            tensor = narrow.to(torch.float32)
+        else:
+            narrow = torch.from_numpy(np.array(data, dtype=np.float16, copy=True, order="C"))
+            # A same-dtype destination needs only the owned narrow copy;
+            # widening to FP32 first doubles the traffic for no precision
+            # gain (#8697).
+            tensor = narrow if dtype == torch.float16 else narrow.to(torch.float32)
     elif resolved_qtype == GGMLQuantizationType.BF16:
         if dtype == torch.bfloat16:
             # BF16 bit patterns pass through unchanged; NumPy's FP32 expansion

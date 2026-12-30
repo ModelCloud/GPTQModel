@@ -205,8 +205,17 @@ _GGUF_TENSOR_QTYPE_BY_VALUE = {
 _GGUF_SIGN_ONLY_LUT = (
     np.unpackbits(np.arange(256, dtype=np.uint8)[:, None], axis=1, bitorder="little").astype(np.int8) * 2 - 1
 )
-_GGUF_SIGN_ONLY_TORCH_LUT: dict[str, torch.Tensor] = {}
+_GGUF_SIGN_ONLY_TORCH_LUT: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _MLX_GGUF_MIN_ELEMENTS = 2 * 1024 * 1024
+
+# Transient row-chunk budgets for the NumPy packer and the sign-only decoders.
+# Quantizer and sign-only math is independent per output row, so processing
+# rows in chunks leaves every byte and bit unchanged while bounding the
+# full-size float64/float32 temporaries those routines used to allocate.
+_GGUF_PACK_CHUNK_ELEMENTS = 1 << 20
+_GGUF_SCAN_CHUNK_ELEMENTS = 1 << 20
+_GGUF_SIGN_ONLY_TORCH_CHUNK_BYTES = 12 * 1024 * 1024
+_GGUF_SIGN_ONLY_NUMPY_CHUNK_BYTES = 4 * 1024 * 1024
 
 
 def _gguf_quantize_weight_mlx_to_torch(weight: torch.Tensor, tensor_qtype: str) -> torch.Tensor:
@@ -1155,7 +1164,7 @@ def _repair_simple_scale_underflow(
     blocks = np.ascontiguousarray(packed_array).reshape(-1, type_size)
 
     d_offset, m_offset = fields
-    nonzero = np.any(source_blocks != 0, axis=-1)
+    peaks, nonzero = _block_abs_peaks_and_nonzero(source_blocks)
     stored_d = _stored_fp16_field(blocks, d_offset)
     underflow = nonzero & (stored_d == 0)
     if m_offset is not None:
@@ -1167,7 +1176,9 @@ def _repair_simple_scale_underflow(
             | ((stored_m == 0) & (source_min != 0))
         )
 
-    suspicious = _simple_zero_code_suspects(qtype, source_blocks, blocks, d_offset, m_offset)
+    suspicious = _simple_zero_code_suspects(
+        qtype, source_blocks, blocks, d_offset, m_offset, peak=peaks, nonzero=nonzero
+    )
     if not underflow.any() and not suspicious.any():
         return packed
 
@@ -1178,7 +1189,9 @@ def _repair_simple_scale_underflow(
 
     # A fallback packer can clamp the scale and still round every code to the
     # zero code. Decode only the blocks close enough to zero to be suspect.
-    suspicious = _simple_zero_code_suspects(qtype, source_blocks, blocks, d_offset, m_offset)
+    suspicious = _simple_zero_code_suspects(
+        qtype, source_blocks, blocks, d_offset, m_offset, peak=peaks, nonzero=nonzero
+    )
     check_rows = np.union1d(rows, np.flatnonzero(suspicious))
     if check_rows.size:
         decoded = np.asarray(_dequantize_gguf_tensor_numpy(blocks[check_rows], qtype)).reshape(
@@ -1186,7 +1199,7 @@ def _repair_simple_scale_underflow(
         )
         zero_rows = ~np.any(decoded != 0, axis=-1)
         if zero_rows.any():
-            peaks = np.abs(source_blocks[check_rows]).max(axis=-1)
+            check_peaks = peaks[check_rows]
             # Zero is the nearest representable block only when every source
             # value is within half of the smallest nonzero magnitude the format
             # can decode. Stored scales and offsets are FP16 and every code is
@@ -1195,13 +1208,30 @@ def _repair_simple_scale_underflow(
             # checked because its peak is below half that scale, so a packer
             # that stores a large scale and rounds every code to zero would
             # always pass. Keep failing closed for those lost codes.
-            lost_codes = zero_rows & (peaks > _FP16_ZERO_NEAREST_PEAK)
+            lost_codes = zero_rows & (check_peaks > _FP16_ZERO_NEAREST_PEAK)
             if lost_codes.any():
                 bad = int(check_rows[np.flatnonzero(lost_codes)[0]])
-                peak = float(np.abs(source_blocks[bad]).max())
+                peak = float(peaks[bad])
                 raise _simple_scale_underflow_error(qtype, bad, int(source_blocks.shape[0]), peak)
 
     return blocks.reshape(packed_array.shape)
+
+
+def _block_abs_peaks_and_nonzero(
+    source_blocks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-block peak magnitude and nonzero mask in bounded chunks."""
+
+    n_blocks, block_size = source_blocks.shape
+    peaks = np.empty(n_blocks, dtype=source_blocks.dtype)
+    nonzero = np.empty(n_blocks, dtype=bool)
+    chunk_blocks = max(1, _GGUF_SCAN_CHUNK_ELEMENTS // max(1, block_size))
+    for start in range(0, n_blocks, chunk_blocks):
+        end = min(start + chunk_blocks, n_blocks)
+        chunk = source_blocks[start:end]
+        peaks[start:end] = np.abs(chunk).max(axis=-1)
+        nonzero[start:end] = np.any(chunk != 0, axis=-1)
+    return peaks, nonzero
 
 
 def _stored_fp16_field(blocks: np.ndarray, offset: int) -> np.ndarray:
@@ -1214,11 +1244,14 @@ def _simple_zero_code_suspects(
     blocks: np.ndarray,
     d_offset: int,
     m_offset: int | None,
+    *,
+    peak: np.ndarray | None = None,
+    nonzero: np.ndarray | None = None,
 ) -> np.ndarray:
     """Blocks close enough to zero that every code may have rounded to zero."""
 
-    peak = np.abs(source_blocks).max(axis=-1)
-    nonzero = np.any(source_blocks != 0, axis=-1)
+    if peak is None or nonzero is None:
+        peak, nonzero = _block_abs_peaks_and_nonzero(source_blocks)
     stored_d = _stored_fp16_field(blocks, d_offset)
     half_scale = np.float32(0.5) * np.abs(stored_d)
     if qtype in ("Q4_1", "Q5_1"):
@@ -1435,18 +1468,34 @@ def _dequantize_sign_only_numpy(
         )
 
     n_blocks = rows.shape[-1] // type_size
-    blocks = rows.reshape(*rows.shape[:-1], n_blocks, type_size)
-    scales = np.ascontiguousarray(blocks[..., :2]).view(np.float16).astype(np.float32)[..., 0]
-    sign_bits = np.unpackbits(blocks[..., 2:], axis=-1, bitorder="little")
-    weights = np.where(sign_bits, scales[..., None], -scales[..., None])
-    return weights.reshape(*rows.shape[:-1], n_blocks * block_size)
+    output_cols = n_blocks * block_size
+    flat_rows = rows.reshape(-1, rows.shape[-1])
+    output = np.empty((flat_rows.shape[0], output_cols), dtype=np.float32)
+    if flat_rows.shape[0]:
+        row_bytes = output_cols * np.dtype(np.float32).itemsize
+        chunk_rows = max(
+            1,
+            min(
+                flat_rows.shape[0],
+                _GGUF_SIGN_ONLY_NUMPY_CHUNK_BYTES // max(1, row_bytes),
+            ),
+        )
+        for start in range(0, flat_rows.shape[0], chunk_rows):
+            end = min(start + chunk_rows, flat_rows.shape[0])
+            blocks = flat_rows[start:end].reshape(-1, n_blocks, type_size)
+            scales = np.ascontiguousarray(blocks[..., :2]).view(np.float16).astype(np.float32)[..., 0]
+            sign_bits = np.unpackbits(blocks[..., 2:], axis=-1, bitorder="little")
+            output[start:end].reshape(end - start, n_blocks, block_size)[...] = np.where(
+                sign_bits, scales[..., None], -scales[..., None]
+            )
+    return output.reshape(*rows.shape[:-1], output_cols)
 
 
-def _get_sign_only_torch_lut(device: torch.device) -> torch.Tensor:
-    key = str(device)
+def _get_sign_only_torch_lut(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    key = (str(device), dtype)
     lut = _GGUF_SIGN_ONLY_TORCH_LUT.get(key)
     if lut is None or lut.device != device:
-        lut = torch.from_numpy(_GGUF_SIGN_ONLY_LUT).to(device=device, dtype=torch.int8)
+        lut = torch.from_numpy(_GGUF_SIGN_ONLY_LUT).to(device=device, dtype=dtype)
         _GGUF_SIGN_ONLY_TORCH_LUT[key] = lut
     return lut
 
@@ -1479,19 +1528,34 @@ def _dequantize_sign_only_torch(
         )
 
     n_blocks = rows.shape[-1] // type_size
-    blocks = rows.reshape(*rows.shape[:-1], n_blocks, type_size)
-    scales = blocks[..., :2].contiguous().view(torch.float16).squeeze(-1)
-    if scales.dtype != dtype:
-        scales = scales.to(dtype)
-
-    sign_bytes = blocks[..., 2:].to(dtype=torch.long)
-    sign_lut = _get_sign_only_torch_lut(target_device)
-    signs = sign_lut[sign_bytes].reshape(*rows.shape[:-1], n_blocks, block_size)
-    if signs.dtype != dtype:
-        signs = signs.to(dtype)
-
-    weights = scales.unsqueeze(-1) * signs
-    return weights.reshape(*rows.shape[:-1], n_blocks * block_size)
+    output_cols = n_blocks * block_size
+    flat_rows = rows.reshape(-1, rows.shape[-1])
+    output = torch.empty(
+        (flat_rows.shape[0], output_cols), dtype=dtype, device=target_device
+    )
+    if flat_rows.shape[0]:
+        row_bytes = output_cols * torch.empty(0, dtype=dtype).element_size()
+        chunk_rows = max(
+            1,
+            min(
+                flat_rows.shape[0],
+                _GGUF_SIGN_ONLY_TORCH_CHUNK_BYTES // max(1, row_bytes),
+            ),
+        )
+        sign_lut = _get_sign_only_torch_lut(target_device, dtype)
+        for start in range(0, flat_rows.shape[0], chunk_rows):
+            end = min(start + chunk_rows, flat_rows.shape[0])
+            blocks = flat_rows[start:end].reshape(-1, n_blocks, type_size)
+            scales = blocks[..., :2].contiguous().view(torch.float16).squeeze(-1)
+            if scales.dtype != dtype:
+                scales = scales.to(dtype)
+            # The dtype-specific LUT returns signs directly in the output dtype;
+            # the in-place scale multiply keeps one chunk plane beside the owned
+            # output instead of a widened index plane, int8 gather and product.
+            signs = sign_lut[blocks[..., 2:].to(dtype=torch.int64)].reshape(end - start, n_blocks, block_size)
+            signs.mul_(scales.unsqueeze(-1))
+            output[start:end].copy_(signs.reshape(end - start, output_cols))
+    return output.reshape(*rows.shape[:-1], output_cols)
 
 
 def _dequantize_prism_q1_0_g128(data: np.ndarray) -> np.ndarray:
@@ -1531,6 +1595,32 @@ def _quantize_gguf_tensor_numpy(weight: np.ndarray, tensor_qtype) -> np.ndarray:
 
 
 def _pack_gguf_tensor_numpy(weight: np.ndarray, resolved_qtype: str) -> np.ndarray:
+    weight = np.asarray(weight)
+    info = _GGUF_TYPE_INFO.get(resolved_qtype)
+    if (
+        info is not None
+        and weight.ndim == 2
+        and weight.flags.c_contiguous
+        and weight.shape[1] > 0
+        and weight.shape[1] % info["block_size"] == 0
+    ):
+        rows, cols = weight.shape
+        chunk_rows = max(1, _GGUF_PACK_CHUNK_ELEMENTS // cols)
+        if rows > chunk_rows:
+            row_bytes = (cols // info["block_size"]) * info["type_size"]
+            packed = np.empty((rows, row_bytes), dtype=np.uint8)
+            for start in range(0, rows, chunk_rows):
+                end = min(start + chunk_rows, rows)
+                packed[start:end] = _pack_gguf_tensor_rows(
+                    weight[start:end], resolved_qtype
+                )
+            return packed
+    return _pack_gguf_tensor_rows(weight, resolved_qtype)
+
+
+def _pack_gguf_tensor_rows(weight: np.ndarray, resolved_qtype: str) -> np.ndarray:
+    """Pack a row slice; the caller has already bounded the row count."""
+
     # ggml's native Q8_0 quantizer emits the same bytes as the reference
     # package and is 1.5-1.8x faster on real module shapes. Keep the other
     # formats on the reference order: the native K-quant quantizers are slower

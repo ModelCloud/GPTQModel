@@ -36,6 +36,8 @@ log = setup_logger()
 
 # ggml's CPU buffer-from-pointer requires this alignment.
 _GGML_CPU_WEIGHT_ALIGNMENT = 32
+# Bound one CPU bias-add/cast chunk while keeping the full output plane.
+_GGML_CPU_EPILOGUE_CHUNK_BYTES = 2 * 1024 * 1024
 
 # Linux ``madvise`` advice. On a file mapping it only unmaps the range: the
 # pages stay in the page cache and re-fault from it. It would discard a private
@@ -1713,9 +1715,32 @@ def _finish_ggml_output(
 
     if output.device != x_flat.device:
         output = output.to(device=x_flat.device)
-    if bias is not None:
-        output = output + bias.to(device=output.device, dtype=output.dtype)
-    return output.to(x_flat.dtype)
+    if bias is None:
+        return output.to(x_flat.dtype)
+    bias_addend = bias.to(device=output.device, dtype=output.dtype)
+    if torch.is_grad_enabled() and (output.requires_grad or bias.requires_grad):
+        return (output + bias_addend).to(x_flat.dtype)
+    # The native output is owned by this call.  Add the bias and cast it in
+    # bounded row chunks into the returned buffer instead of materializing a
+    # second full-width FP32 plane (which the old out-of-place add allocated)
+    # beside the public-dtype result.
+    result = torch.empty_like(output, dtype=x_flat.dtype)
+    flat_output = output.reshape(-1, output.shape[-1])
+    flat_result = result.reshape(-1, output.shape[-1])
+    cols = flat_output.shape[-1]
+    if cols:
+        row_bytes = cols * output.element_size()
+        chunk_rows = max(
+            1,
+            min(
+                flat_output.shape[0],
+                _GGML_CPU_EPILOGUE_CHUNK_BYTES // max(1, row_bytes),
+            ),
+        )
+        for start in range(0, flat_output.shape[0], chunk_rows):
+            end = min(start + chunk_rows, flat_output.shape[0])
+            flat_result[start:end].copy_(flat_output[start:end] + bias_addend)
+    return result
 
 
 def _ggml_invalid_rows(

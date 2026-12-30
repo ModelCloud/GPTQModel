@@ -6399,6 +6399,249 @@ Q8_0 layer, 512 BF16 rows and no bias:
 The bound is the NumPy validation scratch; ggml's own compute buffers still
 set the end-to-end RSS peak on square layers.
 
+## GGUF residual decoder, packer, epilogue and FP16 load scratch
+
+Earlier GGUF passes bounded dense dequantization, fused-forward chunks, the
+NumPy block decoders and the CPU Q8_0 validity scan. Four transient lifetimes
+remained full-width: the NumPy row packer and simple-scale repair scan, the
+sign-only NumPy and Torch decoders, the CPU native bias epilogue, and the
+FP16-to-FP32 internal GGUF load. Each now runs in bounded row or block chunks
+without changing output bytes.
+
+### GGUF row-chunked packer and scale repair
+
+`_pack_gguf_tensor_numpy` used to hand the entire 2D matrix to the quantizer.
+The `gguf` reference quantizer and the fallback packer materialized full-size
+float64, integer and code planes per call, so a 4096 x 4096 FP32 source peaked
+at 218 MiB for Q4_K and 386 MiB for Q2_0. The simple-scale underflow repair
+also computed `np.abs` and `np.any` over every source block at once.
+
+The packer now processes C-contiguous 2D inputs whose width divides the block
+size in row chunks of 1M source elements and writes each chunk directly into a
+preallocated packed array. Other shapes keep the previous full-input call so
+existing errors and layouts are unchanged. `_repair_simple_scale_underflow`
+uses `_block_abs_peaks_and_nonzero` to scan 1M-element block chunks once and
+passes the per-block peaks and nonzero mask to `_simple_zero_code_suspects`,
+reusing those arrays for the suspicious and lost-code checks.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-matrix pack and scan"]
+        P0["4096 x 4096 FP32 source"] --> Q0["full-matrix quantizer temporaries"]
+        Q0 --> B0["packed bytes"]
+        B0 --> R0["np.abs and np.any over every block"]
+        R0 --> U0["scale-underflow repair"]
+        U0 --> C0["_check_packed_fp16_fields"]
+    end
+    classDef oldfail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class Q0,R0 oldfail
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded row and block chunks"]
+        P1["C-contiguous 2D source"] --> C1{"Width divides block size?"}
+        C1 -- Yes --> R1["for each 1M-element row chunk<br/>_pack_gguf_tensor_rows"]
+        C1 -- No --> F1["_pack_gguf_tensor_rows full input"]
+        R1 --> B1["preallocated packed bytes"]
+        F1 --> B1
+        B1 --> S1["scan 1M-element block chunks<br/>peaks and nonzero mask"]
+        S1 --> U1["repair reuses peaks for<br/>check rows and lost codes"]
+        U1 --> C2["_check_packed_fp16_fields"]
+        R1 -. "no quantizer for qtype" .-> E1["NotImplementedError"]
+    end
+    classDef fail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E1 fail
+```
+
+Measured with `scripts/bench_gguf_residual_scratch.py --mode pack` on an idle
+RTX 4090 GPU 3 host (shared host GPU 4 busy at 80%) with torch 2.15.0+cu132.
+The source is a 4096 x 4096 FP32 matrix; peaks are `tracemalloc` deltas and
+latencies are medians of seven calls.
+
+| Qtype | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K | 218.38 | 22.66 | 195.72 | 137.00 | 112.95 |
+| Q6_K | 156.69 | 22.93 | 133.76 | 141.78 | 122.37 |
+| Q2_0 | 386.00 | 28.63 | 357.37 | 189.42 | 116.03 |
+| Q8_1 | 326.00 | 38.38 | 287.62 | 184.64 | 150.91 |
+| Q8_0 | 86.00 | 28.02 | 57.98 | 126.73 | 100.94 |
+| Q1_0 | 67.50 | 6.91 | 60.59 | 52.27 | 30.26 |
+
+### GGUF sign-only NumPy and Torch decoders
+
+The Q1_0/prism sign-only NumPy decoder built full-width scale, unpacked-sign
+and `where` planes beside the float32 output. Its Torch counterpart widened
+the packed sign bytes to an int64 index plane, gathered int8 signs, cast them
+to the output dtype and materialized a full product before writing the output.
+On a 4096 x 4096 matrix the NumPy path peaked at 81.07 MiB and the Torch FP32
+path at 144.50 MiB.
+
+`_dequantize_sign_only_numpy` now fills the preallocated float32 output from
+4 MiB row chunks. `_dequantize_sign_only_torch` writes into one preallocated
+output in 12 MiB chunks, uses a `(device, dtype)` read-only 256-entry sign LUT,
+gathers signs directly in the output dtype, multiplies the scale in place and
+copies the chunk into the output. The LUT is constant data, not a decoded
+weight cache. The fused `_forward_fused_k` Q1_0 path calls this decoder per
+block chunk, so its decode and prefill peaks drop with the same bound.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-width sign-only planes"]
+        A0["packed Q1_0 rows"] --> N0["NumPy: full scales,<br/>unpacked bits, where plane"]
+        A0 --> T0["Torch: int64 sign index,<br/>int8 gather, cast, product"]
+        N0 --> O0["float32 output"]
+        T0 --> O0
+    end
+    classDef oldfail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class N0,T0 oldfail
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded row chunks into one output"]
+        A1["packed Q1_0 rows"] --> C1{"decoder"}
+        C1 -- NumPy --> N1["4 MiB output-row chunks<br/>unpack bits and where into slice"]
+        C1 -- Torch --> T1["12 MiB output-row chunks<br/>dtype LUT gather + in-place scale"]
+        N1 --> O1["preallocated output"]
+        T1 --> O1
+        O1 --> Q1["bitwise equal to independent oracle"]
+    end
+    classDef ok fill:#e5f5e5,stroke:#2e7d32,color:#111;
+    class Q1 ok;
+```
+
+Direct decoder measurements on 4096 x 4096 Q1_0 (CUDA peaks are
+`torch.cuda.max_memory_allocated` deltas; latencies are medians of seven
+rounds of five calls):
+
+| Decoder | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| NumPy FP32 | 81.07 | 69.14 | 11.94 | 78.92 | 79.16 |
+| Torch FP32 CUDA | 144.50 | 91.09 | 53.41 | 0.283 | 0.223 |
+| Torch FP16 CUDA | 80.25 | 62.09 | 18.16 | 0.134 | 0.135 |
+
+Fused `GGUFTorchLinear` Q1_0 forward on a 4096 x 4096 layer, BF16/FP16/FP32
+activations, decode rows 1 and 8, prefill rows 512 and 2048:
+
+| Dtype | Rows | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ----: | ---: | ---: |
+| BF16 | 1 | 73.41 | 60.25 | 13.16 | 0.227 | 0.272 |
+| BF16 | 8 | 73.63 | 60.47 | 13.16 | 0.265 | 0.280 |
+| BF16 | 512 | 144.50 | 128.00 | 16.50 | 0.813 | 0.660 |
+| BF16 | 2048 | 144.50 | 136.13 | 8.38 | 3.018 | 2.295 |
+| FP16 | 1 | 41.27 | 35.23 | 6.03 | 0.160 | 0.175 |
+| FP16 | 8 | 41.38 | 35.34 | 6.03 | 0.164 | 0.169 |
+| FP16 | 512 | 80.25 | 64.00 | 16.25 | 0.272 | 0.279 |
+| FP16 | 2048 | 80.25 | 80.00 | 0.25 | 1.127 | 0.671 |
+| FP32 | 1 | 73.39 | 60.23 | 13.16 | 0.223 | 0.233 |
+| FP32 | 8 | 73.50 | 60.34 | 13.16 | 0.255 | 0.266 |
+| FP32 | 512 | 144.50 | 128.00 | 16.50 | 0.736 | 0.650 |
+| FP32 | 2048 | 144.50 | 128.00 | 16.50 | 1.584 | 1.508 |
+
+The fused path's existing chunk bound limits the residual peak reduction at
+FP16 rows 2048, where the activation and output planes dominate. Latencies on
+this shared host are within the observed 3-5% noise floor except where the
+single output plane also removes extra allocation work.
+
+### GGUFCppKernel CPU bias epilogue
+
+The CPU native path adds the stored FP32 bias to the native FP32 result before
+rounding once to the activation dtype. `_finish_ggml_output` used to add the
+bias out of place, allocating a second full FP32 plane, then cast that result
+to a third public-dtype plane while the first two were live. On a 2048-row
+`2048 x 8192` Q8_0 layer that extra FP32 add was 64 MiB and overlapped the
+32 MiB FP16/BF16 result.
+
+For non-grad calls the epilogue now preallocates the public-dtype result and
+adds the bias into bounded 2 MiB row chunks copied into that result. The
+native output tensor is never mutated, so a mocked native tensor can be
+reused. Grad-enabled or wider-bias paths keep the existing out-of-place add.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: out-of-place add then cast"]
+        O0["native FP32 output"] --> A0["new FP32 output + bias"]
+        A0 --> C0["cast to activation dtype"]
+        O0 -. "still live during add" .-> A0
+    end
+    classDef oldfail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class A0,C0 oldfail
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: preallocated result and bounded add"]
+        O1["native FP32 output"] --> R1["empty activation-dtype result"]
+        R1 --> L1["for each 2 MiB row chunk:<br/>add bias and copy into result"]
+        L1 --> F1["return result"]
+        O1 --> G1["grad-enabled path<br/>unchanged out-of-place add"]
+    end
+    classDef ok fill:#e5f5e5,stroke:#2e7d32,color:#111;
+    class F1 ok;
+```
+
+Measured with `--mode cpp-epilogue` on a `2048 x 8192` Q8_0 layer, 2048 BF16
+rows, biased; peaks are sums of Torch CPU allocation events from
+`torch.profiler`, and latency is the median across three alternating
+before/after runs on the shared host:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Isolated epilogue allocation peak | 96.0 MiB | 34.0 MiB |
+| Full biased forward allocation peak | 160.0 MiB | 98.0 MiB |
+| Median forward latency (3 alternating runs) | 81.20 ms | 72.55 ms |
+
+### FP16-to-FP32 internal GGUF load
+
+`dequantize_to_torch` for an F16 tensor used to copy the source into a narrow
+FP16 array, wrap it in Torch and then widen it to FP32. The 32 MiB narrow copy
+and 64 MiB FP32 destination overlapped, for 96 MiB of transient allocation on a
+4096 x 4096 tensor. The direct NumPy float32 copy that first replaced it cut
+the peak but was twice as slow because NumPy performed the conversion.
+
+For a native, C-contiguous FP16 NumPy input the path now uses
+`torch.asarray(data, dtype=torch.float32)`, which writes directly into one owned
+FP32 tensor without a NumPy staging copy and without the read-only-memmap
+warning from `torch.from_numpy`. Non-contiguous, byte-swapped or non-FP16
+inputs keep the staged conversion so shape, layout and byte order remain
+exact.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: narrow copy overlaps wide tensor"]
+        S0["F16 memmap"] --> N0["32 MiB FP16 copy"]
+        N0 --> W0["64 MiB FP32 tensor"]
+    end
+    classDef oldfail fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class N0,W0 oldfail
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: one owned FP32 allocation"]
+        S1["native C-contiguous F16"] --> D1["torch.asarray(dtype=float32)"]
+        D1 --> T1["64 MiB owned FP32 tensor"]
+        S1 -. "non-contiguous or byte-swapped" .-> F1["staged FP16 then FP32"]
+    end
+    classDef ok fill:#e5f5e5,stroke:#2e7d32,color:#111;
+    class T1 ok;
+```
+
+Measured with `--mode internal-f16`, 4096 x 4096, combining `tracemalloc`
+NumPy allocations with Torch profiler allocation events:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Combined allocation peak | 96.01 MiB | 64.06 MiB |
+| Median decode latency | 12.70 ms | 7.03 ms |
+
+All four bounds and their bitwise parity are pinned by
+[`tests/kernels/test_gguf_residual_scratch_memory.py`](../tests/kernels/test_gguf_residual_scratch_memory.py).
+On the base tree the 11 peak nodes fail (for example sign-only NumPy 81.07 MiB,
+CUDA FP32/FP16 144.50/80.25 MiB, pack peaks 67.50-386.00 MiB, FP16 load
+96.01 MiB and CPU epilogue 96.0 MiB) while the parity nodes pass.
+
 ## Paro dense fallback weight tiles
 
 `ParoLinear` and `ParoTritonLinear` keep only packed AWQ weights, scales, zero
@@ -15266,6 +15509,19 @@ The cuBLAS expanded weight remains layer-sized by design.
   code plane; no full-size intermediate product plane survives the call.
 - The CPU GGUF Q8_0 validity scan reads bounded row chunks, releases the
   activation copy before the bias epilogue and output cast.
+- The GGUF NumPy packer processes C-contiguous 2D inputs in 1M-element row
+  chunks into one preallocated packed array; scale-repair peak and nonzero
+  scans use the same element budget and never materialize full-matrix planes.
+- GGUF sign-only NumPy and Torch decoders fill one owned output from bounded
+  row chunks. The Torch path uses a read-only dtype-specific 256-entry sign LUT
+  and multiplies each chunk's scales in place; no full index, gather or product
+  plane survives the call.
+- The CPU GGUF biased epilogue preallocates one public-dtype result and adds
+  the bias in bounded 2 MiB row chunks without mutating the native FP32 output.
+  Grad-enabled calls keep the out-of-place add.
+- FP16-to-FP32 internal GGUF loading converts a native C-contiguous FP16 input
+  directly into one owned FP32 tensor; non-contiguous, byte-swapped or other
+  target dtypes keep the staged conversion.
 - BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
   buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
   on the module.

@@ -151,6 +151,13 @@ the NumPy validation peak fell from 18.88 MiB to 4.23 MiB and the median forward
 latency from 83.02 ms to 58.88 ms. The lifetimes are documented in
 [GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch).
 
+The non-grad CPU bias epilogue now preallocates the public-dtype result and
+adds the bias in bounded 2 MiB row chunks without mutating the native FP32
+output. On a `2048 x 8192` Q8_0 layer with 2048 BF16 rows, the isolated
+epilogue allocation peak fell from 96.0 MiB to 34.0 MiB and the full biased
+forward allocation peak from 160.0 MiB to 98.0 MiB; see
+[GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch).
+
 ```mermaid
 flowchart LR
     A[CPU native Q8 matmul] --> B{Non-finite output or Q8_0 scale underflow}

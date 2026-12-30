@@ -77,6 +77,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GGUF Q4_0/Q8_0 block-scale range](gguf-simple-block-fp16-scale-range.md)
 - [GGUF simple block FP16 scale underflow](gguf-simple-block-fp16-scale-underflow.md)
 - [GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch)
+- [GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch)
 - [GPTQ fused decode with a mixed scale/activation dtype](gptq-bf16-fused-gate.md)
 - [GPTQ grid fit on Metal](gptq-grid-fit-metal.md)
 - [Input-weighted scale search](input-weighted-scale-search.md)

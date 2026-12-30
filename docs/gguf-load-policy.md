@@ -34,6 +34,17 @@ it is resolved. An accelerator this process cannot address raises instead of
 silently falling back, because that fallback would change the device and memory
 path of the same public call.
 
+## FP16 conversion scratch
+
+`internal_gguf.dequantize_to_torch` converts a native, C-contiguous FP16 input
+directly into one owned FP32 tensor with `torch.asarray`. The previous staged
+conversion held a 32 MiB FP16 copy beside the 64 MiB FP32 result; on a
+4096 x 4096 tensor the combined NumPy/Torch allocation peak fell from 96.01
+MiB to 64.06 MiB and median latency from 12.70 ms to 7.03 ms. Non-contiguous,
+byte-swapped or non-FP16 inputs keep the staged conversion so values, layout
+and byte order are unchanged. See
+[GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch).
+
 ## Loader selection
 
 ```mermaid
