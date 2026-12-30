@@ -244,3 +244,15 @@ def test_pack_rejects_lossy_payload_before_copy(field):
         module.pack(linear=linear, quik_result=result)
     for name, tensor in before.items():
         assert torch.equal(getattr(module, name), tensor)
+
+
+@pytest.mark.parametrize("activation_bits", [4, 16])
+def test_inference_forward_does_not_retain_decoded_tiles(activation_bits):
+    linear, result = _quantized_result(torch.float32, activation_bits=activation_bits)
+    module = _module_for(result, linear, torch.float32)
+    x = torch.randn(2, result.in_features, requires_grad=True)
+    with torch.enable_grad():
+        output = module(x)
+    assert output.grad_fn is None
+    assert not output.requires_grad
+    torch.testing.assert_close(output, module(x.detach()))
