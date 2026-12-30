@@ -35,18 +35,16 @@ def _iter_tensors(value: Any):
 
 def tensor_bytes(value: Any, *, device: torch.device | None = None) -> int:
     """Return the unique storage bytes retained by tensors in ``value``."""
-    seen: set[int] = set()
+    seen: set[tuple[torch.device, int]] = set()
     total = 0
     for tensor in _iter_tensors(value):
         if device is not None and tensor.device != device:
             continue
-        if tensor.numel() == 0:
-            continue
         storage = tensor.untyped_storage()
-        pointer = storage.data_ptr()
-        if pointer in seen:
+        key = (tensor.device, storage.data_ptr())
+        if not storage.nbytes() or key in seen:
             continue
-        seen.add(pointer)
+        seen.add(key)
         total += storage.nbytes()
     return total
 
@@ -139,62 +137,44 @@ def measure_peak_memory(
     ``setup`` builds fresh state and returns the measured action; allocations
     performed by ``setup`` are excluded from the measured window.  ``warmup``
     runs that many extra trials between the cold and steady measurements.
-    ``baseline_operator`` (or ``baseline_setup``) is measured separately with
-    its own preallocated inputs and output.
+    Return tensors allocated by the action when their storage should count
+    toward the returned-tensor allowance. Use ``include_returned=False`` if the
+    action returns preallocated inputs.
+
+    The baseline operator (or action from ``baseline_setup``) uses preallocated
+    inputs. It may preallocate its output or return the newly allocated output
+    so its bytes can be excluded from the workspace. When matmul baselines are
+    also supplied, the largest workspace across the separate calls is used.
     """
     resolved = _device(device)
-    baseline_modes = sum(
-        mode is not None
-        for mode in (
-            baseline_operator,
-            baseline_setup,
-            baseline_matmul_shapes,
-        )
-    )
-    if baseline_modes > 1:
-        raise ValueError(
-            "pass at most one of baseline_operator, baseline_setup, or baseline_matmul_shapes"
-        )
+    if baseline_operator is not None and baseline_setup is not None:
+        raise ValueError("pass only one of baseline_operator or baseline_setup")
 
-    cold_action = _trial_action(action, setup)
-    cold_peak, cold_result = _measure_once(cold_action, resolved)
+    cold_peak, cold_result = _measure_once(_trial_action(action, setup), resolved)
     if validate is not None:
         validate(cold_result)
-    cold_returned = tensor_bytes(cold_result, device=resolved)
     del cold_result
 
     for _ in range(warmup):
-        warm_action = _trial_action(action, setup)
-        result = warm_action()
-        del result
+        _trial_action(action, setup)()
 
-    steady_action = _trial_action(action, setup)
-    steady_peak, steady_result = _measure_once(steady_action, resolved)
+    steady_peak, steady_result = _measure_once(_trial_action(action, setup), resolved)
+    returned = tensor_bytes(steady_result, device=resolved)
     if validate is not None:
         validate(steady_result)
-    returned = max(cold_returned, tensor_bytes(steady_result, device=resolved))
     del steady_result
 
-    baseline = 0
     if baseline_setup is not None:
-        baseline_action = baseline_setup()
-        baseline, result = _measure_once(baseline_action, resolved)
+        baseline_operator = baseline_setup()
+    baseline = 0
+    if baseline_operator is not None:
+        peak, result = _measure_once(baseline_operator, resolved)
+        baseline = max(0, peak - tensor_bytes(result, device=resolved))
         del result
-    elif baseline_operator is not None:
-        baseline, result = _measure_once(baseline_operator, resolved)
-        del result
-    elif baseline_matmul_shapes is not None:
+    for shape_a, shape_b, dtype in baseline_matmul_shapes or ():
         baseline = max(
-            (
-                matmul_workspace_bytes(
-                    shape_a,
-                    shape_b,
-                    dtype=dtype,
-                    device=resolved,
-                )
-                for shape_a, shape_b, dtype in baseline_matmul_shapes
-            ),
-            default=0,
+            baseline,
+            matmul_workspace_bytes(shape_a, shape_b, dtype=dtype, device=resolved),
         )
 
     return PeakMemoryReport(
@@ -214,8 +194,8 @@ def matmul_workspace_bytes(
 ) -> int:
     """Measure the steady workspace of ``mm(a, b, out=c)`` with preallocated tensors."""
     resolved = _device(device)
-    a = torch.randn(shape_a, dtype=dtype, device=resolved)
-    b = torch.randn(shape_b, dtype=dtype, device=resolved)
+    a = torch.zeros(shape_a, dtype=dtype, device=resolved)
+    b = torch.zeros(shape_b, dtype=dtype, device=resolved)
     out = torch.empty((shape_a[0], shape_b[1]), dtype=dtype, device=resolved)
 
     def action() -> None:

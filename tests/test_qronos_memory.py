@@ -134,7 +134,10 @@ def test_qronos_first_column_scratch_is_bounded(device):
         report = measure_peak_memory(
             run,
             validate=validate,
-            baseline_matmul_shapes=[((4096, 1024), (1024, 1024), torch.float32)],
+            baseline_matmul_shapes=[
+                ((4096, 1024), (1024, 1023), torch.float32),
+                ((4096, 1023), (1023, 1023), torch.float32),
+            ],
             device=device,
         )
         # The required 16 MiB tail plus one 16 MiB GEMM scratch plane; the
@@ -160,7 +163,10 @@ def test_qronos_solve_scratch_is_bounded(device):
         report = measure_peak_memory(
             run,
             validate=validate,
-            baseline_matmul_shapes=[((16384, 128), (128, 128), torch.float32)],
+            baseline_matmul_shapes=[
+                ((16384, 128), (128, 127), torch.float32),
+                ((16384, 127), (127, 127), torch.float32),
+            ],
             device=device,
         )
         # Private weight (8 MiB) plus the 16 MiB full-M tail solve; the output

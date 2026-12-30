@@ -227,35 +227,29 @@ def test_qep_prepare_target_peak_bounded_cuda():
 
         def run():
             QEP._prepare_target(obj)
-            return obj
+            return obj.module_copy
 
         return run
 
-    def validate(obj):
-        assert torch.isfinite(obj.module_copy).all()
+    def validate(corrected):
+        assert torch.isfinite(corrected).all()
 
     def baseline_setup():
-        a = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
-        b = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
-        out = torch.empty((in_features, in_features), dtype=torch.float32, device="cuda")
-        gram = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
-        gram = gram @ gram.T + torch.eye(in_features, dtype=torch.float32, device="cuda")
+        gram = _symmetric_tridiagonal(in_features, device="cuda")
         factor = torch.linalg.cholesky(gram)
-        rhs = torch.randn((in_features, 2048), dtype=torch.float32, device="cuda")
-
-        def baseline():
-            torch.mm(a, b, out=out)
-            torch.cholesky_solve(rhs, factor)
-
-        return baseline
+        rhs = torch.zeros((in_features, out_features // 2), dtype=torch.float32, device="cuda")
+        return lambda: torch.cholesky_solve(rhs, factor)
 
     report = measure_peak_memory(
         setup=setup_target,
         validate=validate,
         baseline_setup=baseline_setup,
+        baseline_matmul_shapes=[
+            ((in_features, in_features), (in_features, out_features // 2), torch.float32),
+        ],
         device="cuda",
     )
-    report.assert_within(72 * MIB, label="QEP prepare_target")
+    report.assert_within(56 * MIB, label="QEP prepare_target")
 
 
 def _qesc_autograd_oracle(
@@ -466,8 +460,8 @@ def test_qesc_calibrate_router_peak_bounded_cpu(variant, limit_mib):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
-@pytest.mark.parametrize("variant,limit_mib", [("frozen_teacher", 60), ("shared_w", 95)])
-def test_qesc_calibrate_router_peak_bounded_cuda(variant, limit_mib):
+@pytest.mark.parametrize("variant", ["frozen_teacher", "shared_w"])
+def test_qesc_calibrate_router_peak_bounded_cuda(variant):
     rows, hidden, experts, top_k, steps = 4096, 4096, 64, 8, 1
     generator = torch.Generator().manual_seed(5)
     weight = torch.randn(experts, hidden, generator=generator).cuda()
@@ -476,6 +470,7 @@ def test_qesc_calibrate_router_peak_bounded_cuda(variant, limit_mib):
     teacher_inputs = (
         torch.randn(rows, hidden, generator=generator).cuda() if variant == "shared_w" else None
     )
+
     def run():
         return qesc.qesc_calibrate_router(
             logits,

@@ -255,7 +255,8 @@ def test_local_search_scratch_is_bounded(device):
             baseline_matmul_shapes=[((1024, 1024), (1024, 64), torch.float64)],
             device=device,
         )
-        report.assert_within(38 * _MIB, label="JointQ local search")
+        # The returned codes and scales are the preallocated inputs.
+        report.assert_within(38 * _MIB, label="JointQ local search", include_returned=False)
     else:
         peak, result = _peak(device, setup_local())
         validate(result)
