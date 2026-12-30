@@ -232,7 +232,7 @@ def _pack_stream(values: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
     indices = torch.arange(columns, dtype=torch.int64, device=device)
     start = indices * bits
     byte_index = start // 8
-    shift = start % 8
+    shift = (start % 8).to(torch.int32)
     high_columns = byte_index + 1
     has_high = high_columns < out_bytes
     any_high = bool(has_high.any())
@@ -240,10 +240,10 @@ def _pack_stream(values: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
     for start_row in range(0, rows, rows_per_chunk):
         stop_row = min(start_row + rows_per_chunk, rows)
         chunk_rows = stop_row - start_row
-        chunk = values[start_row:stop_row].to(torch.int64)
+        chunk = values[start_row:stop_row].to(torch.int32)
         shifted = chunk << shift.unsqueeze(0)
         low = shifted & 0xFF
-        buffer = torch.zeros((chunk_rows, out_bytes), dtype=torch.int64, device=device)
+        buffer = torch.zeros((chunk_rows, out_bytes), dtype=torch.int32, device=device)
         buffer.scatter_add_(
             1,
             byte_index.unsqueeze(0).expand(chunk_rows, columns),
@@ -279,37 +279,40 @@ def _validate_packed(
         raise ValueError(f"FlatQuant packed {name} must have shape {expected}, got {tuple(packed.shape)}.")
     remainder = (columns * bits) % 8
     if remainder:
-        integers = packed.to(torch.int64)
-        if bool(((integers[:, -1] >> remainder) != 0).any()):
+        if bool(((packed[:, -1] >> remainder) != 0).any()):
             raise ValueError(f"FlatQuant packed {name} has non-zero padding bits in its last byte.")
     return packed
+
+
+def _unpack_chunk(packed: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
+    """Unpack one packed row chunk into ``int32`` unsigned codes."""
+
+    device = packed.device
+    nbytes = int(packed.shape[1])
+    indices = torch.arange(columns, dtype=torch.int64, device=device)
+    start = indices * bits
+    byte_index = start // 8
+    shift = (start % 8).to(torch.int32)
+    next_index = (byte_index + 1).clamp(max=nbytes - 1)
+    mask = (1 << bits) - 1
+    integers = packed.to(torch.int32)
+    low = integers[:, byte_index]
+    high = integers[:, next_index]
+    high.mul_(256)
+    low.bitwise_or_(high)
+    low >>= shift
+    low.bitwise_and_(mask)
+    return low
 
 
 def _unpack_stream(packed: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
     device = packed.device
     rows = int(packed.shape[0])
-    nbytes = int(packed.shape[1])
-    indices = torch.arange(columns, dtype=torch.int64, device=device)
-    start = indices * bits
-    byte_index = start // 8
-    shift = start % 8
-    next_index = (byte_index + 1).clamp(max=nbytes - 1)
-    has_next = (byte_index + 1) < nbytes
-    mask = (1 << bits) - 1
     codes = torch.empty((rows, columns), dtype=torch.int64, device=device)
     rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
     for start_row in range(0, rows, rows_per_chunk):
         stop_row = min(start_row + rows_per_chunk, rows)
-        integers = packed[start_row:stop_row].to(torch.int64)
-        low = integers[:, byte_index]
-        high = integers[:, next_index]
-        high = torch.where(
-            has_next.unsqueeze(0),
-            high,
-            torch.zeros_like(high),
-        )
-        window = low | (high << 8)
-        codes[start_row:stop_row] = (window >> shift.unsqueeze(0)) & mask
+        codes[start_row:stop_row] = _unpack_chunk(packed[start_row:stop_row], columns, bits)
     return codes
 
 
@@ -484,7 +487,7 @@ def decode_weight(
     rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, in_features))
     for start_row in range(0, rows, rows_per_chunk):
         stop_row = min(start_row + rows_per_chunk, rows)
-        unpacked = _unpack_stream(codes[start_row:stop_row], in_features, bits)
+        unpacked = _unpack_chunk(codes[start_row:stop_row], in_features, bits)
         signed = (unpacked - offset).to(work_dtype)
         scale_columns = scales[start_row:stop_row].to(work_dtype)[:, group_of_column]
         decoded = signed * scale_columns
