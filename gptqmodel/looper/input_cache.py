@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import copy
 import hashlib
 import json
 import os
@@ -45,6 +46,21 @@ class CapturedAttnMasks(Sequence):
             return masks._entries[batch_index][1]
         return None
 
+    def copy_for_consumer(self, memo=None):
+        """Return independent containers that alias the captured mask storage."""
+
+        if memo is None:
+            memo = {}
+        copied = CapturedAttnMasks()
+        for attention_mask, keep_mask in self._entries:
+            copied._entries.append(
+                (
+                    _alias_capture_storage(attention_mask, memo),
+                    _alias_capture_storage(keep_mask, memo),
+                )
+            )
+        return copied
+
 
 @dataclass
 class InputCache:
@@ -77,6 +93,33 @@ class InputCache:
         result["position_ids"] = self.position_ids
         result["attention_masks"] = self.attention_masks
         return result
+
+    def copy_for_consumer(self, memo=None):
+        """Clone the cache containers while sharing read-only tensor storage.
+
+        ``ModuleLooper`` hands a completed native capture to the following
+        GPTQ-family processor.  ``copy.deepcopy`` used to duplicate every
+        hidden state, mask and position tensor, doubling the live capture for
+        the whole replay.  The processors only mutate the surrounding lists
+        and dictionaries; the captured tensors are read-only.  This method
+        gives each consumer its own containers and distinct tensor objects
+        that share the source storage, so the two streams cannot overwrite
+        each other's list slots or kwargs while their activation bytes remain
+        one copy.
+        """
+
+        if memo is None:
+            memo = {}
+        return InputCache(
+            layer_inputs=_alias_capture_storage(self.layer_inputs, memo),
+            layer_input_kwargs=_alias_capture_storage(self.layer_input_kwargs, memo),
+            position_ids=_alias_capture_storage(self.position_ids, memo),
+            attention_masks=_alias_capture_storage(self.attention_masks, memo),
+            src_inputs=_alias_capture_storage(self.src_inputs, memo),
+            branch_first_layer_inputs=_alias_capture_storage(
+                self.branch_first_layer_inputs, memo
+            ),
+        )
 
     def reuse_captured_keep_masks(self, fresh: "InputCache") -> None:
         """Attach compact masks from the fresh capture to matching restored masks."""
@@ -122,6 +165,58 @@ class InputCache:
             for branch_cache in self.branch_first_layer_inputs.values():
                 branch_cache.cleanup()
             self.branch_first_layer_inputs = None
+
+
+def _alias_capture_storage(value: Any, memo: Optional[Dict[int, Any]] = None) -> Any:
+    """Clone capture containers while sharing tensor storage between streams.
+
+    Captured activations, masks and position tensors are read-only after the
+    capture forward.  The native and quantized processors need independent
+    list/dict slots so each pass can consume or replace its own frontier, but
+    duplicating the tensor bytes is pure scratch.  Tensor leaves therefore get
+    a distinct ``Tensor`` object (``detach`` shares storage) and containers are
+    recreated recursively.  Non-tensor leaves keep normal ``deepcopy``
+    semantics.
+    """
+
+    if memo is None:
+        memo = {}
+
+    if isinstance(value, torch.Tensor):
+        key = id(value)
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
+        if value.requires_grad:
+            # Captured inference tensors never require grad; keep autograd
+            # metadata intact if a caller supplies one anyway.
+            alias = value.detach().clone().requires_grad_(True)
+        else:
+            alias = value.detach()
+        memo[key] = alias
+        return alias
+
+    if isinstance(value, CapturedAttnMasks):
+        return value.copy_for_consumer(memo)
+    if isinstance(value, InputCache):
+        return value.copy_for_consumer(memo)
+
+    if isinstance(value, list):
+        return [_alias_capture_storage(item, memo) for item in value]
+    if isinstance(value, tuple):
+        items = tuple(_alias_capture_storage(item, memo) for item in value)
+        if hasattr(value, "_fields"):
+            return type(value)(*items)
+        return items
+    if isinstance(value, dict):
+        return {
+            _alias_capture_storage(key, memo): _alias_capture_storage(item, memo)
+            for key, item in value.items()
+        }
+
+    # Disk-backed sequences are immutable, and custom leaves such as
+    # dataclasses or enum values keep their normal deepcopy behavior.
+    return copy.deepcopy(value)
 
 
 _DISK_BATCH_SCHEMA = "gptqmodel.disk-backed-layer-outputs"
