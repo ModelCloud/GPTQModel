@@ -4452,6 +4452,92 @@ non-32-block rotation row, so the live-tensor probe is reported separately.
 | `bh` 64 block rotation, median latency | 5090 | 0.2419 ms | 0.2221 ms |
 [Tests](../tests/kernels/test_macaq_triton_memory_scratch.py)
 
+## MACaQ W4A16 prefill and fallback scratch
+
+Two MACaQ Triton paths still materialized whole-matrix scratch after the
+activation-copy work above. W4A16 decoded the entire packed weight into a
+`[out_features, in_features]` BF16/FP32 panel before one GEMM, so every
+prefill held the full decoded weight beside the FP32 product and output. The
+non-32-block W4A4 fallback also held a full FP32 pre-scale product when no
+rotation was configured, and two full FP32 planes when a wider Hadamard
+rotation was configured.
+
+For BF16 prefill (`rows >= 2048`, `out_features > 2048`, non-wide weights, and
+an absent or 1-D tileable bias), `_mxfp4_w4a16_tiled` now decodes one
+1024-output-column weight tile at a time and reduces it into a preallocated
+activation-dtype output. The decode and reduction still use the same kernels
+and `linear_fp32_reduce` epilogue, so each output column keeps the same FP32
+reduction and single output cast. Small decode batches, FP16/FP32 activations,
+wide-weight decode, and ROCm stay on the single-call path because splitting
+their GEMM measured slower.
+
+For pre-scale-only W4A4 activations, `_quant_mxfp4_kernel` now loads the
+column pre-scale and applies it in registers before the BF16 round and MXFP4
+packing. Wider rotations walk row chunks sized to a 16 MiB FP32 work-plane
+budget, and each chunk packs directly into the final output row slice.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole W4A16 and W4A4 fallback matrices"]
+        W0["packed W and E8M0 scales"] --> W1["decode full N x K weight"]
+        W1 --> W2["single GEMM"]
+        X0["activation x"] --> X1["full FP32 pre_scale product"]
+        X1 --> X2["BF16 round and MXFP4 packer"]
+        X0 --> X3["full FP32 rotation planes"]
+        X3 --> X4["MXFP4 packer"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded weight panels and row chunks"]
+        W0["packed W and E8M0 scales"] --> Q{"BF16 prefill and<br/>N greater than 2048?"}
+        Q -- yes --> T["for each 1024-column tile"]
+        T --> D["decode tile weight"]
+        D --> M["linear_fp32_reduce tile"]
+        M --> O["copy into preallocated output slice"]
+        Q -- no --> U["single-call path unchanged"]
+        X0["activation x"] --> S{"pre_scale only?"}
+        S -- yes --> F["kernel pre-scale, BF16 round and pack in registers"]
+        S -- no --> C["for each bounded row chunk"]
+        C --> R["FP32 pre-scale, BF16 round and rotation"]
+        R --> P["pack directly into output row slice"]
+    end
+```
+
+Measured on an idle RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=0`, torch
+2.15.0+cu132, Triton 3.9.0, shared host) with
+[`scripts/bench_macaq_triton_scratch.py`](../scripts/bench_macaq_triton_scratch.py).
+Peak is the `torch.cuda.max_memory_allocated` delta around one call after
+warm-up; latency is the alternating `scripts/bench_ab.py` result. The A/A
+self-check noise floor was 3.0%. Inputs are BF16 with 122 E8M0 scales and
+random packed weights in both the benchmark fixture and the parity tests.
+
+| Path | Shape (M x K x N) | Peak before (MiB) | Peak after (MiB) | Before median (ms) | After median (ms) | Change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| W4A16 BF16 prefill | 2048 x 4096 x 4096 | 96.00 | 40.12 | 0.4864 | 0.3997 | 1.22x faster |
+| W4A16 BF16 prefill | 4096 x 4096 x 4096 | 160.00 | 72.00 | 0.9906 | 0.7502 | 1.32x faster |
+| W4A16 BF16 prefill tail | 2048 x 4096 x 3072 | 72.00 | 36.12 | 0.3616 | 0.3088 | 1.17x faster |
+| W4A16 BF16 decode | 1 x 4096 x 4096 | 40.14 | 40.14 | 0.0524 | 0.0538 | within noise |
+| W4A16 BF16 decode | 16 x 4096 x 4096 | 40.38 | 40.38 | 0.0551 | 0.0564 | within noise |
+| W4A4 pre-scale-only fallback | 2048 x 4096 x 2048 | 36.27 | 12.25 | 0.5085 | 0.4968 | within noise |
+| W4A4 pre-scale-only fallback | 16 x 4096 x 2048 | 0.30 | 0.10 | 0.0785 | 0.0760 | 1.03x faster |
+| W4A4 64-block rotation fallback | 2048 x 4096 x 2048 | 72.16 | 60.41 | 0.6178 | 0.6026 | within noise |
+| W4A4 64-block rotation fallback | 4096 x 4096 x 2048 | 136.16 | 64.66 | 1.3821 | 1.1525 | 1.20x faster |
+
+The regression tests use a live-tensor probe instead of the allocator delta:
+W4A16 2048 x 4096 x 3073 drops from 72.0 to 36.0 MiB, pre-scale-only W4A4
+from 36.27 to 12.25 MiB, and 64-block rotation W4A4 from 64.03 to 52.28 MiB.
+Pre-scale packing is bitwise identical to the legacy formula for FP16, BF16
+and FP32. The W4A16 tiled output matches an independent FP32 Torch decode
+oracle within 2e-3 absolute and one BF16 output ULP; FP16 and FP32 W4A16 are
+unchanged by design. CUDA graph capture and replay matched eager output for
+the tiled W4A16 module. No decoded weight, activation work plane or packed
+activation survives the forward.
+
+[Tests](../tests/kernels/test_macaq_triton_memory_scratch.py),
+[Benchmark](../scripts/bench_macaq_triton_scratch.py)
+
 ## BitsAndBytes Triton 4-bit GEMM scratch
 
 `matmul_4bit` in

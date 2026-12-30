@@ -18,7 +18,12 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import macaq as macaq_core
 from gptqmodel.utils import macaq_triton
-from gptqmodel.utils.macaq_triton import mxfp4_w4a4_linear, triton_mxfp4_available
+from gptqmodel.utils.macaq_triton import (
+    mxfp4_w4a4_linear,
+    mxfp4_w4a16_linear,
+    triton_mxfp4_available,
+)
+from gptqmodel.utils.rocm import IS_ROCM
 
 
 MIB = 1024 * 1024
@@ -101,6 +106,18 @@ def _oracle_linear(x, pre_scale, bh, w_packed, w_scales):
         w_packed, w_scales, x.shape[-1], dtype=torch.float32
     )
     return (activation.float() @ weight.T).to(x.dtype)
+
+
+def _oracle_w4a16(x, bias, w_packed, w_scales):
+    """Independent Torch weight decode and full-precision product."""
+
+    weight = macaq_core.dequantize_mxfp4(
+        w_packed, w_scales, x.shape[-1], dtype=torch.float32
+    )
+    result = x.float() @ weight.T
+    if bias is not None:
+        result = result + bias.float()
+    return result.to(x.dtype)
 
 
 def _assert_parity(actual, expected):
@@ -186,7 +203,7 @@ def test_fallback_pre_scale_bounds_scratch_and_matches_oracle():
             pre_scale,
         )
 
-    assert peak <= 40.0, f"pre-scale fallback peak {peak:.2f} MiB exceeds 40 MiB"
+    assert peak <= 20.0, f"pre-scale fallback peak {peak:.2f} MiB exceeds 20 MiB"
     expected = _oracle_linear(x, pre_scale, None, w_packed, w_scales)
     _assert_parity(actual, expected)
 
@@ -213,9 +230,65 @@ def test_fallback_rotation_bounds_scratch_and_matches_oracle():
             bh,
         )
 
-    assert peak <= 68.0, f"rotation fallback peak {peak:.2f} MiB exceeds 68 MiB"
+    assert peak <= 58.0, f"rotation fallback peak {peak:.2f} MiB exceeds 58 MiB"
     expected = _oracle_linear(x, pre_scale, bh, w_packed, w_scales)
     _assert_parity(actual, expected)
+
+
+@pytest.mark.skipif(
+    IS_ROCM, reason="W4A16 prefill weight tiling is enabled on NVIDIA CUDA only"
+)
+def test_w4a16_prefill_bounds_weight_scratch_and_matches_oracle():
+    device = torch.device("cuda")
+    dtype = torch.bfloat16
+    rows, in_features, out_features = 2048, 4096, 3073
+    x = torch.randn(rows, in_features, device=device, dtype=dtype)
+    bias = torch.randn(out_features, device=device, dtype=dtype) * 0.1
+    w_packed, w_scales = _make_weights(device, out_features, in_features)
+
+    with torch.inference_mode():
+        peak, actual = _peak_mib(
+            lambda: mxfp4_w4a16_linear(
+                x, w_packed, w_scales, bias=bias, compute_dtype=dtype
+            ),
+            x,
+            w_packed,
+            w_scales,
+            bias,
+        )
+
+    assert peak <= 44.0, f"W4A16 prefill peak {peak:.2f} MiB exceeds 44 MiB"
+    expected = _oracle_w4a16(x, bias, w_packed, w_scales)
+    # BF16 output itself quantizes at one ULP (2**-7), so allow one BF16 ULP
+    # around the independent FP32 oracle while keeping a 2e-3 absolute gate.
+    torch.testing.assert_close(
+        actual.float(),
+        expected.float(),
+        atol=2e-3,
+        rtol=2 * torch.finfo(dtype).eps,
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_pre_scale_only_packer_matches_legacy_formula(dtype):
+    device = torch.device("cuda")
+    rows, k = 129, 1024
+    x = torch.randn(rows, k, device=device, dtype=dtype)
+    original = x.clone()
+    pre_scale = torch.rand(k, device=device, dtype=dtype) + 0.5
+
+    work = (x.float() * pre_scale.float()).to(torch.bfloat16).float()
+    expected_packed, expected_scales = macaq_triton.quantize_mxfp4(
+        work.contiguous(), rounding="reference"
+    )
+
+    packed, scales = macaq_triton._quantize_transformed_mxfp4(
+        x, pre_scale, None, rounding="reference"
+    )
+
+    assert _bit_equal(packed, expected_packed)
+    assert _bit_equal(scales, expected_scales)
+    assert torch.equal(x, original), "pre-scale packer mutated its input"
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
