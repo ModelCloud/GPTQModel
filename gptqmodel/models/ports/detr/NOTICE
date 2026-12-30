@@ -7,3 +7,7 @@ Table Transformer implements the pre-normalization detector in Smock et al.,
 PubTables-1M, arXiv:2110.00061. Verified against Transformers 5.26.0
 models/table_transformer and microsoft/table-transformer-detection revision
 2357cbe2b5a5d1c03e54f32764f06058933b65ab.
+
+Panoptic query masks implement the segmentation extension of the same paper.
+Compared with Transformers 5.26.0 models/detr and the published checkpoint
+facebook/detr-resnet-50-panoptic revision d53b52a799403a8867920f82c869e40732b47037.

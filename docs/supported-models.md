@@ -233,7 +233,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
-| [DETR ResNet-50](#detr-resnet-50) | `detr` |
+| [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -1900,6 +1900,39 @@ flowchart LR
     C --> E
     E --> F[Class scores and normalized boxes]
 ```
+
+### DETR panoptic
+
+Load [facebook/detr-resnet-50-panoptic](https://huggingface.co/facebook/detr-resnet-50-panoptic/tree/d53b52a799403a8867920f82c869e40732b47037)
+with `convert_bin=True` to convert the original PyTorch ZIP once. Follow
+[DETR calibration](#detr-resnet-50), including the padding mask. GPTQ and
+plain AWQ pack the same 36 encoder projections. The decoder, feature pyramid
+and mask head stay dense.
+
+| Architecture in the DETR config | Previous behavior | Current output |
+| --- | --- | --- |
+| Detection or unspecified | Detector | Class logits and normalized boxes |
+| `DetrForSegmentation` | Detector had no mask head | Also returns `pred_masks` |
+| Unknown or mixed | Detector fallback | Raises a configuration error |
+
+```mermaid
+flowchart LR
+    A[DETR config] --> B[detr_definition]
+    B -->|Detection| C[DetrForObjectDetection]
+    B -->|Segmentation| D[DetrForSegmentation]
+    B -->|Other| E[Error]
+    D --> F[Decoder queries and encoder memory]
+    F --> G[BoxAttn]
+    G --> H[MaskHead]
+    I[ResNet pyramid] --> H
+    H --> J[Query mask logits]
+```
+
+Each query has a mask at one quarter of the padded input resolution.
+For a single unpadded image, resize the logits to the original image size
+using bilinear interpolation and apply sigmoid for mask probabilities.
+For padded batches, remove padding before resizing. The caller selects
+foreground queries and merges overlapping masks into segment IDs.
 
 ### RT-DETR R18
 

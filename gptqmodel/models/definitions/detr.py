@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.detr.checkpoint import checkpoint_key
 from .d_fine import DFineQModel
@@ -16,6 +18,21 @@ class DetrQModel(DFineQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("model.backbone", "model.input_projection")
     lm_head = "class_labels_classifier"
+
+
+class DetrSegmentationQModel(DetrQModel):
+    loader = replace(
+        DetrQModel.loader,
+        model_class="gptqmodel.models.ports.detr.segmentation.DetrForSegmentation",
+    )
+
+
+def detr_definition(architectures):
+    if architectures and list(architectures) == ["DetrForSegmentation"]:
+        return DetrSegmentationQModel
+    if architectures and list(architectures) != ["DetrForObjectDetection"]:
+        raise ValueError("Unsupported DETR architecture")
+    return DetrQModel
 
 
 class TableTransformerQModel(DetrQModel):

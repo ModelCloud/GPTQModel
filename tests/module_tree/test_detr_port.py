@@ -13,7 +13,12 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQCo
 from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
 from gptqmodel.models.definitions.dab_detr import DabDetrQModel
 from gptqmodel.models.definitions.deformable_detr import DeformableDetrQModel
-from gptqmodel.models.definitions.detr import DetrQModel, TableTransformerQModel
+from gptqmodel.models.definitions.detr import (
+    DetrQModel,
+    DetrSegmentationQModel,
+    TableTransformerQModel,
+    detr_definition,
+)
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.conditional_detr.checkpoint import checkpoint_key as conditional_key
 from gptqmodel.models.ports.conditional_detr.configuration import ConditionalDetrConfig
@@ -28,6 +33,7 @@ from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
 from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
 from gptqmodel.models.ports.detr.processing import DetrProcessor
+from gptqmodel.models.ports.detr.segmentation import DetrForSegmentation
 from gptqmodel.weight_loader import safe_open
 
 
@@ -45,6 +51,13 @@ _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.u
             DetrQModel,
             534,
             "0258aede4486f1499768d4e2f6c03c42cc3c861d4de3f881374a7177b33687f8",
+        ),
+        (
+            _RELEASE / "panoptic",
+            DetrForSegmentation,
+            DetrSegmentationQModel,
+            566,
+            "9a8e74ae7a9f4fb77fd763f2563521a896dd63dfce9eaf73487ee600dd1d367b",
         ),
         (
             _RELEASE.with_name("dab_detr"),
@@ -144,7 +157,7 @@ def _model(detector=DetrForObjectDetection):
         detector.config_class(
             num_labels=3,
             num_queries=5,
-            hidden_size=32,
+            hidden_size=128 if detector is DetrForSegmentation else 32,
             intermediate_size=64,
             num_hidden_layers=1,
             decoder_layers=2 if detector in (ConditionalDetrForObjectDetection, DabDetrForObjectDetection) else 1,
@@ -176,6 +189,7 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
     ("release", "detector"),
     [
         (_RELEASE, DetrForObjectDetection),
+        (_RELEASE / "panoptic", DetrForSegmentation),
         (_TABLE, TableTransformerForObjectDetection),
         (_RELEASE.with_name("dab_detr"), DabDetrForObjectDetection),
         (_RELEASE.with_name("conditional_detr"), ConditionalDetrForObjectDetection),
@@ -211,6 +225,12 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
             "class_embed.bias",
         ):
             state[key] = state.pop(dab_key(key))
+    panoptic = detector is DetrForSegmentation
+    if panoptic:
+        state["bbox_attention.q_linear.weight"] = state.pop("bbox_attn.q.weight")
+        state["bbox_attention.k_linear.bias"] = state.pop("bbox_attn.k.bias")
+        state = {("detr." + key if key.startswith(("model.", "class_labels_classifier.", "bbox_predictor.")) else key): t
+                 for key, t in state.items()}
     dense.save(root, state_dict=state)
     options = {
         "attn": SDPAttn(),
@@ -219,7 +239,11 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         "hub": HubConfig(offline=True),
     }
     config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
-    model = GPTQModel.load(root, quant=config, **options)
+    if panoptic:
+        model = GPTQModel.load(tmp_path, quant=config, **{**options, "hub": HubConfig(offline=True, subfolder="dense")})
+        assert isinstance(model, DetrSegmentationQModel)
+    else:
+        model = GPTQModel.load(root, quant=config, **options)
     rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
@@ -228,7 +252,10 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         assert {key for key in f.keys() if key.endswith(".qweight")} == {
             "model.encoder.layers.0." + leaf + ".qweight" for leaf in targets
         }
-        for key in ("model.backbone.conv1.weight", "model.decoder.layers.0.cross_attn.out.bias"):
+        retained = ["model.backbone.conv1.weight", "model.decoder.layers.0.cross_attn.out.bias"]
+        if panoptic:
+            retained.extend(("bbox_attn.q.weight", "bbox_attn.k.bias", "mask_head.out_lay.weight"))
+        for key in retained:
             torch.testing.assert_close(f.get_tensor(key), dense.state_dict()[key].bfloat16())
     loaded = GPTQModel.load(dst, device="cpu", **options)
     assert isinstance(loaded.processor, DetrProcessor)
@@ -238,6 +265,9 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         before, after = model(**inputs), loaded(**inputs)
         torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
         torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+        if panoptic:
+            assert after.pred_masks.shape == (1, 5, 24, 32)
+            torch.testing.assert_close(before.pred_masks, after.pred_masks, atol=0, rtol=0)
 
 
 @torch.inference_mode()
@@ -329,3 +359,59 @@ def test_dab_query_scaling_precedes_dot_product():
     scores = (q * (8 ** -0.5)) @ k.transpose(-1, -2)
     expected = module.out((scores.softmax(-1) @ v).transpose(1, 2).flatten(-2))
     torch.testing.assert_close(module(state, state, state), expected, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_panoptic_padded_queries_and_joint_spatial_normalization():
+    with pytest.raises(ValueError, match="architecture"):
+        detr_definition(["DetrForSegmentation", "DetrForObjectDetection"])
+    model = _model(DetrForSegmentation)
+    pixels = torch.randn(2, 3, 96, 128)
+    valid = torch.ones(2, 96, 128)
+    valid[1, :, 64:] = 0
+    result = model(pixels, pixel_mask=valid)
+    assert result.pred_masks.shape == (2, 5, 24, 32)
+    _, _, mask, features, sides = model.model(pixels, valid)
+    weights = model.bbox_attn(result.last_hidden_state, result.encoder_last_hidden_state, mask)
+    torch.testing.assert_close(weights.sum((2, 3)), torch.ones(2, 5))
+    assert weights[1, :, :, mask[1, 0, 0] < 0].count_nonzero() == 0
+    # Repeat queries across the working-set boundary and retain batch ownership.
+    expanded = model.mask_head(features, weights.repeat(1, 2, 1, 1), sides)
+    torch.testing.assert_close(expanded, result.pred_masks.repeat(1, 2, 1, 1), atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_panoptic_reference_masks_on_rectangular_padded_batch():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    pytest.importorskip("timm")
+    config = oracle.DetrConfig(
+        backbone="resnet50", use_pretrained_backbone=False, d_model=128, encoder_layers=1, decoder_layers=1,
+        encoder_ffn_dim=64, decoder_ffn_dim=64, num_queries=5, num_labels=3, attn_implementation="eager",
+    )
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        reference = oracle.DetrForSegmentation(config).eval()
+    native = _model(DetrForSegmentation)
+    # Transformers 5.26 stores the mask pyramid differently from the published checkpoint.
+    paths = {"backbone.model.": "backbone.", "mask_head.output_conv.": "mask_head.out_lay.",
+             "bbox_attention.q_proj.": "bbox_attn.q.", "bbox_attention.k_proj.": "bbox_attn.k."}
+    for i in range(1, 6):
+        src = f"conv{i}" if i <= 2 else f"fpn_stages.{i - 3}.refine"
+        paths[f"mask_head.{src}.conv."] = f"mask_head.lay{i}."
+        paths[f"mask_head.{src}.norm."] = f"mask_head.gn{i}."
+        if i > 2:
+            paths[f"mask_head.fpn_stages.{i - 3}.fpn_adapter."] = f"mask_head.adapter{i - 2}."
+    state = {}
+    for key, tensor in reference.state_dict().items():
+        for src, dst in paths.items():
+            key = key.replace(src, dst)
+        state[checkpoint_key(key)] = tensor
+    state.update({key: tensor for key, tensor in native.state_dict().items() if key.endswith("num_batches_tracked")})
+    native.load_state_dict(state, strict=True)
+    pixels = torch.randn(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    valid = torch.ones(2, 96, 128, dtype=torch.long)
+    valid[1, :, 64:] = 0
+    actual = native(pixels, pixel_mask=valid)
+    expected = reference(pixels, pixel_mask=valid)
+    for key in ("pred_boxes", "logits", "pred_masks"):
+        torch.testing.assert_close(actual[key], expected[key], atol=1e-4, rtol=1e-4)
