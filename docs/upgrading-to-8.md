@@ -34,12 +34,18 @@ still use a separate Triton operation in the same forward.
 
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
-| W4A FP8 | Token packing and INT4 unpacking use CUDA. | Grouped FP8 GEMM still needs Gluon. NVFP4 uses separate kernels. |
+| W4A FP8 | Token packing and INT4 unpacking use CUDA. | Grouped FP8 GEMM still needs Gluon. NVFP4 has a separate packer. |
+| NVFP4 | CUDA handles W4A decoding, group accumulation, wide bias and range repair. | Activation packing and the fused W4A16 product still use Triton. |
+| Jet Nemotron | BF16 chunk-state products use PyTorch batched matrix multiplication with FP32 output on NVIDIA SM80+. | No Triton kernel is required for this operation. |
 | FP8 W8A16 | BF16 lean prescale, output repair and block weight decoding use CUDA. | Fused block GEMV and BF16 block overflow repair still use Triton. |
 | QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
-| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The pitched prefill epilogue still uses Triton. |
+| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The prefill epilogue uses CUDA or Torch. Tiled weight decoding still uses Triton. |
 | bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
+| TWLA | CUDA performs FP16 narrowing and marks rows requiring repair. | The fused ternary GEMM still uses Triton. |
+| LeapQuant | Replace `LeapQuantConfig(use_triton=...)` with `LeapQuantConfig(use_cuda=...)`. | The step and sketch kernels use native CUDA or Torch. |
 | Paro | Use `paro_sym_ste_cuda`, `paro_affine_ste_cuda` and `paro_affine_ste_cuda_backward` in place of the corresponding `_triton` settings. | The separate inference GEMM still has a Triton backend. |
+
+SealKV now rotates paired keys and values in CUDA on supported devices. Its encoder, replay and single-query attention still contain Triton kernels.
 
 The full package still has optional Triton backends where a faster CUDA
 replacement has yet to be verified for the supported formats and devices.

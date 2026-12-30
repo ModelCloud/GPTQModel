@@ -364,7 +364,11 @@ flowchart TD
   A["TwlaTorchLinear.forward: FP16 input with KOTMS"] --> B["apply_kronecker in FP32"]
   B --> C{"_can_use_fused?"}
   C -- No --> D["_forward_torch in FP32"]
-  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  C -- Yes --> X{"Native CUDA narrowing available?"}
+  X -- Yes --> Y["One CUDA block per row"]
+  X -- No --> Z["Bounded Torch chunks"]
+  Y --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  Z --> E
   E --> F{"Does a row have a coefficient outside the usable FP16 range?"}
   F -- No --> G["Keep ordinary result"]
   F -- Yes --> H["Recompute and replace flagged rows from wide activations"]
@@ -376,7 +380,24 @@ flowchart TD
 | Stage | Before | After |
 | --- | --- | --- |
 | FP16 KOTMS activation | Each rotation product rounded to FP16 | Rotation is FP32 through activation processing |
+| Range mask | Triton through 65536 columns, then a tiled Torch fallback | CUDA narrows and flags each row in one pass for all widths. ROCm and missing CUDA bindings use bounded Torch chunks. |
 | Fused FP16 reduction | Read all rotated values as FP16 | Preserve the usual FP16 result for ordinary rows and replace range-risk rows before their visible output |
+
+The CUDA narrowing kernel reads FP32 activations using 64-bit strides on the
+input device's current stream. Aligned contiguous rows use four-value loads
+and stores. Scalar accesses handle odd widths, unaligned and strided views.
+A block-wide vote flags any FP16 infinity or nonzero input rounded to zero,
+including underflow at the halfway point. Signed zero stays unflagged.
+The contiguous FP16 output and one boolean per row are the only global
+allocations on this path. The [rotation tests](../tests/kernels/test_twla_torch_gpu_gemm.py)
+also verify replay after input changes.
+
+On NVIDIA GB10, the complete `twla_gemm` call with FP16 rotation was faster
+for 1, 16 and 512 rows at both 1024 and 4096 input features (128 outputs,
+group size 128). At width 4096, a single row fell from 197.79 to 185.34 µs
+and 512 rows from 261.54 to 248.82 µs. These are alternating-order CUDA
+event medians over 30 runs per implementation after five warmups. The
+ternary GEMM kernel itself was unchanged. ROCm timings remain unverified.
 
 The fused kernel decodes the packed words, applies the per-group scale and
 shift, and runs the contraction in one launch. The portable loop stays as the

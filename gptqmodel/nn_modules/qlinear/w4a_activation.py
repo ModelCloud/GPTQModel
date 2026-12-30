@@ -104,7 +104,7 @@ class W4AActivation:
         if self.mode == "w4a_nvfp4":
             if self.global_scale is None or self.codes.dtype != torch.float4_e2m1fn_x2:
                 raise ValueError("Malformed NVFP4 activation operand.")
-            from .w4a_nvfp4_triton import nvfp4_decode
+            from .w4a_nvfp4_cuda import nvfp4_decode
             result = nvfp4_decode(
                 self.codes, self.scales, self.global_scale, width,
                 torch.float32 if self.token_scale is not None else out_dtype,

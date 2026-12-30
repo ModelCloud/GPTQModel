@@ -136,7 +136,7 @@ class LeapQuantConfig:
     window: int = 16
     rank: int = 4
     smooth: bool = True
-    use_triton: bool = True
+    use_cuda: bool = True
     buffer_dtype: torch.dtype = torch.bfloat16
     lowrank_iters: int = 2
     lowrank_oversample: int = 4
@@ -151,8 +151,8 @@ class LeapQuantConfig:
             raise ValueError(f"LeapQuantConfig.rank must be a non-negative integer, got {self.rank!r}")
         if not isinstance(self.smooth, bool):
             raise TypeError(f"LeapQuantConfig.smooth must be bool, got {type(self.smooth).__name__}")
-        if not isinstance(self.use_triton, bool):
-            raise TypeError(f"LeapQuantConfig.use_triton must be bool, got {type(self.use_triton).__name__}")
+        if not isinstance(self.use_cuda, bool):
+            raise TypeError(f"LeapQuantConfig.use_cuda must be bool, got {type(self.use_cuda).__name__}")
         if self.buffer_dtype not in _SUPPORTED_BUFFER_DTYPES:
             raise ValueError(
                 "LeapQuantConfig.buffer_dtype must be float16, bfloat16, or float32, "
@@ -521,12 +521,12 @@ class LeapQuantState:
     def _orthonormalize(self, matrix: torch.Tensor) -> torch.Tensor:
         """Orthonormalize the sketch through the native kernel when available."""
 
-        if self.config.use_triton and self.device.type == "cuda":
-            from . import leapquant_triton
+        if self.config.use_cuda and self.device.type == "cuda":
+            from . import leapquant_cuda
 
-            basis = leapquant_triton.orthonormalize(matrix)
+            basis = leapquant_cuda.orthonormalize(matrix)
             if basis is not None:
-                self._fit_backend = "triton"
+                self._fit_backend = "cuda"
                 return basis
         self._fit_backend = "torch"
         return _orthonormal_columns(matrix)
@@ -702,10 +702,10 @@ class LeapQuantState:
             raise RuntimeError("LeapQuant window is full; quantize before the next step")
 
         index = self.window_count
-        if self.config.use_triton and self.rank > 0 and self.device.type == "cuda":
-            from . import leapquant_triton
+        if self.config.use_cuda and self.rank > 0 and self.device.type == "cuda":
+            from . import leapquant_cuda
 
-            fused = leapquant_triton.launch_step(
+            fused = leapquant_cuda.launch_step(
                 codes=self.codes,
                 key_scale=self.key_scale,
                 value_scale=self.value_scale,
@@ -739,7 +739,7 @@ class LeapQuantState:
                     self.buffer_updates[:, :, index].copy_(staged_update)
                     self.buffer_alpha[:, :, index].copy_(alpha)
                     self.window_count = index + 1
-                self._step_backend = "triton"
+                self._step_backend = "cuda"
                 return output
 
         decayed = self._replay_window()

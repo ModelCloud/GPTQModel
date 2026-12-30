@@ -64,9 +64,9 @@ flowchart TD
 | Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. |
 | Streaming | Measured targets only. At least 2048 rows in multiples of 32. Tile widths from 512 to 2048 in multiples of 64. The final tile may be shorter, with at least 64 columns and no partial block. |
 | Eager | Both tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
-| Arithmetic | Each 32 by 64 program reads all 16 rank entries. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
+| Arithmetic | Each thread reduces 16 ranks over two or eight rows. Aligned tiles divisible by 256 columns use four-wide vector loads. Other tiles use scalar loads. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
 | Memory | On the current stream, only one decoded tile and one wide base tile are needed at once. The final output and B share the parent column pitch. The final lane addresses row M−1 and column N−1. The launcher checks alignment, pitch and 32-bit index range. No decoded tensor persists across forwards. |
-| Decode | On SM89 and SM121, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes and ROCm use the general adapter. The prefill epilogue remains Triton. |
+| Decode | On SM89 and SM121, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes and ROCm use the general adapter. |
 
 The numerical checks in `tests/test_lora_fp16_projection_overflow_10892.py`
 cover overflow, changed tile widths, a short last tile, pitched writes,
@@ -84,4 +84,18 @@ The CUDA helper falls back to Torch if CUDA bindings are unavailable.
 On NVIDIA GB10, median latency for a 4096-element vector dropped from
 81.44 to 56.78 µs with transposed A and from 81.04 to 56.11 µs with
 contiguous A. CUDA events measured 50 calls after 10 warmups in alternating
-order. Prefill timings did not consistently improve at 2048 × 2048.
+order.
+
+### CUDA prefill epilogue
+
+The CUDA epilogue uses 64 threads per block and handles two rows when
+the tile exceeds 2048 columns, eight otherwise. Only weight decoding
+still requires Triton for this tiled path. ROCm, missing CUDA bindings
+and row counts beyond the CUDA grid limit use Torch with chunked FP32
+addition. The CUDA path reads the parent pitch for both B and output.
+
+On GB10 the epilogue took 45.38 µs versus 55.26 µs for Triton at 512 × 4096
+and 118.80 versus 121.58 µs at 2048 × 2048 under the same timing protocol.
+The larger tile difference is small. These figures exclude weight decoding
+and the base GEMM. The two implementations can differ in the last FP16
+bit because of FP32 reduction order.

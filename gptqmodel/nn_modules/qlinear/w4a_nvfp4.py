@@ -271,7 +271,8 @@ class W4ANVFP4Linear(W4AFP8Linear):
             raise RuntimeError("NVFP4 weight cache is absent; call post_init() after loading or packing.")
         self._require_current_weights()
         from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
-        from .w4a_nvfp4_triton import nvfp4_accumulate_group, nvfp4_pack_and_swizzle
+        from .w4a_nvfp4_cuda import nvfp4_accumulate_group
+        from .w4a_nvfp4_triton import nvfp4_pack_and_swizzle
 
         encoded = isinstance(x, W4AActivation)
         if not encoded and getattr(self, "_require_activation_stream", False):

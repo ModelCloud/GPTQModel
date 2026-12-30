@@ -134,7 +134,7 @@ def _boundary_policy(name: str, config) -> tuple[str, str | None]:
 
 def _capture_fp32_output(module, operand):
     """Rerun only a failing Linear and capture its final pre-cast accumulator."""
-    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton as kernels
+    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda as kernels
 
     original = kernels.nvfp4_accumulate_group
     captured = []
