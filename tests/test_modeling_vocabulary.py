@@ -6,6 +6,50 @@ import ast
 from pathlib import Path
 
 
+def _legacy_head_member(node):
+    if isinstance(node, (ast.Assign, ast.AnnAssign)):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        value = node.value
+        if (isinstance(value, ast.BinOp) and isinstance(value.op, ast.FloorDiv)
+                and isinstance(value.right, ast.Attribute) and value.right.attr == "attn_heads"
+                or isinstance(value, ast.Attribute) and value.attr in {"attention_head_size", "head_dim"}):
+            if any(isinstance(t, ast.Attribute) and t.attr == "width"
+                   and isinstance(t.value, ast.Name) and t.value.id == "self" for t in targets):
+                return "width"
+        return None
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+        name = node.attr
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        name = node.name
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+          and node.func.id in {"getattr", "setattr", "hasattr", "delattr"} and len(node.args) >= 2
+          and isinstance(node.args[0], ast.Name) and node.args[0].id == "self"
+          and isinstance(node.args[1], ast.Constant)):
+        name = node.args[1].value
+    else:
+        return None
+    if name in {"head_size", "attention_head_size", "attn_head_size"}:
+        return name
+    return None
+
+
+def test_head_dim_contract_preserves_external_config():
+    tree = ast.parse("""
+self.head_dim = config.attention_head_size
+self.width = config.hidden_size // self.attn_heads
+self.width: int = config.attention_head_size
+self.width = config.hidden_size
+self.head_size: int = 64
+getattr(self, "attn_head_size")
+@property
+def attention_head_size(self):
+    return self.head_dim
+""")
+    assert sorted(name for node in ast.walk(tree) if (name := _legacy_head_member(node))) == [
+        "attention_head_size", "attn_head_size", "head_size", "width", "width",
+    ]
+
+
 def test_attention_module_vocabulary():
     root = Path(__file__).resolve().parents[1]
     models = root / "gptqmodel" / "models"
@@ -48,7 +92,7 @@ def test_attention_module_vocabulary():
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            if not any(name in source for name in legacy_names):
+            if "head_size" not in source and "self.width" not in source and not any(name in source for name in legacy_names):
                 continue
             tree = ast.parse(source)
             external = set()
@@ -57,6 +101,8 @@ def test_attention_module_vocabulary():
                     if isinstance(func, ast.FunctionDef) and func.name == "resolve_post_attn_layernorm":
                         external.update(ast.walk(func))
             for node in ast.walk(tree):
+                if name := _legacy_head_member(node):
+                    violations.append((str(path.relative_to(root)), node.lineno, name))
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2:

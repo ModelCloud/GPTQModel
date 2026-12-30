@@ -87,7 +87,7 @@ class _Attn(nn.Module):
         super().__init__()
         self.index = index
         self.attn_heads = config.attn_heads
-        self.width = config.emb_dim // self.attn_heads
+        self.head_dim = config.emb_dim // self.attn_heads
         self.q = nn.Linear(config.emb_dim, config.emb_dim)
         self.k = nn.Linear(config.emb_dim, config.emb_dim)
         self.v = nn.Linear(config.emb_dim, config.emb_dim)
@@ -95,13 +95,13 @@ class _Attn(nn.Module):
         self.dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden, allowed, cache):
-        shape = (*hidden.shape[:2], self.attn_heads, self.width)
+        shape = (*hidden.shape[:2], self.attn_heads, self.head_dim)
         q = self.q(hidden).reshape(shape).transpose(1, 2)
         k = self.k(hidden).reshape(shape).transpose(1, 2)
         v = self.v(hidden).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        scores = (q * self.width**-0.5) @ k.transpose(-1, -2)
+        scores = (q * self.head_dim**-0.5) @ k.transpose(-1, -2)
         probs = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min).float().softmax(-1).to(q.dtype)
         return self.out((self.dropout(probs) @ v).transpose(1, 2).reshape_as(hidden)), probs
 

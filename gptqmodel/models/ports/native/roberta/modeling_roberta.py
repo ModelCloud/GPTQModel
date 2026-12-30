@@ -79,7 +79,6 @@ class _ProjectedAttn(nn.Module):
         self.head_dim = config.hidden_size // self.attn_heads
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
-        self.attention_head_size = self.head_dim
         source_width = config.hidden_size if source_width is None else source_width
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(source_width, config.hidden_size)

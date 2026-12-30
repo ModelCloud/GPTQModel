@@ -41,17 +41,17 @@ class GPTNeoXAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         width = config.hidden_size
-        self.head_size = width // config.attn_heads
-        self.scaling = self.head_size ** -0.5
+        self.head_dim = width // config.attn_heads
+        self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        self.rotary_ndims = int(self.head_size * config.rope_parameters.get("partial_rotary_factor", 1.0))
+        self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config.attention_bias)
         self.out = nn.Linear(width, width, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask, layer_past=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        packed = self.fused_qkv(hidden_states).reshape(batch, length, -1, 3 * self.head_size).transpose(1, 2)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, -1, 3 * self.head_dim).transpose(1, 2)
         query, key, value = packed.chunk(3, dim=-1)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:

@@ -30,7 +30,7 @@ class RotaryAttn(RobertaSelfAttn):
         self.rotary_value = config.rotary_value
 
     def forward(self, hidden_states, attention_mask=None, cache=None, rotary_angles=None, **kwargs):
-        shape = (*hidden_states.shape[:2], self.attn_heads, self.attention_head_size)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query = self.q(hidden_states).view(shape).transpose(1, 2)
         key = self.k(hidden_states).view(shape).transpose(1, 2)
         value = self.v(hidden_states).view(shape).transpose(1, 2)
