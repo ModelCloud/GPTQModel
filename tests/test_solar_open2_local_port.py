@@ -174,8 +174,8 @@ def kda_oracle(x, module, padding):
                 convolved[:, t] += raw[:, t - lag] * convolution.weight[:, 0, module.conv_size - 1 - lag].double()
         tensors.append(F.silu(convolved).reshape(batch, seq, heads, module.head_dim))
     q, k, v = tensors
-    k = k.repeat_interleave(module.n_rep, 2)
-    v = v.repeat_interleave(module.n_rep, 2)
+    k = k.repeat_interleave(module.kv_groups, 2)
+    v = v.repeat_interleave(module.kv_groups, 2)
     q /= (q.square().sum(-1, keepdim=True) + 1e-6).sqrt()
     k /= (k.square().sum(-1, keepdim=True) + 1e-6).sqrt()
     raw_gate = (

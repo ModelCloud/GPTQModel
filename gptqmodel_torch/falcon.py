@@ -37,7 +37,7 @@ class _Attn(nn.Module):
         self.index = index
         self.kv_heads = config["kv_heads"]
         self.head_dim = width // config["attn_heads"]
-        self.group_size = config["attn_heads"] // self.kv_heads
+        self.kv_groups = config["attn_heads"] // self.kv_heads
         self.alibi = config["alibi"]
         self.fused_qkv = packed_linear(
             config, width, (config["attn_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
@@ -45,8 +45,8 @@ class _Attn(nn.Module):
         self.out = packed_linear(config, width, width, group, config["bias"])
 
     def forward(self, x, positions, mask, cache):
-        grouped = self.fused_qkv(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
-        q = grouped[..., : self.group_size, :].flatten(2, 3).transpose(1, 2)
+        grouped = self.fused_qkv(x).unflatten(-1, (self.kv_heads, self.kv_groups + 2, self.head_dim))
+        q = grouped[..., : self.kv_groups, :].flatten(2, 3).transpose(1, 2)
         k, v = (grouped[..., i, :].transpose(1, 2) for i in (-2, -1))
         if not self.alibi:
             q, k = apply_rotary(q, *positions), apply_rotary(k, *positions)
@@ -55,7 +55,7 @@ class _Attn(nn.Module):
         if self.alibi:
             mask = _alibi_mask(mask, positions, x.size(0), x.size(1), k.size(2), x.dtype, self.head_dim**-0.5)
         y = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask, is_causal=mask is None and x.size(1) > 1, enable_gqa=self.group_size != 1
+            q, k, v, attn_mask=mask, is_causal=mask is None and x.size(1) > 1, enable_gqa=self.kv_groups != 1
         )
         return self.out(y.transpose(1, 2).reshape_as(x))
 

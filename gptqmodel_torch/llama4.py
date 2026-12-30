@@ -89,7 +89,7 @@ class _Llama4Attn(_Attn):
             v,
             mask,
             self.scale if self.scale is not None else self.head_dim**-0.5,
-            self.repeats,
+            self.kv_groups,
             0.0,
             self.training,
             causal=mask is None and q.size(2) > 1,

@@ -119,7 +119,7 @@ class _InklingAttn(_Attn):
             bias = bias.masked_fill(~valid, torch.finfo(bias.dtype).min)
         else:
             bias = bias + mask
-        context, _ = eager_gqa(q, k, v, bias, self.scale, self.repeats, 0., False)
+        context, _ = eager_gqa(q, k, v, bias, self.scale, self.kv_groups, 0., False)
         return self.project_output(context.flatten(2))
 
 

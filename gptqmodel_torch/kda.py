@@ -94,8 +94,8 @@ class KimiDeltaAttn(nn.Module):
         widths = (self.attn_heads * self.dim, self.kv_heads * self.dim, self.kv_heads * self.dim)
         q, k, v = (t.unflatten(-1, (-1, self.dim)) for t in F.silu(mixed).transpose(1, 2).split(widths, dim=-1))
         if self.attn_heads != self.kv_heads:
-            repeat = self.attn_heads // self.kv_heads
-            k, v = (t.repeat_interleave(repeat, dim=2) for t in (k, v))
+            kv_groups = self.attn_heads // self.kv_heads
+            k, v = (t.repeat_interleave(kv_groups, dim=2) for t in (k, v))
 
         decay = self.f_proj(x) if self.full_forget_projection else self.f_b_proj(self.f_a_proj(x))
         output_gate = self.g_proj(x) if self.full_gate_projection else self.g_b_proj(self.g_a_proj(x))

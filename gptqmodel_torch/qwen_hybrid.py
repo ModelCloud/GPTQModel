@@ -59,7 +59,7 @@ class _Attn(nn.Module):
         self.index = index
         width, self.dim = config["hidden_size"], config["head_dim"]
         heads, kv_heads = config["attn_heads"], config["kv_heads"]
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         query, kv = heads * self.dim, kv_heads * self.dim
         bias = config["attention_bias"]
         self.q = packed_linear(config, width, query * 2, group, bias)
@@ -78,7 +78,7 @@ class _Attn(nn.Module):
         q, k = apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.index if cache_index is None else cache_index)
-        k, v = repeat_kv(k, self.repeats), repeat_kv(v, self.repeats)
+        k, v = repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups)
         scores = (q @ k.transpose(-1, -2)) * self.dim**-0.5
         if mask is None:
             mask = _causal_mask(x.size(1), 0, x.device)

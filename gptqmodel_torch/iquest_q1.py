@@ -287,7 +287,7 @@ class _IQuestQ1Attn(nn.Module):
         self.attn_heads = heads
         self.kv_heads = kv_heads
         self.head_dim = head_dim
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.layer_type = config["layer_types"][index]
         self.window = (
             config["sliding_window"] if self.layer_type == "sliding_attention" else None

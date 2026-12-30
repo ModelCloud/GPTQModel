@@ -62,7 +62,7 @@ class _HymbaAttn(nn.Module):
         super().__init__()
         self.width = width
         self.value_width = config["mamba_width"] // heads
-        self.groups = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.dropout = config.get("attention_dropout", 0.0)
         norm = config.get("kq_norm")
         self.q_norm = self.k_norm = nn.Identity()
@@ -84,7 +84,7 @@ class _HymbaAttn(nn.Module):
             shared = step.update_kv(index, key, value)
         key, value, start = shared
         attended = F.scaled_dot_product_attention(
-            query, repeat_kv(key, self.groups), repeat_kv(value, self.groups),
+            query, repeat_kv(key, self.kv_groups), repeat_kv(value, self.kv_groups),
             attn_mask=step.attn_mask(start, window), dropout_p=self.dropout if self.training else 0.0,
         )
         return attended.transpose(1, 2).flatten(2), shared

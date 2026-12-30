@@ -224,9 +224,9 @@ class HymbaAttn(nn.Module):
                     key, value = cache.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
-        repeats = self.attn_heads // self.kv_heads
-        key = key.repeat_interleave(repeats, dim=1)
-        value = value.repeat_interleave(repeats, dim=1)
+        kv_groups = self.attn_heads // self.kv_heads
+        key = key.repeat_interleave(kv_groups, dim=1)
+        value = value.repeat_interleave(kv_groups, dim=1)
         key_length = key.shape[-2]
         key_index = torch.arange(key_length, device=query.device)
         query_index = torch.arange(key_length - length, key_length, device=query.device)

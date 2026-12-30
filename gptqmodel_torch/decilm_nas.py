@@ -44,7 +44,7 @@ class _NASAttn(_Attn):
 
     def attend(self, q, k, v, mask):
         additive = nas_attn_mask(q, k, mask, self.window, self.sinks, self.unshifted, self.prefill_window)
-        context, _ = eager_gqa(q, k, v, additive, self.head_dim**-0.5, self.repeats, 0.0, self.training)
+        context, _ = eager_gqa(q, k, v, additive, self.head_dim**-0.5, self.kv_groups, 0.0, self.training)
         return context.transpose(1, 2)
 
 

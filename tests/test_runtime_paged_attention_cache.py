@@ -74,6 +74,7 @@ def test_construction_builds_allocators_pool_and_cache_tensor():
 
     assert list(cache.cache_allocators) == [FULL_ATTN]
     allocator = cache.cache_allocators[FULL_ATTN]
+    assert allocator.kv_heads == config.num_key_value_heads
     assert cache.layer_to_allocator == {0: allocator, 1: allocator}
     assert cache.max_batch_tokens == 8
     assert cache.num_sectors == 4
