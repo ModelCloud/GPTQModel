@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting) | `wav2vec2`, `hubert` |
+| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -3167,6 +3167,32 @@ GPTQ and plain AWQ pack ten linears per text decoder block. The waveform
 frontend, acoustic encoder, and tied token embedding and output head stay
 in floating point. Calibrate with one waveform and `text_target` transcript
 per row, or provide `decoder_input_ids` with processor-prepared waveforms.
+
+### HuBERT audio classification
+
+[SUPERB HuBERT Base ER](https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667)
+predicts one emotion per 16 kHz mono recording. The released processor preserves
+waveform amplitudes and supplies an attention mask for padded batches. Set
+`convert_bin=True` to let DataShoal convert this release’s weights once.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig
+
+model = GPTQModel.load(
+    "superb/hubert-base-superb-er",
+    hub=HubConfig(revision="bac0e14e92f7f9fd56671c5060e572e883cad667"),
+    device="cpu", dtypes=DtypeConfig(compute=torch.float32), convert_bin=True,
+)
+inputs = model.processor(waveform, sampling_rate=16_000)
+with torch.inference_mode():
+    label = model(**inputs).logits.argmax(-1).item()
+print(model.model.config.id2label[label])
+```
+
+GPTQ and AWQ pack six linear layers in each of the 12 encoder blocks. The
+convolutional front end, learned mixture of 13 hidden states, projector and
+classifier stay dense. Calibration uses waveform batches without transcripts.
 
 <a id="wav2vec2-ctc"></a>
 
