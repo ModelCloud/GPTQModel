@@ -66,3 +66,24 @@ def test_snapshot_reports_current_blockers_without_rebuilding_fusion():
     assert group.packed is packed and before.fused_calls == 0
     group.parent.eval()
     assert model.execution_plan().explain(path).fusion_blocker is None
+
+
+def test_weighted_projection_terms_and_precision_are_snapshot_values():
+    from gptqmodel.adapter.manager import AdapterManager
+    from tests.test_scoped_adapters import _linear, _lora
+
+    root = nn.Sequential(_linear())
+    wrapper = SimpleNamespace(model=root, _fusion_plan=None)
+    manager = AdapterManager(root)
+    for name in ("a", "b"):
+        manager.register(name, {"0": _lora(1)}, dtype=torch.float16)
+    with manager.use({"b": -0.5, "a": 0.25}):
+        assert BaseQModel.execution_plan(wrapper).explain("0").output_dtype is None
+        result = root(torch.ones(1, 32, dtype=torch.float16))
+        snapshot = BaseQModel.execution_plan(wrapper)
+    entry = snapshot.explain("0")
+    assert entry.adapter_terms == ((1, 0.25), (1, -0.5))
+    assert entry.reduced_base_dtype == "torch.float32"
+    assert entry.output_dtype == str(result.dtype) == "torch.float16"
+    assert BaseQModel.execution_plan(wrapper).explain("0").adapter_terms == ()
+    assert json.loads(json.dumps(snapshot.to_dict()))["0"]["adapter_terms"][1] == [1, -0.5]

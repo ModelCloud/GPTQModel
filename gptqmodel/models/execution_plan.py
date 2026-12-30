@@ -28,6 +28,9 @@ class ProjectionExecution:
     fusion_reason: str | None
     fusion_blocker: str | None
     fused_calls: int | None
+    adapter_terms: tuple[tuple[int, float], ...]
+    reduced_base_dtype: str | None
+    output_dtype: str | None
 
 
 def _label(value):
@@ -38,6 +41,10 @@ class ExecutionPlan:
     """Snapshot of the installed model in the current adapter context."""
 
     def __init__(self, model, fusion=None):
+        from ..adapter.manager import _WeightedLora
+        from ..nn_modules.qlinear._adapter_output import reduced_base_dtype
+        from ..nn_modules.qlinear.torch import TorchLinear
+
         decisions = {}
         runtime = {}
         if fusion is not None:
@@ -55,6 +62,11 @@ class ExecutionPlan:
                 continue
             bias = getattr(module, "bias", None)
             adapter = getattr(module, "adapter", None)
+            dtype = getattr(module, "_forward_dtype_lock", None)
+            torch_linear = type(module) is TorchLinear
+            terms = ()
+            if isinstance(adapter, _WeightedLora):
+                terms = tuple((term.rank, factor) for term, factor in adapter.terms)
             decision = decisions.get(path)
             blocker, calls = runtime.get(id(decision), (None, None))
             self._entries[path] = ProjectionExecution(
@@ -67,7 +79,10 @@ class ExecutionPlan:
                 bias=bias is not None,
                 bias_policy=_label(getattr(module, "projection_bias", None)),
                 bias_dtype=_label(getattr(bias, "dtype", None)),
-                activation_dtype=_label(getattr(module, "_forward_dtype_lock", None)),
+                activation_dtype=_label(dtype),
+                adapter_terms=terms,
+                reduced_base_dtype=_label(reduced_base_dtype(dtype, bias, adapter)) if torch_linear else None,
+                output_dtype=_label(dtype) if torch_linear else None,
                 adapter=type(adapter).__name__ if adapter is not None else None,
                 rank=getattr(adapter, "rank", None),
                 fusion=decision.family if decision is not None and decision.enabled else None,

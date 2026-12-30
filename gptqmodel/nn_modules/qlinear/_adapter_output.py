@@ -59,8 +59,13 @@ def finish_awq_output(x, out, adapter, input_dtype, *, pending_bias=None):
 
 def adapter_base_dtype(x: torch.Tensor, bias: torch.Tensor | None, adapter: Adapter | None) -> torch.dtype:
     """Keep the reduced base at least as wide as its bias until LoRA adds."""
-    if adapter is None or x.dtype not in (torch.float16, torch.bfloat16):
-        return x.dtype
+    return reduced_base_dtype(x.dtype, bias, adapter)
+
+
+def reduced_base_dtype(dtype, bias, adapter):
+    """Torch GPTQ reduction output policy, also available to the offline inventory."""
+    if adapter is None or dtype not in (torch.float16, torch.bfloat16):
+        return dtype
     if bias is None:
         return torch.float32
     return torch.promote_types(torch.float32, bias.dtype)
