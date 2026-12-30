@@ -447,18 +447,18 @@ class SpQRLinear(WeightOnlyQuantLinear):
                 "bias": getattr(self, "bias", None) is not None,
             }
         )
-        for name in self.VARIABLE_SHAPE_BUFFERS:
+        # Check all supplied tensors before resizing either CSR buffer or
+        # letting PyTorch implicitly cast packed data during copy_.
+        for name, rule in rules.items():
             key = prefix + name
             incoming = state_dict.get(key)
+            if isinstance(incoming, torch.Tensor) and not rule.accepts(tuple(incoming.shape), incoming.dtype):
+                error_msgs.append(f"{key} has invalid SpQR shape or dtype")
+                return
+        for name in self.VARIABLE_SHAPE_BUFFERS:
+            incoming = state_dict.get(prefix + name)
             current = self._buffers.get(name)
-            if (
-                isinstance(incoming, torch.Tensor)
-                and current is not None
-                and tuple(incoming.shape) != tuple(current.shape)
-            ):
-                if not rules[name].accepts(tuple(incoming.shape), incoming.dtype):
-                    error_msgs.append(f"{key} has invalid SpQR shape or dtype")
-                    return
+            if isinstance(incoming, torch.Tensor) and current is not None and incoming.shape != current.shape:
                 self._buffers[name] = current.new_empty(incoming.shape)
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs

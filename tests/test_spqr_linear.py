@@ -254,3 +254,18 @@ def test_forward_on_accelerator():
         )
     assert out.device.type == "cuda"
     torch.testing.assert_close(out.double(), expected, rtol=3e-2, atol=3e-2)
+
+
+@pytest.mark.parametrize("name", ["spqr_qweight", "spqr_vals"])
+def test_load_rejects_wrong_dtype_before_sparse_resize(name):
+    linear, result = _result()
+    source = _module(result, linear)
+    state = source.state_dict()
+    state["spqr_cols"] = torch.zeros(1, dtype=torch.int32)
+    state["spqr_vals"] = torch.ones(1, dtype=torch.float16)
+    state["spqr_rows"][1:] = 1
+    state[name] = state[name].float()
+    target = SpQRLinear(bits=3, in_features=32, out_features=5, bias=True)
+    with pytest.raises(RuntimeError, match=name):
+        target.load_state_dict(state)
+    assert target.spqr_cols.numel() == target.spqr_vals.numel() == 0
