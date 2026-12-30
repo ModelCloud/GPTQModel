@@ -282,6 +282,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
 - [W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch)
+- [CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
