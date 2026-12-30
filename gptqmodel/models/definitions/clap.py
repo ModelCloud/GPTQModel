@@ -22,4 +22,4 @@ class ClapQModel(SwinQModel):
     lm_head = "audio_projection.linear2"
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.get_audio_features(example["input_features"])
+        return self.model.get_audio_features(example["input_features"], example.get("is_longer"))

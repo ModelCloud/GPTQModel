@@ -212,7 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
-| [CLAP](#clap) | `clap` |
+| [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
@@ -1642,7 +1642,15 @@ to convert the legacy PyTorch archive once with DataShoal. Pass mono
 Tokenicer prepares the text. The audio processor repeats whole clips and
 pads the remainder with silence. Read `model.model(**inputs).logits_per_audio`
 for one row per clip and one column per prompt. Split longer recordings
-before processing. Fused checkpoints are unsupported.
+before processing with this checkpoint.
+
+For longer clips, load [LAION CLAP HTSAT fused](https://huggingface.co/laion/clap-htsat-fused/tree/365dea6ef167def6676140ed93bbc43f84dabb28)
+with `GPTQModel.load("laion/clap-htsat-fused", device="cpu")`. Use the same
+processor call and pass both `input_features` and `is_longer` for calibration
+and inference. Fusion combines a full-recording overview with three sampled
+ten-second crops. Short clips repeat across four views. For a batch of short
+clips the processor selects one for fusion. Seed NumPy before preprocessing
+for repeatable sampling.
 
 Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_rate=48000))`.
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the

@@ -37,8 +37,6 @@ def test_clap_plan():
 
 
 def test_clap_rejects_unsupported_inputs():
-    with pytest.raises(ValueError, match="unfused"):
-        ClapConfig(audio_config={"enable_fusion": True})
     with pytest.raises(ValueError, match="non-overlapping"):
         ClapConfig(audio_config={"patch_stride": [2, 2]})
     extractor = ClapFeatureExtractor()
@@ -48,12 +46,13 @@ def test_clap_rejects_unsupported_inputs():
         extractor(torch.zeros(480001))
 
 
+@pytest.mark.parametrize("fused", [False, True])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_clap_reload(tmp_path, recipe):
+def test_clap_reload(tmp_path, recipe, fused):
     root = tmp_path
     tmp_path = root / "nested" / "clap"
     config = ClapConfig(
-        audio_config={"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [1, 1, 1, 1]},
+        audio_config={"enable_fusion": fused, "patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [1, 1, 1, 1]},
         text_config={"vocab_size": 8, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
                      "num_attention_heads": 4},
         projection_dim=16,
@@ -68,7 +67,7 @@ def test_clap_reload(tmp_path, recipe):
     (tmp_path / "vocab.json").write_text(json.dumps({"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "b": 5}))
     (tmp_path / "merges.txt").write_text("#version: 0.2\n")
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "RobertaTokenizer"}))
-    ClapFeatureExtractor().save(tmp_path)
+    ClapFeatureExtractor(truncation="fusion" if fused else "rand_trunc").save(tmp_path)
     opts = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "hub": HubConfig(offline=True),
                 "dtypes": DtypeConfig(compute=torch.bfloat16)}
     q = recipe(bits=4, group_size=16, device="cpu", fallback=None)
@@ -94,14 +93,15 @@ def test_clap_reload(tmp_path, recipe):
         torch.testing.assert_close(result.logits_per_audio, working.model(**inputs).logits_per_audio, atol=0, rtol=0)
 
 
-def test_clap_reference():
+@pytest.mark.parametrize("fused", [False, True])
+def test_clap_reference(fused):
     from transformers import ClapConfig as ReferenceConfig
     from transformers import ClapModel as Reference
 
     from gptqmodel.models.ports.clap.checkpoint import checkpoint_key
 
     audio = {"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [2, 1, 1, 1],
-             "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": False, "projection_dim": 16}
+             "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": fused, "projection_dim": 16}
     text = {"vocab_size": 16, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
             "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
             "type_vocab_size": 1, "layer_norm_eps": 1e-12}
@@ -113,7 +113,8 @@ def test_clap_reference():
                                      attn_implementation="eager")).eval()
         inputs = {"input_ids": torch.tensor([[0, 3, 2, 1], [0, 4, 6, 2]]),
                   "attention_mask": torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]]),
-                  "input_features": torch.randn(1, 1, 1001, 64)}
+                  "input_features": torch.randn(2, 4 if fused else 1, 1001, 64),
+                  "is_longer": torch.tensor([[True], [False]])}
     mapped = {checkpoint_key(k): v for k, v in ref.state_dict().items()}
     # The native text encoder reconstructs these indices when loading the embeddings.
     assert mapped.pop("text_model.embeddings.position_ids").equal(torch.arange(514)[None])
@@ -124,3 +125,20 @@ def test_clap_reference():
         actual = model(**inputs)
     for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):
         torch.testing.assert_close(actual[name], expected[name], atol=1e-5, rtol=1e-5)
+
+
+def test_clap_fused_waveforms():
+    import numpy as np
+    from transformers import ClapFeatureExtractor as Reference
+
+    signals = [np.zeros(48000), np.sin(np.arange(600000) * 0.019)]
+    state = np.random.get_state()
+    try:
+        np.random.seed(7)
+        reference = Reference(truncation="fusion", frequency_min=50)(signals, sampling_rate=48000, return_tensors="pt")
+        np.random.seed(7)
+        actual = ClapFeatureExtractor(truncation="fusion")(signals, sampling_rate=48000)
+    finally:
+        np.random.set_state(state)
+    assert actual.is_longer.tolist() == [[False], [True]]
+    torch.testing.assert_close(actual.input_features, reference.input_features)

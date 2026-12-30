@@ -46,8 +46,8 @@ class ClapConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         audio = self.audio_config
-        if audio.enable_fusion or audio.channels != 1 or audio.image_size != 256 or audio.num_mel_bins != 64:
-            raise ValueError("CLAP requires the unfused 256-square HTSAT encoder with 64 mel bins")
+        if audio.channels != 1 or audio.image_size != 256 or audio.num_mel_bins != 64:
+            raise ValueError("CLAP requires the 256-square HTSAT encoder with 64 mel bins")
         if tuple(audio.patch_stride) != audio.patch_size:
             raise ValueError("CLAP requires non-overlapping audio patches")
         if self.text_config.is_decoder or self.text_config.add_cross_attention:
