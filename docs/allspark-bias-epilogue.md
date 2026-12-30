@@ -19,7 +19,8 @@ is rounded once. This page describes the flow for both device paths.
 flowchart TD
     A["AllSparkLinear.forward or AllSparkAwqLinear.forward"] --> B["allspark_gemm or allspark_hip_gemm with bias"]
     B --> C{"CUDA or HIP?"}
-    C -- "HIP prefill (M > 256 and N > 8192)" --> D["allspark_hip_unpack + torch.addmm"]
+    C -- "HIP prefill and bias dtype matches activation" --> D["bounded allspark_hip_unpack column tiles + torch.addmm"]
+    C -- "HIP prefill and bias dtype differs" --> G
     C -- "CUDA unbiased cuBLAS fallback" --> E["dequant bounded output-column tiles + cublasGemmEx"]
     E --> E2["repair_fp16_cublas_output after all tiles"]
     E2 --> L
@@ -51,7 +52,7 @@ loader preserves the same width when it loads a low-precision checkpoint.
 | --- | --- | --- |
 | HIP native (`M <= 256` or `N <= 8192`) | `out = out + self.bias` on the returned FP16/BF16 tensor in `gptqmodel/nn_modules/qlinear/allspark.py` and `allspark_awq.py` | `C_bias_ptr` added to `c0[j]`/`c1[j]` in the FP32 epilogue of `gptqmodel_ext/allspark_hip/allspark_hip.cu` |
 | HIP split-K reduce | `splitk_reduce_kernel` cast the FP32 sum straight to `OType` | the reduce kernel adds the bias to the FP32 sum before the cast |
-| HIP prefill (`M > 256` and `N > 8192`) | unpack + `torch.matmul`, bias added by the module | unpack + `torch.addmm`, or an FP32 product for a wider stored bias |
+| HIP prefill (`M > 256` and `N > 8192`) | unpack + `torch.matmul`, bias added by the module | bounded output-column tiles of unpack + `torch.addmm` when the bias matches the activation dtype; a wider stored bias routes to the native fused FP32 epilogue |
 | CUDA fused MMA | `stg` narrowed `C_frag` to `FType`, then the module added the bias | the bias is added to `C_frag` in `stg`, then narrowed once |
 | CUDA non-fused split-K | `f16_gemm_splitk_reduce` narrowed the FP32 sum | the bias is added to the FP32 sum before the cast |
 | CUDA cuBLAS fallback (`M > threshold`, unbiased) | dequant + `cublasGemmEx` straight into the FP16/BF16 output | biased calls stay on fused MMA; unbiased calls dequantize bounded output-column tiles, run `cublasGemmEx`, then run `cutlass_repair_fp16_cublas_output` after all tiles |
