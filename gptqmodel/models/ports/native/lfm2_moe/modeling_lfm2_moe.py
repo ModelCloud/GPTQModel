@@ -56,7 +56,7 @@ class Lfm2MoeTopKRouter(nn.Module):
         self.factor = c.routed_scaling_factor
 
     def forward(self, x, expert_bias=None):
-        logits = F.linear(x.float(), self.weight.float())
+        logits = F.linear(x, self.weight)
         weights = logits.sigmoid()
         scores = weights if expert_bias is None else weights + expert_bias
         indices = scores.topk(self.top_k, dim=-1).indices
