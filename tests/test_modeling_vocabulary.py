@@ -29,7 +29,11 @@ def _legacy_head_member(node, *, modeling=False, attn=False):
         name = node.args[1].value
     else:
         return None
-    if attn and name in {"heads", "n_heads", "num_heads", "num_attention_heads"}:
+    if attn and name in {
+        "heads", "n_heads", "num_heads", "num_attention_heads",
+        "head_width", "dim_head", "dim", "depth", "key_dim", "value_dim",
+        "head_k_dim", "head_v_dim", "num_k_heads", "num_v_heads",
+    }:
         return name
     if modeling and name in {"num_key_value_heads", "num_kv_heads"}:
         return name
@@ -64,6 +68,25 @@ class Mixer:
         return self.heads
 """)
     assert sorted(_attn_head_aliases(tree)) == [(5, "heads"), (6, "num_heads")]
+
+
+def test_attn_widths_are_explicit():
+    tree = ast.parse("""
+class VisionAttn:
+    def __init__(self, config):
+        self.hidden_size = config.hidden_size
+        self.head_dim = config.dim_head
+        self.key_head_dim = config.linear_key_head_dim
+        self.value_head_dim = config.value_dim
+        self.dim = config.head_dim
+        self.head_width = config.dim_head
+        self.key_dim = config.linear_key_head_dim
+        setattr(self, "value_dim", 32)
+class RotaryEmbedding:
+    def __init__(self, dim):
+        self.dim = dim
+""")
+    assert sorted(name for _, name in _attn_head_aliases(tree)) == ["dim", "head_width", "key_dim", "value_dim"]
 
 
 def test_head_dim_contract_preserves_external_config():
@@ -157,13 +180,13 @@ def test_attention_module_vocabulary():
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             modeling = path.name.startswith("modeling")
-            check_query_heads = "Attn" in source and "heads" in source
-            if not check_query_heads and not any(
+            check_attn = "Attn" in source
+            if not check_attn and not any(
                 token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")
             ):
                 continue
             tree = ast.parse(source)
-            if check_query_heads:
+            if check_attn:
                 violations.extend((str(path.relative_to(root)), *item) for item in _attn_head_aliases(tree))
             external = set()
             if path == root / "gptqmodel_torch/attention_keys.py":

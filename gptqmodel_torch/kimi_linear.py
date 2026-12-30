@@ -75,7 +75,7 @@ class StandaloneKimiLinear(_KDADecoder):
             attn = layer.self_attn
             split_checkpoint_rows(
                 refs, f"{prefix}.conv1d.weight",
-                [(f"{prefix}.{part}_conv1d.weight", attn.attn_heads * attn.dim) for part in "qkv"],
+                [(f"{prefix}.{part}_conv1d.weight", attn.attn_heads * attn.head_dim) for part in "qkv"],
                 (1, attn.kernel),
             )
         return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index
