@@ -106,7 +106,8 @@ def test_quantizer_and_linear_round_trip():
 
 
 @pytest.mark.cpu
-def test_mixllm_tiny_model_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize("offload_to_disk", [False, True])
+def test_mixllm_tiny_model_quantize_save_reload(tmp_path, offload_to_disk):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
@@ -125,9 +126,12 @@ def test_mixllm_tiny_model_quantize_save_reload(tmp_path):
     build_wordlevel_tokenizer().save(source_dir)
     qcfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=10,
-        offload_to_disk=False, device="cpu",
+        offload_to_disk=offload_to_disk, device="cpu",
+        offload_to_disk_path=str(tmp_path / "offload"),
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    if offload_to_disk:
+        assert model.checkpoint_source is not None
     calibration = [
         {"input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
          "attention_mask": torch.ones((1, 8), dtype=torch.int64)}
@@ -415,3 +419,82 @@ def test_pack_validates_result_metadata():
     wrong_width.high_bits = 4
     with pytest.raises(ValueError, match="bit widths"):
         module.pack(linear=linear, mixllm_result=wrong_width)
+    wrong_shape = copy.copy(result)
+    wrong_shape.w4_codes = wrong_shape.w4_codes[:, :2]
+    with pytest.raises(ValueError, match="source code shape"):
+        module.pack(linear=linear, mixllm_result=wrong_shape)
+
+
+def test_mixllm_rejects_nonfinite_replay_weight_and_bias():
+    from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
+    from gptqmodel.quantization.mixllm import MixLLM
+
+    linear = nn.Linear(128, 1, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.fill_(torch.finfo(torch.float16).max)
+    with pytest.raises(ValueError, match="replay weight"):
+        MixLLM(linear, MixLLMConfig(), high_rows=[0]).quantize()
+
+    with torch.no_grad():
+        linear.weight.fill_(0.25)
+    result, _, _ = MixLLM(linear, MixLLMConfig(), high_rows=[0]).quantize()
+    module = MixLLMLinear(bits=4, in_features=128, out_features=1, bias=True)
+    module.pack(linear=linear, mixllm_result=result)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    with torch.no_grad():
+        linear.bias.fill_(float("inf"))
+    with pytest.raises(ValueError, match="source bias must be finite"):
+        module.pack(linear=linear, mixllm_result=result)
+    for name, tensor in module.state_dict().items():
+        torch.testing.assert_close(tensor, before[name], rtol=0, atol=0)
+
+
+def test_collector_combines_shared_projection_calls_before_scoring():
+    from gptqmodel.quantization.mixllm_selection import collect_mixllm_scores
+
+    class ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(4, 2)
+            self.proj = nn.Linear(2, 4, bias=False)
+
+        def get_input_embeddings(self):
+            return self.emb
+
+        def forward(self, input_ids, use_cache=False):
+            hidden = self.emb(input_ids)
+            return SimpleNamespace(logits=self.proj(hidden) - self.proj(hidden))
+
+    model = ToyLM()
+    with torch.no_grad():
+        model.emb.weight.fill_(1.0)
+    model.proj.weight.grad = torch.ones_like(model.proj.weight)
+    scores = collect_mixllm_scores(
+        model, {"proj": model.proj}, [{"input_ids": [[1, 2, 2]]}],
+        device="cpu", low_delta_fn=torch.ones_like,
+    )
+    assert torch.count_nonzero(scores["proj"]) == 0
+    torch.testing.assert_close(model.proj.weight.grad, torch.ones_like(model.proj.weight))
+
+
+@pytest.mark.parametrize("tile_values", [128, 1 << 20])
+def test_mixllm_forward_saves_no_decoded_weights(tile_values):
+    from gptqmodel.nn_modules.qlinear.mixllm import MixLLMLinear
+    from gptqmodel.quantization.mixllm import MixLLM
+
+    linear = nn.Linear(128, 3)
+    result, _, _ = MixLLM(linear, MixLLMConfig(), high_rows=[1]).quantize()
+    module = MixLLMLinear(bits=4, in_features=128, out_features=3, bias=True)
+    module.pack(linear=linear, mixllm_result=result)
+    module.DECODE_TILE_VALUES = tile_values
+    saved = []
+
+    def record(tensor):
+        saved.append(tensor)
+        return tensor
+
+    x = torch.ones(2, 128, requires_grad=True)
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        output = module(x)
+    assert not saved
+    assert not output.requires_grad

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import Callable, Dict, Iterable, Optional
 
 import torch
@@ -61,7 +62,7 @@ def select_high_rows(scores: Dict[str, torch.Tensor], total_rows: int) -> Dict[s
     names = list(scores)
     for name in names:
         score = scores[name]
-        if score.ndim != 1 or not torch.is_tensor(score):
+        if not torch.is_tensor(score) or score.ndim != 1:
             raise MixLLMGradientError(f"MixLLM salience for `{name}` must be a 1-D tensor.")
     if total_rows < 0:
         raise MixLLMGradientError("MixLLM total high-row count must be non-negative.")
@@ -76,17 +77,12 @@ def select_high_rows(scores: Dict[str, torch.Tensor], total_rows: int) -> Dict[s
     # Stable descending sort keeps the original module/row order for ties.
     _, order = torch.sort(flat, descending=True, stable=True)
     chosen = order[:total_rows].tolist()
-    offsets = []
-    cursor = 0
+    offsets = [0]
     for name in names:
-        length = int(scores[name].numel())
-        offsets.append((name, cursor, cursor + length))
-        cursor += length
+        offsets.append(offsets[-1] + scores[name].numel())
     for flat_index in chosen:
-        for name, start, stop in offsets:
-            if start <= flat_index < stop:
-                selected[name].append(flat_index - start)
-                break
+        module_index = bisect_right(offsets, flat_index) - 1
+        selected[names[module_index]].append(flat_index - offsets[module_index])
     for name in names:
         selected[name] = sorted(selected[name])
     return selected
@@ -135,7 +131,6 @@ def collect_mixllm_scores(
         name: torch.zeros(int(module.out_features), dtype=torch.float64, device="cpu")
         for name, module in projections.items()
     }
-    counts = dict.fromkeys(projections, 0)
     observed = set()
     captures = {name: [] for name in projections}
     sequences = 0
@@ -201,20 +196,19 @@ def collect_mixllm_scores(
                         keep = torch.ones_like(tokens, dtype=torch.bool)
                         for token_id in excluded_set:
                             keep &= tokens != token_id
+                    keep_rows = None if keep is None else keep[1:]
+                    if keep_rows is not None and not bool(keep_rows.any()):
+                        continue
                     logits = model(input_ids=tokens[None, :], use_cache=False).logits
                     if not torch.is_tensor(logits) or logits.ndim != 3:
                         raise MixLLMGradientError("MixLLM salience requires causal-LM logits.")
                     shifted = logits[:, :-1, :].float()
                     labels = tokens[1:].to(device)
-                    keep_rows = None
-                    if keep is not None:
+                    if keep_rows is not None:
                         # Shifted logits at positions 0..L-2 predict targets
                         # tokens[1..L-1], so exclusion is keyed on target
                         # positions. The same mask selects the matching input
                         # rows after dropping the final (unpredicted) position.
-                        keep_rows = keep[1:]
-                        if not bool(keep_rows.any()):
-                            continue
                         shifted = shifted[:, keep_rows, :]
                         labels = labels[keep_rows]
                     loss = F.cross_entropy(
@@ -225,8 +219,8 @@ def collect_mixllm_scores(
                     if not torch.isfinite(loss):
                         raise MixLLMGradientError("MixLLM salience loss is non-finite.")
                     loss.backward()
-                    for name, module in projections.items():
-                        contributed = False
+                    for name in projections:
+                        u_total = None
                         for input_tensor, output_gradient in captures[name]:
                             if output_gradient is None:
                                 continue
@@ -242,14 +236,12 @@ def collect_mixllm_scores(
                             weight_grad = g.transpose(0, 1) @ x
                             delta = deltas[name].to(device=device)
                             u = (weight_grad * delta).sum(dim=1)
-                            score = (u + 0.5 * u.square()).abs().to(device="cpu", dtype=torch.float64)
-                            scores[name].add_(score)
-                            contributed = True
-                        if contributed:
+                            u_total = u if u_total is None else u_total.add_(u)
+                        if u_total is not None:
+                            score = (u_total + 0.5 * u_total.square()).abs()
+                            scores[name].add_(score.cpu())
                             observed.add(name)
-                            counts[name] += 1
                         captures[name].clear()
-                    model.zero_grad(set_to_none=True)
                     sequences += 1
                     if sequences % 16 == 0:
                         log.info(f"MixLLM: scored salience for {sequences} calibration sequences")
@@ -257,19 +249,19 @@ def collect_mixllm_scores(
         if sequences == 0:
             raise MixLLMGradientError("MixLLM salience calibration requires at least one sequence.")
         for name, total in scores.items():
-            if name not in observed or counts[name] <= 0:
+            if name not in observed:
                 raise MixLLMGradientError(
                     f"MixLLM salience for `{name}` was never observed during calibration."
                 )
-            total.div_(counts[name])
-            if not bool(torch.isfinite(total).all()):
+            score = total.div_(sequences).float()
+            if not bool(torch.isfinite(score).all()):
                 raise MixLLMGradientError(f"MixLLM salience for `{name}` is non-finite.")
-        return {name: total.to(torch.float32) for name, total in scores.items()}
+            scores[name] = score
+        return scores
     finally:
         for handle in handles:
             handle.remove()
         for parameter, old in zip(parameters, requires_grad, strict=True):
             parameter.requires_grad_(old)
-        model.train(training_modes[0][1])
         for module, was_training in training_modes:
             module.training = was_training

@@ -195,6 +195,8 @@ def validate_tensors(
         raise ValueError("MixLLM zeros must lie in [0, 15].")
     if bool((w8_codes < -127).any()):
         raise ValueError("MixLLM 8-bit codes must lie in [-127, 127].")
+    if w4_indices.ndim != 1 or w8_indices.ndim != 1:
+        raise ValueError("MixLLM row indices must be one-dimensional.")
     combined = torch.cat([w4_indices, w8_indices])
     expected = torch.arange(out_features, dtype=torch.int32, device=combined.device)
     if combined.numel() == 0 or not torch.equal(torch.sort(combined, stable=True).values, expected):

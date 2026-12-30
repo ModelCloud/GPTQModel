@@ -5066,8 +5066,15 @@ class BaseQModel(nn.Module):
                 if token_id is not None and token_id not in exclude_token_ids:
                     exclude_token_ids.append(token_id)
             device = as_torch_device(self.quantize_config.device or CPU)
-            materialize_remaining_meta_modules(self)
-            original_device = self.model.device
+            resident_devices = {
+                tensor.device
+                for tensor in itertools.chain(self.model.parameters(), self.model.buffers())
+                if not tensor.is_meta
+            }
+            if len(resident_devices) > 1:
+                raise ValueError("MixLLM salience calibration requires a single resident device before staging.")
+            original_device = next(iter(resident_devices), CPU)
+            materialize_remaining_meta_modules(self, device=original_device)
             try:
                 self.model.to(device)
                 scores = collect_mixllm_scores(

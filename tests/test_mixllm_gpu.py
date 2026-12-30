@@ -17,8 +17,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.gpu
-def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path):
+@pytest.fixture
+def mixllm_source(tmp_path):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -34,12 +34,16 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path):
     torch.manual_seed(0)
     Qwen2ForCausalLM(config).save_pretrained(source)
     build_wordlevel_tokenizer().save(source)
+    return source
 
+
+@pytest.mark.gpu
+def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path, mixllm_source):
     qcfg = MixLLMConfig(
         bits=4, high_bits=8, group_size=128, high_percent=10,
         offload_to_disk=False, device="cuda",
     )
-    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(mixllm_source), quant=qcfg, dtype=torch.bfloat16)
     calibration = [
         {"input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15]]),
          "attention_mask": torch.ones((1, 8), dtype=torch.int64)}
@@ -65,3 +69,24 @@ def test_mixllm_accelerator_quantize_reload_round_trip(tmp_path):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+
+
+
+@pytest.mark.gpu
+def test_mixllm_preserves_split_placement_on_calibration_rejection(mixllm_source):
+    model = GPTQModel.load(
+        str(mixllm_source),
+        quant=MixLLMConfig(offload_to_disk=False, device="cuda:0"),
+        dtype=torch.bfloat16,
+    )
+    projection = model.model.get_output_embeddings()
+    projection.to("cuda:0")
+    calibration = CalibrationConfig(
+        dataset=[{"input_ids": [[1, 3, 5, 7, 9, 11, 13, 15]]}],
+        batch_size=1,
+        min_length=1,
+    )
+    with pytest.raises(ValueError, match="single resident device"):
+        model.quantize(calibration, backend=BACKEND.MIXLLM_TORCH)
+    assert projection.weight.device == torch.device("cuda:0")
+    assert model.model.get_input_embeddings().weight.device == torch.device("cpu")

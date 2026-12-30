@@ -75,10 +75,12 @@ python -m tests.kernels.gen_compile_matrix
 
 | Kernel | Module | Level | CPU level | Graph capture | Compiled generation | Policy reason |
 | --- | --- | --- | --- | --- | --- | --- |
+| `AAACLinear` | `aaac` | `EAGER` | `EAGER` | no | no | AAAC decodes adaptive codebook rows per output tile inside forward. |
 | `AQLMLinear` | `aqlm_torch` | `EAGER` | `EAGER` | no | no | - |
 | `AWQBitBLASMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `AWQBitBlasKernel` | `bitblas_awq` | `EAGER` | `EAGER` | no | no | - |
 | `AWQMarlinMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | yes | - |
+| `AffineQuantLinear` | `affinequant` | `EAGER` | `EAGER` | no | no | AffineQuant decodes codes and applies the inverse transform per tile in forward. |
 | `AllSparkAwqLinear` | `allspark_awq` | `EAGER` | `EAGER` | yes | no | - |
 | `AllSparkLinear` | `allspark` | `EAGER` | `EAGER` | yes | no | - |
 | `AwqExllamaV2Linear` | `exllamav2_awq` | `EAGER` | `EAGER` | yes | no | - |
@@ -134,6 +136,7 @@ python -m tests.kernels.gen_compile_matrix
 | `MacaqTritonLinear` | `macaq` | `EAGER` | `EAGER` | yes | no | - |
 | `MacheteLinear` | `machete` | `EAGER` | `EAGER` | no | no | - |
 | `MarlinLinear` | `marlin` | `EAGER` | `EAGER` | yes | no | - |
+| `MixLLMLinear` | `mixllm` | `EAGER` | `EAGER` | no | no | MixLLM decodes packed mixed-precision rows per tile inside forward. |
 | `MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `NF12Linear` | `nf12` | `EAGER` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `NF12MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
@@ -146,12 +149,12 @@ python -m tests.kernels.gen_compile_matrix
 | `QQQLinear` | `qqq` | `EAGER` | `EAGER` | no | no | - |
 | `QQQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `QQQTorchLinear` | `qqq` | `CUDAGRAPH` | `INDUCTOR` | no | yes | - |
+| `QUIKLinear` | `quik` | `EAGER` | `EAGER` | no | no | QUIK decodes packed codes per tile inside forward. |
 | `RPTQLinear` | `rptq` | `EAGER` | `EAGER` | no | no | RPTQ decodes cluster grids per tile inside forward. |
 | `ReCastLinear` | `recast` | `EAGER` | `EAGER` | no | no | ReCast decodes uniform tiles inside forward. |
-| `AffineQuantLinear` | `affinequant` | `EAGER` | `EAGER` | no | no | AffineQuant applies the inverse transform and decodes output tiles inside forward. |
 | `SINQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
-| `SlimLLMLinear` | `slim_llm` | `EAGER` | `EAGER` | no | no | SliM-LLM unpacks mixed group widths and decodes output-row tiles inside forward. |
+| `SlimLLMLinear` | `slim_llm` | `EAGER` | `EAGER` | no | no | SliM-LLM unpacks mixed group widths and decodes row tiles inside forward. |
 | `SpQRLinear` | `spqr` | `EAGER` | `EAGER` | no | no | SpQR decodes two-level packed tiles and sparse CSR entries inside forward. |
 | `SqueezeLLMLinear` | `squeezellm` | `EAGER` | `EAGER` | no | no | SqueezeLLM decodes codebook rows and sparse residuals per output tile inside forward. |
 | `SwordfishLinear` | `swordfish` | `EAGER` | `EAGER` | no | no | - |

@@ -3,8 +3,7 @@
 """Real-checkpoint MixLLM quality regression.
 
 Quantizes the same calibration windows with uniform 4-bit rows and with the
-global 10% 8-bit row allocation, then compares WikiText-2 perplexity after
-save/reload. The mixed-precision allocation must lower perplexity.
+global 10% 8-bit row allocation, then compares WikiText-2 perplexity on the packed models. The mixed-precision allocation must lower perplexity.
 """
 
 from __future__ import annotations

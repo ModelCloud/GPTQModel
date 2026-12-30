@@ -325,6 +325,8 @@ class MixLLM:
         if high_indices.numel():
             decoded.index_copy_(0, high_indices.to(torch.long), high_decoded)
         quantized = decoded.to(dtype=self.weight.dtype)
+        if not bool(torch.isfinite(quantized).all()):
+            raise ValueError(f"MixLLM replay weight at `{self.module_name}` exceeds {self.weight.dtype} range.")
         result = MixLLMQuantResult(
             w4_codes=low_codes.cpu(),
             w4_scales=low_scales.cpu(),

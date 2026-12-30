@@ -18,6 +18,7 @@ from ...quantization.mixllm_codec import (
     decode_w4_codes,
     decode_w8_codes,
     group_count,
+    pack_w4_codes,
     packed_w4_bytes,
     unpack_w4_codes,
     validate_tensors,
@@ -212,21 +213,9 @@ class MixLLMLinear(WeightOnlyQuantLinear):
             raise ValueError("MixLLMLinear: result bit widths do not match the layout.")
         if mixllm_result.layout_version != self.layout_version:
             raise ValueError("MixLLMLinear: result layout_version does not match the module.")
-        if low_rows and (
-            mixllm_result.w4_codes.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
-            or bool((mixllm_result.w4_codes < 0).any())
-            or bool((mixllm_result.w4_codes > 15).any())
-        ):
-            raise ValueError("MixLLMLinear: 4-bit source codes must lie in [0, 15].")
-        if high_rows and (
-            mixllm_result.w8_codes.dtype != torch.int8
-            or bool((mixllm_result.w8_codes < -127).any())
-            or bool((mixllm_result.w8_codes > 127).any())
-        ):
-            raise ValueError("MixLLMLinear: 8-bit source codes must lie in [-127, 127].")
-        packed_w4 = torch.empty((low_rows, packed_w4_bytes(self.in_features)), dtype=torch.uint8, device=mixllm_result.w4_codes.device)
-        if low_rows:
-            packed_w4.copy_((mixllm_result.w4_codes[:, 0::2].to(torch.int64) | (mixllm_result.w4_codes[:, 1::2].to(torch.int64) << 4)).to(torch.uint8))
+        if mixllm_result.w4_codes.shape != (low_rows, self.in_features):
+            raise ValueError("MixLLMLinear: 4-bit source code shape does not match the module.")
+        packed_w4 = pack_w4_codes(mixllm_result.w4_codes)
         validate_tensors(
             packed_w4, mixllm_result.w4_scales, mixllm_result.w4_zeros,
             mixllm_result.w8_codes, mixllm_result.w8_scales,
@@ -237,7 +226,11 @@ class MixLLMLinear(WeightOnlyQuantLinear):
         bias = None if linear is None else getattr(linear, "bias", None)
         stored_bias = None
         if bias is not None:
-            stored_bias = bias.detach().clone()
+            if bias.shape != (self.out_features,) or bias.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+                raise ValueError("MixLLMLinear: source bias has an unsupported shape or dtype.")
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError("MixLLMLinear: source bias must be finite.")
+            stored_bias = bias.detach()
         if hasattr(self, "mixllm_w4_codes"):
             for buffer_name in (
                 "mixllm_w4_codes", "mixllm_w4_scales", "mixllm_w4_zeros",
@@ -258,10 +251,7 @@ class MixLLMLinear(WeightOnlyQuantLinear):
         self.mixllm_w4_indices.data.copy_(mixllm_result.low_indices.to(device))
         self.mixllm_w8_indices.data.copy_(mixllm_result.high_indices.to(device))
         if stored_bias is not None:
-            if self.bias.dtype == stored_bias.dtype:
-                self.bias.copy_(stored_bias.to(device))
-            else:
-                self.bias = stored_bias.to(device)
+            self.bias.copy_(stored_bias.to(device))
         self._packed_validated = True
         self.clear_weight_cache()
 
@@ -310,6 +300,7 @@ class MixLLMLinear(WeightOnlyQuantLinear):
             out.index_copy_(0, self.mixllm_w8_indices.to(torch.long), self._decode_rows(0, self.mixllm_w8_indices.numel(), high=True, dtype=target))
         return out
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:
