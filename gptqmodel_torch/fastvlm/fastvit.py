@@ -638,7 +638,7 @@ class MHSA(nn.Module):
         super().__init__()
         assert dim % head_dim == 0, "dim should be divisible by head_dim"
         self.head_dim = head_dim
-        self.num_heads = dim // head_dim
+        self.attn_heads = dim // head_dim
         self.scale = head_dim**-0.5
 
         self.fused_qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
@@ -654,7 +654,7 @@ class MHSA(nn.Module):
             x = torch.flatten(x, start_dim=2).transpose(-2, -1)  # (B, N, C)
         qkv = (
             self.fused_qkv(x)
-            .reshape(B, N, 3, self.num_heads, self.head_dim)
+            .reshape(B, N, 3, self.attn_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
         q, k, v = qkv.unbind(0)  # make torchscript happy (cannot use tensor as tuple)

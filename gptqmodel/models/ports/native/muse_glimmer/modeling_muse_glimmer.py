@@ -11,7 +11,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -62,12 +62,12 @@ class MuseGlimmerTextAttn(nn.Module):
         self.config = c
         self.layer_idx = i
         self.head_dim = c.head_dim
-        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.num_key_value_groups = c.attn_heads // c.key_value_heads
         self.is_causal = True
         self.is_local_attention = c.layer_types[i] == "sliding_attention"
         self.sliding_window = c.sliding_window if self.is_local_attention else None
         h = c.hidden_size
-        width = c.attention_heads * c.head_dim
+        width = c.attn_heads * c.head_dim
         kv = c.key_value_heads * c.head_dim
         self.q = nn.Linear(h, width, bias=c.attention_bias)
         self.k = nn.Linear(h, kv, bias=c.attention_bias)
@@ -95,7 +95,7 @@ class MuseGlimmerTextAttn(nn.Module):
         v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, attn = fn(
             self,
             q,
@@ -250,7 +250,7 @@ class MuseGlimmerVisionAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.head_dim = c.hidden_size // c.attention_heads
+        self.head_dim = c.hidden_size // c.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
         self.proj = nn.Linear(c.hidden_size, c.hidden_size)
@@ -263,7 +263,7 @@ class MuseGlimmerVisionAttn(nn.Module):
             return layer(x).reshape(len(x), -1, self.head_dim)
 
         q, k = apply_rotary_pos_emb(heads(self.q), heads(self.k), *positions, unsqueeze_dim=1)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         groups = [a.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for a in (q, k, heads(self.v))]
         outputs = [
             fn(self, a, b, c, None, scaling=self.head_dim**-0.5, is_causal=False, **kwargs)[0]
@@ -309,7 +309,7 @@ class MuseGlimmerVisionModel(MuseGlimmerModelBase):
         super().__init__(config)
         c = config
         self.patch_embedder = MuseGlimmerVisionPatchEmbedder(c)
-        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.attention_heads, c.rope_parameters["rope_theta"])
+        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.attn_heads, c.rope_parameters["rope_theta"])
         self.ln_pre = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.layers = nn.ModuleList(MuseGlimmerVisionEncoderLayer(c) for _ in range(c.layers_hidden))
         self.ln_post = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)

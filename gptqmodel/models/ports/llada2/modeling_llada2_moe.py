@@ -38,7 +38,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     Cache,
     DynamicCache,
     GenerationMixin,
@@ -108,15 +108,15 @@ class LLaDA2MoeGate(nn.Module):
         super().__init__()
         self.config = config
         self.top_k = config.experts_per_token
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.block_size = config.block_size
         self.expert_capacity = config.expert_capacity
         self.n_group = config.n_group
         self.topk_group = config.topk_group
         self.gating_dim = config.hidden_size
-        self.weight = nn.Parameter(torch.empty((self.num_experts, self.gating_dim)))
+        self.weight = nn.Parameter(torch.empty((self.routed_experts, self.gating_dim)))
         self.routed_scaling_factor = config.routed_scaling_factor
-        self.register_buffer("expert_bias", torch.zeros(self.num_experts, dtype=torch.float32))
+        self.register_buffer("expert_bias", torch.zeros(self.routed_experts, dtype=torch.float32))
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
@@ -128,12 +128,12 @@ class LLaDA2MoeGate(nn.Module):
         num_tokens = scores_for_routing.shape[0]
         assert num_tokens % self.block_size == 0
         num_blocks = num_tokens // self.block_size
-        block_routing_scores = scores_for_routing.view(num_blocks, self.block_size, self.num_experts)
+        block_routing_scores = scores_for_routing.view(num_blocks, self.block_size, self.routed_experts)
         block_expert_scores = block_routing_scores.max(dim=1).values
         _, block_routing_indices = torch.topk(block_expert_scores, k=self.expert_capacity, dim=-1)
-        allowed_mask = torch.zeros(num_blocks, self.num_experts, dtype=torch.bool, device=scores_for_routing.device)
+        allowed_mask = torch.zeros(num_blocks, self.routed_experts, dtype=torch.bool, device=scores_for_routing.device)
         allowed_mask.scatter_(1, block_routing_indices, True)
-        allowed_mask = allowed_mask.unsqueeze(1).expand(-1, self.block_size, -1).reshape(num_tokens, self.num_experts)
+        allowed_mask = allowed_mask.unsqueeze(1).expand(-1, self.block_size, -1).reshape(num_tokens, self.routed_experts)
         masked_scores = scores_for_routing.masked_fill(~allowed_mask, -torch.inf)
         _, topk_idx = torch.topk(masked_scores, k=self.top_k, dim=-1)
         return topk_idx
@@ -146,7 +146,7 @@ class LLaDA2MoeGate(nn.Module):
         group_mask.scatter_(1, group_idx, 1)
         score_mask = (
             group_mask.unsqueeze(-1)
-            .expand(num_tokens, self.n_group, self.num_experts // self.n_group)
+            .expand(num_tokens, self.n_group, self.routed_experts // self.n_group)
             .reshape(num_tokens, -1)
         )
         masked_scores = scores.masked_fill(~score_mask.bool(), float("-inf"))
@@ -174,7 +174,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
     def __init__(self, config: LLaDA2MoeConfig):
         super().__init__()
         self.config = config
-        self.num_experts_per_tok = config.experts_per_token
+        self.experts_per_token = config.experts_per_token
         self._setup_experts()
         self.router = LLaDA2MoeGate(config)
         if config.shared_experts is not None:
@@ -197,7 +197,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
         flat_topk_idx = topk_idx.view(-1)
         if self.training:
-            hidden_states = hidden_states.repeat_interleave(self.num_experts_per_tok, dim=0)
+            hidden_states = hidden_states.repeat_interleave(self.experts_per_token, dim=0)
             y = torch.empty_like(hidden_states)
             for i, expert in enumerate(self.experts):
                 y[flat_topk_idx == i] = expert(hidden_states[flat_topk_idx == i])
@@ -249,20 +249,20 @@ class LLaDA2MoeAttn(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim ** (-0.5)
         # Diffusion decoding: visibility comes entirely from the prepared (block) mask.
         self.is_causal = False
         self.fused_qkv = nn.Linear(
-            self.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.use_qkv_bias
+            self.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim, bias=config.use_qkv_bias
         )
         if self.config.use_qk_norm:
             self.query_layernorm = LLaDA2MoeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
             self.key_layernorm = LLaDA2MoeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.use_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=config.use_bias)
 
     def forward(
         self,
@@ -275,9 +275,9 @@ class LLaDA2MoeAttn(nn.Module):
         input_shape = hidden_states.shape[:-1]
         bsz, q_len, _ = hidden_states.size()
         qkv = self.fused_qkv(hidden_states)
-        qkv = qkv.view(bsz, q_len, self.num_heads + 2 * self.num_key_value_heads, self.head_dim)
+        qkv = qkv.view(bsz, q_len, self.attn_heads + 2 * self.key_value_heads, self.head_dim)
         query_states, key_states, value_states = qkv.split(
-            [self.num_heads, self.num_key_value_heads, self.num_key_value_heads], dim=-2
+            [self.attn_heads, self.key_value_heads, self.key_value_heads], dim=-2
         )
         query_states = query_states.transpose(1, 2)
         key_states = key_states.transpose(1, 2)
@@ -289,7 +289,7 @@ class LLaDA2MoeAttn(nn.Module):
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -376,7 +376,7 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
         config.validate_local_architecture()
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [LLaDA2MoeDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
@@ -447,7 +447,7 @@ class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
             config.llada_version = llada_version
         super().__init__(config)
         self.model = LLaDA2MoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

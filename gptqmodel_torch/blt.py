@@ -26,16 +26,16 @@ from .outputs import DecoderOutput
 
 
 _PATCHER = {
-    "hidden_size": 768, "layers_hidden": 14, "attention_heads": 12, "intermediate_size": 2048,
+    "hidden_size": 768, "layers_hidden": 14, "attn_heads": 12, "intermediate_size": 2048,
     "max_position_embeddings": 8192, "rope_theta": 10000.0, "sliding_window": 512,
 }
 _LOCAL = {
-    "hidden_size": 1024, "layers_hidden": 1, "attention_heads": 16, "intermediate_size": 2730,
+    "hidden_size": 1024, "layers_hidden": 1, "attn_heads": 16, "intermediate_size": 2730,
     "max_position_embeddings": 24576, "hidden_size_global": 2048, "cross_attn_k": 2, "cross_attn_all_layers": False,
 }
 _DECODER = _LOCAL | {"layers_hidden": 9, "intermediate_size": 2816, "cross_attn_all_layers": True}
 _GLOBAL = {
-    "hidden_size": 2048, "layers_hidden": 25, "attention_heads": 16, "intermediate_size": 5632,
+    "hidden_size": 2048, "layers_hidden": 25, "attn_heads": 16, "intermediate_size": 5632,
     "max_position_embeddings": 4096,
 }
 
@@ -97,15 +97,15 @@ class _Blocks(nn.Module):
         super().__init__()
         self.dropout = config.get("dropout", 0.0)
         self.width = _positive_int(config["hidden_size"], "BLT hidden_size")
-        self.heads = _positive_int(config["attention_heads"], "BLT num_attention_heads")
-        self.kv_heads = config.get("key_value_heads")
-        self.kv_heads = self.heads if self.kv_heads is None else _positive_int(self.kv_heads, "BLT num_key_value_heads")
-        self.head_dim = config.get("head_dim") or self.width // self.heads
-        if self.width % self.heads or self.heads % self.kv_heads or self.head_dim < 2 or self.head_dim % 2:
+        self.attn_heads = _positive_int(config["attn_heads"], "BLT num_attention_heads")
+        self.key_value_heads = config.get("key_value_heads")
+        self.key_value_heads = self.attn_heads if self.key_value_heads is None else _positive_int(self.key_value_heads, "BLT num_key_value_heads")
+        self.head_dim = config.get("head_dim") or self.width // self.attn_heads
+        if self.width % self.attn_heads or self.attn_heads % self.key_value_heads or self.head_dim < 2 or self.head_dim % 2:
             raise ValueError("BLT requires evenly sized attention heads with paired rotary channels")
         self.rope = _rope_config(config)
         self.layers = nn.ModuleList(
-            _Layer(config, i, self.heads, self.kv_heads, self.head_dim, group, attn_class=_BltAttn)
+            _Layer(config, i, self.attn_heads, self.key_value_heads, self.head_dim, group, attn_class=_BltAttn)
             for i in range(_positive_int(config["layers_hidden"], "BLT num_hidden_layers"))
         )
 
@@ -182,8 +182,8 @@ class _LocalBlocks(_Blocks):
         self.cross_attn_layers = nn.ModuleList(
             _CrossAttn(
                 self.width,
-                self.heads,
-                self.kv_heads,
+                self.attn_heads,
+                self.key_value_heads,
                 config["rms_norm_eps"],
                 dropout=config.get("dropout", 0.0),
                 attn_implementation=config.get("_attn_implementation", "sdpa"),

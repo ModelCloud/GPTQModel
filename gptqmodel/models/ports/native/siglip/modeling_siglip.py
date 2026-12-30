@@ -122,7 +122,7 @@ class SiglipMultiheadAttnPoolingHead(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.probe = nn.Parameter(torch.randn(1, 1, config.hidden_size))
-        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attention_heads, batch_first=True)
+        self.self_attn = nn.MultiheadAttention(config.hidden_size, config.attn_heads, batch_first=True)
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 

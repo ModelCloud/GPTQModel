@@ -865,6 +865,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_doclayout_v2.configuration.PPDocLayoutV2Config": [
         "pp_doclayout_v2"
     ],
+    "gptqmodel.models.ports.pp_doclayout_v3.configuration.PPDocLayoutV3Config": [
+        "pp_doclayout_v3"
+    ],
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
@@ -946,6 +949,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.sam.configuration.SamConfig": [
         "sam"
+    ],
+    "gptqmodel.models.ports.sam2.configuration.Sam2Config": [
+        "sam2_video"
     ],
     "gptqmodel.models.ports.sdar.SDARConfig": [
         "sdar"

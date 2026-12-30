@@ -16,7 +16,7 @@ from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_RAW_ATTN_MASK = outer_replay_key("attention_mask")
 _POSITION_IDS_BATCH_FIRST = outer_replay_key("position_ids")
 _DEEPSTACK_VISUAL_MASK = outer_replay_key("visual_pos_masks")
 _DEEPSTACK_VISUAL_EMBEDS = outer_replay_key("deepstack_visual_embeds")
@@ -117,7 +117,7 @@ class CohereCompassQModel(BaseQModel):
         """Rebuild kwargs normally selected by Cohere's outer sliding/full decoder loop."""
 
         prepared_kwargs = dict(module_kwargs)
-        raw_attention_mask = prepared_kwargs.pop(_RAW_ATTENTION_MASK, _MISSING)
+        raw_attention_mask = prepared_kwargs.pop(_RAW_ATTN_MASK, _MISSING)
         position_ids_batch_first = prepared_kwargs.pop(_POSITION_IDS_BATCH_FIRST, _MISSING)
         prepared_kwargs.pop(_DEEPSTACK_VISUAL_MASK, None)
         prepared_kwargs.pop(_DEEPSTACK_VISUAL_EMBEDS, None)

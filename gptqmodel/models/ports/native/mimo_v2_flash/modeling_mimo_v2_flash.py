@@ -9,7 +9,7 @@ from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
@@ -92,7 +92,7 @@ class MiMoV2FlashAttn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
-        heads = config.attention_heads
+        heads = config.attn_heads
         kv = heads if sliding else config.key_value_heads
         self.num_key_value_groups = heads // kv
         self.sliding_window = config.sliding_window if sliding else None
@@ -120,7 +120,7 @@ class MiMoV2FlashAttn(nn.Module):
         k = torch.cat((kr, k[..., dim:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attn)
         context, weights = attend(
             self,
             q,

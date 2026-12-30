@@ -65,8 +65,8 @@ class GotOcr2VisionAttn(nn.Module):
     def __init__(self, config, window_size):
         super().__init__()
         self.config = config
-        self.heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.qkv_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
         size = window_size or config.image_size // config.patch_size
@@ -75,7 +75,7 @@ class GotOcr2VisionAttn(nn.Module):
 
     def forward(self, hidden_states, output_attentions=True):
         context, weights = grid_attn(
-            self.fused_qkv(hidden_states), self.heads, self.rel_pos_h, self.rel_pos_w,
+            self.fused_qkv(hidden_states), self.attn_heads, self.rel_pos_h, self.rel_pos_w,
             dropout=self.config.attention_dropout if self.training else 0.0,
             output_attentions=output_attentions,
             sdpa=self.dispatch_sdpa and self.config._attn_implementation == "sdpa",

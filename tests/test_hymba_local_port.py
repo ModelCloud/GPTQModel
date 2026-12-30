@@ -566,12 +566,12 @@ def test_actual_calibration_worker_preserves_native_layer_masks_and_shared_kv(so
     for batch in range(2):
         kwargs = {key: value[batch:batch + 1] if torch.is_tensor(value) else value
                   for key, value in captured["kwargs"].items()}
-        attention, positions = kwargs.pop("attention_mask"), kwargs.pop("position_ids")
+        attn, positions = kwargs.pop("attention_mask"), kwargs.pop("position_ids")
         hidden, previous = captured["hidden"][batch:batch + 1], None
         processor = ProcessorDouble(_set_current_batch_index=lambda index: None)
         for i, layer in enumerate(model.model.layers):
             _, hidden, previous = forward_batch_worker(
-                layer, processor, batch, [hidden], kwargs, attention, positions,
+                layer, processor, batch, [hidden], kwargs, attn, positions,
                 gptq_model=wrapper, support_batch_quantize=True, is_lm_head_module=False,
                 need_output=True, reuse_kv=layer.reuse_kv, prev_kv=previous,
                 write_shared_kv_cache=wrapper.write_shared_kv_cache,

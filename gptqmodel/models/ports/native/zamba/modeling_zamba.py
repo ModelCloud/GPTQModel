@@ -6,13 +6,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_recurrent_attention_mask
+from ...runtime import create_causal_mask, create_recurrent_attn_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -95,15 +95,15 @@ class ZambaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.head_dim = config.attention_head_dim
         self.scaling = (self.head_dim / 2) ** -0.5
         self.is_causal = True
         size = config.attention_hidden_size
-        self.q = nn.Linear(size, config.attention_heads * self.head_dim, bias=False)
+        self.q = nn.Linear(size, config.attn_heads * self.head_dim, bias=False)
         self.k = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
         self.v = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -115,7 +115,7 @@ class ZambaAttn(nn.Module):
             q, k = mistral.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = attend(
             self,
             q,
@@ -246,7 +246,7 @@ class ZambaModel(ZambaModelBase):
             offset = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(x.size(1), device=x.device) + offset).unsqueeze(0)
         causal = create_causal_mask(self.config, x, attention_mask, cache, position_ids)
-        recurrent = create_recurrent_attention_mask(self.config, x, attention_mask, cache)
+        recurrent = create_recurrent_attn_mask(self.config, x, attention_mask, cache)
         rotary = self.rotary_emb(x, position_ids) if self.has_mem_rope else None
         original = x
         for idx, layer in enumerate(self.layers):

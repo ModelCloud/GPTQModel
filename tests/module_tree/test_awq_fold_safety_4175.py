@@ -385,7 +385,7 @@ def test_qwen4_exp_shared_expert_folds_are_neutral():
 # ---------------------------------------------------------------------------
 
 
-def _tiny_granitemoehybrid_attention():
+def _tiny_granitemoehybrid_attn():
     from gptqmodel.models.ports.native.granitemoehybrid.configuration_granitemoehybrid import (
         GraniteMoeHybridConfig,
     )
@@ -419,7 +419,7 @@ def _tiny_granitemoehybrid_attention():
 
 
 def test_granitemoehybrid_attention_norm_still_folds():
-    model = _tiny_granitemoehybrid_attention()
+    model = _tiny_granitemoehybrid_attn()
     definition = MODEL_MAP["granitemoehybrid"]
     ids = torch.randint(2, 60, (1, 8))
 
@@ -438,7 +438,7 @@ def test_granitemoehybrid_attention_norm_still_folds():
     )
 
 
-def _tiny_lfm2_attention():
+def _tiny_lfm2_attn():
     from gptqmodel.models.ports.native.lfm2.configuration_lfm2 import Lfm2Config
 
     config = Lfm2Config(
@@ -460,7 +460,7 @@ def _tiny_lfm2_attention():
 
 
 def test_lfm2_attention_norm_still_folds():
-    model = _tiny_lfm2_attention()
+    model = _tiny_lfm2_attn()
     definition = MODEL_MAP["lfm2"]
     ids = torch.randint(2, 60, (1, 8))
 
@@ -552,7 +552,7 @@ def test_generic_planner_keeps_nemotron_h_mixer_norm_folds():
 # ---------------------------------------------------------------------------
 
 
-def _bailing_attention_inputs(layout):
+def _bailing_attn_inputs(layout):
     """Exact `input_layernorm` fold targets for the two-layer tiny stack."""
     if layout == "hybrid":
         # Ling 2.5 alternates lightning attention (layer 0, fused qkv + sigmoid
@@ -594,7 +594,7 @@ def test_bailing_moe_awq_folds_are_neutral_on_production_config(layout):
         })
     assert len(emitted) == 2
 
-    for layer_index, targets in enumerate(_bailing_attention_inputs(layout)):
+    for layer_index, targets in enumerate(_bailing_attn_inputs(layout)):
         assert ("input_layernorm", tuple(targets), ()) in emitted[layer_index], (
             f"{layout}: input_layernorm did not fold {targets}; got {sorted(emitted[layer_index])}"
         )

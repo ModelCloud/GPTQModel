@@ -37,15 +37,15 @@ class GraniteSpeech5EncoderConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads < 1 or self.hidden_size < 1:
+        if self.attn_heads < 1 or self.hidden_size < 1:
             raise ValueError("Granite Speech 5 requires a positive attention and hidden width")
         if self.head_dim is None:
-            if self.hidden_size % self.attention_heads:
+            if self.hidden_size % self.attn_heads:
                 raise ValueError("Granite Speech 5 requires attention heads to divide the hidden width")
-            self.head_dim = self.hidden_size // self.attention_heads
+            self.head_dim = self.hidden_size // self.attn_heads
         if self.key_value_heads is None:
-            self.key_value_heads = self.attention_heads
-        if self.key_value_heads != self.attention_heads:
+            self.key_value_heads = self.attn_heads
+        if self.key_value_heads != self.attn_heads:
             raise ValueError("Granite Speech 5 released projections require matching query and key-value heads")
         if self.subsampling_layers is None:
             self.subsampling_layers = (0, 1)

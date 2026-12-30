@@ -21,6 +21,20 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE = False` and `SUPPORTS_COMPILE_LEVEL = EAGER`. Launches enter `torch.cuda.device(x.device)` for multi-GPU correctness. If autograd is active and an activation or bias requires gradients, forward falls back to the differentiable reference path. |
 | Selectability | Force the reference with `backend=BACKEND.MDBF_TORCH`; force the native kernel with `backend=BACKEND.MDBF_NATIVE`; force the Triton fallback with `backend=BACKEND.MDBF_TRITON`. The legacy `BACKEND.TRITON` alias resolves to `MDBF_TRITON` for MDBF checkpoints. |
 
+## Factor decode
+
+The scalar and split decoders previously duplicated the sign extraction
+and FP32 envelope reduction. One kernel now specializes at compile time for
+the requested output layout. Both modes read each factor independently.
+
+```mermaid
+flowchart LR
+    A[Packed sign and FP16 envelopes] --> B[Signed FP32 amplitude]
+    B --> C{Output layout}
+    C -->|Single| D[Cast to FP16 or FP32]
+    C -->|Pair| E[FP16 high and FP16 residual]
+```
+
 ## FP16 projection range
 
 The split helper requires contiguous FP32 projection and accumulator matrices

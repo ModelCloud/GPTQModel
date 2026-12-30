@@ -44,7 +44,7 @@ class _Block(_VisionBlock):
         nn.Module.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.self_attn = _Attn(config.hidden_size, config.attention_heads)
+        self.self_attn = _Attn(config.hidden_size, config.attn_heads)
         self.mlp = Qwen3VLVisionMLP(config)
 
 
@@ -58,8 +58,8 @@ class Qwen3VisionTower(nn.Module):
         super().__init__()
         config = SimpleNamespace(**options)
         self.merge = config.spatial_merge_size
-        self.head_dim = config.hidden_size // config.attention_heads
-        if config.hidden_size % config.attention_heads or self.head_dim % 4:
+        self.head_dim = config.hidden_size // config.attn_heads
+        if config.hidden_size % config.attn_heads or self.head_dim % 4:
             raise ValueError("Qwen3-VL needs whole heads with two rotary axes")
         self.theta = (options.get("rope_parameters") or {}).get("rope_theta", 10000.0)
         self.patch_embed = Qwen3VLVisionPatchEmbed(config)
@@ -182,7 +182,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             "hidden_size": 4096,
             "intermediate_size": 22016,
             "layers_hidden": 32,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "key_value_heads": 32,
             "head_dim": 128,
             "vocab": 151936,
@@ -199,7 +199,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
         if text["key_value_heads"] is None:
-            text["key_value_heads"] = text["attention_heads"]
+            text["key_value_heads"] = text["attn_heads"]
         self.tied_weights = bool(config.get("tie_word_embeddings", False))
         text.update(
             model_type=self.text_type,
@@ -221,7 +221,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         self.model = nn.Module()
         self.model.visual = Qwen3VisionTower(vision)
         if text["head_dim"] is None:
-            text["head_dim"] = text["hidden_size"] // text["attention_heads"]
+            text["head_dim"] = text["hidden_size"] // text["attn_heads"]
         decoder = self._attach_decoder(text, self.text_class)
         self.text_config = decoder.config
 
@@ -256,7 +256,7 @@ class StandaloneQwen3VLMoe(StandaloneQwen3VL):
         "hidden_size": 2048,
         "intermediate_size": 5632,
         "layers_hidden": 24,
-        "attention_heads": 16,
+        "attn_heads": 16,
         "key_value_heads": 16,
         "head_dim": None,
         "moe_intermediate_size": 1408,
@@ -280,7 +280,7 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
     text_defaults = {
         "vocab": 248320,
         "intermediate_size": 12288,
-        "attention_heads": 16,
+        "attn_heads": 16,
         "key_value_heads": 4,
         "head_dim": 256,
     }

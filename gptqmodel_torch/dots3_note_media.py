@@ -19,14 +19,14 @@ from .qwen2_vl import _vision_grid, _vision_rotary
 
 def _vision_config(config, text_width):
     settings = {
-        "hidden_size": 1536, "intermediate_size": 4224, "moe_intermediate_size": 2112, "attention_heads": 24,
+        "hidden_size": 1536, "intermediate_size": 4224, "moe_intermediate_size": 2112, "attn_heads": 24,
         "layers_hidden": 42, "channels": 3, "patch_size": 14, "spatial_merge_size": 2,
         "rms_norm_eps": 1e-5, "adapter_out_dim": 5120, "local_experts": 64,
         **config,
     }
     settings["hidden_size"] = config.get("embed_dim", settings["hidden_size"])
-    heads = config.get("attention_heads", settings["attention_heads"])
-    settings["attention_heads"] = _positive_int(heads, "vision num_attention_heads")
+    heads = config.get("attn_heads", settings["attn_heads"])
+    settings["attn_heads"] = _positive_int(heads, "vision num_attention_heads")
     width = _positive_int(settings["hidden_size"], "vision hidden_size")
     count = _positive_int(settings["layers_hidden"], "vision num_hidden_layers")
     merge = _positive_int(settings["spatial_merge_size"], "vision spatial_merge_size")
@@ -68,7 +68,7 @@ def _vision_config(config, text_width):
 
 class _Dots3VisionAttn(_VisionAttn):
     def forward(self, x, tables, lengths):
-        q, k, v = self.fused_qkv(x).unflatten(-1, (3, self.heads, self.head_dim)).unbind(1)
+        q, k, v = self.fused_qkv(x).unflatten(-1, (3, self.attn_heads, self.head_dim)).unbind(1)
         cos, sin = tables
         q, k = (apply_rotary(norm(tensor), cos, sin) for norm, tensor in ((self.q_norm, q), (self.k_norm, k)))
         groups = [item.transpose(0, 1)[None].split(lengths, dim=-2) for item in (q, k, v)]
@@ -103,7 +103,7 @@ class _Dots3VisionBlock(_VisionBlock):
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm, self.post_attn_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
         self.self_attn = _Dots3VisionAttn(
-            width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"]
+            width, config["attn_heads"], qk_norm_eps=eps, bias=config["attention_bias"]
         )
         self.mlp = _MLP(config, None) if experts < 0 else _Dots3VisionMoE(config, experts)
 
@@ -114,7 +114,7 @@ class _Dots3VisionTower(nn.Module):
         config = _vision_config(config, text_width)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.merge = config["spatial_merge_size"]
-        self.head_dim = width // config["attention_heads"]
+        self.head_dim = width // config["attn_heads"]
         self.theta = _positive_float((config.get("rope_parameters") or {}).get("rope_theta", 10000.0), "vision rope_theta")
         self.patch_embed = nn.Module()
         self.patch_embed.proj = nn.Conv2d(config["channels"], width, config["patch_size"], stride=config["patch_size"])
@@ -149,19 +149,19 @@ class _Dots3VisionTower(nn.Module):
 
 def _audio_config(config, text_width):
     settings = {
-        "hidden_size": 1280, "intermediate_size": 5120, "layers_hidden": 32, "attention_heads": 20,
+        "hidden_size": 1280, "intermediate_size": 5120, "layers_hidden": 32, "attn_heads": 20,
         "feature_size": 128, "downsample_hidden_size": 480, "hop_length": 160, "attention_bias": True,
         "adapter_out_dim": 5120, **config,
     }
     legacy = settings.get("whisper_config") or {}
     for old, key in (
         ("d_model", "hidden_size"), ("encoder_ffn_dim", "intermediate_size"), ("encoder_layers", "layers_hidden"),
-        ("encoder_attention_heads", "attention_heads"), ("mel_bins", "feature_size"),
+        ("encoder_attention_heads", "attn_heads"), ("mel_bins", "feature_size"),
     ):
         settings[key] = _positive_int(legacy.get(old, settings[key]), "audio " + key)
     width = settings["hidden_size"]
     if (
-        width % settings["attention_heads"]
+        width % settings["attn_heads"]
         or settings.get("adapter_input_size", settings.get("whisper_adapter_in_dim", width)) != width
         or settings.get("whisper_adapter_out_dim", settings["adapter_out_dim"]) != text_width
         or any(settings.get(key, True) is not True for key in ("use_conv2d_stem", "use_rope", "use_rms_norm"))
@@ -175,7 +175,7 @@ def _audio_config(config, text_width):
 class _Dots3AudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads, bias = config["hidden_size"], config["attention_heads"], config["attention_bias"]
+        width, heads, bias = config["hidden_size"], config["attn_heads"], config["attention_bias"]
         self.head_dim = width // heads
         self.q = nn.Linear(width, width, bias=bias)
         self.k = nn.Linear(width, width, bias=False)
@@ -221,7 +221,7 @@ class _Dots3AudioTower(nn.Module):
         self.adapter.fc2 = nn.Linear(text_width, text_width)
         rotary = config.get("rope_parameters") or {}
         self.rope = {"type": "default", "theta": _positive_float(rotary.get("rope_theta", 10000.0), "audio rope_theta")}
-        head_dim = width // config["attention_heads"]
+        head_dim = width // config["attn_heads"]
         self.rotary_width = int(head_dim * rotary.get("partial_rotary_factor", 0.5))
         if not 0 < self.rotary_width <= head_dim or self.rotary_width % 2:
             raise ValueError("Dots 3 Note audio rotary width must contain complete pairs")

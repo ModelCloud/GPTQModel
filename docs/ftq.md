@@ -42,6 +42,8 @@ The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, incl
 - **Prefill** uses tiled tensor-core multiplication with FP32 accumulation. Weight reconstruction happens inside the matrix multiplication.
 - **Grouped experts** take routed activations in expert order and a token count for each expert. Fixed-rate expert banks need matching projection shapes, layouts, and input rotations. Passing an up bank fuses the gate's SiLU and multiplication with the up projection in the FP32 epilogue. A second grouped bank can apply down projections to those activations.
 
+The GB10 projection writes an ungated single split directly to the output. For other projections, a native CUDA kernel sums FP32 partials on the current stream, adds expert bias, applies optional SiLU gating and casts once to FP16, BF16 or FP32. Torch handles reduction during graph compilation, when CUDA bindings are missing or when the launch exceeds grid limits. Beam search and the compressed product still require Triton.
+
 ```python
 import torch
 from gptqmodel import FTQGroupedLinear, FTQLinear

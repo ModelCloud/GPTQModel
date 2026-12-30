@@ -99,7 +99,7 @@ def test_attention_forwards_kwargs_to_the_cache():
         pad_token_id=0,
     )
     config._attn_implementation = "eager"
-    attention = CohereAttn(config, layer_idx=0).eval()
+    attn = CohereAttn(config, layer_idx=0).eval()
 
     class KwargRequiringCache:
         def __init__(self):
@@ -112,7 +112,7 @@ def test_attention_forwards_kwargs_to_the_cache():
     cache = KwargRequiringCache()
     hidden_states = torch.randn(1, 3, config.hidden_size)
     with torch.no_grad():
-        attention(
+        attn(
             hidden_states,
             position_embeddings=None,
             attention_mask=None,

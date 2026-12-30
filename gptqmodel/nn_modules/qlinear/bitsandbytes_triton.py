@@ -19,10 +19,9 @@ Packed layout (verified against ``bitsandbytes.functional.quantize_4bit`` and
 odd element in the low nibble. ``absmax`` is indexed by
 ``(n * K + k) // block_size``. When ``compress_statistics`` is set the stored
 ``absmax`` is itself blockwise quantized; it is expanded to FP32 once (a scale
-tensor, never a dequantized weight). The Triton path gathers the nested
+tensor, never a dequantized weight). The native CUDA path gathers the nested
 code and block scale, multiplies them, and adds the offset in one launch.
-The Torch path performs the same steps with temporary indices and gathered
-scales.
+The Torch fallback gathers nested codes then broadcasts scales by block.
 
 Measured on an AMD Radeon AI PRO R9700 (gfx1201, wave32, HIP 7.16.26385,
 torch 2.16.0.dev20261025+rocm10.1, bitsandbytes 0.50.2, FP16, median of 50
@@ -50,6 +49,7 @@ from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import tuning_family
 from ...utils.rocm import IS_ROCM
+from .bitsandbytes_cuda import _absmax_fp32, _codebook, dequantize_4bit
 
 
 class BnbGemmLaunch(NamedTuple):
@@ -206,125 +206,6 @@ def _bnb_4bit_gemm_kernel(
         acc.to(out_ptr.dtype.element_ty),
         mmask[:, None] & nmask[None, :],
     )
-
-
-@triton_jit
-def _bnb_4bit_dequant_kernel(
-    q_ptr, am_ptr, code_ptr, out_ptr,
-    K: tl.constexpr, N: tl.constexpr, BS: tl.constexpr,
-    BN: tl.constexpr, BK: tl.constexpr,
-):
-    pid_n = tl.program_id(0)
-    pid_k = tl.program_id(1)
-    cols = pid_n * BN + tl.arange(0, BN)
-    ks = pid_k * BK + tl.arange(0, BK)
-    half = tl.arange(0, BK // 2)
-    valid = (cols < N)[:, None] & (ks < K)[None, :]
-    packed = tl.load(
-        q_ptr + (cols[:, None] * K + pid_k * BK) // 2 + half[None, :],
-        mask=(cols < N)[:, None] & ((pid_k * BK + 2 * half)[None, :] < K),
-        other=0,
-    )
-    hi = ((packed >> 4) & 0xF).to(tl.int32)
-    lo = (packed & 0xF).to(tl.int32)
-    if K % 2:
-        odd_row = ((cols * K) & 1) != 0
-        next_packed = tl.load(
-            q_ptr + (cols[:, None] * K + pid_k * BK) // 2 + half[None, :] + 1,
-            mask=(cols < N)[:, None] & odd_row[:, None] & ((pid_k * BK + 2 * half + 1)[None, :] < K),
-            other=0,
-        )
-        first = tl.where(odd_row[:, None], lo, hi)
-        second = tl.where(odd_row[:, None], (next_packed >> 4).to(tl.int32), lo)
-        codes = tl.interleave(first, second)
-    else:
-        codes = tl.interleave(hi, lo)
-    am = tl.load(
-        am_ptr + (cols[:, None] * K + ks[None, :]) // BS, mask=valid, other=0.0,
-    ).to(tl.float32)
-    cw = tl.load(code_ptr + codes, mask=valid, other=0.0).to(tl.float32)
-    tl.store(out_ptr + cols[:, None] * K + ks[None, :], (cw * am).to(out_ptr.dtype.element_ty), valid)
-
-
-@triton_jit
-def _bnb_expand_absmax_kernel(
-    absmax_ptr, codes_ptr, nested_ptr, offset_ptr, out_ptr, size,
-    NESTED_BLOCK_SIZE: tl.constexpr, BLOCK: tl.constexpr,
-):
-    indices = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
-    mask = indices < size
-    code = tl.load(absmax_ptr + indices, mask, other=0).to(tl.int32)
-    value = tl.load(codes_ptr + code, mask, other=0.0)
-    nested = tl.load(nested_ptr + indices // NESTED_BLOCK_SIZE, mask, other=0.0)
-    offset = tl.load(offset_ptr)
-    tl.store(out_ptr + indices, value * nested + offset, mask)
-
-
-def _absmax_fp32(quant_state) -> torch.Tensor:
-    """Return a flat FP32 absmax vector for ``quant_state``.
-
-    ``compress_statistics`` stores absmax as blockwise-quantized ``uint8``; the
-    expansion is a scale tensor (``numel / block_size`` entries), never a
-    dequantized weight, so materializing it does not violate the no-dense-cache
-    rule.
-    """
-
-    absmax = quant_state.absmax
-    if absmax.dtype != torch.uint8:
-        return absmax.reshape(-1).float().contiguous()
-
-    state2 = getattr(quant_state, "state2", None)
-    if state2 is None:
-        raise RuntimeError("bitsandbytes compressed absmax is missing its nested state")
-    code = state2.code.to(torch.float32)
-    nested = state2.absmax.to(torch.float32).reshape(-1)
-    blocksize = int(state2.blocksize)
-    offset = quant_state.offset
-    if (
-        absmax.is_cuda and absmax.is_contiguous() and absmax.numel() > 0
-        and code.is_contiguous() and code.ndim == 1 and code.numel() >= 256
-        and nested.is_contiguous() and blocksize > 0
-        and nested.numel() >= triton.cdiv(absmax.numel(), blocksize)
-        and isinstance(offset, torch.Tensor) and offset.ndim == 0 and offset.dtype == torch.float32
-        and offset.device == code.device == nested.device == absmax.device
-    ):
-        size = absmax.numel()
-        out = torch.empty(size, dtype=torch.float32, device=absmax.device)
-        block = 256
-        with torch.cuda.device(absmax.device):
-            _bnb_expand_absmax_kernel[(triton.cdiv(size, block),)](
-                absmax, code, nested, offset, out, size, blocksize, block,
-                enable_fp_fusion=False,
-            )
-        return out
-
-    idx = torch.arange(absmax.numel(), device=absmax.device)
-    return code[absmax.reshape(-1).long()] * nested[idx // blocksize] + offset
-
-
-def _codebook(quant_state, device) -> torch.Tensor:
-    code = getattr(quant_state, "code", None)
-    if code is None:
-        import bitsandbytes as bnb
-
-        code = bnb.functional.get_4bit_type(quant_state.quant_type, device="cpu")
-    return code.to(device=device, dtype=torch.float32).reshape(-1).contiguous()
-
-
-def dequantize_4bit(qweight: torch.Tensor, quant_state, out_dtype: Optional[torch.dtype] = None) -> torch.Tensor:
-    """Dequantize a bitsandbytes 4-bit weight with a Triton kernel."""
-
-    out_features, in_features = quant_state.shape
-    dtype = out_dtype or quant_state.dtype
-    out = torch.empty((out_features, in_features), device=qweight.device, dtype=dtype)
-    bk = min(128, max(32, 1 << (in_features - 1).bit_length()))
-    grid = (triton.cdiv(out_features, 16), triton.cdiv(in_features, bk))
-    _bnb_4bit_dequant_kernel[grid](
-        qweight.reshape(-1).contiguous(), _absmax_fp32(quant_state), _codebook(quant_state, qweight.device), out,
-        in_features, out_features, int(quant_state.blocksize), 16, bk,
-        num_warps=4,
-    )
-    return out
 
 
 def matmul_4bit(

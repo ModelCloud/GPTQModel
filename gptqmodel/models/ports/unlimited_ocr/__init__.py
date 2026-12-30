@@ -82,7 +82,7 @@ class UnlimitedOcrForConditionalGeneration:
             implementation = implementation.get("text_config", implementation.get("", None))
         if implementation is None:
             implementation = text._attn_implementation
-        if implementation == "eager" and text.key_value_heads not in (1, text.attention_heads):
+        if implementation == "eager" and text.key_value_heads not in (1, text.attn_heads):
             raise ValueError(
                 "Transformers 5 Unlimited-OCR eager attention does not repeat grouped KV heads; "
                 "use attn_implementation='sdpa' for GQA. Released MHA and MQA are unaffected."

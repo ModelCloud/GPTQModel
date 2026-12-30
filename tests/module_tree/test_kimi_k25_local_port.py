@@ -150,8 +150,8 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
     simple = {
         name for block in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block
     }
-    attention = {"self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
-    attention |= {"self_attn.q"} if q_lora_rank is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}
+    attn = {"self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
+    attn |= {"self_attn.q"} if q_lora_rank is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}
     for i, layer in enumerate(model.model.language_model.layers):
         mlp = (
             {f"mlp.{leaf}" for leaf in ("gate", "up", "down")}
@@ -169,7 +169,7 @@ def test_every_real_checkpoint_owner_and_moe_consumer(tmp_path, q_lora_rank, fir
                 found.add(owner)
             else:
                 assert not spec.quantize and set(spec.flags) & {"!", "?"}, owner
-        assert found == attention | mlp
+        assert found == attn | mlp
     assert wrapper.extract_layers_node() == ["model.language_model.layers"]
     assert set(wrapper.get_base_modules(model)) >= {
         "model.language_model.token_embedding", "model.language_model.norm", "model.language_model.rotary_emb",

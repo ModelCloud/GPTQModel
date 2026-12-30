@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import math
+from dataclasses import dataclass
 
 import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..runtime import ImageClassifierOutput, ModelOutput, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import HieraConfig
@@ -17,7 +18,11 @@ class HieraEmbeddings(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.patch_embedding = nn.Conv2d(
-            config.channels, config.embed_dim, config.patch_size, stride=config.patch_stride, padding=config.patch_padding
+            config.channels,
+            config.embed_dim,
+            config.patch_size,
+            stride=config.patch_stride,
+            padding=config.patch_padding,
         )
         self.position_embedding = nn.Parameter(torch.empty(1, math.prod(config.grid_size), config.embed_dim))
 
@@ -47,7 +52,7 @@ class HieraAttn(nn.Module):
         query, key, value = qkv.permute(3, 0, 4, 2, 1, 5).unbind(0)
         if self.pool:
             query = query.unflatten(-2, (4, -1)).amax(dim=-3)
-        scores = (query * self.head_dim ** -0.5) @ key.transpose(-2, -1)
+        scores = (query * self.head_dim**-0.5) @ key.transpose(-2, -1)
         weights = scores.softmax(dim=-1)
         context = (weights @ value).permute(0, 3, 2, 1, 4).reshape(batch, -1, self.heads * self.head_dim)
         return self.out(context), weights
@@ -64,23 +69,28 @@ class HieraMLP(nn.Module):
 
 
 class HieraBlock(nn.Module):
-    def __init__(self, config, stage, pool):
+    def __init__(self, config, stage, transition, *, decoder=False):
         super().__init__()
-        width = config.embed_dim << stage
-        source = width // 2 if pool else width
+        width = config.decoder_hidden_size if decoder else config.embed_dim << stage
+        pool = transition and stage <= config.num_query_pool
+        source = width // 2 if transition else width
         # Transition blocks still attend over the preceding stage's keys.
-        local = config.masked_unit_attention[stage - int(pool)]
-        windows = math.prod(config.grid_size) // 64 if local else 1
+        local = not decoder and config.masked_unit_attention[stage - int(transition)]
+        windows = config.visible_units if local else 1
         self.input_layernorm = nn.LayerNorm(source, eps=config.layer_norm_eps)
-        self.residual_projection = nn.Linear(source, width) if pool else None
-        self.self_attn = HieraAttn(source, width, config.heads[stage], windows, pool)
+        self.residual_projection = nn.Linear(source, width) if transition else None
+        self.self_attn = HieraAttn(
+            source, width, config.decoder_num_heads if decoder else config.heads[stage], windows, pool
+        )
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = HieraMLP(width, int(width * config.mlp_ratio))
 
     def forward(self, states, output_attentions=False, **kwargs):
         normalized = self.input_layernorm(states)
         if self.residual_projection is not None:
-            states = self.residual_projection(normalized).unflatten(1, (4, -1)).amax(dim=1)
+            states = self.residual_projection(normalized)
+            if self.self_attn.pool:
+                states = states.unflatten(1, (4, -1)).amax(dim=1)
         attn, weights = self.self_attn(normalized)
         states = states + attn
         states = states + self.mlp(self.post_attn_layernorm(states))
@@ -111,7 +121,7 @@ class HieraEncoder(nn.Module):
         return states, tuple(hidden) or None, tuple(attentions) or None
 
 
-class HieraForImageClassification(TypedModelBase):
+class HieraBase(TypedModelBase):
     config_class = HieraConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -121,9 +131,6 @@ class HieraForImageClassification(TypedModelBase):
         super().__init__(config)
         self.embeddings = HieraEmbeddings(config)
         self.encoder = HieraEncoder(config)
-        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -133,12 +140,106 @@ class HieraForImageClassification(TypedModelBase):
     def get_input_embeddings(self):
         return self.embeddings.patch_embedding
 
+
+class HieraForImageClassification(HieraBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.classifier = nn.Linear(config.hidden_size, config.num_labels)
+        self.post_init()
+
     @can_return_tuple
     def forward(self, pixel_values, output_hidden_states=False, output_attentions=False, labels=None, **kwargs):
         if labels is not None:
             raise NotImplementedError("Hiera supports classifier inference only")
         if pixel_values.shape[1:] != (self.config.channels, *self.config.image_size):
             raise ValueError("Hiera requires batched channel-first pixels at the configured image size")
-        states, hidden, attentions = self.encoder(self.embeddings(pixel_values), output_hidden_states, output_attentions)
+        states, hidden, attentions = self.encoder(
+            self.embeddings(pixel_values), output_hidden_states, output_attentions
+        )
         pooled = self.final_layernorm(states.mean(dim=1))
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=hidden, attentions=attentions)
+
+
+def _units(x, count):
+    # Undo the interleaved pooling bits inside each surviving unit.
+    levels = (x.shape[1] // count).bit_length() // 2
+    y = x.reshape(x.shape[0], *([2, 2] * levels), count, x.shape[-1])
+    order = list(range(2 * levels - 1, 0, -2)) + list(range(2 * levels, 0, -2))
+    return y.permute(0, 2 * levels + 1, *order, 2 * levels + 2).reshape(x.shape[0], count, 2**levels, 2**levels, -1)
+
+
+class HieraDecoder(nn.Module):
+    def __init__(self, c):
+        super().__init__()
+        d = c.decoder_hidden_size
+        self.mask_token = nn.Parameter(torch.zeros(1, 1, d))
+        self.decoder_position_embeddings = nn.Parameter(torch.zeros(1, math.prod(c.grid_size) // 16, d))
+        self.decoder_embeddings = nn.Linear(c.hidden_size, d)
+        self.layers = nn.ModuleList(HieraBlock(c, 0, False, decoder=True) for _ in range(c.decoder_depth))
+        self.decoder_norm = nn.LayerNorm(d, eps=c.layer_norm_eps)
+        self.decoder_pred = nn.Linear(d, c.channels * 256)
+
+    def forward(self, x, visible, h, w):
+        b = visible.shape[0]
+        x = self.decoder_embeddings(x)
+        grid = self.mask_token.expand(b, h * w, 4, -1).clone()
+        grid[visible] = x.reshape(-1, 4, x.shape[-1])
+        grid = grid.reshape(b, h, w, 2, 2, -1).transpose(2, 3).reshape(b, h * w * 4, -1)
+        x = grid + self.decoder_position_embeddings
+        for layer in self.layers:
+            x = layer(x)
+        return self.decoder_pred(self.decoder_norm(x))
+
+
+@dataclass
+class HieraMAEOutput(ModelOutput):
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+    bool_masked_pos: torch.Tensor | None = None
+    ids_restore: torch.Tensor | None = None
+    hidden_states: tuple | None = None
+    attentions: tuple | None = None
+
+
+class HieraForPreTraining(HieraBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.encoder_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.multiscale_fusion = nn.Module()
+        self.multiscale_fusion.multi_scale_fusion_heads = nn.ModuleList(
+            nn.Conv2d(config.embed_dim << i, config.hidden_size, k, stride=k) for i, k in enumerate((4, 2))
+        )
+        self.decoder = HieraDecoder(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, noise=None, output_hidden_states=False, output_attentions=False, **kwargs):
+        c = self.config
+        b = pixel_values.shape[0]
+        h, w = (n // 8 for n in c.grid_size)
+        if pixel_values.shape[1:] != (c.channels, *c.image_size):
+            raise ValueError("Expected channel-first Hiera pixels at configured size")
+        if noise is None:
+            noise = torch.rand(b, h * w, device=pixel_values.device)
+        if noise.shape != (b, h * w):
+            raise ValueError("Expected one noise value per mask unit")
+        restore = noise.argsort(1).argsort(1)
+        visible = restore < c.visible_units
+        mask = visible.view(b, 1, h, w)
+        pixels = pixel_values * nn.functional.interpolate(mask.float(), scale_factor=32)
+        tokens = self.embeddings(pixels)
+        tokens = tokens[visible.repeat(1, 64)].reshape(b, -1, c.embed_dim)
+        _, hidden, attn = self.encoder(tokens, True, output_attentions)
+        fused = []
+        for conv, state in zip(self.multiscale_fusion.multi_scale_fusion_heads, hidden[1:3]):
+            patches = _units(state, c.visible_units).flatten(0, 1).movedim(-1, 1)
+            fused.append(conv(patches).movedim(1, -1).unflatten(0, (b, c.visible_units)))
+        states = self.encoder_norm(fused[0] + fused[1] + _units(hidden[-1], c.visible_units))
+        logits = self.decoder(states, visible, h, w)
+        keep = mask.repeat_interleave(2, 2).repeat_interleave(2, 3).flatten(1)
+        target = pixel_values.reshape(b, c.channels, 2 * h, 16, 2 * w, 16).permute(0, 2, 4, 1, 3, 5).reshape_as(logits)
+        if c.norm_pix_loss:
+            target = (target - target.mean(-1, keepdim=True)) / (target.var(-1, keepdim=True) + 1e-6).sqrt()
+        loss = nn.functional.mse_loss(logits[~keep].float(), target[~keep].float())
+        return HieraMAEOutput(loss, logits, keep, restore, hidden if output_hidden_states else None, attn)

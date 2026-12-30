@@ -17,7 +17,7 @@ Coverage and limits:
   the headroom names map to the same two kernels.
 * dtypes: BF16 and FP16, each on its own input tensor.  No kernel module is
   reused across dtypes, so the forward dtype contract is not exercised here.
-* hardware: CUDA with the Triton E4M3 PTX conversion.  This does not exercise
+* hardware: CUDA with the native E4M3 PTX conversion.  This does not exercise
   the NVFP4 tensor-core forward, which needs its own device.
 * FTZ: normalized operands are O(1); subnormal inputs and global scales are
   pre-scaled exactly before ``ldexp``.  The fixtures include BF16 subnormal
@@ -34,11 +34,8 @@ import math
 import pytest
 import torch
 
-
-pytest.importorskip("triton")
-
 from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import _swizzle_scales, nvfp4_input
-from gptqmodel.nn_modules.qlinear.w4a_nvfp4_triton import (
+from gptqmodel.nn_modules.qlinear.w4a_nvfp4_cuda import (
     nvfp4_decode,
     nvfp4_pack_and_swizzle,
 )

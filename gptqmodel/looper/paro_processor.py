@@ -254,7 +254,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         calculate_w_wq_diff: bool = False,
     ):
         """Configure a looper that captures activations and quantizes after replay."""
-        if calibration is not None and calibration.has_attention_sink_exclusion:
+        if calibration is not None and calibration.has_attn_sink_exclusion:
             # Paro optimizes rotations against whole replayed layer
             # outputs, not per-token calibration rows; refusing is better than
             # silently ignoring the request.

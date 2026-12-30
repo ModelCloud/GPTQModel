@@ -192,10 +192,10 @@ def test_grouped_fp8_quantizes_each_input_group_independently():
 
 def test_mla_cache_keeps_keys_and_values_in_latent_space(loaded_model):
     model = loaded_model.model
-    attention = model.layers[1].self_attn
+    attn = model.layers[1].self_attn
     prompt = torch.tensor([[4, 7, 8, 9, 11, 12, 21, 20]])
     expanded_shapes = []
-    handle = attention.wkv_b.register_forward_hook(
+    handle = attn.wkv_b.register_forward_hook(
         lambda _module, _args, output: expanded_shapes.append(tuple(output.shape))
     )
     try:
@@ -207,7 +207,7 @@ def test_mla_cache_keeps_keys_and_values_in_latent_space(loaded_model):
     torch.testing.assert_close(resumed.logits, full.logits[:, -1:], atol=1e-5, rtol=1e-5)
     assert not expanded_shapes
     with pytest.raises(RuntimeError, match="after the module's first forward"):
-        attention.wkv_b.float()
+        attn.wkv_b.float()
 
 
 def test_base_cache_transitions(loaded_model):

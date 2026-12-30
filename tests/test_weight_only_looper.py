@@ -101,7 +101,7 @@ class _ExpertMlp(nn.Module):
         self.up_proj = nn.Linear(4, 4, bias=False)
 
 
-class _ExpertAttention(nn.Module):
+class _ExpertAttn(nn.Module):
     def __init__(self):
         super().__init__()
         self.q_proj = nn.Linear(4, 4, bias=False)
@@ -123,7 +123,7 @@ class _ExpertBlock(nn.Module):
 class _ExpertLayer(nn.Module):
     def __init__(self):
         super().__init__()
-        self.self_attn = _ExpertAttention()
+        self.self_attn = _ExpertAttn()
         self.mlp = _ExpertBlock()
 
 class _TinyModel(nn.Module):

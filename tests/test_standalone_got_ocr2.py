@@ -87,7 +87,7 @@ def test_got_projected_image_and_private_cached_requests(got_checkpoint, device,
     control = reference.to(device)
     model = load_checkpoint(checkpoint, device=device)
     # Force the small fixture through the same score tiling as the release.
-    monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 2048)
+    monkeypatch.setattr(vision_windows, "_ATTN_SCORE_ELEMENTS", 2048)
     assert model.get_input_embeddings().weight is model.lm_head.weight
     assert model.tokens_per_image == 4
     rng = torch.Generator().manual_seed(66)

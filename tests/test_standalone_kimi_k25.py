@@ -168,8 +168,8 @@ def test_kimi_k25_packed_runtime(source, packed, tmp_path, device):
             assert torch.equal(state[owner + "scales"], publisher[original + "weight_scale"].T)
             assert (state[owner + "qzeros"] == -2004318072).all()
         assert experts == 12
-        attention = "layers.1.self_attn.q_a_proj.weight"
-        assert torch.equal(state["model.language_model." + attention], publisher["language_model.model." + attention])
+        attn = "layers.1.self_attn.q_a_proj.weight"
+        assert torch.equal(state["model.language_model." + attn], publisher["language_model.model." + attn])
     if mode == "calibrated":
         order = state["model.language_model.layers.0.self_attn.q_a_proj.g_idx"]
         assert not torch.equal(order, torch.arange(64, dtype=torch.int32) // _GROUP)

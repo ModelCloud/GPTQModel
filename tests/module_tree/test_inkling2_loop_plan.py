@@ -58,7 +58,7 @@ LAYER_CLASSES = (
     "Inkling2LoopFullLoopDecoderLayer",
 )
 
-ATTENTION_LEAVES = (
+ATTN_LEAVES = (
     ("self_attn.q.linear", ("q",)),
     ("self_attn.k.linear", ("k",)),
     ("self_attn.v.linear", ("v",)),
@@ -357,7 +357,7 @@ def test_inkling2_loop_tree_declares_attention_and_routed_experts():
     assert definition.dynamic_expert_index == "n_routed_experts"
     assert definition.pre_lm_head_norm_module == "model.language_model.norm"
 
-    for path, roles in ATTENTION_LEAVES:
+    for path, roles in ATTN_LEAVES:
         spec = plan.find(path)
         assert spec is not None, path
         assert spec.quantize, path

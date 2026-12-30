@@ -34,7 +34,7 @@ def test_packed_inkling2_vision_attention_preserves_token_and_head_axes():
     pixels = torch.randn(3, 4, 4, 3, generator=generator)
     grids = torch.tensor([[1, 1, 2], [1, 1, 1]])
 
-    def check_attention(attention, args, kwargs, result):
+    def check_attn(attention, args, kwargs, result):
         hidden = args[0]
         boundaries = kwargs["cu_seqlens"].tolist()
         cos, sin = kwargs["position_embeddings"]
@@ -56,7 +56,7 @@ def test_packed_inkling2_vision_attention_preserves_token_and_head_axes():
         expected = attention.out(torch.cat(pieces).flatten(1))
         torch.testing.assert_close(result, expected, atol=1e-6, rtol=1e-5)
 
-    handle = tower.layers[0].self_attn.register_forward_hook(check_attention, with_kwargs=True)
+    handle = tower.layers[0].self_attn.register_forward_hook(check_attn, with_kwargs=True)
     try:
         packed = tower(pixels, grids).pooler_output
     finally:

@@ -34,8 +34,8 @@ _THINKER_LAYER_MODULES = {
 
 
 class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
-    ATTENTION_MASKS_REQUIRED_FOR_INPUT = True
-    ATTENTION_MASKS_DTYPE = torch.long
+    ATTN_MASKS_REQUIRED_FOR_INPUT = True
+    ATTN_MASKS_DTYPE = torch.long
     lazy_checkpoint_aliases = (
         (r"\.visual\.blocks\.(\d+)\.self_attn\.", r".visual.blocks.\1.attn."),
         (r"\.transformer_blocks\.(\d+)\.self_attn\.", r".transformer_blocks.\1.attn."),

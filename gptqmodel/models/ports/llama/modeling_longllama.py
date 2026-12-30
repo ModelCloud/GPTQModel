@@ -104,23 +104,23 @@ class LongLlamaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.hidden_size // self.attn_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.max_cache = self.max_position_embeddings
-        if self.head_dim * self.num_heads != self.hidden_size:
+        if self.head_dim * self.attn_heads != self.hidden_size:
             raise ValueError(
-                f"hidden_size must be divisible by num_heads (got `hidden_size`: {self.hidden_size} and `num_heads`: {self.num_heads})."
+                f"hidden_size must be divisible by num_heads (got `hidden_size`: {self.hidden_size} and `num_heads`: {self.attn_heads})."
             )
-        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=False)
         self.rotary_emb = LongLlamaRotaryEmbedding(self.head_dim, max_position_embeddings=self.max_position_embeddings)
         self.mem_config = mem_config
 
     def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):
-        return tensor.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
+        return tensor.view(bsz, seq_len, self.attn_heads, self.head_dim).transpose(1, 2).contiguous()
 
     def forward(
         self,
@@ -153,9 +153,9 @@ class LongLlamaAttn(nn.Module):
                 dtype=hidden_states.dtype,
             )
         bsz, q_len, _ = hidden_states.size()
-        query_states = self.q(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
+        query_states = self.q(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
         position_ids = position_ids[:, None, :, None]
         if position_ids.shape != (key_states.shape[0], 1, key_states.shape[-2], 1):
             raise ValueError("position_ids should match batch and seq_len of the input")
@@ -219,10 +219,10 @@ class LongLlamaAttn(nn.Module):
             if attn_grouping_h <= 0 or attn_grouping_q <= 0:
                 raise ValueError("Attention grouping should be positive")
         else:
-            attn_grouping_h, attn_grouping_q = (self.num_heads, q_len)
+            attn_grouping_h, attn_grouping_q = (self.attn_heads, q_len)
         attn_output_h = []
-        for beg_h in range(0, self.num_heads, attn_grouping_h):
-            end_h = min(beg_h + attn_grouping_h, self.num_heads)
+        for beg_h in range(0, self.attn_heads, attn_grouping_h):
+            end_h = min(beg_h + attn_grouping_h, self.attn_heads)
             attn_output_q = []
             for beg_q in range(0, q_len, attn_grouping_q):
                 end_q = min(beg_q + attn_grouping_q, q_len)
@@ -306,9 +306,9 @@ class LongLlamaAttn(nn.Module):
                     attn_output_q.append(attn_output)
             attn_output_h.append(torch.concat(attn_output_q, dim=-2))
         attn_output = torch.concat(attn_output_h, dim=-3)
-        if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
+        if attn_output.size() != (bsz, self.attn_heads, q_len, self.head_dim):
             raise ValueError(
-                f"`attn_output` should be of size {(bsz, self.num_heads, q_len, self.head_dim)}, but is {attn_output.size()}"
+                f"`attn_output` should be of size {(bsz, self.attn_heads, q_len, self.head_dim)}, but is {attn_output.size()}"
             )
         attn_output = attn_output.transpose(1, 2)
         attn_output = attn_output.reshape(bsz, q_len, self.hidden_size)
@@ -583,7 +583,7 @@ class LongLlamaModel(LongLlamaModelBase):
             attention_grouping=config.mem_attention_grouping,
         )
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         for mem_layer_id in self.mem_layers:
             if mem_layer_id < 0 or mem_layer_id >= config.layers_hidden:

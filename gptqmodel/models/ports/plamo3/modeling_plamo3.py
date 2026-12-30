@@ -19,7 +19,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rotary import SPLIT_HALF, PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -36,7 +36,7 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
-from ..runtime.attention import attention_backend_name
+from ..runtime.attention import attn_backend_name
 from .checkpoint import LOAD_CONVERSION_MAPPING
 from .configuration_plamo3 import Plamo3Config
 
@@ -178,16 +178,16 @@ class Plamo3Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
-        self.heads = config.attention_heads
-        self.kv_heads = config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 
-        q_width = self.heads * self.head_dim
-        kv_width = self.kv_heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         self.fused_qkv = nn.Linear(
             config.hidden_size, q_width + 2 * kv_width, bias=False
         )
@@ -208,16 +208,16 @@ class Plamo3Attn(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, sequence_length, _ = hidden_states.shape
         qkv = self.fused_qkv(hidden_states)
-        q_width = self.heads * self.head_dim
-        kv_width = self.kv_heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         query = qkv[..., :q_width].view(
-            batch, sequence_length, self.heads, self.head_dim
+            batch, sequence_length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         key = qkv[..., q_width : q_width + kv_width].view(
-            batch, sequence_length, self.kv_heads, self.head_dim
+            batch, sequence_length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
         value = qkv[..., q_width + kv_width :].view(
-            batch, sequence_length, self.kv_heads, self.head_dim
+            batch, sequence_length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
 
         query = self.q_norm(query)
@@ -268,7 +268,7 @@ class Plamo3Attn(nn.Module):
         key = apply_rotary(key, key_cos.unsqueeze(1), key_sin.unsqueeze(1))
         query = apply_rotary(query, query_cos.unsqueeze(1), query_sin.unsqueeze(1))
 
-        backend = attention_backend_name(self.config._attn_implementation)
+        backend = attn_backend_name(self.config._attn_implementation)
         if backend == "sdpa" and attention_mask is not None and attention_mask.dtype != torch.bool:
             if attention_mask.is_floating_point():
                 visible = attention_mask > torch.finfo(attention_mask.dtype).min
@@ -279,7 +279,7 @@ class Plamo3Attn(nn.Module):
             # A decode tile must fit the sparse mask's 128-token blocks.
             kwargs.setdefault("kernel_options", {"BLOCK_M": 128, "BLOCK_N": 128})
 
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attn(
@@ -392,7 +392,7 @@ class Plamo3Model(Plamo3ModelBase):
     def __init__(self, config: Plamo3Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         embedding_type = Plamo3Embedding if config.scale_embedding else nn.Embedding
         self.token_embedding = embedding_type(
             config.vocab, config.hidden_size, padding_idx=self.padding_idx
@@ -547,7 +547,7 @@ class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
     def __init__(self, config: Plamo3Config):
         super().__init__(config)
         self.model = Plamo3Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         output_rows = ((config.vocab + 15) // 16) * 16
         self.lm_head = nn.Linear(config.hidden_size, output_rows, bias=False)
         describe_text_model(self)
@@ -599,13 +599,13 @@ class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
             **kwargs,
         )
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
-        logits = self.lm_head(hidden_states)[..., : self.vocab_size]
+        logits = self.lm_head(hidden_states)[..., : self.vocab]
         loss = None
         if labels is not None:
             loss = self.loss_function(
                 logits=logits,
                 labels=labels,
-                vocab_size=self.vocab_size,
+                vocab_size=self.vocab,
                 **kwargs,
             )
         return CausalLMOutputWithPast(

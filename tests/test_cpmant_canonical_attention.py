@@ -38,11 +38,11 @@ def _tiny_config():
 
 def test_cpmant_runtime_registers_canonical_attention_projections():
     model = CpmAntForCausalLM(_tiny_config()).eval()
-    attention = model.cpmant.encoder.layers[0].self_attn.attn
+    attn = model.cpmant.encoder.layers[0].self_attn.attn
 
     for role in ("q", "k", "v", "out"):
-        assert getattr(attention, role) is not None
-        assert resolve_projection_name(attention, role) == role
+        assert getattr(attn, role) is not None
+        assert resolve_projection_name(attn, role) == role
 
     attention_keys = {key for key in model.state_dict() if ".self_attn.attn." in key}
     expected = {

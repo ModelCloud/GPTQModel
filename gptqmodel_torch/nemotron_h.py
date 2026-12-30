@@ -18,7 +18,7 @@ from .mla import deepseek_v3_topk
 
 
 _MOE_BLOCK_FIELDS = ("moe_intermediate_size", "experts_per_token")
-_MIXER_ATTENTION_KEYS = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}
+_MIXER_ATTN_KEYS = {"q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out"}
 
 
 def _mlp(config, group, width, intermediate, bias):
@@ -146,8 +146,8 @@ class StandaloneNemotronH(HybridDecoder):
         def attn_key(name):
             if name.startswith(layers):
                 parts = name[len(layers):].split(".", 3)
-                if len(parts) == 4 and parts[1] == "mixer" and parts[2] in _MIXER_ATTENTION_KEYS:
-                    parts[2] = _MIXER_ATTENTION_KEYS[parts[2]]
+                if len(parts) == 4 and parts[1] == "mixer" and parts[2] in _MIXER_ATTN_KEYS:
+                    parts[2] = _MIXER_ATTN_KEYS[parts[2]]
                     return layers + ".".join(parts)
             return name
 

@@ -72,7 +72,7 @@ class MossAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_attention_heads, self.head_dim = config.attention_heads, config.head_dim
+        self.attn_heads, self.head_dim = config.attn_heads, config.head_dim
         self.fused_qkv = nn.Linear(config.n_embd, 3 * config.n_embd, bias=False)
         self.out = nn.Linear(config.n_embd, config.n_embd, bias=False)
         # This is a real checkpoint-owned buffer in all three released indices.
@@ -87,7 +87,7 @@ class MossAttn(nn.Module):
         # Each of four partitions owns Q, V, K for its own contiguous heads.
         packed = self.fused_qkv(hidden_states).reshape(batch, length, 4, 3, width // 4)
         query, value, key = [packed[:, :, :, part].reshape(
-            batch, length, self.num_attention_heads, self.head_dim) for part in range(3)]
+            batch, length, self.attn_heads, self.head_dim) for part in range(3)]
         query = _rotary(query, position_ids, self.config.rotary_dim).transpose(1, 2)
         key = _rotary(key, position_ids, self.config.rotary_dim).transpose(1, 2)
         value = value.transpose(1, 2)
@@ -215,7 +215,7 @@ class MossModel(MossModelBase):
         if head_mask is not None:
             if head_mask.ndim == 1:
                 head_mask = head_mask[None].expand(self.config.layers_hidden, -1)
-            if head_mask.shape != (self.config.layers_hidden, self.config.attention_heads):
+            if head_mask.shape != (self.config.layers_hidden, self.config.attn_heads):
                 raise ValueError("MOSS head_mask must have one value per head or per layer/head")
             head_mask = head_mask[:, None, :, None, None].to(hidden.dtype)
         hidden = self.drop(hidden)

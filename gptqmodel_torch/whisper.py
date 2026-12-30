@@ -106,7 +106,7 @@ class _WhisperDecoder(_SourceDecoder):
             raise ValueError("Whisper attention heads must divide d_model")
         cfg.update(
             hidden_size=width,
-            attention_heads=cfg["decoder_attention_heads"],
+            attn_heads=cfg["decoder_attention_heads"],
             ffn_dim=cfg["decoder_ffn_dim"],
             add_cross_attention=True,
             do_layer_norm_before=True,

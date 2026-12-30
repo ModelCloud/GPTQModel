@@ -533,9 +533,9 @@ def test_partial_checkpoint_keeps_loaded_weights_of_partially_missing_module(tin
     missing = state.pop("model.layers.0.self_attn.q.bias")
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     reloaded = MobileLLMQModel.loader.load(tmp_path)
-    attention = reloaded.model.layers[0].self_attn
-    torch.testing.assert_close(attention.q.weight, state["model.layers.0.self_attn.q.weight"], rtol=0, atol=0)
-    assert torch.count_nonzero(attention.q.bias) == 0 and missing.shape == attention.q.bias.shape
+    attn = reloaded.model.layers[0].self_attn
+    torch.testing.assert_close(attn.q.weight, state["model.layers.0.self_attn.q.weight"], rtol=0, atol=0)
+    assert torch.count_nonzero(attn.q.bias) == 0 and missing.shape == attn.q.bias.shape
     torch.testing.assert_close(reloaded.model.norm.weight, state["model.norm.weight"], rtol=0, atol=0)
 
 

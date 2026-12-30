@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
@@ -110,8 +110,8 @@ class HunYuanVLVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attn_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         width = config.hidden_size
@@ -126,7 +126,7 @@ class HunYuanVLVisionAttn(nn.Module):
             layer(hidden_states).reshape(b, n, -1, self.head_dim).transpose(1, 2)
             for layer in (self.q, self.k, self.v)
         ]
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, core.eager_attn_forward
         )
         sizes = cu_seqlens.diff().tolist()

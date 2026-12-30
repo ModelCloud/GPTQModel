@@ -166,16 +166,16 @@ def test_mimo_media_checkpoint_and_private_dispatch(media_checkpoint, device):
 )])
 @torch.inference_mode()
 def test_mimo_vision_window_tiles_preserve_first_key_bias(device):
-    attention = _VisionAttn({"hidden_size": 16, "attention_heads": 2, "key_value_heads": 1,
+    attn = _VisionAttn({"hidden_size": 16, "attn_heads": 2, "key_value_heads": 1,
                                   "qk_channels": 8, "use_sink": True}, window=7).to(device)
-    attention.sinks.copy_(torch.tensor([1.7, -2.0], device=device))
+    attn.sinks.copy_(torch.tensor([1.7, -2.0], device=device))
     rng = torch.Generator(device=device).manual_seed(73)
     q = torch.randn((1, 2, 273, 8), generator=rng, device=device)
     k, v = (torch.randn((1, 1, 273, 8), generator=rng, device=device) for _ in range(2))
     positions = torch.arange(273, device=device)
     distance = (positions[:, None] - positions).abs()
     bias = torch.zeros((1, 2, 273, 273), device=device)
-    bias[..., 0] = attention.sinks[:, None]
+    bias[..., 0] = attn.sinks[:, None]
     bias.masked_fill_(distance > 7, -torch.inf)
     expected = F.scaled_dot_product_attention(q, k.repeat(1, 2, 1, 1), v.repeat(1, 2, 1, 1), attn_mask=bias)
-    torch.testing.assert_close(attention._attend_frame(q, k, v), expected, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(attn._attend_frame(q, k, v), expected, atol=1e-6, rtol=1e-5)

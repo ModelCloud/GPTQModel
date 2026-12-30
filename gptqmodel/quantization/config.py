@@ -727,12 +727,12 @@ class CalibrationConfig:
         return bound
 
     @property
-    def has_attention_sink_exclusion(self) -> bool:
+    def has_attn_sink_exclusion(self) -> bool:
         """Whether any attention-sink policy drops its selected rows."""
         return any(policy.exclude for policy in self.attention_sink)
 
     @property
-    def has_attention_sink_weight(self) -> bool:
+    def has_attn_sink_weight(self) -> bool:
         """Whether any attention-sink policy weights its selected rows."""
         return any(policy.weight is not None for policy in self.attention_sink)
 
@@ -9695,14 +9695,14 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return self.activation.get("recipe", "least_squares")
 
     @property
-    def activation_attention_mode(self) -> Optional[str]:
+    def activation_attn_mode(self) -> Optional[str]:
         if not self.activation:
             return None
         attn = self.activation.get("attention")
         return attn["mode"] if attn else None
 
     @property
-    def activation_attention_recipe(self) -> Optional[str]:
+    def activation_attn_recipe(self) -> Optional[str]:
         if not self.activation:
             return None
         attn = self.activation.get("attention")

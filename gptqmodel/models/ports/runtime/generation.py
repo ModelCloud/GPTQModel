@@ -88,7 +88,7 @@ from .generation_stopping import (
     StopStringCriteria,
     validate_stopping_criteria,
 )
-from .paged_attention_cache import PagedAttentionCache
+from .paged_attention_cache import PagedAttnCache
 
 
 __all__ = [
@@ -130,7 +130,7 @@ __all__ = [
     "MinPLogitsWarper",
     "NoBadWordsLogitsProcessor",
     "NoRepeatNGramLogitsProcessor",
-    "PagedAttentionCache",
+    "PagedAttnCache",
     "PrefixConstrainedLogitsProcessor",
     "RepetitionPenaltyLogitsProcessor",
     "STATIC_CACHE_IMPLEMENTATIONS",

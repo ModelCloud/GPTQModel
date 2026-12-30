@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native Wav2Vec2 CTC with convolutional audio input and greedy frame decoding."""
+"""Native Wav2Vec2 acoustic encoder, CTC decoder and audio classifier."""
 
 import torch
 from torch import nn
@@ -17,6 +17,7 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     OutputRecorder,
+    SequenceClassifierOutput,
     can_return_tuple,
     capture_outputs,
     create_bidirectional_mask,
@@ -117,7 +118,7 @@ class Wav2Vec2EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = self.attn_class(width, config.attention_heads, config.attention_dropout, config=config,
+        self.self_attn = self.attn_class(width, config.attn_heads, config.attention_dropout, config=config,
                                        layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
@@ -296,4 +297,50 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
         return greedy_ctc_output(
             output, attention_mask, self.base_model.feature_mask, self.config.pad_token_id,
             return_dict_in_generate=return_dict_in_generate,
+        )
+
+
+class Wav2Vec2ForSequenceClassification(TypedModelBase):
+    config_class = Wav2Vec2Config
+    base_model_prefix = "wav2vec2"
+    acoustic_model_class = Wav2Vec2Model
+    main_input_name = "input_values"
+    _supports_sdpa = True
+    _no_split_modules = ["Wav2Vec2EncoderLayer"]
+    supports_gradient_checkpointing = True
+
+    def __init__(self, config):
+        super().__init__(config)
+        setattr(self, self.base_model_prefix, self.acoustic_model_class(config))
+        self.layer_weights = None
+        if config.use_weighted_layer_sum:
+            count = config.layers_hidden + 1
+            self.layer_weights = nn.Parameter(torch.full((count,), 1 / count))
+        self.projector = nn.Linear(config.hidden_size, config.classifier_proj_size)
+        self.classifier = nn.Linear(config.classifier_proj_size, config.num_labels)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return None
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_values, attention_mask=None, labels=None, **kwargs):
+        if self.layer_weights is not None:
+            kwargs["output_hidden_states"] = True
+        output = self.base_model(input_values, attention_mask=attention_mask, **kwargs)
+        state = output.last_hidden_state
+        if self.layer_weights is not None:
+            weights = self.layer_weights.softmax(0)
+            state = (torch.stack(output.hidden_states) * weights[:, None, None, None]).sum(0)
+        frames = self.projector(state)
+        if attention_mask is None:
+            pooled = frames.mean(1)
+        else:
+            valid = self.base_model.feature_mask(attention_mask, frames.size(1)).unsqueeze(-1)
+            pooled = frames.masked_fill(~valid, 0).sum(1) / valid.sum(1).clamp_min(1)
+        logits = self.classifier(pooled)
+        loss = None if labels is None else nn.functional.cross_entropy(logits, labels.reshape(-1))
+        return SequenceClassifierOutput(
+            loss=loss, logits=logits, hidden_states=output.hidden_states, attentions=output.attentions,
         )

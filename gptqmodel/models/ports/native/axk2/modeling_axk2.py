@@ -10,7 +10,7 @@ from gptqmodel_torch.attention import split_gated_query
 from gptqmodel_torch.axk2 import _AXK2GatedNorm, _AXK2GateMLP
 from gptqmodel_torch.mla import scaled_index_scores
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..mistral import modeling_mistral as mistral
@@ -57,7 +57,7 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.num_key_value_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -67,18 +67,18 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         self.v_head_dim = config.v_head_dim
         self.is_causal = True
         self.scaling = mla.yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
-        query_width = self.num_heads * self.qk_head_dim
+        query_width = self.attn_heads * self.qk_head_dim
         self.q_a_proj = nn.Linear(config.hidden_size, self.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = self.norm_class(self.q_lora_rank, config.rms_norm_eps)
-        self.q_gate_proj = nn.Linear(2 * self.q_lora_rank, query_width + self.num_heads * self.v_head_dim, bias=False)
+        self.q_gate_proj = nn.Linear(2 * self.q_lora_rank, query_width + self.attn_heads * self.v_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
         self.indexer = AXK2Indexer(config, layer_idx)
 
@@ -98,7 +98,7 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         query = torch.cat((q, qr), -1)
         if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,

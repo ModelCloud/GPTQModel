@@ -4,7 +4,7 @@
 
 import pytest
 
-from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS
+from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS
 from gptqmodel.models.ports.runtime import attention as runtime_attention
 
 
@@ -14,21 +14,21 @@ from gptqmodel.models.ports.runtime import attention as runtime_attention
 )
 def test_registered_backends_are_package_functions(name):
     sentinel = object()
-    resolved = ALL_ATTENTION_FUNCTIONS.get_interface(name, sentinel)
+    resolved = ALL_ATTN_FUNCTIONS.get_interface(name, sentinel)
     assert resolved is not sentinel
     assert resolved.__module__.startswith("gptqmodel.models.ports.runtime.")
 
 
 def test_unknown_backend_falls_back_to_the_caller_default():
     sentinel = object()
-    assert ALL_ATTENTION_FUNCTIONS.get_interface("not_a_backend", sentinel) is sentinel
-    assert ALL_ATTENTION_FUNCTIONS.get_interface("eager", sentinel) is sentinel
-    assert ALL_ATTENTION_FUNCTIONS.get_interface(None, sentinel) is sentinel
+    assert ALL_ATTN_FUNCTIONS.get_interface("not_a_backend", sentinel) is sentinel
+    assert ALL_ATTN_FUNCTIONS.get_interface("eager", sentinel) is sentinel
+    assert ALL_ATTN_FUNCTIONS.get_interface(None, sentinel) is sentinel
 
 
 def test_paged_prefix_resolves_to_the_unprefixed_backend():
     sentinel = object()
-    assert ALL_ATTENTION_FUNCTIONS.get_interface("paged|sdpa", sentinel) is ALL_ATTENTION_FUNCTIONS["sdpa"]
+    assert ALL_ATTN_FUNCTIONS.get_interface("paged|sdpa", sentinel) is ALL_ATTN_FUNCTIONS["sdpa"]
 
 
 def test_runtime_bridge_has_no_attention_resolver():

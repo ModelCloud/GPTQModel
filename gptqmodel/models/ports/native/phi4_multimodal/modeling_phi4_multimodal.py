@@ -311,7 +311,7 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
     def __init__(self, config):
         Phi4MultimodalModelBase.__init__(self, config)
         self.model = Phi4MultimodalModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

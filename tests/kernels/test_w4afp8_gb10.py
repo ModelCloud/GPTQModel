@@ -1,28 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib.util
-
 import pytest
 import torch
 
 from gptqmodel.looper.gptq_processor import enable_w4afp8_replay
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
+from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_linear_prepacked, fp8_pack
 from gptqmodel.quantization.activation_floatx import fp8_token_qdq
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND, backend_for_activation
 from tests.w4a_hardware_marks import FP8_HARDWARE, GLUON_FP8
-
-
-# The kernel entry points need Triton. Every case that uses them carries
-# ``GLUON_FP8``, which already requires Triton; the config/replay cases and the
-# shared oracle helper (imported by test_w4a_stream) do not.
-if importlib.util.find_spec("triton") is not None:
-    from gptqmodel.nn_modules.qlinear.w4a_triton import (
-        _token_fp8_quant,
-        fp8_linear_prepacked,
-        fp8_pack,
-    )
 
 
 def _assert_native_gemm_close(actual, expected, magnitude):
@@ -125,16 +113,13 @@ def test_replay_quantizes_only_selected_linear_input():
     torch.testing.assert_close(linear(x), expected)
 
 
-@GLUON_FP8
 @FP8_HARDWARE
 def test_token_fp8_codes_match_independent_torch_oracle():
     x = torch.randn((3, 128), device="cuda", dtype=torch.bfloat16)
     x[0].zero_()
     x[1, 0] = 400
     x[2, 1] = -500
-    codes = torch.empty(x.shape, device="cuda", dtype=torch.float8_e4m3fn)
-    scales = torch.empty((3,), device="cuda", dtype=torch.float32)
-    _token_fp8_quant[(3,)](x, codes, scales, 128, 128, num_warps=4)
+    codes, scales = fp8_pack(x)
     amax = x.float().abs().amax(dim=-1)
     reference_scales = torch.where(amax > 0, amax / 448.0, 1.0)
     reference_codes = (x.float() / reference_scales[:, None]).clamp(-448, 448).to(torch.float8_e4m3fn)
@@ -243,12 +228,11 @@ def _round_toward_zero_to_fp16(value: torch.Tensor) -> torch.Tensor:
     return (value.view(torch.int32) & ~0x1FFF).view(torch.float32)
 
 
-@GLUON_FP8
 @FP8_HARDWARE
 def test_token_fp8_rounding_holds_at_e4m3_midpoint_neighbours():
     """Values just above an E4M3 midpoint must round like the Torch oracle.
 
-    ``_token_fp8_quant`` divides by a non-power-of-two token scale, so the value
+    ``fp8_pack`` divides by a non-power-of-two token scale, so the value
     handed to the E4M3 conversion is a general fp32 number. Lowering
     ``.to(tl.float8e4nv)`` to ``cvt.rz.f16.f32`` + ``cvt.rn.satfinite.e4m3x2.f16x2``
     truncates through fp16 first and then mis-rounds every value that sits within
@@ -280,9 +264,7 @@ def test_token_fp8_rounding_holds_at_e4m3_midpoint_neighbours():
         padded[row, 1] = amax.to(torch.bfloat16)
 
     x = padded.to(device="cuda")
-    codes = torch.empty(x.shape, device="cuda", dtype=torch.float8_e4m3fn)
-    scales = torch.empty((x.shape[0],), device="cuda", dtype=torch.float32)
-    _token_fp8_quant[(x.shape[0],)](x, codes, scales, width, width, num_warps=4)
+    codes, scales = fp8_pack(x)
     torch.cuda.synchronize()
 
     row_amax = x.float().abs().amax(dim=-1, keepdim=True)
@@ -293,7 +275,6 @@ def test_token_fp8_rounding_holds_at_e4m3_midpoint_neighbours():
     assert torch.equal(codes.view(torch.uint8), oracle.view(torch.uint8))
 
 
-@GLUON_FP8
 @FP8_HARDWARE
 @pytest.mark.parametrize(
     ("rows", "width", "dtype"),
@@ -338,7 +319,6 @@ def test_fp8_pack_is_bit_exact_with_fp8_token_qdq(rows, width, dtype):
     assert torch.equal(dequantized, fp8_token_qdq(x))
 
 
-@GLUON_FP8
 @FP8_HARDWARE
 def test_fp8_pack_does_not_divide_by_an_underflowed_row_scale():
     """A positive row maximum does not guarantee a positive `amax / 448`.

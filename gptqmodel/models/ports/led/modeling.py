@@ -57,11 +57,11 @@ class LEDLayer(BartDecoderLayer):
         width = config.hidden_size
         if config.is_causal:
             self.self_attn = BartAttn(
-                width, config.attention_heads, config.attention_dropout, is_decoder=True,
+                width, config.attn_heads, config.attention_dropout, is_decoder=True,
                 is_causal=True, config=config, layer_idx=index,
             )
             self.cross_attn = BartAttn(
-                width, config.attention_heads, config.attention_dropout, is_decoder=True,
+                width, config.attn_heads, config.attention_dropout, is_decoder=True,
                 config=config, layer_idx=index,
             )
             self.cross_attn_layer_norm = nn.LayerNorm(width)

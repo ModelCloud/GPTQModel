@@ -123,7 +123,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
                     "mlp": ("up:0:nosrc", "down:1"),
                 },
             ]
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.pad_token_id = config.pad_token_id
         self.post_init()
 
@@ -150,7 +150,7 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
             new_num_tokens, pad_to_multiple_of, mean_resizing=mean_resizing, **kwargs,
         )
         self.config.text_config.vocab = embedding.num_embeddings
-        self.vocab_size = embedding.num_embeddings
+        self.vocab = embedding.num_embeddings
         return embedding
 
     def _multimodal_inputs(self, input_ids, inputs_embeds, pixel_values, attention_mask, labels, position_ids):

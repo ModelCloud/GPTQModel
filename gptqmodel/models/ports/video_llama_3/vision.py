@@ -14,7 +14,7 @@ from ..native.clip.modeling_clip import CLIPMLP
 from ..native.qwen2.modeling_qwen2 import eager_attn_forward
 from ..rotary import SPLIT_HALF, RotaryEmbedding, default_rotary_frequencies
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -33,7 +33,7 @@ class VideoLlama3VisionRotaryEmbedding(RotaryEmbedding):
 
     @staticmethod
     def compute_axial_rope_parameters(config, device=None):
-        axis_width = config.hidden_size // config.attention_heads // 2
+        axis_width = config.hidden_size // config.attn_heads // 2
         return default_rotary_frequencies(axis_width, config.rope_parameters["rope_theta"], device)
 
     def compute_frequencies(self, device=None):
@@ -50,10 +50,10 @@ class VideoLlama3VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.scaling = (config.hidden_size // self.heads) ** -0.5
+        self.scaling = (config.hidden_size // self.attn_heads) ** -0.5
         self.dropout = config.attention_dropout
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
@@ -61,9 +61,9 @@ class VideoLlama3VisionAttn(nn.Module):
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=True):
-        q, k, v = (projection(hidden).unflatten(-1, (self.heads, -1)) for projection in (self.q, self.k, self.v))
+        q, k, v = (projection(hidden).unflatten(-1, (self.attn_heads, -1)) for projection in (self.q, self.k, self.v))
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         frames = zip(*(state.transpose(0, 1).unsqueeze(0).split(frame_lengths, dim=2) for state in (q, k, v)))
         outputs, weights = [], []
         for frame in frames:

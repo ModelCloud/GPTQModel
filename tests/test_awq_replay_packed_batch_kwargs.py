@@ -97,7 +97,7 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
 
     model = _qwen_model(use_dynamic_ntk=dynamic_ntk)
     definition = _qwen_definition(model)
-    attention = model.transformer.h[0].self_attn
+    attn = model.transformer.h[0].self_attn
 
     packed_rows = 15
     x = torch.randn(1, packed_rows, model.config.hidden_size)
@@ -112,7 +112,7 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
         "position_ids": position_ids,
         "_awq_rotary_position_ids": position_ids,
     }
-    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attention)
+    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attn)
 
     # Production drops the per-document ids: `positions` must index the
     # replay's own key axis, and `QWenAttention` ANDs its causal grid into the
@@ -120,7 +120,7 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
     assert "position_ids" not in kwargs
     assert "_awq_rotary_position_ids" in kwargs
 
-    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, kwargs)
+    out_x, kwargs = definition.awq_module_replay_inputs(attn, x, kwargs)
 
     assert out_x is x
     torch.testing.assert_close(
@@ -137,7 +137,7 @@ def test_qwen_awq_replay_rebuilds_positions_and_ntk_alpha(dynamic_ntk):
         torch.testing.assert_close(kwargs["ntk_alpha"], torch.ones(1))
     # The rebuilt context must run at the packed length instead of raising in
     # `apply_rotary_pos_emb` on the stale 9-position vector.
-    output, _ = attention(
+    output, _ = attn(
         x, positions=kwargs["positions"], ntk_alpha=kwargs["ntk_alpha"]
     )
     assert output.shape == x.shape
@@ -162,7 +162,7 @@ def test_nemotron_labs_diffusion_awq_replay_rebuilds_scale_position_ids():
 
     model = _nemotron_model()
     definition = _nemotron_definition(model)
-    attention = model.encoder.layers[0].self_attn
+    attn = model.encoder.layers[0].self_attn
 
     packed_rows = 11
     x = torch.randn(1, packed_rows, model.config.hidden_size)
@@ -178,17 +178,17 @@ def test_nemotron_labs_diffusion_awq_replay_rebuilds_scale_position_ids():
         "block_training": False,
         "_awq_rotary_position_ids": position_ids,
     }
-    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attention)
+    kwargs = AWQProcessor._sanitize_kwargs(None, stale, attn)
 
     # `Ministral3Attention.forward` takes `**kwargs`, so the packed ids reach
     # the hook; this is the branch production uses.
     assert "position_ids" in kwargs
 
-    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, kwargs)
+    out_x, kwargs = definition.awq_module_replay_inputs(attn, x, kwargs)
 
     assert out_x is x
     torch.testing.assert_close(kwargs["scale_position_ids"], position_ids)
     # 11 query rows times a 7-position scale is the exact broadcast failure
     # the stale capture produced; the rebuilt context must run.
-    output, _ = attention(x, **kwargs)
+    output, _ = attn(x, **kwargs)
     assert output.shape == x.shape

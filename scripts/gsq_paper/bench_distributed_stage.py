@@ -220,7 +220,7 @@ def _prepare_batches(layer, rotary, chunks, args, device):
     storage = torch.device('cpu') if args.cached_targets == 'cpu' else device
     dtype = getattr(torch, args.dtype)
     batches = []
-    attention = stage.LlamaGSQAttnStage(layer)
+    attn = stage.LlamaGSQAttnStage(layer)
     mlp = stage.LlamaGSQMLPStage(layer)
     with torch.no_grad():
         for global_index, start, end in chunks:
@@ -230,7 +230,7 @@ def _prepare_batches(layer, rotary, chunks, args, device):
             positions = torch.arange(args.sequence_length, device=device).unsqueeze(0)
             kwargs = {'position_embeddings': rotary(hidden, positions), 'use_cache': False}
             if cached:
-                residual = attention(hidden, **kwargs)
+                residual = attn(hidden, **kwargs)
                 teacher = mlp(residual)
                 payload = (residual.to(storage), teacher.to(storage))
             else:

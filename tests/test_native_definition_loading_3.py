@@ -75,7 +75,7 @@ def _mllama_case():
     text = dict(spec["config"], cross_attention_layers=[1])
     vision = {
         "hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 2, "num_global_layers": 1,
-        "attention_heads": 4, "image_size": 8, "patch_size": 4, "max_num_tiles": 4,
+        "attn_heads": 4, "image_size": 8, "patch_size": 4, "max_num_tiles": 4,
         "intermediate_layers_indices": [0], "vision_output_dim": 32,
     }
     config = config_class(text_config=text, vision_config=vision)

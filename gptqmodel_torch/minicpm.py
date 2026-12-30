@@ -124,7 +124,7 @@ class StandaloneMiniCPM(_MiniCPMDecoder):
 
     def __init__(self, config):
         super().__init__(minicpm_config(config))
-        if self.head_dim * self.config["attention_heads"] != self.config["hidden_size"]:
+        if self.head_dim * self.config["attn_heads"] != self.config["hidden_size"]:
             raise ValueError("MiniCPM requires head_dim = hidden_size / num_attention_heads")
 
 

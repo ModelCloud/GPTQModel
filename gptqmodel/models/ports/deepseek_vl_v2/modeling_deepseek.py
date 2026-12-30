@@ -36,7 +36,7 @@ from ..model_entry import TypedModelBase
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
 from ..native.llama.modeling_llama import eager_attn_forward, rotate_half
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -81,7 +81,7 @@ class DeepseekV2RotaryEmbedding(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dim = config.qk_rope_head_dim if config.use_mla else config.hidden_size // config.attention_heads
+        self.dim = config.qk_rope_head_dim if config.use_mla else config.hidden_size // config.attn_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.base = config.rope_theta
         self.scaling = dict(config.rope_parameters or {})
@@ -247,7 +247,7 @@ class DeepseekV2MoE(nn.Module):
         super().__init__()
         if config.ep_size > 1:
             raise NotImplementedError("Expert parallelism (ep_size > 1) is not supported by the local VL2 port")
-        self.num_experts_per_tok = config.experts_per_token
+        self.experts_per_token = config.experts_per_token
         self.experts = nn.ModuleList(
             [DeepseekV2MLP(config, intermediate_size=config.moe_intermediate_size) for _ in range(config.n_routed_experts)]
         )
@@ -264,7 +264,7 @@ class DeepseekV2MoE(nn.Module):
         hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
         if self.training:
             flat_topk_idx = topk_idx.view(-1)
-            hidden_states = hidden_states.repeat_interleave(self.num_experts_per_tok, dim=0)
+            hidden_states = hidden_states.repeat_interleave(self.experts_per_token, dim=0)
             y = torch.empty_like(hidden_states)
             for i, expert in enumerate(self.experts):
                 y[flat_topk_idx == i] = expert(hidden_states[flat_topk_idx == i])
@@ -311,7 +311,7 @@ class DeepseekV2Attn(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
@@ -322,19 +322,19 @@ class DeepseekV2Attn(nn.Module):
         self.is_causal = True
 
         if self.q_lora_rank is None:
-            self.q = nn.Linear(self.hidden_size, self.num_heads * self.q_head_dim, bias=False)
+            self.q = nn.Linear(self.hidden_size, self.attn_heads * self.q_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(self.hidden_size, config.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = DeepseekV2RMSNorm(config.q_lora_rank)
-            self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.q_head_dim, bias=False)
+            self.q_b_proj = nn.Linear(config.q_lora_rank, self.attn_heads * self.q_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             self.hidden_size, config.kv_lora_rank + config.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = DeepseekV2RMSNorm(config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            config.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            config.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, self.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, self.hidden_size, bias=config.attention_bias)
 
         self.scaling = self.q_head_dim ** (-0.5)
         rope_parameters = config.rope_parameters or {}
@@ -348,7 +348,7 @@ class DeepseekV2Attn(nn.Module):
             q = self.q(hidden_states)
         else:
             q = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states)))
-        q = q.view(bsz, q_len, self.num_heads, self.q_head_dim).transpose(1, 2)
+        q = q.view(bsz, q_len, self.attn_heads, self.q_head_dim).transpose(1, 2)
         q_nope, q_pe = torch.split(q, [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1)
 
         compressed_kv, k_pe = torch.split(
@@ -364,12 +364,12 @@ class DeepseekV2Attn(nn.Module):
         # Invoke the checkpoint-owned projection (also after quantization) instead of absorbing its weight.
         kv_len = compressed_kv.shape[-2]
         kv = self.kv_b_proj(compressed_kv.squeeze(1))
-        kv = kv.view(bsz, kv_len, self.num_heads, self.qk_nope_head_dim + self.v_head_dim).transpose(1, 2)
+        kv = kv.view(bsz, kv_len, self.attn_heads, self.qk_nope_head_dim + self.v_head_dim).transpose(1, 2)
         k_nope, value_states = kv.split([self.qk_nope_head_dim, self.v_head_dim], dim=-1)
         query_states = torch.cat((q_nope, q_pe), dim=-1)
-        key_states = torch.cat((k_nope, k_pe.expand(-1, self.num_heads, -1, -1)), dim=-1)
+        key_states = torch.cat((k_nope, k_pe.expand(-1, self.attn_heads, -1, -1)), dim=-1)
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -386,17 +386,17 @@ class DenseAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
-        self.num_heads = config.attention_heads
-        self.kv_heads = config.key_value_heads
-        self.head_dim = config.hidden_size // self.num_heads
-        if self.num_heads % self.kv_heads or self.head_dim * self.num_heads != config.hidden_size:
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.head_dim = config.hidden_size // self.attn_heads
+        if self.attn_heads % self.key_value_heads or self.head_dim * self.attn_heads != config.hidden_size:
             raise ValueError("Invalid dense attention head dimensions")
-        self.num_key_value_groups = self.num_heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
@@ -408,7 +408,7 @@ class DenseAttn(nn.Module):
         q, k = q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

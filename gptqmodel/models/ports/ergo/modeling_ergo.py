@@ -15,7 +15,7 @@ from ..model_entry import TypedModelBase
 from ..native.gptj.modeling_gptj import rotate_every_two
 from ..native.llama.modeling_llama import eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -46,8 +46,8 @@ class ErgoAttn(nn.Module):
         super().__init__()
         self.config = c
         self.layer_idx = layer_idx
-        self.head_dim = c.hidden_size // c.attention_heads
-        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.head_dim = c.hidden_size // c.attn_heads
+        self.num_key_value_groups = c.attn_heads // c.key_value_heads
         self.kv_width = c.key_value_heads * self.head_dim
         self.fused_qkv = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
         self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
@@ -73,7 +73,7 @@ class ErgoAttn(nn.Module):
             q, k = q * factor, k * factor
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attn(self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
                                  sliding_window=self.sliding_window, **kwargs)
         return self.out(out.reshape_as(hidden_states)), weights

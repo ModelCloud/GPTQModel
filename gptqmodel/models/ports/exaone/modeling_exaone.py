@@ -21,7 +21,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -147,28 +147,28 @@ class ExaoneSelfAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         if position_embeddings is None:
             raise ValueError("EXAONE attention requires rotary position_embeddings")
         batch, length, _ = hidden_states.shape
-        q = self.q(hidden_states).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
-        k = self.k(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        v = self.v(hidden_states).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        q = self.q(hidden_states).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
+        k = self.k(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
+        v = self.v(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         output, weights = attn_interface(
@@ -277,7 +277,7 @@ class ExaoneModel(ExaoneModelBase):
             elif attention_mask.ndim == 4:
                 key_length = cache.get_mask_sizes(length, 0)[0] if cache is not None else key_length
                 valid = (attention_mask.shape[0] in (1, batch)
-                         and attention_mask.shape[1] in (1, self.config.attention_heads)
+                         and attention_mask.shape[1] in (1, self.config.attn_heads)
                          and attention_mask.shape[-2:] == (length, key_length))
             else:
                 valid = False

@@ -73,7 +73,7 @@ NVFP4_HARDWARE = pytest.mark.skipif(
     _capability() != (12, 1),
     reason="GB10 / SM 12.1 required for NVFP4",
 )
-# Every W4A carrier is packed and multiplied by the Triton kernels, so a build
+# Every W4A FP8 GEMM uses Gluon, so a build
 # without the Gluon `mma_v2` FP8 GEMM cannot run any of them. The Gluon
 # ``nvidia.ampere`` module also imports on a HIP build, where it is unusable, so
 # the platform gate is required here as well.

@@ -23,7 +23,7 @@ from ..model_entry import TypedModelBase
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithNoAttention,
     GradientCheckpointingLayer,
     can_return_tuple,
@@ -131,12 +131,12 @@ class Siglip2Attn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        if self.head_dim * self.num_heads != self.embed_dim:
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        if self.head_dim * self.attn_heads != self.embed_dim:
             raise ValueError(
                 f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`:"
-                f" {self.num_heads})."
+                f" {self.attn_heads})."
             )
         self.scale = self.head_dim**-0.5
         self.dropout = config.attention_dropout
@@ -164,9 +164,9 @@ class Siglip2Attn(nn.Module):
         keys = self.k(hidden_states)
         values = self.v(hidden_states)
 
-        queries = queries.view(seq_length, self.num_heads, self.head_dim)
-        keys = keys.view(seq_length, self.num_heads, self.head_dim)
-        values = values.view(seq_length, self.num_heads, self.head_dim)
+        queries = queries.view(seq_length, self.attn_heads, self.head_dim)
+        keys = keys.view(seq_length, self.attn_heads, self.head_dim)
+        values = values.view(seq_length, self.attn_heads, self.head_dim)
 
         if self.use_rope:
             cos, sin = position_embeddings
@@ -174,7 +174,7 @@ class Siglip2Attn(nn.Module):
             queries = queries.squeeze(0)
             keys = keys.squeeze(0)
 
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        interface = ALL_ATTN_FUNCTIONS.get_interface(
             "eager" if output_attentions else self.config._attn_implementation, eager_attn
         )
         dropout = self.dropout if self.training else 0.0
@@ -373,7 +373,7 @@ class Siglip2Encoder(PackedVisionEncoder, nn.Module):
         self.config = config
         self.layers = nn.ModuleList([Siglip2EncoderLayer(config) for _ in range(config.layers_hidden)])
 
-        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.attention_heads // 2)
+        self.rotary_pos_emb = VisionRotaryEmbedding(config.hidden_size // config.attn_heads // 2)
         self.patch_size = config.patch_size
         self.hidden_stride = config.hidden_stride
         self.window_size = config.window_size

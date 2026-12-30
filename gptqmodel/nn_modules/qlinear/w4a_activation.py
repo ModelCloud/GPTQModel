@@ -104,7 +104,7 @@ class W4AActivation:
         if self.mode == "w4a_nvfp4":
             if self.global_scale is None or self.codes.dtype != torch.float4_e2m1fn_x2:
                 raise ValueError("Malformed NVFP4 activation operand.")
-            from .w4a_nvfp4_triton import nvfp4_decode
+            from .w4a_nvfp4_cuda import nvfp4_decode
             result = nvfp4_decode(
                 self.codes, self.scales, self.global_scale, width,
                 torch.float32 if self.token_scale is not None else out_dtype,
@@ -149,7 +149,7 @@ def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | 
                              rotation_applied=rotation_applied, reference=reference)
     if mode == "w4a_nvfp4":
         from ...quantization.activation_floatx import _nvfp4_global_scale_from_amax, normalize_nvfp4_recipe
-        from .w4a_nvfp4_triton import nvfp4_pack_and_swizzle
+        from .w4a_nvfp4_cuda import nvfp4_pack_and_swizzle
         recipe = normalize_nvfp4_recipe(recipe or "least_squares")
         if global_scale is None:
             if rows:

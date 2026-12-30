@@ -40,11 +40,11 @@ class DotsVisionConfig(ModelingConfig):
     def validate_architecture(self):
         if self.embed_dim <= 0 or self.hidden_size <= 0 or self.intermediate_size <= 0:
             raise ValueError("dots_vit widths must be positive")
-        if self.attention_heads <= 0 or self.layers_hidden <= 0:
+        if self.attn_heads <= 0 or self.layers_hidden <= 0:
             raise ValueError("dots_vit head and layer counts must be positive")
-        if self.embed_dim % self.attention_heads:
+        if self.embed_dim % self.attn_heads:
             raise ValueError("dots_vit embed_dim must be divisible by num_attention_heads")
-        head_dim = self.embed_dim // self.attention_heads
+        head_dim = self.embed_dim // self.attn_heads
         if head_dim % 4:
             raise ValueError("dots_vit head_dim must be divisible by 4 for axial RoPE")
         if self.patch_size <= 0:
@@ -129,23 +129,23 @@ class DotsOCRConfig(ModelingConfig):
             if any(layer_type != "full_attention" for layer_type in self.layer_types):
                 raise ValueError("dots_ocr supports full_attention decoder layers only")
 
-        if self.attention_heads <= 0 or self.layers_hidden <= 0:
+        if self.attn_heads <= 0 or self.layers_hidden <= 0:
             raise ValueError("dots_ocr head and layer counts must be positive")
         if self.num_key_value_heads is None:
-            self.num_key_value_heads = self.attention_heads
+            self.num_key_value_heads = self.attn_heads
         if self.head_dim is None:
-            if self.hidden_size % self.attention_heads:
+            if self.hidden_size % self.attn_heads:
                 raise ValueError("dots_ocr hidden_size must be divisible by num_attention_heads")
-            self.head_dim = self.hidden_size // self.attention_heads
+            self.head_dim = self.hidden_size // self.attn_heads
         if self.head_dim % 2:
             raise ValueError("dots_ocr head_dim must be even for split-half RoPE")
         if self.head_dim <= 0:
             raise ValueError("dots_ocr attention geometry must be positive")
-        if self.head_dim * self.attention_heads != self.hidden_size:
+        if self.head_dim * self.attn_heads != self.hidden_size:
             raise ValueError("dots_ocr query width must equal hidden_size")
-        if self.key_value_heads <= 0 or self.key_value_heads > self.attention_heads:
+        if self.key_value_heads <= 0 or self.key_value_heads > self.attn_heads:
             raise ValueError("dots_ocr num_key_value_heads must be in [1, num_attention_heads]")
-        if self.attention_heads % self.key_value_heads:
+        if self.attn_heads % self.key_value_heads:
             raise ValueError("dots_ocr query heads must be evenly divisible by KV heads")
 
         super().__post_init__(**kwargs)

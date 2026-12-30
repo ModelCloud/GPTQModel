@@ -21,6 +21,9 @@ These rules apply to config consumed by modeling, registered modules,
 parameters, buffers, local variables that carry the same concept, and modeling
 operation names.
 
+- Use `ATTN` in package-owned constants and registries, including
+  `ALL_ATTN_FUNCTIONS` and `ALL_MASK_ATTN_FUNCTIONS`. Preserve external
+  framework names, environment variables and serialized metadata keys.
 - Spell attention as `Attn` in model class names, including compound names
   such as `LlamaAttn`, `RobertaSelfAttn` and `GPTNeoFlashAttn2`. Use `attn`
   in functions, methods, local objects and factories, for example
@@ -33,7 +36,10 @@ operation names.
   unchanged when renaming the Python objects that use them.
   Keep framework signatures, output fields, configuration properties and
   published checkpoint keys in their required spelling. Examples include
-  `attention_mask`, `output_attentions`, `attention_heads` and `full_attention`.
+  `attention_mask`, `output_attentions`, `num_attention_heads` and `full_attention`.
+  The same rule covers runtime helpers, cache classes, test doubles and benchmark
+  functions. Use `attn_backend_name` and `LinearAttnLayer`. Keep a framework
+  oracle's original spelling when importing or comparing against it.
 - Use lowercase `snake_case` for functions and variables. Established short attention names `q`, `k`,
   and `v` are canonical for split projections. Fused modules carry the
   `fused_` prefix: `fused_qkv`, `fused_qk`, `fused_kv`, and
@@ -65,12 +71,12 @@ operation names.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
   `q_proj.weight`.
 - Counts use the plural noun being counted. Use `layers_hidden`, `vocab`,
-  `attention_heads`, `key_value_heads`, `experts`, and `experts_per_token`.
+  `attn_heads`, `key_value_heads`, `experts`, and `experts_per_token`.
   Do not add `num_` to a count. Do not use `_size` for a cardinality.
   `hidden_size` and `intermediate_size` describe widths rather than counts.
 - Use one name for one semantic quantity. If two quantities differ by scope,
   layout, ownership, or execution, qualify the name rather than introducing a
-  synonym. Examples include `decoder_layers_hidden`, `swa_attention_heads`,
+  synonym. Examples include `decoder_layers_hidden`, `swa_attn_heads`,
   `expert_width`, and `value_head_dim`.
 - Use nouns for config fields, modules, parameters, and tensors. Use verbs for
   operations, such as `project_qkv`, `split_heads`, `position_qk`,
@@ -128,6 +134,14 @@ container is split or rebuilt.
 
 ### Config ingress and egress
 
+Normalize head counts before deriving head width, repeating keys and values or
+constructing a nested attention group. Duplicate spellings must agree. Save the
+family's wire field, including `attention_heads` for XGLM. The model and its
+attention modules read `attn_heads`. Keep `key_value_heads` independent even
+when both counts are equal. A router, MoE block or causal LM that stores
+a separate routed population count uses `routed_experts`. Expert banks retain `num_experts` where
+the defusion or distributed runtime reads that interface.
+
 The following mappings are representative. A family may add more at its
 config boundary, but it must use the same canonical target when the semantics
 match.
@@ -136,7 +150,9 @@ match.
 | --- | --- |
 | `layers_hidden` | `num_hidden_layers`, `num_layers`, `n_layer`, `n_layers`, and `depth` when the section is a physical layer stack |
 | `vocab` | `vocab_size`, `padded_vocab_size`, and family vocabulary-table row counts when they identify the same quantity |
-| `attention_heads` | `num_attention_heads`, `num_heads`, `n_head`, and `n_heads` |
+| `attn_heads` | `num_attention_heads`, `attention_heads`, `num_heads`, `n_head` and `n_heads` |
+| `attn_heads_per_layer` | `num_attention_heads_per_layer` or legacy `attention_heads_per_layer`. One query head count per physical layer. |
+| `sliding_attention.attn_heads` | `swa_num_attention_heads` for a grouped sliding-window configuration. |
 | `key_value_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
 | `experts` | `num_experts`, `n_routed_experts`, and `num_local_experts` when they identify the routed population |
 | `experts_per_token` | `num_experts_per_tok` and `num_experts_per_token` |
@@ -164,8 +180,8 @@ Modeling code imports framework primitives from
 
 | Module | Provides |
 | --- | --- |
-| `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttentionKwargs`, `Unpack`, `ModelOutput` and the output dataclasses, the generic task heads |
-| `runtime.attention` | `ALL_ATTENTION_FUNCTIONS`, `AttentionInterface`, package-owned SDPA and eager paged-attention backends, `pack_gqa`, `use_gqa_in_sdpa`, `create_position_bias_mask`, `slice_logits_to_keep` |
+| `runtime` | attention backends and `ALL_ATTN_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttnKwargs`, `Unpack`, `ModelOutput` and the output dataclasses, the generic task heads |
+| `runtime.attention` | `ALL_ATTN_FUNCTIONS`, `AttnInterface`, package-owned SDPA and eager paged-attention backends, `pack_gqa`, `use_gqa_in_sdpa`, `create_position_bias_mask`, `slice_logits_to_keep` |
 | `runtime.flex_attention` | package-owned FlexAttention bridge (`flex_attention_forward`, `WrappedFlexAttention`, `compile_friendly_flex_attention`, `make_flex_block_causal_mask`, `get_flex_attention_lse_kwargs`, `repeat_kv`) |
 | `runtime.layers` | `GradientCheckpointingLayer` and the generic task heads (`GenericForSequenceClassification`, `GenericForTokenClassification`, `GenericForQuestionAnswering`) |
 | `runtime.model_output` | package-owned `ModelOutput` (`OrderedDict` behavior, legacy cache aliases, pytree registration) |
@@ -212,14 +228,14 @@ Modeling code imports framework primitives from
 | `runtime.initialization` | the guarded tensor initializers, imported as `init` |
 | `runtime.logging` | `get_logger`, `getLogger`, and the `warning_once` / `info_once` helpers without patching the stdlib logger |
 | `runtime.vision` | packed attention bounds, rotary position ids, window indices, interpolation taps |
-| `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attention_mask`, `create_compression_mask`, `create_masks_for_generate` |
+| `runtime.masking` | `create_causal_mask`, `create_sliding_window_causal_mask`, `create_bidirectional_mask`, `create_chunked_causal_mask`, `create_recurrent_attn_mask`, `create_compression_mask`, `create_masks_for_generate` |
 | `runtime.moe` | `use_experts_implementation`, `ExpertsInterface`, `ALL_EXPERTS_FUNCTIONS` |
 | `runtime.moe_kernels` | optional fused MoE kernel bridges (`deepgemm_bf16_experts_forward`, `sonicmoe_experts_forward`) loaded from Kernel Hub on first use |
 | `runtime.loss` | task losses (`fixed_cross_entropy`, `ForCausalLMLoss`, `ForMaskedLMLoss`, ...) and `LOSS_MAPPING` used by the package model base |
 | `runtime.cache` | package-owned key/value cache classes (`Cache`, `CacheLayerMixin`, `DynamicCache`, `StaticCache`, `EncoderDecoderCache`, the static and compressed layers) with a compatibility metaclass and `__class__` adapter that interoperate with framework cache instances in both directions; see below |
 | `runtime.framework_compat` | shared bridge for package-owned classes with framework counterparts: `FrameworkCompatMeta` accepts framework classes and instances in package `isinstance`/`issubclass` checks, and `FrameworkCompat` exposes an already-loaded framework counterpart through `__class__` without importing Transformers |
-| `runtime.paged_attention_cache` | package-owned `PagedAttentionCache` with its allocators, cache pool, request state, memory handler and distributed helper; uses `runtime.framework_compat` so framework and package `PagedAttentionCache` instances interoperate in both directions |
-| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), `ContinuousMixin` (re-exported from `runtime.continuous_batching`), and `PagedAttentionCache` (`runtime.paged_attention_cache`) |
+| `runtime.paged_attention_cache` | package-owned `PagedAttnCache` with its allocators, cache pool, request state, memory handler and distributed helper; uses `runtime.framework_compat` so framework and package `PagedAttnCache` instances interoperate in both directions |
+| `runtime.generation` | package-owned `GenerationMixin` decode loop (`runtime.generation_mixin`), `GenerationMode`, cache-implementation constants, shared logits processors/warpers and stopping criteria (`runtime.generation_primitives`), streamers (`runtime.generation_streamers`, re-exported through `runtime.generation_primitives`), remaining logits processors and stopping criteria (`runtime.generation_logits`, `runtime.generation_stopping`), candidate generators (`runtime.generation_candidate`), `GenerationConfig`/`CompileConfig`/`ContinuousBatchingConfig`/watermarking configuration (`runtime.generation_config`), watermark processors (`runtime.generation_watermark`), generate output dataclasses (`runtime.generation_outputs`), `ContinuousMixin` (re-exported from `runtime.continuous_batching`), and `PagedAttnCache` (`runtime.paged_attention_cache`) |
 | `runtime.generation_continuous` | compatibility re-export of the package-owned `ContinuousMixin` from `runtime.continuous_batching.continuous_api`; no framework import |
 | `runtime.generation_helpers` | decode-loop helpers replacing framework utilities: `move_to_device`, `prune_linear_layer`, FSDP/distributed checks, `is_sklearn_available`, custom-generate trust gating and requirements validation |
 | `runtime.continuous_batching` | package-owned continuous-batching runtime: request/future state containers, `FIFOScheduler`/`PrefillFirstScheduler`, continuous-batching logits processors, I/O buffers (`ContinuousBatchingIOs`, `HostDeviceIOPair`), config initialization/validation, offloading manager, model runner, manager (`ContinuousBatchProcessor`, `ContinuousBatchingManager`), mixin (`ContinuousMixin`), output routing/background-thread control, and helpers |
@@ -313,9 +329,9 @@ The package-owned KV-cache classes in `runtime.cache` use a compatibility
 metaclass and a `__class__` adapter so framework cache instances satisfy
 package `isinstance`/`issubclass` checks and package cache instances satisfy
 framework checks. `runtime.framework_compat` provides the same contract for
-`PagedAttentionCache` and `GenerationMixin`: `FrameworkCompatMeta` recognizes
+`PagedAttnCache` and `GenerationMixin`: `FrameworkCompatMeta` recognizes
 the framework class by module and name, while `FrameworkCompat` (used by
-`PagedAttentionCache` only) returns the loaded framework counterpart from
+`PagedAttnCache` only) returns the loaded framework counterpart from
 `__class__` without importing Transformers. `GenerationMixin` intentionally
 does not install a `__class__` adapter because it is in every model's MRO and a
 `__class__` descriptor blocks class reassignment used by the defuser; framework
@@ -356,7 +372,7 @@ forward path use the canonical leaf.
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
-| Query gate | `query_gate` inside `self_attn` | Per-head scalar gate on the RoPE-transformed query: `weight` is `[attention_heads, head_dim]`, `bias` is `[attention_heads]`, and its sigmoid output weights two attention contexts. It is not a hidden-size linear projection. |
+| Query gate | `query_gate` inside `self_attn` | Per-head scalar gate on the RoPE-transformed query: `weight` is `[attn_heads, head_dim]`, `bias` is `[attn_heads]`, and its sigmoid output weights two attention contexts. It is not a hidden-size linear projection. |
 | Relative position gate | `relative_position_gate` inside `self_attn` | WavLM applies a content-dependent sigmoid gate per head and frame to a shared relative position table. The gate owns its `projection` and per-head `scale`. |
 | Dynamic convolution generator | `dynamic_conv1d.kernel_generator.input`, `dynamic_conv1d.kernel_generator.output` | Two-stage low-rank projection producing per-channel convolution taps. `input` reduces the hidden width to the generator rank; `output` expands the rank to channel-major, oldest-first taps. The generator is owned by the mixer's convolution, not the attention projections. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
@@ -488,7 +504,21 @@ several spellings or inspect whether a module exists.
 GigaChat 4's attention indexer registers `indexer.q` and `indexer.k`. Its
 released `indexer.wq_b` and `indexer.wk` spellings resolve at checkpoint ingress.
 
+### Family projection layouts
+
+Florence-2 vision maps both window and channel `qkv` to `self_attn.fused_qkv`.
+Rows are query, key and value in that order. Zonos3 Mini stores a bare
+`experts.fused_gate_up` bank with shape `[experts, 2 * intermediate_size, hidden_size]`.
+Zonos3 Small audio owns a linear `fused_gate_up`. Its published `w13` has up
+rows first and gate rows second. Both runtime projections put the gate first.
+Apply generic `gate_up` aliases only within an FFN or expert container.
+Family adapters handle other owners explicitly.
+
 ### DBRX expert banks
+
+Use `transformer.blocks.N.mlp` for routing, expert registration and calibration.
+Accept the published `ffn` path at load time. The inner `experts.mlp` in a
+fused checkpoint identifies the bank and remains distinct from the block.
 
 Original DBRX checkpoints store `w1`, `v1` and `w2` in fused banks. The built-in defuser and standalone loader expose `gate`, `up` and `down` under each numbered expert. Only `w2` is transposed.
 
@@ -541,8 +571,8 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attention_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. |
-| `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. |
+| `attn_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
+| `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |
@@ -561,8 +591,8 @@ that knows the family's external field names.
 | --- | --- |
 | `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
 | `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
-| `sliding_attention` | `attention_heads`, `key_value_heads`, `head_dim` |
-| `lightning` | MiniCPM-SALA Lightning attention's `attention_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
+| `sliding_attention` | `attn_heads`, `key_value_heads`, `head_dim` |
+| `lightning` | MiniCPM-SALA Lightning attention's `attn_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
 | `sparse_config` | MiniCPM-SALA InfLLM-v2 selection geometry. `kernel_size` and `kernel_stride` count tokens per compression window and step. `block_size`, `window_size`, and `dense_len` count tokens per selected block, in the local window, and at the dense-to-sparse threshold. `topk` and `init_blocks` count additional selection slots and pinned initial blocks. |
 | `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
 | `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
@@ -679,7 +709,7 @@ buffer, scaling, or phase plumbing.
 | `mup_embedding_multiplier`, `mup_attn_multiplier`, `mup_width_multiplier` | Phi-3-small MuP factors for multiplying input embeddings, scaling attention scores relative to `1 / head_dim`, and dividing output logits, respectively. |
 | `gegelu` | Phi-3-small gated activation over interleaved gate and up channels. `gegelu_limit` bounds the gate above and the linear branch on both sides before gating. |
 | `input_layernorm`, `post_attn_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
-| `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
+| `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `fused_gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
 | `sampling_offsets`, `sampling_weights` | Deformable cross-attention projections that predict xy sample offsets and per-head sample weight logits across feature levels. |
 | `expert_capacity` | Maximum number of accepted token assignments per expert per sequence during a routing call, for Switch Transformers. |

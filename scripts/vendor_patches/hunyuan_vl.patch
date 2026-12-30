@@ -27,7 +27,7 @@
      r"""
      interpolate_mode (`str`, *optional*, defaults to `"bilinear"`):
          Interpolation mode used when resizing learned patch positional embeddings to match the current image grid.
-@@ -55,6 +60,8 @@
+@@ -55,9 +60,11 @@
      1152
      ```"""
  
@@ -35,7 +35,11 @@
 +    PatchGridConfig = PatchGridConfig
      model_type = "hunyuan_vl_vision"
      base_config_key = "vision_config"
-     attribute_map = {"attention_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}
+-    attribute_map = {"attention_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}
++    attribute_map = {"attn_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}
+ 
+     hidden_act: str = "gelu"
+     hidden_size: int = 1152
 @@ -99,7 +106,7 @@
      checkpoint="tencent/HunyuanOCR",
  )

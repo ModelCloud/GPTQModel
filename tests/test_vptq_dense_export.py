@@ -522,9 +522,9 @@ def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
     save_tokenizer(source)
     model = _quantize(source)
-    attention = model.model.transformer.h[0].self_attn
-    qkv_weight = attention.fused_qkv.dequantize(dtype=torch.float32).detach()
-    proj_weight = attention.out.dequantize(dtype=torch.float32).detach()
+    attn = model.model.transformer.h[0].self_attn
+    qkv_weight = attn.fused_qkv.dequantize(dtype=torch.float32).detach()
+    proj_weight = attn.out.dequantize(dtype=torch.float32).detach()
 
     checkpoint = tmp_path / "checkpoint"
     model.save(dst=checkpoint)

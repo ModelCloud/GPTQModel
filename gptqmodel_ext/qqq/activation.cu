@@ -18,6 +18,11 @@ __device__ float read_value(Scalar x) {
 #endif
 }
 
+// W4A and QQQ share the exact FP32 absolute maximum and 64-bit row addressing.
+#ifdef W4AFP8
+#define cutlass_qqq_quantize cutlass_w4a_quantize
+#endif
+
 extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
     const Scalar* x, signed char* codes, float* scales, int width) {
     long long base = (long long)blockIdx.x * width;
@@ -44,19 +49,37 @@ extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
     if (!lane) maxima[warp] = peak;
     __syncthreads();
     peak = __reduce_max_sync(0xffffffff, lane < THREADS / 32 ? maxima[lane] : 0u);
+#ifdef W4AFP8
+    float scale = __uint_as_float(peak) * (1.f / 448.f);
+    if (scale == 0.f) scale = 1.f;
+#else
     float scale = peak ? __uint_as_float(peak) * (1.f / 127.f) : 1.f;
     if (scale == 0.f) scale = __uint_as_float(1);
+#endif
     if (!threadIdx.x) scales[blockIdx.x] = scale;
     #pragma unroll
     for (int i = 0; i < ITEMS; i += VEC) {
         int col = threadIdx.x * VEC + i * THREADS;
         if (col < width) {
             Output result;
+#ifdef W4AFP8
+            // Direct conversion avoids double rounding through FP16 on Ada.
+            #pragma unroll
+            for (int j = 0; j < VEC; j += 2) {
+                float lo = __fdiv_rn(values[i + j], scale);
+                float hi = VEC == 1 ? 0.f : __fdiv_rn(values[i + j + 1], scale);
+                unsigned short pair;
+                asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(pair) : "f"(hi), "f"(lo));
+                result.v[j] = pair;
+                if (VEC != 1) result.v[j + 1] = pair >> 8;
+            }
+#else
             #pragma unroll
             for (int j = 0; j < VEC; ++j) {
                 float value = __fdiv_rn(values[i + j], scale);
                 result.v[j] = __float2int_rn(fminf(127.f, fmaxf(-128.f, value)));
             }
+#endif
             *(Output*)(codes + base + col) = result;
         }
     }

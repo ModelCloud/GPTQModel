@@ -50,8 +50,8 @@ class MllamaCrossAttnDecoderLayer(_DecoderLayer):
     pass
 
 
-class MllamaCrossAttentionDecoderLayer(_DecoderLayer):
-    pass
+# Simulate the external class name used by legacy checkpoints.
+LegacyCrossAttnDecoderLayer = type("MllamaCrossAttentionDecoderLayer", (_DecoderLayer,), {})
 
 
 class _Rotary(nn.Module):
@@ -184,7 +184,7 @@ def test_mllama_loader_selection_skips_current_cross_attention_decoder_layers():
 
 def test_mllama_loader_selection_skips_legacy_cross_attention_decoder_layers():
     model = _LegacyMllamaWrapper(
-        _LanguageModel(layers=[_DecoderLayer(), MllamaCrossAttentionDecoderLayer()])
+        _LanguageModel(layers=[_DecoderLayer(), LegacyCrossAttnDecoderLayer()])
     )
 
     modules = _loader_selected_modules(model)
@@ -200,7 +200,7 @@ def test_mllama_quantize_layer_skips_cross_attention_decoder_layers():
 
     assert MLlamaQModel.should_quantize_layer(_DecoderLayer(), "layers.0", 0, qcfg)
     assert not MLlamaQModel.should_quantize_layer(
-        MllamaCrossAttentionDecoderLayer(),
+        LegacyCrossAttnDecoderLayer(),
         "layers.1",
         1,
         qcfg,

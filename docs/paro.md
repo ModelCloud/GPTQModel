@@ -272,7 +272,7 @@ intermediates for backward, and the Triton affine backward materialized three
 full-size partials. The forwards now write only the dequantized output and
 small per-group buffers, and the backwards recompute the elementwise factors in
 bounded row chunks (2 Mi elements, 8 MiB FP32) while keeping the per-row
-reductions in Torch for bitwise `grad_scale` parity. The opt-in Triton affine
+reductions in Torch for bitwise `grad_scale` parity. The opt-in CUDA affine
 backward reuses one full-size partial buffer instead of three. The eager torch
 node uses eight row chunks; inside a Dynamo trace it keeps one chunk so the
 compiled graph stays bitwise identical and does not materialize all chunks at
@@ -288,16 +288,25 @@ staging details are in
 
 | Contract field | Paro STE calibration |
 | --- | --- |
-| Operation | Affine and symmetric pseudo-quantize/dequantize straight-through estimator forward and backward; optional Triton affine backward with two recompute kernels and a reused partial buffer |
+| Operation | Affine and symmetric pseudo-quantize/dequantize straight-through estimator forward and backward; optional CUDA affine backward with two recompute kernels and a reused partial buffer |
 | Regimes | CUDA FP32 weights with per-group `(groups, 1)` FP32 qparams; group sizes 32/64/128, bits 2/4/8; training shapes 4096x4096 and 4096x14336; CPU and low-precision weights keep the composed reference graph |
-| Dispatch domain | `_affine_quant_dequant_ste_fused` requires CUDA, FP32 weight/scale/zero-point, `numel % group_size == 0`, `(groups, 1)` qparams, grad enabled and at least one differentiable input; `paro_affine_ste_triton=False` or `paro_sym_ste_triton=False` disables the Triton node; `dynamo_is_compiling()` keeps the pure-torch node |
+| Dispatch domain | `_affine_quant_dequant_ste_fused` requires CUDA, FP32 weight/scale/zero-point, `numel % group_size == 0`, `(groups, 1)` qparams, grad enabled and at least one differentiable input; `paro_affine_ste_cuda=False` or `paro_sym_ste_cuda=False` disables the CUDA node; `dynamo_is_compiling()` keeps the pure-torch node |
 | Layouts | Contiguous `(rows, group_size)` weight view and per-group `(groups, 1)` scale/zero-point; a non-contiguous input weight gets a contiguous kernel view; output has the weight shape and dtype |
 | Numerics | `div_rn` and round-half-to-even `rint` match the composed reference; forward output, weight gradient, scale gradient and explicit zero zero-point gradient are bitwise identical; the FP64 oracle covers exact binary inputs; non-contiguous upstream gradients are compared within `1e-5` tolerance because the reference reduction layout can differ |
 | Determinism | Fixed row order and chunk order; per-row reductions stay in Torch; repeated runs are bitwise identical; no atomics or scheduling-dependent partial order |
-| Arch coverage | RTX 4090 (SM 8.9), torch 2.16.0.dev20261102+cu130, Triton 3.9.0; ROCm and other architectures were not run |
-| Resources | Forward saves the input view plus small per-group buffers; hybrid/symmetric backward allocates one full-size `grad_weight` and bounded 8 MiB FP32 chunks; Triton backward allocates `grad_weight` plus one reused full-size partial; no persistent scratch or cache |
+| Arch coverage | NVIDIA GB10, Torch 2.15.0+cu132. ROCm uses the Torch fallback. |
+| Resources | Forward saves the input view plus small per-group buffers; hybrid/symmetric backward allocates one full-size `grad_weight` and bounded 8 MiB FP32 chunks; CUDA backward allocates `grad_weight` plus one reused full-size partial; no persistent scratch or cache |
 | Runtime contract | No host sync or data-dependent branch; chunk count is fixed (8 eager, 1 compiled); the compiled large-train path keeps one chunk to preserve bitwise parity; no environment switch |
-| Selectability | Triton affine/symmetric nodes are selected by `KernelConfig.paro_affine_ste_triton`, `paro_sym_ste_triton` and `paro_affine_ste_triton_backward` (default `False`); fallback is the torch node or composed reference graph |
+| Selectability | CUDA affine/symmetric nodes are selected by `KernelConfig.paro_affine_ste_cuda`, `paro_sym_ste_cuda` and `paro_affine_ste_cuda_backward` (default `False`); fallback is the torch node or composed reference graph |
+
+On NVIDIA GB10, CUDA reduced median latency across 15 comparisons against the
+previous Triton kernels. CUDA events measured 30 calls after 10 warmups in
+alternating order. Square FP32 weights of width 512, 2048 and 4096 used group
+sizes 64, 32 and 128 respectively. The sweep covered symmetric and affine
+replay, both training forwards, and the opt-in affine forward plus backward.
+At width 4096, affine replay fell from 606.94 to 588.50 µs and the combined
+step from 3494.93 to 3371.23 µs. The training forward alone was effectively
+tied (604.91 versus 604.51 µs).
 
 The regression file is
 [tests/kernels/test_paro_ste_memory.py](../tests/kernels/test_paro_ste_memory.py).

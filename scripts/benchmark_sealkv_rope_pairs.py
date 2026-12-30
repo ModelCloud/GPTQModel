@@ -7,7 +7,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from safetensors import safe_open
 
-from benchmark_sealkv_codec import HOLDOUT, MODEL, attention_metrics, load_codec, make_encoder, qwen_captures, rate_book, reconstruct
+from benchmark_sealkv_codec import HOLDOUT, MODEL, attn_metrics, load_codec, make_encoder, qwen_captures, rate_book, reconstruct
 from benchmark_sealkv_long_context import capture_first_layer
 
 
@@ -51,7 +51,7 @@ def main():
                             kt = reconstruct(codec, k * scale, 2, signs, table, 128, 480, encoder=encode)
                             kt[128:480] /= scale
                             kt[:128], kt[480:] = k[:128], k[480:]
-                            metrics = attention_metrics(q, k, v, kt, vt, 128, 480, 32)
+                            metrics = attn_metrics(q, k, v, kt, vt, 128, 480, 32)
                             writer.writerow((window, layer, head, mode, *metrics[-2:]))
                 sys.stdout.flush()
             return
@@ -67,7 +67,7 @@ def main():
                             return reconstruct(codec, x, 2, signs, table, 128, 480, encoder=encode)
                         kt = k.clone()
                         kt[128:480] = short_replay(k * scale)[128:480] / scale
-                        metrics = attention_metrics(q, k, v, kt, short_replay(v), 128, 480, 32)
+                        metrics = attn_metrics(q, k, v, kt, short_replay(v), 128, 480, 32)
                         writer.writerow((prompt, layer, mode, *metrics[-2:]))
             return
         q_gain, k_gain = gains(0, "q"), gains(0, "k")
@@ -94,7 +94,7 @@ def main():
                 stop = length - 288
                 kt, vt = k[:length].clone(), v[:length].clone()
                 kt[start:stop], vt[start:stop] = khat[start:stop], vhat[start:stop]
-                metrics = attention_metrics(q[:, :length], k[:length], v[:length], kt, vt, start, stop, 32)
+                metrics = attn_metrics(q[:, :length], k[:length], v[:length], kt, vt, start, stop, 32)
                 writer.writerow((args.head, length, mode, *metrics))
                 sys.stdout.flush()
 

@@ -1835,7 +1835,7 @@ def test_indexer_receives_direct_query_or_scaled_query_latent(q_lora_rank):
     with deterministic_cpu(), torch.inference_mode():
         config = GigaChat4Config(**tiny_values(q_lora_rank=q_lora_rank))
         model = GigaChat4ForCausalLM(config).eval()
-        attention = model.model.layers[1].self_attn
+        attn = model.model.layers[1].self_attn
         captured = {}
 
         def capture_branch(module, args, output):
@@ -1853,16 +1853,16 @@ def test_indexer_receives_direct_query_or_scaled_query_latent(q_lora_rank):
                     capture_branch
                 )
             )
-            assert hasattr(attention, "q")
-            assert not hasattr(attention, "q_a_proj")
+            assert hasattr(attn, "q")
+            assert not hasattr(attn, "q_a_proj")
         else:
             hooks.append(
-                attention.q_a_layernorm.register_forward_hook(capture_branch)
+                attn.q_a_layernorm.register_forward_hook(capture_branch)
             )
-            assert hasattr(attention, "q_a_proj")
-            assert not hasattr(attention, "q")
+            assert hasattr(attn, "q_a_proj")
+            assert not hasattr(attn, "q")
         hooks.append(
-            attention.indexer.q.register_forward_pre_hook(
+            attn.indexer.q.register_forward_pre_hook(
                 capture_index_input, with_kwargs=True
             )
         )
@@ -1885,10 +1885,10 @@ def test_mla_scaling_and_attention_gate_toggles():
             **tiny_values(use_mla_scaling_factor=False, gated_attention=False)
         )
         model = GigaChat4ForCausalLM(config).eval()
-        attention = model.model.layers[1].self_attn
-        assert attention.alpha_q == 1.0
-        assert attention.alpha_kv == 1.0
-        assert not hasattr(attention, "gate")
+        attn = model.model.layers[1].self_attn
+        assert attn.alpha_q == 1.0
+        assert attn.alpha_kv == 1.0
+        assert not hasattr(attn, "gate")
         logits = model(torch.tensor([[1, 5, 7]]), use_cache=False).logits
         assert torch.isfinite(logits).all()
 

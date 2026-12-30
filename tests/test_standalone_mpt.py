@@ -7,7 +7,6 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -40,7 +39,7 @@ def packed(request, tmp_path_factory):
     with torch.random.fork_rng():
         torch.manual_seed(823)
         model = MptForCausalLM(config).half().eval()
-        model.save(source, shard=ShardConfig(layout="flat", max_shard_size="48KB"))
+        model.save_pretrained(source, max_shard_size="48KB")
     if not clipped:
         file = source / "config.json"
         raw = json.loads(file.read_text())
@@ -151,8 +150,8 @@ def test_released_7b_shapes_and_tied_head():
     shapes = _source_shapes(model)[0]
     assert len(shapes) == 195
     assert model.lm_head.weight is model.transformer.token_embedding.weight
-    assert shapes["transformer.blocks.31.attn.fused_qkv.weight"] == (12288, 4096)
-    assert shapes["transformer.blocks.31.ffn.up.weight"] == (16384, 4096)
+    assert shapes["transformer.blocks.31.self_attn.fused_qkv.weight"] == (12288, 4096)
+    assert shapes["transformer.blocks.31.mlp.up.weight"] == (16384, 4096)
 
 
 def test_native_mpt_builds_alibi_only_for_live_keys_or_static_capacity():

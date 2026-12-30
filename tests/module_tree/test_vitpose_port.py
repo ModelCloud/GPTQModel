@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -27,6 +28,52 @@ _TINY["backbone_config"].update(
     out_features=["stage2"],
 )
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def _tiny(plus):
+    if not plus:
+        return _TINY
+    config = json.loads((_PORT / "plus/config.json").read_text())
+    config["backbone_config"].update(_TINY["backbone_config"])
+    config["backbone_config"].update(num_experts=6, part_features=8, mlp_ratio=2)
+    return config
+
+
+def test_pose_plus_plan():
+    with torch.device("meta"):
+        model = VitPoseForPoseEstimation(VitPoseConfig.load(_PORT / "plus"))
+    inventory = {key: list(value.shape) for key, value in model.state_dict().items()}
+    assert len(inventory) == 355
+    assert hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest() == (
+        "d55a80abaee0dde2de56c434751847bd5133825e62625055a43e276c580fe3d5"
+    )
+    plan = ModulePlan.from_tree(VitPoseQModel.module_tree)
+    for layer in model.vit.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert not VitPoseQModel.awq_fold_declarations(None, layer)
+
+
+@torch.inference_mode()
+def test_pose_plus_mixed_experts():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = _tiny(True)
+    reference = oracle.VitPoseForPoseEstimation(
+        oracle.VitPoseConfig(**config, attn_implementation="eager")
+    ).eval()
+    model = VitPoseForPoseEstimation(VitPoseConfig(**config, attn_implementation="eager")).eval()
+    model.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
+    pixels = torch.randn(1, 3, 256, 192).expand(4, -1, -1, -1)
+    indices = torch.tensor([5, 0, 2, 5])
+    expected = reference(pixel_values=pixels, dataset_index=indices, output_hidden_states=True)
+    actual = model(pixel_values=pixels, dataset_index=indices, output_hidden_states=True)
+    assert not torch.equal(expected.hidden_states[1][0], expected.hidden_states[1][1])
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.heatmaps, expected.heatmaps)
+    torch.testing.assert_close(actual.heatmaps[0], actual.heatmaps[3])
+    for invalid in (None, indices.tolist(), indices[:1], indices.float(), indices - 1, indices + 1):
+        with pytest.raises(ValueError, match="dataset_index"):
+            model(pixels, dataset_index=invalid)
 
 
 def test_pose_released_plan():
@@ -62,15 +109,19 @@ def test_pose_shared_position_offset_and_grid():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("plus", [False, True])
+def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe, plus):
     source = tmp_path / "variants/base"
-    dense = VitPoseForPoseEstimation(VitPoseConfig(**_TINY)).eval().bfloat16()
+    dense = VitPoseForPoseEstimation(VitPoseConfig(**_tiny(plus))).eval().bfloat16()
     state = dense.state_dict()
     for name in (
         "backbone.encoder.layer.0.attention.attention.query.weight",
         "backbone.embeddings.position_embeddings",
     ):
         state[name] = state.pop(checkpoint_key(name))
+    if plus:
+        for name in ("backbone.encoder.layer.0.mlp.fc2.weight", "backbone.encoder.layer.0.mlp.experts.5.bias"):
+            state[name] = state.pop(checkpoint_key(name))
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(
         (_PORT / "preprocessor_config.json").read_text(), encoding="utf-8"
@@ -81,6 +132,9 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     rng = torch.Generator().manual_seed(61)
     images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, boxes=[[[0, 0, 59, 61]]], return_tensors="pt")) for im in images[:4]]
+    if plus:
+        for row in rows:
+            row["dataset_index"] = torch.tensor([0])
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
@@ -94,6 +148,8 @@ def test_vitpose_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], boxes=[[[0, 0, 59, 61]]], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 256, 192)
+    if plus:
+        inputs["dataset_index"] = torch.tensor([5])
     inputs["pixel_values"] = inputs.pixel_values.bfloat16()
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).heatmaps, working(**inputs).heatmaps, atol=0, rtol=0)

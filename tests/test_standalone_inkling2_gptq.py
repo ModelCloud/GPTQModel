@@ -40,7 +40,7 @@ def _calibration_samples(media):
 
 def _capture(model, media, layer_index, samples):
     backbone = model.model.language_model if media else model.model
-    attention = backbone.layers[layer_index].self_attn
+    attn = backbone.layers[layer_index].self_attn
     visits = defaultdict(list)
 
     def hook(name):
@@ -48,7 +48,7 @@ def _capture(model, media, layer_index, samples):
             visits[name].append(args[0].flatten(0, 1).clone())
         return collect
 
-    handles = [attention.get_submodule(name).register_forward_pre_hook(hook(name)) for name in _ATTN]
+    handles = [attn.get_submodule(name).register_forward_pre_hook(hook(name)) for name in _ATTN]
     try:
         for row in samples:
             model(**row, use_cache=False)

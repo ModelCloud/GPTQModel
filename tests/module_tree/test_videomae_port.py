@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.videomae import VideoMAEQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.videomae.checkpoint import checkpoint_key
 from gptqmodel.models.ports.videomae.configuration import VideoMAEConfig
-from gptqmodel.models.ports.videomae.modeling import VideoMAEForVideoClassification
+from gptqmodel.models.ports.videomae.modeling import VideoMAEForPreTraining, VideoMAEForVideoClassification
 from gptqmodel.weight_loader import safe_open
 
 
@@ -62,10 +62,49 @@ def test_videomae_classifier_matches_reference():
         native(pixels[:, :-1])
 
 
+def test_pretraining_decoder_inventory():
+    config = VideoMAEConfig.load(Path(__file__).parents[1] / "fixtures/ports/videomae/pretraining")
+    with torch.device("meta"):
+        model = VideoMAEForPreTraining(config)
+    assert len(model.state_dict()) == 250
+    assert model.decoder.prediction.weight.shape == (1536, 384)
+    assert model.decoder.input_projection.weight.shape == (384, 768)
+    assert model.videomae.final_layernorm.eps == 1e-12
+
+
+_PRETRAIN = dict(**_TINY, decoder_hidden_size=24, decoder_num_attention_heads=3, decoder_intermediate_size=48,
+                 decoder_num_hidden_layers=1, use_mean_pooling=False)
+
+
+@torch.inference_mode()
+def test_pretraining_masked_tubelet_order():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    opts = dict(**_PRETRAIN, attn_implementation="eager")
+    with torch.random.fork_rng():
+        torch.manual_seed(39)
+        reference = oracle.VideoMAEForPreTraining(oracle.VideoMAEConfig(**opts)).eval()
+    native = VideoMAEForPreTraining(VideoMAEConfig(**opts)).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 2 * 4 * 3 * 16 * 16).reshape(2, 4, 3, 16, 16)
+    mask = torch.arange(32)[None] % 4 != torch.tensor([[0], [3]])
+    expected = reference(pixels, bool_masked_pos=mask)
+    actual = native(pixels, bool_masked_pos=mask)
+    assert actual.logits.shape == (2, 24, 96)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=2e-6, rtol=2e-5)
+    torch.testing.assert_close(actual.loss, expected.loss, atol=2e-6, rtol=2e-5)
+    for bad in (mask.long(), mask[:, :-1], torch.ones_like(mask)):
+        with pytest.raises(ValueError):
+            native(pixels, bool_masked_pos=bad)
+    mask[0, 0] = True
+    with pytest.raises(ValueError, match="same positive"):
+        native(pixels, bool_masked_pos=mask)
+
+
+@pytest.mark.parametrize("architecture,options", [(VideoMAEForVideoClassification, _TINY), (VideoMAEForPreTraining, _PRETRAIN)])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe, architecture, options):
     source = tmp_path / "variants/base"
-    dense = VideoMAEForVideoClassification(VideoMAEConfig(**_TINY)).eval().bfloat16()
+    dense = architecture(VideoMAEConfig(**options)).eval().bfloat16()
     state = dense.state_dict()
     for leaf in ("q", "v"):
         state[f"videomae.encoder.layer.0.attention.attention.{leaf}_bias"] = state.pop(
@@ -75,7 +114,7 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe):
         "videomae.encoder.layers.0.self_attn.q.weight"
     )
     dense.save(source, state_dict=state, save_original_format=False)
-    direct = VideoMAEForVideoClassification.load(source, local_files_only=True, dtype=torch.bfloat16)
+    direct = architecture.load(source, local_files_only=True, dtype=torch.bfloat16)
     torch.testing.assert_close(direct.state_dict(), dense.state_dict(), rtol=0, atol=0)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
@@ -84,6 +123,9 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     rng = torch.Generator().manual_seed(61)
     clips = torch.randint(0, 256, (5, 4, 3, 21, 19), generator=rng, dtype=torch.uint8)
     rows = [dict(working.processor(im, return_tensors="pt")) for im in clips[:4]]
+    if architecture is VideoMAEForPreTraining:
+        for idx, row in enumerate(rows):
+            row["bool_masked_pos"] = torch.arange(32)[None] % 4 != idx
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
@@ -96,6 +138,8 @@ def test_videomae_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
     assert packed.tokenizer is None
     inputs = packed.processor(clips[-1], return_tensors="pt")
+    if architecture is VideoMAEForPreTraining:
+        inputs["bool_masked_pos"] = torch.arange(32)[None] % 2 == 0
     assert inputs.pixel_values.shape == (1, 4, 3, 16, 16)
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)

@@ -12,7 +12,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -41,22 +41,22 @@ class GPTNeoXAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         width = config.hidden_size
-        self.head_size = width // config.attention_heads
-        self.scaling = self.head_size ** -0.5
+        self.head_dim = width // config.attn_heads
+        self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        self.rotary_ndims = int(self.head_size * config.rope_parameters.get("partial_rotary_factor", 1.0))
+        self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config.attention_bias)
         self.out = nn.Linear(width, width, bias=config.attention_bias)
 
     def forward(self, hidden_states, attention_mask, layer_past=None, position_embeddings=None, **kwargs):
         batch, length = hidden_states.shape[:2]
-        packed = self.fused_qkv(hidden_states).reshape(batch, length, -1, 3 * self.head_size).transpose(1, 2)
+        packed = self.fused_qkv(hidden_states).reshape(batch, length, -1, 3 * self.head_dim).transpose(1, 2)
         query, key, value = packed.chunk(3, dim=-1)
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,
@@ -121,9 +121,9 @@ class GPTNeoXModelBase(NativeModelBase):
 class GPTNeoXModel(GPTNeoXModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.padding_idx = config.pad_token_id
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size)
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size)
         self.emb_dropout = nn.Dropout(config.hidden_dropout)
         self.layers = nn.ModuleList(GPTNeoXLayer(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -183,7 +183,7 @@ class GPTNeoXForCausalLM(GPTNeoXModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.gpt_neox = GPTNeoXModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -212,7 +212,7 @@ class GPTNeoXForCausalLM(GPTNeoXModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

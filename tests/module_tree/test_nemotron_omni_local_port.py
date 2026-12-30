@@ -162,16 +162,16 @@ def test_awq_folds_are_neutral_on_every_mixer(kv, latent):
         checked = assert_awq_folds_neutral(NemotronOmniQModel, model, layer, forward, tree=tree)
         groups.append({source: (targets, consumers) for source, targets, consumers in checked})
 
-    mamba, attention, mlp, moe = groups
+    mamba, attn, mlp, moe = groups
     # The gated SSM norm and the scan sit between `in_proj` and `out_proj`.
     assert mamba == {"norm": (["mixer.in_proj"], [])}
     # `o_proj` reads the attention output, never the input norm; with GQA
     # (kv=2) `v_proj`'s width differs from `o_proj`'s input and the group is
     # filtered.
-    assert attention["norm"] == (["mixer.q", "mixer.k", "mixer.v"], [])
-    assert ("mixer.v" in attention) is (kv == 4)
+    assert attn["norm"] == (["mixer.q", "mixer.k", "mixer.v"], [])
+    assert ("mixer.v" in attn) is (kv == 4)
     if kv == 4:
-        assert attention["mixer.v"] == (["mixer.out"], [])
+        assert attn["mixer.v"] == (["mixer.out"], [])
     # relu2 is not homogeneous, so `up` never folds into `down`.
     assert mlp == {"norm": (["mixer.up"], [])}
     routed = [f"mixer.experts.{index}.up" for index in range(4)]

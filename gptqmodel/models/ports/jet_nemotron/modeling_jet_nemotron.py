@@ -13,7 +13,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel.utils.triton_jit import jit
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast
 
@@ -21,7 +20,7 @@ from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -43,126 +42,21 @@ from .checkpoint import weight_mapping
 from .configuration_jet_nemotron import JetNemotronConfig
 
 
-_TRITON_MM_KERNEL = None
-
-
-def _triton_bf16_mm(a, b):
-    """FP32-accumulated BF16 matrix multiplication for chunk state terms.
-
-    The reference gated-delta chunk kernel evaluates its state products with
-    BF16 tensor-core operands and an FP32 accumulator. CPU and Triton-less
-    environments fall back to an FP32 matmul over BF16-rounded operands.
-    """
-
-    def fallback(left, right):
-        return torch.matmul(
-            left.to(torch.bfloat16).to(torch.float32),
-            right.to(torch.bfloat16).to(torch.float32),
-        )
-
+def _bf16_state_mm(a, b):
+    """Multiply BF16-rounded chunk operands with FP32 accumulation."""
     needs_grad = torch.is_grad_enabled() and (a.requires_grad or b.requires_grad)
-    if needs_grad or a.device.type != "cuda" or a.numel() == 0 or b.numel() == 0:
-        return fallback(a, b)
-    try:
-        import triton
-        import triton.language as tl
-    except ImportError:
-        return fallback(a, b)
+    if (a.device.type != "cuda" or torch.version.hip is not None or needs_grad
+            or not a.numel() or not b.numel() or torch.cuda.get_device_capability(a.device)[0] < 8):
+        return torch.matmul(_bf16_round(a), _bf16_round(b))
 
-    global _TRITON_MM_KERNEL
-    if _TRITON_MM_KERNEL is None:
-        @jit
-        def kernel(
-            A,
-            B,
-            C,
-            M,
-            N,
-            K,
-            stride_ab,
-            stride_am,
-            stride_ak,
-            stride_bb,
-            stride_bk,
-            stride_bn,
-            stride_cb,
-            stride_cm,
-            stride_cn,
-            BM: tl.constexpr,
-            BN: tl.constexpr,
-            BK: tl.constexpr,
-        ):
-            pid_b = tl.program_id(0)
-            pid_m = tl.program_id(1)
-            pid_n = tl.program_id(2)
-            offs_m = pid_m * BM + tl.arange(0, BM)
-            offs_n = pid_n * BN + tl.arange(0, BN)
-            acc = tl.zeros((BM, BN), dtype=tl.float32)
-            for k0 in range(0, K, BK):
-                offs_k = k0 + tl.arange(0, BK)
-                a_tile = tl.load(
-                    A
-                    + pid_b * stride_ab
-                    + offs_m[:, None] * stride_am
-                    + offs_k[None, :] * stride_ak,
-                    mask=(offs_m[:, None] < M) & (offs_k[None, :] < K),
-                    other=0.0,
-                )
-                b_tile = tl.load(
-                    B
-                    + pid_b * stride_bb
-                    + offs_k[:, None] * stride_bk
-                    + offs_n[None, :] * stride_bn,
-                    mask=(offs_k[:, None] < K) & (offs_n[None, :] < N),
-                    other=0.0,
-                )
-                acc += tl.dot(a_tile, b_tile, out_dtype=tl.float32)
-            tl.store(
-                C
-                + pid_b * stride_cb
-                + offs_m[:, None] * stride_cm
-                + offs_n[None, :] * stride_cn,
-                acc,
-                mask=(offs_m[:, None] < M) & (offs_n[None, :] < N),
-            )
-
-        _TRITON_MM_KERNEL = kernel
-
-    kernel = _TRITON_MM_KERNEL
     lead = torch.broadcast_shapes(a.shape[:-2], b.shape[:-2])
-    a = a.expand(*lead, a.shape[-2], a.shape[-1])
-    b = b.expand(*lead, b.shape[-2], b.shape[-1])
-    batch = 1
-    for size in lead:
-        batch *= size
-    m, k = a.shape[-2], a.shape[-1]
+    m, k = a.shape[-2:]
+    if k != b.shape[-2]:
+        raise ValueError("Jet-Nemotron state product requires matching inner dimensions")
     n = b.shape[-1]
-    a = a.reshape(batch, m, k).contiguous().to(torch.bfloat16)
-    b = b.reshape(batch, k, n).contiguous().to(torch.bfloat16)
-    out = torch.empty(batch, m, n, device=a.device, dtype=torch.float32)
-    block = 32
-    grid = (batch, triton.cdiv(m, block), triton.cdiv(n, block))
-    kernel[grid](
-        a,
-        b,
-        out,
-        m,
-        n,
-        k,
-        a.stride(0),
-        a.stride(1),
-        a.stride(2),
-        b.stride(0),
-        b.stride(1),
-        b.stride(2),
-        out.stride(0),
-        out.stride(1),
-        out.stride(2),
-        block,
-        block,
-        block,
-    )
-    return out.reshape(*lead, m, n)
+    left = a.expand(*lead, m, k).reshape(-1, m, k).bfloat16()
+    right = b.expand(*lead, k, n).reshape(-1, k, n).bfloat16()
+    return torch.bmm(left, right, out_dtype=torch.float32).reshape(*lead, m, n)
 
 
 def _bf16_round(tensor):
@@ -217,13 +111,13 @@ def _chunk_delta_rule(q, k, v, g, beta, initial_state, chunk_size=16):
     outputs = []
     for block in range(blocks):
         qbi, kbi, logd = qb[:, :, block], kb[:, :, block], gate[:, :, block]
-        history_state = _bf16_round(_triton_bf16_mm(history_keys[:, :, block], state))
+        history_state = _bf16_round(_bf16_state_mm(history_keys[:, :, block], state))
         delta = corrections[:, :, block] - history_state
         qk_dot = torch.matmul(qbi, kbi.transpose(-1, -2))
         weights = (qk_dot * decay[:, :, block]).tril()
         logd_exp = logd.exp()
         qg = qbi * logd_exp.unsqueeze(-1)
-        q_state = _triton_bf16_mm(qg, state)
+        q_state = _bf16_state_mm(qg, state)
         w_delta = torch.matmul(weights, delta)
         block_out = _bf16_round(q_state) + w_delta
         block_out = block_out - w_delta + _bf16_round(w_delta)
@@ -325,14 +219,14 @@ class JetNemotronAttn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=True)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=True)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=True)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=True)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -351,7 +245,7 @@ class JetNemotronAttn(nn.Module):
                 k, v = k[:, :, -keep:, :], v[:, :, -keep:, :]
             else:
                 k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attn(

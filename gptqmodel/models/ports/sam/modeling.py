@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.attention import eager_attn
+
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple
 from ..vitmatte.modeling import MatteLayer
@@ -19,6 +21,8 @@ class ChannelNorm(nn.LayerNorm):
 
 
 class Prompts(nn.Module):
+    point_labels = 2
+
     def __init__(self):
         super().__init__()
         self.point_embed = nn.ModuleList(nn.Embedding(1, 256) for _ in range(4))
@@ -32,6 +36,9 @@ class Prompts(nn.Module):
         m.layer_norm1 = ChannelNorm(4, eps=1e-6)
         m.layer_norm2 = ChannelNorm(16, eps=1e-6)
 
+    def point_weight(self, i):
+        return self.point_embed[i].weight
+
     def forward(self, encode, points, labels, boxes, masks):
         sparse = []
         if points is not None:
@@ -41,13 +48,13 @@ class Prompts(nn.Module):
                 points = F.pad(points, (0, 0, 0, 1))
                 labels = F.pad(labels, (0, 1), value=-1)
             x = encode(points + 0.5)
-            for i in range(2):
-                x = x + (labels == i).unsqueeze(-1) * self.point_embed[i].weight
+            for i in range(self.point_labels):
+                x = x + (labels == i).unsqueeze(-1) * self.point_weight(i)
             x = torch.where((labels == -1).unsqueeze(-1), self.not_a_point_embed.weight, x)
             sparse.append(x.masked_fill((labels == -10).unsqueeze(-1), 0))
         if boxes is not None:
             corners = encode(boxes.unflatten(-1, (2, 2)) + 0.5)
-            sparse.append(corners + torch.cat([self.point_embed[i].weight for i in (2, 3)]))
+            sparse.append(corners + torch.cat([self.point_weight(i) for i in (2, 3)]))
         dense = self.no_mask_embed.weight.reshape(1, 256, 1, 1)
         if masks is not None:
             m = self.mask_embed
@@ -57,28 +64,37 @@ class Prompts(nn.Module):
 
 
 class MaskAttn(nn.Module):
-    def __init__(self, width=128):
+    def __init__(self, width=128, *, attn_implementation="sdpa"):
         super().__init__()
+        self.attn_implementation = attn_implementation
         self.q = nn.Linear(256, width)
         self.k = nn.Linear(256, width)
         self.v = nn.Linear(256, width)
         self.out = nn.Linear(width, 256)
+
+    def set_attn_implementation(self, implementation):
+        if implementation not in ("eager", "sdpa"):
+            raise ValueError(f"SAM mask attention does not support {implementation!r}")
+        self.attn_implementation = implementation
 
     def forward(self, q, k, v):
         def split(x):
             return x.unflatten(-1, (8, -1)).transpose(1, 2)
 
         a, b, c = split(self.q(q)), split(self.k(k)), split(self.v(v))
+        if self.attn_implementation == "eager":
+            attended, _ = eager_attn(self, a, b, c, None, a.shape[-1] ** -0.5, 0.0)
+            return self.out(attended.flatten(2))
         result = F.scaled_dot_product_attention(a, b, c)
         return self.out(result.transpose(1, 2).flatten(2))
 
 
 class TwoWayLayer(nn.Module):
-    def __init__(self):
+    def __init__(self, attn_implementation="sdpa"):
         super().__init__()
-        self.self_attn = MaskAttn(256)
-        self.cross_attn_token_to_image = MaskAttn()
-        self.cross_attn_image_to_token = MaskAttn()
+        self.self_attn = MaskAttn(256, attn_implementation=attn_implementation)
+        self.cross_attn_token_to_image = MaskAttn(attn_implementation=attn_implementation)
+        self.cross_attn_image_to_token = MaskAttn(attn_implementation=attn_implementation)
         self.layer_norm1 = nn.LayerNorm(256, eps=1e-6)
         self.layer_norm2 = nn.LayerNorm(256, eps=1e-6)
         self.layer_norm3 = nn.LayerNorm(256, eps=1e-6)
@@ -86,6 +102,10 @@ class TwoWayLayer(nn.Module):
         self.mlp = nn.Module()
         self.mlp.up = nn.Linear(256, 2048)
         self.mlp.down = nn.Linear(2048, 256)
+
+    def set_attn_implementation(self, implementation):
+        for module in (self.self_attn, self.cross_attn_token_to_image, self.cross_attn_image_to_token):
+            module.set_attn_implementation(implementation)
 
     def forward(self, t, x, seed, pos, first):
         t = self.layer_norm1(self.self_attn(t, t, t) if first else t + self.self_attn(t + seed, t + seed, t))
@@ -106,13 +126,13 @@ class MaskHead(nn.Module):
 
 
 class MaskDecoder(nn.Module):
-    def __init__(self):
+    def __init__(self, attn_implementation="sdpa"):
         super().__init__()
         self.iou_token = nn.Embedding(1, 256)
         self.mask_tokens = nn.Embedding(4, 256)
         self.transformer = nn.Module()
-        self.transformer.layers = nn.ModuleList(TwoWayLayer() for _ in range(2))
-        self.transformer.final_attn_token_to_image = MaskAttn()
+        self.transformer.layers = nn.ModuleList(TwoWayLayer(attn_implementation) for _ in range(2))
+        self.transformer.final_attn_token_to_image = MaskAttn(attn_implementation=attn_implementation)
         self.transformer.layer_norm_final_attn = nn.LayerNorm(256, eps=1e-6)
         self.upscale_conv1 = nn.ConvTranspose2d(256, 64, 2, 2)
         self.upscale_layer_norm = ChannelNorm(64, eps=1e-6)
@@ -120,10 +140,18 @@ class MaskDecoder(nn.Module):
         self.iou_prediction_head = MaskHead(4)
         self.output_hypernetworks_mlps = nn.ModuleList(MaskHead(32) for _ in range(4))
 
+    def set_attn_implementation(self, implementation):
+        for layer in self.transformer.layers:
+            layer.set_attn_implementation(implementation)
+        self.transformer.final_attn_token_to_image.set_attn_implementation(implementation)
+
     def forward(self, features, pos, sparse, multi):
+        return self.decode(features, pos, sparse, multi, skip=None)
+
+    def decode(self, features, pos, sparse, multi, skip):
         b, c, h, w = features.shape
         n = 1 if sparse is None else sparse.shape[1]
-        seed = torch.cat([self.iou_token.weight, self.mask_tokens.weight]).expand(b, n, -1, -1)
+        seed = self.tokens().expand(b, n, -1, -1)
         if sparse is not None:
             seed = torch.cat([seed, sparse], 2)
         t = seed = seed.flatten(0, 1)
@@ -133,11 +161,27 @@ class MaskDecoder(nn.Module):
             t, x = layer(t, x, seed, pos, i == 0)
         t = tr.layer_norm_final_attn(t + tr.final_attn_token_to_image(t + seed, x + pos, x))
         x = x.transpose(1, 2).reshape(-1, c, h, w)
-        x = F.gelu(self.upscale_layer_norm(self.upscale_conv1(x)))
-        x = F.gelu(self.upscale_conv2(x))
+        x = self.upscale_conv1(x)
+        if skip is not None:
+            x = x + skip[1].repeat_interleave(n, 0)
+        x = F.gelu(self.upscale_layer_norm(x))
+        x = self.upscale_conv2(x)
+        if skip is not None:
+            x = x + skip[0].repeat_interleave(n, 0)
+        x = F.gelu(x)
+        return self.predict(t, x, b, n, h, w, multi)
+
+    def tokens(self):
+        return torch.cat([self.iou_token.weight, self.mask_tokens.weight])
+
+    def proposals(self, t, x, b, n, h, w):
         weights = torch.stack([head(t[:, i + 1]) for i, head in enumerate(self.output_hypernetworks_mlps)], 1)
         masks = (weights @ x.flatten(2)).reshape(b, n, 4, 4 * h, 4 * w)
         scores = self.iou_prediction_head(t[:, 0]).reshape(b, n, 4)
+        return scores, masks
+
+    def predict(self, t, x, b, n, h, w, multi):
+        scores, masks = self.proposals(t, x, b, n, h, w)
         keep = slice(1, None) if multi else slice(1)
         return SamOutput(iou_scores=scores[:, :, keep], pred_masks=masks[:, :, keep])
 
@@ -152,6 +196,7 @@ class SamModel(TypedModelBase):
     config_class = SamConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
+    _supports_sdpa = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -166,6 +211,8 @@ class SamModel(TypedModelBase):
             v,
             residual_block_indices=[],
             window_block_indices=[i for i in range(v["num_hidden_layers"]) if i not in v["global_attn_indexes"]],
+            _attn_implementation=config._attn_implementation,
+            _fp32_softmax=True,
         )
         self.encoder = nn.Module()
         self.encoder.layers = nn.ModuleList(MatteLayer(d, spec, i) for i in range(v["num_hidden_layers"]))
@@ -177,8 +224,15 @@ class SamModel(TypedModelBase):
         self.shared_image_embedding = nn.Module()
         self.shared_image_embedding.register_buffer("positional_embedding", torch.randn(2, 128))
         self.prompt_encoder = Prompts()
-        self.mask_decoder = MaskDecoder()
+        self.mask_decoder = MaskDecoder(config._attn_implementation)
         self.post_init()
+
+    def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
+        super().set_attn_implementation(attn_implementation, allow_all_kernels=allow_all_kernels)
+        implementation = self.config._attn_implementation
+        for layer in self.encoder.layers:
+            layer.set_attn_implementation(implementation)
+        self.mask_decoder.set_attn_implementation(implementation)
 
     def get_input_embeddings(self):
         return self.embeddings.projection
@@ -192,10 +246,14 @@ class SamModel(TypedModelBase):
         x = self.neck.layer_norm1(self.neck.conv1(x.movedim(-1, 1)))
         return self.neck.layer_norm2(self.neck.conv2(x))
 
-    def _encode(self, xy):
+    def _embed_coords(self, coords):
         matrix = self.shared_image_embedding.positional_embedding
-        angle = ((xy.float() / self.size * 2 - 1) @ matrix.float()) * (2 * torch.pi)
-        return torch.cat([angle.sin(), angle.cos()], -1).to(matrix.dtype)
+        coords = (2 * coords - 1).to(matrix.dtype)
+        angle = (coords @ matrix) * (2 * torch.pi)
+        return torch.cat([angle.sin(), angle.cos()], -1)
+
+    def _encode(self, xy):
+        return self._embed_coords(xy / self.size)
 
     @can_return_tuple
     def forward(
@@ -213,25 +271,36 @@ class SamModel(TypedModelBase):
             raise ValueError("Provide either pixel_values or image_embeddings")
         if image_embeddings is None:
             image_embeddings = self.get_image_embeddings(pixel_values)
-        axis = torch.arange(8, self.size, 16, device=image_embeddings.device)
-        pos = self._encode(torch.stack(torch.meshgrid(axis, axis, indexing="xy"), -1)).reshape(1, -1, 256)
+        matrix = self.shared_image_embedding.positional_embedding
+        side = self.size // 16
+        grid = torch.ones((side, side), device=matrix.device, dtype=matrix.dtype)
+        y = (grid.cumsum(dim=0) - 0.5) / side
+        x = (grid.cumsum(dim=1) - 0.5) / side
+        pos = self._embed_coords(torch.stack([x, y], dim=-1)).reshape(1, -1, 256)
         b = image_embeddings.shape[0]
         if image_embeddings.shape != (b, 256, self.size // 16, self.size // 16):
             raise ValueError("Expected SAM image embeddings on the stride-16 grid")
-        if input_points is not None and (
-            input_points.ndim != 4 or input_points.shape[0] != b or input_points.shape[-1] != 2
-        ):
-            raise ValueError("Expected points shaped [images, prompts, clicks, 2]")
-        if input_labels is not None and (input_points is None or input_labels.shape != input_points.shape[:-1]):
-            raise ValueError("Supply one label per point")
-        if input_boxes is not None:
-            if input_boxes.ndim != 3 or input_boxes.shape[0] != b or input_boxes.shape[-1] != 4:
-                raise ValueError("Expected boxes shaped [images, prompts, 4]")
-            if input_points is not None and input_points.shape[1] != input_boxes.shape[1]:
-                raise ValueError("Point sets and boxes must have matching prompt counts")
-        if input_masks is not None:
-            if input_masks.shape != (b, 1, self.size // 4, self.size // 4):
-                raise ValueError("Supply one stride-4 mask per image")
-            input_masks = input_masks.to(image_embeddings.dtype)
+        input_masks = validate_prompts(
+            b, self.size, image_embeddings.dtype, input_points, input_labels, input_boxes, input_masks
+        )
         sparse, dense = self.prompt_encoder(self._encode, input_points, input_labels, input_boxes, input_masks)
         return self.mask_decoder(image_embeddings + dense, pos, sparse, multimask_output)
+
+
+def validate_prompts(b, size, dtype, input_points, input_labels, input_boxes, input_masks):
+    if input_points is not None and (
+        input_points.ndim != 4 or input_points.shape[0] != b or input_points.shape[-1] != 2
+    ):
+        raise ValueError("Expected points shaped [images, prompts, clicks, 2]")
+    if input_labels is not None and (input_points is None or input_labels.shape != input_points.shape[:-1]):
+        raise ValueError("Supply one label per point")
+    if input_boxes is not None:
+        if input_boxes.ndim != 3 or input_boxes.shape[0] != b or input_boxes.shape[-1] != 4:
+            raise ValueError("Expected boxes shaped [images, prompts, 4]")
+        if input_points is not None and input_points.shape[1] != input_boxes.shape[1]:
+            raise ValueError("Point sets and boxes must have matching prompt counts")
+    if input_masks is not None:
+        if input_masks.shape != (b, 1, size // 4, size // 4):
+            raise ValueError("Supply one stride-4 mask per image")
+        input_masks = input_masks.to(dtype)
+    return input_masks

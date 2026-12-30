@@ -109,7 +109,7 @@ class _CaptureQModel:
             compute_device_filter=None,
         )
         self.checkpoint_source = None
-        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
         self.quant_region_timer = None
         self.write_shared_kv_cache = False
 

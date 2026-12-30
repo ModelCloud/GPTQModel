@@ -262,6 +262,10 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "hiera":
+        from .definitions.hiera import hiera_definition
+
+        return hiera_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "swin":
         from .definitions.swin import swin_definition
 
@@ -271,6 +275,21 @@ def local_model_loader_for_config(payload):
         from .definitions.dinov2 import dinov2_definition
 
         return dinov2_definition(payload["model_type"], payload.get("architectures")).loader
+
+    if payload.get("model_type") == "videomae":
+        from .definitions.videomae import videomae_definition
+
+        return videomae_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "hubert":
+        from .definitions.hubert import hubert_definition
+
+        return hubert_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "wav2vec2":
+        from .definitions.wav2vec2 import wav2vec2_definition
+
+        return wav2vec2_definition(payload.get("architectures")).loader
 
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition

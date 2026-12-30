@@ -116,7 +116,7 @@ def _routed_tiny_model(dense_layers, **overrides):
     return model
 
 
-ATTENTION_GROUP = (
+ATTN_GROUP = (
     "input_layernorm",
     ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
 )
@@ -127,11 +127,11 @@ def _expected_groups(layer, experts):
         # The dense MLP's `up_proj -> down_proj` fold is not emitted: the
         # shared planner merges it into the MoE down block and resolves its
         # source from the absent routed-expert `up_proj`.
-        return [ATTENTION_GROUP, ("pre_mlp_layernorm", ["mlp.gate", "mlp.up"])]
+        return [ATTN_GROUP, ("pre_mlp_layernorm", ["mlp.gate", "mlp.up"])]
     gate_up = ["mlp.shared_experts.gate", "mlp.shared_experts.up"]
     for expert in range(experts):
         gate_up += [f"mlp.experts.{expert}.gate", f"mlp.experts.{expert}.up"]
-    return [ATTENTION_GROUP, ("pre_mlp_layernorm", gate_up)] + [
+    return [ATTN_GROUP, ("pre_mlp_layernorm", gate_up)] + [
         (f"{owner}.up", [f"{owner}.down"])
         for owner in ["mlp.shared_experts"] + [f"mlp.experts.{expert}" for expert in range(experts)]
     ]

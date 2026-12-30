@@ -29,7 +29,7 @@ from .w4a_floatx import W4AFP8Linear
 from .w4a_nvfp4 import W4ANVFP4Linear
 
 
-_ATTENTION_ROLES = ("q", "k", "v", "out")
+_ATTN_ROLES = ("q", "k", "v", "out")
 _MLP_ROLES = ("gate", "up", "down")
 
 
@@ -191,7 +191,7 @@ def _final_norm_forward(self, hidden_states: torch.Tensor | W4AActivation) -> to
 def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
                        attention_mask=None, cache=None, **kwargs):
     from gptqmodel.models.ports.native.llama.modeling_llama import (
-        ALL_ATTENTION_FUNCTIONS,
+        ALL_ATTN_FUNCTIONS,
         apply_rotary_pos_emb,
         eager_attn_forward,
     )
@@ -212,7 +212,7 @@ def _attn_forward(self, hidden_states: W4AActivation, position_embeddings=None,
     if cache is not None:
         key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-    attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+    attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
         self.config._attn_implementation, eager_attn_forward,
     )
     attn_output, attn_weights = attn_interface(
@@ -448,7 +448,7 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
     projection_names = []
     headroom_norms = []
     for index, layer in enumerate(layers):
-        attn_names = _resolve_projection_names(layer.self_attn, _ATTENTION_ROLES)
+        attn_names = _resolve_projection_names(layer.self_attn, _ATTN_ROLES)
         mlp_names = _resolve_projection_names(layer.mlp, _MLP_ROLES)
         projection_names.append((attn_names, mlp_names))
         attn = _projections(layer.self_attn, attn_names)

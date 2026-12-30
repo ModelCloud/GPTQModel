@@ -4,13 +4,13 @@
 
 import torch
 from torch import nn
-from ..runtime import is_flash_attention_requested
+from ..runtime import is_flash_attn_requested
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attn_lengths
 
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -36,9 +36,9 @@ class OmniAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.encoder_attention_heads
+        self.attn_heads = config.encoder_attention_heads
         self.num_key_value_groups = 1
-        self.scaling = (config.d_model // self.num_heads) ** -0.5
+        self.scaling = (config.d_model // self.attn_heads) ** -0.5
         self.is_causal = False
         self.k = nn.Linear(config.d_model, config.d_model, bias=config.spatial_convolution)
         self.v = nn.Linear(config.d_model, config.d_model)
@@ -46,18 +46,18 @@ class OmniAudioAttn(nn.Module):
         self.out = nn.Linear(config.d_model, config.d_model)
 
     def forward(self, hidden_states, cu_seqlens, max_seqlen=None, **kwargs):
-        shape = (hidden_states.size(0), self.num_heads, -1)
+        shape = (hidden_states.size(0), self.attn_heads, -1)
         q, k, v = [
             proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q, self.k, self.v)
         ]
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         options = dict(
             scaling=self.scaling,
             is_causal=False,
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             result, _ = attn(
                 self,
                 q,

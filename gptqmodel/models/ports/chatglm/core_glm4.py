@@ -76,7 +76,7 @@ class CoreAttn(core.CoreAttn):
         # ===========================
 
         # attention scores and attention mask [b, np, sq, sk]
-        if self.attention_softmax_in_fp32:
+        if self.attn_softmax_in_fp32:
             attn_scores = attn_scores.float()
         if self.coeff is not None:
             attn_scores = attn_scores * self.coeff
@@ -155,29 +155,29 @@ class SelfAttn(core.SelfAttn):
         # Attention heads [b, sq, h] --> [b, sq, (np * 3 * hn)]
         mixed_x_layer = self.fused_qkv(hidden_states)
 
-        if self.multi_query_attention:
+        if self.multi_query_attn:
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(
                 [
-                    self.num_attention_heads_per_partition * self.hidden_size_per_attention_head,
-                    self.num_multi_query_groups_per_partition * self.hidden_size_per_attention_head,
-                    self.num_multi_query_groups_per_partition * self.hidden_size_per_attention_head,
+                    self.attn_heads * self.head_dim,
+                    self.key_value_heads * self.head_dim,
+                    self.key_value_heads * self.head_dim,
                 ],
                 dim=-1,
             )
             query_layer = query_layer.view(
-                query_layer.size()[:-1] + (self.num_attention_heads_per_partition, self.hidden_size_per_attention_head)
+                query_layer.size()[:-1] + (self.attn_heads, self.head_dim)
             )
             key_layer = key_layer.view(
-                key_layer.size()[:-1] + (self.num_multi_query_groups_per_partition, self.hidden_size_per_attention_head)
+                key_layer.size()[:-1] + (self.key_value_heads, self.head_dim)
             )
             value_layer = value_layer.view(
                 value_layer.size()[:-1]
-                + (self.num_multi_query_groups_per_partition, self.hidden_size_per_attention_head)
+                + (self.key_value_heads, self.head_dim)
             )
         else:
             new_tensor_shape = mixed_x_layer.size()[:-1] + \
-                               (self.num_attention_heads_per_partition,
-                                3 * self.hidden_size_per_attention_head)
+                               (self.attn_heads,
+                                3 * self.head_dim)
             mixed_x_layer = mixed_x_layer.view(*new_tensor_shape)
 
             # [b, sq, np, 3 * hn] --> 3 [b, sq, np, hn]
@@ -194,20 +194,20 @@ class SelfAttn(core.SelfAttn):
         if cache is not None:
             key_layer, value_layer = cache.update(key_layer, value_layer, self.layer_idx)
 
-        if self.multi_query_attention:
+        if self.multi_query_attn:
             key_layer = key_layer.unsqueeze(2)
             key_layer = key_layer.expand(
-                -1, -1, self.num_attention_heads_per_partition // self.num_multi_query_groups_per_partition, -1, -1
+                -1, -1, self.attn_heads // self.key_value_heads, -1, -1
             )
             key_layer = key_layer.contiguous().view(
-                key_layer.size()[:1] + (self.num_attention_heads_per_partition,) + key_layer.size()[3:]
+                key_layer.size()[:1] + (self.attn_heads,) + key_layer.size()[3:]
             )
             value_layer = value_layer.unsqueeze(2)
             value_layer = value_layer.expand(
-                -1, -1, self.num_attention_heads_per_partition // self.num_multi_query_groups_per_partition, -1, -1
+                -1, -1, self.attn_heads // self.key_value_heads, -1, -1
             )
             value_layer = value_layer.contiguous().view(
-                value_layer.size()[:1] + (self.num_attention_heads_per_partition,) + value_layer.size()[3:]
+                value_layer.size()[:1] + (self.attn_heads,) + value_layer.size()[3:]
             )
 
         # ==================================

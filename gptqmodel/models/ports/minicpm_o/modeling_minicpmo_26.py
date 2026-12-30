@@ -1037,17 +1037,17 @@ class MiniCPMO26(MiniCPMO):
             (
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
@@ -1210,17 +1210,17 @@ class MiniCPMO26(MiniCPMO):
             (
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=dtype,
                     device=self.tts.device,
                 ),
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=dtype,
                     device=self.tts.device,
                 ),

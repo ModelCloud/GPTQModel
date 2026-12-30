@@ -21,7 +21,7 @@ import torch
 from torch import nn
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from .attention import ALL_ATTENTION_FUNCTIONS, attention_backend_name
+from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name
 from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
@@ -149,11 +149,11 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         self.kernel_config = None
         self.warnings_issued = {}
 
-        requested_attention = config._attn_implementation
-        attention = self._check_and_adjust_attn_implementation(requested_attention, is_init_check=True)
-        if attention != requested_attention:
+        requested_attn = config._attn_implementation
+        attn = self._check_and_adjust_attn_implementation(requested_attn, is_init_check=True)
+        if attn != requested_attn:
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
-            config._attn_implementation = {"": attention} if config.sub_configs else attention
+            config._attn_implementation = {"": attn} if config.sub_configs else attn
         if config._experts_implementation is None:
             config._experts_implementation_internal = (
                 "grouped_mm" if self._can_set_experts_implementation() else "eager"
@@ -289,8 +289,8 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
         if attn_implementation is None:
             return "sdpa" if self._supports_sdpa else "eager"
 
-        backend = attention_backend_name(attn_implementation)
-        if backend != "eager" and (backend not in ALL_ATTENTION_FUNCTIONS or backend.startswith("paged|")):
+        backend = attn_backend_name(attn_implementation)
+        if backend != "eager" and (backend not in ALL_ATTN_FUNCTIONS or backend.startswith("paged|")):
             raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
 
         if backend.startswith("flash_attention_") and not self._supports_flash_attn:

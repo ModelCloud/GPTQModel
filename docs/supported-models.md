@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -198,12 +198,12 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BEiT Base](#beit-base) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
-| [Hiera Tiny](#hiera-tiny) | `hiera` |
+| [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
-| [VideoMAE Base](#videomae-video-classification) | `videomae` |
+| [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
@@ -217,8 +217,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
-| [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
+| [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -239,6 +240,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
+| [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -1325,6 +1327,22 @@ pack the 72 attention and MLP projections across all 12 BEiT blocks. Relative
 position biases, residual scales, the feature pyramid, segmentation decoder
 and auxiliary training head stay dense.
 
+### Hiera Tiny MAE
+
+[Hiera Tiny MAE](https://huggingface.co/facebook/hiera-tiny-224-mae-hf/tree/69fe13599be39d20119ed5e03a7ba7f2d83a0830)
+reconstructs masked regions of 224 × 224 RGB images. Load it with
+`model = GPTQModel.load("facebook/hiera-tiny-224-mae-hf", device="cpu")`
+and prepare `inputs = model.processor(image, return_tensors="pt")`.
+For repeatable masking, pass the same random scores to
+`model(**inputs, noise=noise)`, where `noise = torch.rand(1, 49)` for one image.
+The lowest 19 scores select visible 32 × 32 regions. The returned
+`bool_masked_pos` marks visible patches with true. Each of the 196 rows
+of `logits` predicts a normalized 16 × 16 patch in channel-first order.
+
+Calibrate with batches of `pixel_values`. GPTQ and plain AWQ at 4 bits
+with group size 32 pack the 48 encoder projections. The multiscale
+fusion convolutions and eight decoder blocks stay dense.
+
 ### Hiera Tiny
 
 [Hiera Tiny 224 IN1K](https://huggingface.co/facebook/hiera-tiny-224-in1k-hf/tree/338416869b968d22be84f4f70c3bc8a118df9fa7)
@@ -1422,6 +1440,23 @@ For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
 Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+### VideoMAE reconstruction
+
+[VideoMAE Base](https://huggingface.co/MCG-NJU/videomae-base/tree/dc740ceda42fce44faed2ea03c6d447db72f6af9)
+uses the checkpoint architecture `VideoMAEForPreTraining` to reconstruct
+hidden video patches. Supply 16 RGB frames per clip. The processor returns
+`pixel_values` with shape `[batch, 16, 3, 224, 224]`. Add `bool_masked_pos`
+to each calibration and inference batch. Its shape is `[batch, 1568]` for
+eight temporal slices of 14 by 14 patches. Mark hidden patches true in
+temporal, row, column order. Hide the same number in each clip and keep at
+least one patch visible and one hidden.
+
+The logits contain 1,536 values per hidden patch, in original patch order.
+Each vector covers two frames of 16 by 16 RGB pixels. The released model
+uses channel-wise normalized reconstruction targets. GPTQ and plain AWQ
+pack the 72 encoder projections. The tubelet embedder, final layer norm,
+mask embedding and four-layer decoder stay dense.
 
 ### VideoMAE video classification
 
@@ -1703,7 +1738,44 @@ device and dtype. Read `model(**inputs).heatmaps` in box order, with shape
 For GPTQ or plain AWQ, provide calibration rows with one prepared crop
 `[1, 3, 256, 192]` per row. The 72 encoder projections are eligible for packing.
 The padded patch convolution and the simple heatmap decoder remain dense.
-The port covers single-expert inference without flip augmentation.
+This checkpoint uses a single expert without flip augmentation.
+
+### ViTPose++ Small
+
+[ViTPose++ Small](https://huggingface.co/usyd-community/vitpose-plus-small/tree/0c30b6534bb621af0162b481176742577264e36e)
+uses the same person boxes and crop processor as ViTPose Base Simple.
+Load with `model = GPTQModel.load("usyd-community/vitpose-plus-small")`.
+Supply one integer `dataset_index` per crop in both inference and calibration.
+For COCO, use `dataset_index = torch.zeros(len(pixel_values), dtype=torch.long, device=pixel_values.device)`.
+Read `model(pixel_values=pixel_values, dataset_index=dataset_index).heatmaps`
+in box order with shape `[persons, 17, 64, 48]`.
+
+Each encoder layer routes crops to one of six dataset experts (IDs 0 through 5).
+GPTQ and plain AWQ can pack the 72 shared attention and MLP projections.
+The dataset experts stay dense so calibration can cover a subset of IDs.
+The patch convolution and transposed convolution heatmap decoder also stay dense.
+
+| Operation | Base Simple | ViTPose++ Small |
+| --- | --- | --- |
+| Backbone | One shared MLP | Shared MLP plus a dataset-specific projection |
+| Crop routing | No ID required | One integer ID per crop |
+| Decoder | Bilinear interpolation | Two transposed convolutions |
+
+```mermaid
+flowchart TD
+    A[VitPoseForPoseEstimation] --> B{Six experts?}
+    B -->|No| C[Base Simple]
+    B -->|Yes| D{Valid dataset_index?}
+    D -->|No| E[ValueError]
+    D -->|Yes| F[PoseExpertLayer]
+    F --> G["mlp.down"]
+    F --> H["mlp.experts selected by dataset_index"]
+    G --> J[Concatenate and add residual]
+    H --> J
+    J --> K[PoseClassicHead after the last layer]
+    C --> L[Heatmaps]
+    K --> L
+```
 
 ### SAM ViT-B
 
@@ -1727,6 +1799,21 @@ with `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}` on the quantization
 config. This packs only layers 10 and 11. Check binary mask overlap on
 your own prompts before packing all blocks. A small shift in logits can
 change many pixels near the threshold.
+
+### SAM 2.1 Hiera Tiny
+
+Use [SAM 2.1 Tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) for
+still-image masks. The release uses the `sam2_video` key. This port loads
+the image weights only and omits tracking and memory. Resize the RGB image
+to 1024 × 1024 with the processor. Scale each point or box along the two
+axes independently to that square, using the SAM prompt shapes above.
+Reuse the three feature maps from `model.model.get_image_embeddings(pixel_values)`
+as `image_embeddings` for repeated prompts. Resize the 256 × 256 logits to
+the original size before thresholding at zero.
+
+Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
+projections across the final two Hiera blocks. The first ten blocks,
+transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
 
 ### ViTMatte Small
 
@@ -2150,6 +2237,37 @@ flowchart LR
     E --> G["Filter and scale detections"]
     F --> G
     G --> H["Page regions in reading order"]
+```
+
+### PP-DocLayoutV3
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV3_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_safetensors/tree/e4f489dc536556fc1be02b973ba06756e0d4a2ac)
+and an RGB document page. The processor resizes pages to 800 × 800.
+Call `processor.post_process_object_detection` with the original page sizes
+to get boxes, scores, labels and `order_seq` in reading order. The detector
+also returns `out_masks` with one grid of logits per query at quarter resolution.
+Use `outputs.out_masks > 0` for binary masks. Polygon tracing is outside this port.
+
+Calibrate with document images. GPTQ and plain AWQ pack the six attention
+and feed-forward projections in the intra-scale encoder. The backbone,
+mask pyramid, decoder, shared detection heads and order head stay dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV3ImageProcessor"] --> B{"BCHW page with sides divisible by 32?"}
+    B -->|No| X["ValueError"]
+    B -->|Yes| C["DFineBackbone"]
+    C -->|Coarse stages| D["RTDetrV2HybridEncoder"]
+    C -->|Fine stage| E["Mask features"]
+    D --> F["MaskPyramid"]
+    F --> E
+    E --> G["mask_boxes"]
+    D -->|Top queries| G
+    G --> H["BoxRefinement"]
+    H --> I["Boxes, scores and reading order"]
+    E --> J["Query masks"]
+    H --> J
 ```
 
 ### RT-DETR R18
@@ -3050,6 +3168,32 @@ frontend, acoustic encoder, and tied token embedding and output head stay
 in floating point. Calibrate with one waveform and `text_target` transcript
 per row, or provide `decoder_input_ids` with processor-prepared waveforms.
 
+### HuBERT audio classification
+
+[SUPERB HuBERT Base ER](https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667)
+predicts one emotion per 16 kHz mono recording. The released processor preserves
+waveform amplitudes and supplies an attention mask for padded batches. Set
+`convert_bin=True` to let DataShoal convert this release’s weights once.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig
+
+model = GPTQModel.load(
+    "superb/hubert-base-superb-er",
+    hub=HubConfig(revision="bac0e14e92f7f9fd56671c5060e572e883cad667"),
+    device="cpu", dtypes=DtypeConfig(compute=torch.float32), convert_bin=True,
+)
+inputs = model.processor(waveform, sampling_rate=16_000)
+with torch.inference_mode():
+    label = model(**inputs).logits.argmax(-1).item()
+print(model.model.config.id2label[label])
+```
+
+GPTQ and AWQ pack six linear layers in each of the 12 encoder blocks. The
+convolutional front end, learned mixture of 13 hidden states, projector and
+classifier stay dense. Calibration uses waveform batches without transcripts.
+
 <a id="wav2vec2-ctc"></a>
 
 ### Wav2Vec2 and HuBERT CTC
@@ -3734,6 +3878,20 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Wav2Vec2 keyword spotting
+
+Load the [SUPERB keyword classifier](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+with `model = GPTQModel.load("superb/wav2vec2-base-superb-ks", convert_bin=True)`.
+DataShoal converts the released PyTorch ZIP weights to safetensors once.
+Pass 16 kHz mono samples to `inputs = model.processor(waveform, sampling_rate=16000)`.
+Read the predicted label with `model.model.config.id2label[model(**inputs).logits.argmax(-1).item()]`
+for a single clip. The classifier pools valid frames into 12 command, silence
+and unknown scores. It uses no transcript tokenizer.
+
+For calibration, supply one processor result per clip. GPTQ and plain AWQ
+pack six projections in each of the 12 encoder blocks. The convolutional
+frontend, layer weights, projector and classifier stay dense.
 
 ### Audio Spectrogram Transformer
 

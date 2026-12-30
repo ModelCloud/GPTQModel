@@ -26,5 +26,5 @@ class ViTConfig(ModelingConfig):
         super().__post_init__(**kwargs)
         if self.patch_size < 1 or self.image_size < self.patch_size or self.image_size % self.patch_size:
             raise ValueError("ViT requires an image size divisible by the patch size")
-        if self.attention_heads < 1 or self.hidden_size % self.attention_heads:
+        if self.attn_heads < 1 or self.hidden_size % self.attn_heads:
             raise ValueError("ViT attention heads must divide hidden size")

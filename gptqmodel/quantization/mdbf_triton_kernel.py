@@ -43,6 +43,7 @@ if TRITON_AVAILABLE:
         rank,
         ENVELOPES: tl.constexpr,
         BLOCK: tl.constexpr,
+        PAIR: tl.constexpr,
     ):
         pid = tl.program_id(0)
         offsets = pid * BLOCK + tl.arange(0, BLOCK)
@@ -67,48 +68,13 @@ if TRITON_AVAILABLE:
         packed = tl.load(signs + (offsets >> 3), mask=mask, other=0).to(tl.int32)
         negative = (packed >> (offsets & 7)) & 1
         decoded = amplitude * (1.0 - 2.0 * negative.to(tl.float32))
-        tl.store(output + offsets, decoded, mask=mask)
-
-    @triton_jit(do_not_specialize=["total"])
-    def _mdbf_decode_pair_kernel(
-        signs,
-        row_envelopes,
-        rank_envelopes,
-        output,
-        total,
-        rank,
-        ENVELOPES: tl.constexpr,
-        BLOCK: tl.constexpr,
-    ):
-        """Decode one factor into FP16 high and residual components."""
-
-        pid = tl.program_id(0)
-        offsets = pid * BLOCK + tl.arange(0, BLOCK)
-        mask = offsets < total
-
-        row = offsets // rank
-        column = offsets - row * rank
-        amplitude = tl.zeros((BLOCK,), tl.float32)
-        for envelope in tl.static_range(0, ENVELOPES):
-            row_scale = tl.load(
-                row_envelopes + row * ENVELOPES + envelope,
-                mask=mask,
-                other=0.0,
-            ).to(tl.float32)
-            rank_scale = tl.load(
-                rank_envelopes + column * ENVELOPES + envelope,
-                mask=mask,
-                other=0.0,
-            ).to(tl.float32)
-            amplitude += row_scale * rank_scale
-
-        packed = tl.load(signs + (offsets >> 3), mask=mask, other=0).to(tl.int32)
-        negative = (packed >> (offsets & 7)) & 1
-        decoded = amplitude * (1.0 - 2.0 * negative.to(tl.float32))
-        high = decoded.to(tl.float16)
-        low = (decoded - high.to(tl.float32)).to(tl.float16)
-        tl.store(output + offsets, high, mask=mask)
-        tl.store(output + total + offsets, low, mask=mask)
+        if PAIR:
+            high = decoded.to(tl.float16)
+            low = (decoded - high.to(tl.float32)).to(tl.float16)
+            tl.store(output + offsets, high, mask=mask)
+            tl.store(output + total + offsets, low, mask=mask)
+        else:
+            tl.store(output + offsets, decoded, mask=mask)
 
     @triton_jit(do_not_specialize=["total", "columns", "rank"])
     def _mdbf_split_or_accumulate_kernel(
@@ -223,6 +189,7 @@ def mdbf_triton_decode(
         rank,
         ENVELOPES=envelopes,
         BLOCK=block,
+        PAIR=False,
         num_warps=4,
     )
     return output
@@ -252,7 +219,7 @@ def mdbf_triton_decode_pair(
     if rows == 0 or rank == 0:
         return output
     total = rows * rank
-    _mdbf_decode_pair_kernel[(triton.cdiv(total, block),)](
+    _mdbf_decode_kernel[(triton.cdiv(total, block),)](
         signs,
         row_envelopes,
         rank_envelopes,
@@ -261,6 +228,7 @@ def mdbf_triton_decode_pair(
         rank,
         ENVELOPES=envelopes,
         BLOCK=block,
+        PAIR=True,
         num_warps=4,
     )
     return output

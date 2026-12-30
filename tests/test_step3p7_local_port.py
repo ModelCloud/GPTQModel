@@ -132,12 +132,12 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.model_type == "step3p5"
     assert text.vocab == 64
     assert text.layers_hidden == 2
-    assert text.attention_heads == 4
+    assert text.attn_heads == 4
     assert text.key_value_heads == 2
     assert text.head_dim == 8
-    assert text.sliding_attention_heads == 6
-    assert text.sliding_attention_key_value_heads == 2
-    assert text.sliding_attention_head_dim == 8
+    assert text.sliding_attn_heads == 6
+    assert text.sliding_attn_key_value_heads == 2
+    assert text.sliding_attn_head_dim == 8
     assert text.sliding_window == 4
     assert text.moe_layers == (1,)
     assert text.experts == 4
@@ -170,7 +170,7 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert vision.model_type == "step3p5_vision"
     assert vision.hidden_size == 32
     assert vision.layers_hidden == 1
-    assert vision.attention_heads == 4
+    assert vision.attn_heads == 4
     assert vision.image_size == 56
     assert vision.patch_size == 7
     assert vision.mlp_ratio == 2.0
@@ -201,7 +201,7 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert released.vision_config.model_type == "perception_encoder"
     assert released.vision_config.hidden_size == 1536
     assert released.vision_config.layers_hidden == 47
-    assert released.vision_config.attention_heads == 16
+    assert released.vision_config.attn_heads == 16
     assert released.vision_config.image_size == 728
     assert released.vision_config.patch_size == 14
     assert released.vision_config.mlp_ratio == 8960 / 1536
@@ -213,12 +213,12 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.max_position_embeddings == 262144
     assert text.layers_hidden == 45
     assert text.nextn_predict_layers == 3
-    assert text.attention_heads == 64
+    assert text.attn_heads == 64
     assert text.key_value_heads == 8
     assert text.head_dim == 128
-    assert text.sliding_attention_heads == 96
-    assert text.sliding_attention_key_value_heads == 8
-    assert text.sliding_attention_head_dim == 128
+    assert text.sliding_attn_heads == 96
+    assert text.sliding_attn_key_value_heads == 8
+    assert text.sliding_attn_head_dim == 128
     assert text.sliding_window == 512
     assert text.experts == 288
     assert text.experts_per_token == 8
@@ -277,7 +277,7 @@ def test_generic_defaults():
     assert vision.model_type == "step3p5_vision"
     assert vision.hidden_size == 1536
     assert vision.layers_hidden == 47
-    assert vision.attention_heads == 16
+    assert vision.attn_heads == 16
     assert vision.image_size == 728
     assert vision.patch_size == 14
     assert vision.layer_scale_init_value == 0.1
@@ -330,7 +330,7 @@ def test_nested_overrides_keep_unspecified_defaults():
     assert config.text_config.hidden_size == 4096
     assert config.vision_config.hidden_size == 64
     assert config.vision_config.layers_hidden == 2
-    assert config.vision_config.attention_heads == 4
+    assert config.vision_config.attn_heads == 4
     assert config.vision_config.mlp_ratio == 8960 / 1536
     assert math.floor(config.vision_config.hidden_size * config.vision_config.mlp_ratio) == 373
 
@@ -1167,7 +1167,7 @@ from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
 
 source = sys.argv[1]
-config = Step3p7Config.from_pretrained(source)
+config = Step3p7Config.load(source)
 assert config.model_type == "step3p7"
 model, info = Step3p7QModel.loader.load(
     source,

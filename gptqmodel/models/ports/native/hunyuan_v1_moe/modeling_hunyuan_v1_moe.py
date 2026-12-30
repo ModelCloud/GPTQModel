@@ -121,8 +121,8 @@ class HunYuanMoEV1Model(HunYuanMoEV1ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(HunYuanMoEV1DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = HunYuanMoEV1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HunYuanMoEV1RotaryEmbedding(config)
@@ -173,8 +173,8 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = HunYuanMoEV1Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -208,7 +208,7 @@ class HunYuanMoEV1ForCausalLM(HunYuanMoEV1ModelBase, GenerationMixin):
             else self.loss_function(
                 logits=logits,
                 labels=labels,
-                vocab_size=self.vocab_size,
+                vocab_size=self.vocab,
                 **kwargs,
             )
         )

@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     BaseModelOutputWithPoolingAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -75,11 +75,10 @@ class _ProjectedAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_attention_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
-        self.attention_head_size = self.head_dim
         source_width = config.hidden_size if source_width is None else source_width
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(source_width, config.hidden_size)
@@ -88,7 +87,7 @@ class _ProjectedAttn(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, cache=None, encoder_hidden_states=None, **kwargs):
         def heads(tensor):
-            return tensor.unflatten(-1, (self.num_attention_heads, self.head_dim)).transpose(1, 2)
+            return tensor.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         cross = encoder_hidden_states is not None
         source = encoder_hidden_states if cross else hidden_states
@@ -105,7 +104,7 @@ class _ProjectedAttn(nn.Module):
                 k, v = store.update(k, v, self.layer_idx)
                 if cross and hasattr(cache, "cross_attention_cache"):
                     cache.is_updated[self.layer_idx] = True
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attn(
             self,
             q,

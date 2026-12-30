@@ -55,7 +55,7 @@ class _Stub:
     def __init__(self, dtype, *, tensor_kwargs=True):
         parameters = [torch.zeros(1, dtype=torch.int64), torch.zeros(1, dtype=dtype)]
         self.model = types.SimpleNamespace(parameters=lambda: iter(parameters))
-        self.ATTENTION_MASKS_DTYPE = None
+        self.ATTN_MASKS_DTYPE = None
         if tensor_kwargs:
             self.calibration_inputs = "tensor_kwargs"
 

@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import apply_rotary_prefix
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -56,12 +56,12 @@ def _attn_shape(config, layer_type: str):
     if layer_type == "sliding_attention":
         geometry = config.sliding_attention
         return (
-            geometry.attention_heads,
+            geometry.attn_heads,
             geometry.key_value_heads,
             geometry.head_dim,
         )
     return (
-        config.attention_heads,
+        config.attn_heads,
         config.key_value_heads,
         config.head_dim,
     )
@@ -119,29 +119,29 @@ class Step3p5Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.is_causal = config.is_causal
-        self.num_heads, self.num_key_value_heads, self.head_dim = _attn_shape(
+        self.attn_heads, self.key_value_heads, self.head_dim = _attn_shape(
             config, self.layer_type
         )
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
 
         self.q = nn.Linear(
-            config.hidden_size, self.num_heads * self.head_dim, bias=False
+            config.hidden_size, self.attn_heads * self.head_dim, bias=False
         )
         self.k = nn.Linear(
-            config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
         )
         self.v = nn.Linear(
-            config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
         )
         self.out = nn.Linear(
-            self.num_heads * self.head_dim, config.hidden_size, bias=False
+            self.attn_heads * self.head_dim, config.hidden_size, bias=False
         )
         self.gate = None
         self.q_norm = None
         self.k_norm = None
         if config.use_head_wise_attn_gate:
-            self.gate = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+            self.gate = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         if config.use_qk_norm:
             self.q_norm = Step3p5RMSNorm(
                 self.head_dim, eps=config.rms_norm_eps, zero_centered=config.zero_centered
@@ -216,13 +216,13 @@ class Step3p5Attn(nn.Module):
             gate = torch.sigmoid(self.gate(hidden_states))
 
         q = self.q(hidden_states).view(
-            batch_size, seq_len, self.num_heads, self.head_dim
+            batch_size, seq_len, self.attn_heads, self.head_dim
         )
         k = self.k(hidden_states).view(
-            batch_size, seq_len, self.num_key_value_heads, self.head_dim
+            batch_size, seq_len, self.key_value_heads, self.head_dim
         )
         v = self.v(hidden_states).view(
-            batch_size, seq_len, self.num_key_value_heads, self.head_dim
+            batch_size, seq_len, self.key_value_heads, self.head_dim
         )
 
         if self.q_norm is not None:
@@ -254,7 +254,7 @@ class Step3p5Attn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, _eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -781,7 +781,7 @@ class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
         super().__init__(config)
         self.gradient_checkpointing = False
         self.model = Step3p5Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         describe_text_model(self)
         self.post_init()

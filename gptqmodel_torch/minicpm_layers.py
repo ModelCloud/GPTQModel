@@ -105,8 +105,8 @@ class MiniCPMMoE(nn.Module):
     def __init__(self, config, *, linear=nn.Linear):
         super().__init__()
         self.config = config
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.experts = nn.ModuleList(
             [MiniCPMMLP(config, expert=True, linear=linear) for _ in range(config.experts)]
         )
@@ -117,7 +117,7 @@ class MiniCPMMoE(nn.Module):
         x = hidden_states.reshape(-1, shape[-1])
         scores = F.softmax(self.router(x), dim=-1, dtype=torch.float32)
         weights, indices = select_expert_scores(
-            scores, None, self.num_experts_per_tok, normalize=True, stable=False,
+            scores, None, self.experts_per_token, normalize=True, stable=False,
         )
         # Training sums the weighted routing slots together. Inference keeps
         # the reference's incremental reduction in expert order.

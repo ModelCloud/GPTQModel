@@ -543,6 +543,14 @@ def linear_wide_bias(
         if bias_addend is not None:
             if reshape_bias:
                 output = output.reshape(shape) + bias_addend
+            elif (
+                torch.promote_types(output.dtype, bias_addend.dtype)
+                == output.dtype
+            ):
+                # The product already carries the wider dtype; add in place so
+                # a same-width or narrower bias does not allocate a second
+                # product-sized plane.
+                output.add_(bias_addend)
             else:
                 output = output + bias_addend
         # A wide bias can reach this epilogue from inside a custom
@@ -557,6 +565,144 @@ def linear_wide_bias(
     # the bias cancels it.
     with torch.autocast(device_type=x.device.type, enabled=False):
         return reduce()
+
+
+def wide_bias_is_tileable(
+    bias: torch.Tensor | None, out_features: int
+) -> bool:
+    """Whether ``bias`` can be sliced along the output-column axis."""
+
+    if bias is None:
+        return True
+    if bias.numel() == 1:
+        return True
+    if bias.ndim == 1 and bias.shape[0] == out_features:
+        return True
+    return (
+        bias.ndim == 2
+        and bias.shape[0] == 1
+        and bias.shape[1] == out_features
+    )
+
+
+def _wide_bias_tile(
+    bias: torch.Tensor | None, start: int, stop: int
+) -> torch.Tensor | None:
+    if bias is None or bias.numel() == 1:
+        return bias
+    if bias.ndim == 1:
+        return bias[start:stop]
+    return bias[:, start:stop]
+
+
+def linear_wide_bias_tiled(
+    x: torch.Tensor,
+    weight_tile_fn,
+    out_features: int,
+    bias: torch.Tensor | None = None,
+    *,
+    tile_width: int,
+    weight_dtype: torch.dtype,
+    chunk_bytes: int = 24 * 1024 * 1024,
+) -> torch.Tensor:
+    """Wide-reduction linear over bounded output-column and row tiles.
+
+    ``weight_tile_fn(start, stop)`` reconstructs one ``[in_features, width]``
+    weight panel for the current call. The helper preserves
+    :func:`linear_wide_bias`'s compute dtype, single bias add, and single output
+    rounding while bounding the weight, activation, and product planes.
+    """
+
+    shape = x.shape[:-1] + (out_features,)
+    flat_x = x.reshape(-1, x.shape[-1])
+    rows, in_features = flat_x.shape
+    if rows == 0:
+        return torch.empty(shape, dtype=x.dtype, device=x.device)
+    if bias is not None and bias.device != x.device:
+        bias = bias.to(device=x.device)
+    bias_addend = None if bias is None else fp32_bias_operand(bias)
+    compute_dtype = torch.promote_types(
+        torch.promote_types(flat_x.dtype, weight_dtype), torch.float32
+    )
+    if bias_addend is not None:
+        compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
+    compute_dtype = torch.promote_types(compute_dtype, x.dtype)
+    compute_bytes = torch.empty(0, dtype=compute_dtype).element_size()
+    budget_rows = max(
+        1,
+        chunk_bytes
+        // max(1, max(in_features, tile_width) * compute_bytes),
+    )
+    if rows <= budget_rows:
+        chunk_rows = rows
+    else:
+        chunks = min(
+            4, max(1, (rows + budget_rows - 1) // budget_rows)
+        )
+        chunk_rows = (rows + chunks - 1) // chunks
+    output = torch.empty(
+        (rows, out_features), dtype=x.dtype, device=x.device
+    )
+    # When the whole activation fits in one row chunk, widen it once instead
+    # of repeating the copy for every output-column tile. The wider operand
+    # stays local to this call and is released with the output.
+    wide_x = None
+    if (
+        rows <= chunk_rows
+        and compute_dtype != flat_x.dtype
+        and not (
+            x.device.type == "cuda"
+            and compute_dtype == torch.float32
+            and flat_x.dtype == weight_dtype
+            and flat_x.dtype in (torch.float16, torch.bfloat16)
+        )
+    ):
+        wide_x = flat_x.to(compute_dtype)
+    with fp32_epilogue_context(x.device.type):
+        for out_start in range(0, out_features, tile_width):
+            out_stop = min(out_start + tile_width, out_features)
+            weight = weight_tile_fn(out_start, out_stop)
+            if weight.dtype != weight_dtype:
+                weight = weight.to(dtype=weight_dtype)
+            for row_start in range(0, rows, chunk_rows):
+                row_stop = min(row_start + chunk_rows, rows)
+                x_chunk = flat_x[row_start:row_stop]
+                if (
+                    x.device.type == "cuda"
+                    and compute_dtype == torch.float32
+                    and x_chunk.dtype == weight.dtype
+                    and x_chunk.dtype in (torch.float16, torch.bfloat16)
+                ):
+                    product = torch.mm(
+                        x_chunk, weight, out_dtype=torch.float32
+                    )
+                else:
+                    x_wide = (
+                        wide_x[row_start:row_stop]
+                        if wide_x is not None
+                        else x_chunk.to(compute_dtype)
+                    )
+                    product = torch.mm(
+                        x_wide,
+                        weight.to(compute_dtype),
+                    )
+                if bias_addend is not None:
+                    bias_tile = _wide_bias_tile(
+                        bias_addend, out_start, out_stop
+                    )
+                    if product.dtype != bias_tile.dtype:
+                        product = product.to(
+                            torch.promote_types(
+                                product.dtype, bias_tile.dtype
+                            )
+                        )
+                    product.add_(bias_tile)
+                output[row_start:row_stop, out_start:out_stop].copy_(
+                    product
+                )
+                del product
+            del weight
+    return output.reshape(shape)
 
 
 # Relative width of the floating dtypes a checkpoint may store a bias in. A

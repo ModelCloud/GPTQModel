@@ -240,6 +240,6 @@ def test_calibration_export_preserves_mixed_sub_policies(tmp_path):
     # The exported metadata must round-trip into the same mixed policy the
     # runtime installer resolves, without inventing extra NVFP4 producers.
     reloaded = QuantizeConfig.from_quant_config(exported)
-    assert reloaded.activation_attention_mode == "w4afp8"
-    assert reloaded.activation_attention_recipe is None
+    assert reloaded.activation_attn_mode == "w4afp8"
+    assert reloaded.activation_attn_recipe is None
     assert reloaded.activation_mlp_fp8_layers == (0,)

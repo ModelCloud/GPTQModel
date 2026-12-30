@@ -71,7 +71,7 @@ class PPOCRV6SmallRecConfig(_PPOCRV6RecConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads < 1 or self.hidden_size % self.attention_heads:
+        if self.attn_heads < 1 or self.hidden_size % self.attn_heads:
             raise ValueError("PP-OCRv6 small SVTR heads must divide the hidden width")
 
 

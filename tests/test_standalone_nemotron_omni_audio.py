@@ -87,11 +87,11 @@ def test_nemotron_omni_packed_prepared_audio_and_mixed_dispatch(tmp_path, monkey
 def test_parakeet_terminal_query_keeps_uniform_attention(device):
     from gptqmodel_torch.parakeet import _relative_positions, _RelativeAttn
 
-    attention = _RelativeAttn({"hidden_size": 1024, "attention_heads": 8, "attention_bias": False}).to(device)
-    attention.bias_u.zero_()
-    attention.bias_v.zero_()
+    attn = _RelativeAttn({"hidden_size": 1024, "attn_heads": 8, "attention_bias": False}).to(device)
+    attn.bias_u.zero_()
+    attn.bias_v.zero_()
     hidden = torch.randn(2, 9, 1024, device=device)
     valid = torch.arange(9, device=device)[None] < torch.tensor([[8], [7]], device=device)
-    actual = attention(hidden, _relative_positions(hidden), valid)
-    expected = attention.out(attention.v(hidden).mean(dim=1, keepdim=True))
+    actual = attn(hidden, _relative_positions(hidden), valid)
+    expected = attn.out(attn.v(hidden).mean(dim=1, keepdim=True))
     torch.testing.assert_close(actual[~valid], expected.expand_as(actual)[~valid], atol=2e-5, rtol=2e-5)

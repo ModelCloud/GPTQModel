@@ -87,7 +87,7 @@ def test_standalone_router_matches_reference_under_autocast():
         "model_type": "minicpm5_moe",
         "hidden_size": 16,
         "layers_hidden": 2,
-        "attention_heads": 4,
+        "attn_heads": 4,
         "key_value_heads": 2,
         "head_dim": 8,
         "intermediate_size": 16,

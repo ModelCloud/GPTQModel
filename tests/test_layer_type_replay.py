@@ -160,14 +160,14 @@ def _plamo3():
 
 
 def _layer_type(layer: nn.Module, config) -> str | None:
-    attention = getattr(layer, "self_attn", None)
-    declared = getattr(attention, "layer_type", None)
+    attn = getattr(layer, "self_attn", None)
+    declared = getattr(attn, "layer_type", None)
     if not isinstance(declared, str):
         declared = getattr(layer, "layer_type", None)
     if isinstance(declared, str):
         return declared
 
-    index = getattr(attention, "layer_idx", None)
+    index = getattr(attn, "layer_idx", None)
     layer_types = getattr(config, "layer_types", ())
     if isinstance(index, int) and 0 <= index < len(layer_types):
         return layer_types[index]

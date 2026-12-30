@@ -21,7 +21,7 @@ class _DbrxAttn(_Attn):
     def __init__(self, config, index, group):
         nn.Module.__init__(self)
         self.index = index
-        width, heads = config["d_model"], config["attention_heads"]
+        width, heads = config["d_model"], config["attn_heads"]
         attn = config["attn_config"]
         self.head_dim = width // heads
         self.repeats = heads // attn["kv_n_heads"]
@@ -64,10 +64,10 @@ class _Block(nn.Module):
         self.norm_attn_norm.norm_1 = nn.LayerNorm(width, bias=False)
         self.norm_attn_norm.self_attn = _DbrxAttn(config, index, group)
         self.norm_attn_norm.norm_2 = nn.LayerNorm(width, bias=False)
-        self.ffn = nn.Module()
-        self.ffn.router = nn.Module()
-        self.ffn.router.layer = nn.Linear(width, ffn["moe_num_experts"], bias=False)
-        self.ffn.experts = nn.ModuleList(_Expert(config, group) for _ in range(ffn["moe_num_experts"]))
+        self.mlp = nn.Module()
+        self.mlp.router = nn.Module()
+        self.mlp.router.layer = nn.Linear(width, ffn["moe_num_experts"], bias=False)
+        self.mlp.experts = nn.ModuleList(_Expert(config, group) for _ in range(ffn["moe_num_experts"]))
         self.top_k = ffn["moe_top_k"]
         self.norm_order = ffn.get("moe_normalize_expert_weights", 1)
 
@@ -75,9 +75,9 @@ class _Block(nn.Module):
         attn = self.norm_attn_norm
         x = x + attn.self_attn(attn.norm_1(x), rotations, mask, cache)
         tokens = attn.norm_2(x).flatten(0, 1)
-        probabilities = self.ffn.router.layer(tokens).softmax(-1, dtype=torch.float32)
+        probabilities = self.mlp.router.layer(tokens).softmax(-1, dtype=torch.float32)
         weights, ids = dbrx_topk(probabilities, self.top_k, self.norm_order)
-        return x + apply_experts(tokens, self.ffn.experts, ids, weights.to(tokens.dtype)).reshape_as(x)
+        return x + apply_experts(tokens, self.mlp.experts, ids, weights.to(tokens.dtype)).reshape_as(x)
 
 
 class _Backbone(nn.Module):
@@ -108,7 +108,7 @@ class StandaloneDbrx(_StandaloneDecoder):
         attn = {"kv_n_heads": 1, "rope_theta": 10000.0, **(config.get("attn_config") or {})}
         ffn = {"ffn_hidden_size": 3584, "moe_num_experts": 4, "moe_top_k": 1, **(config.get("ffn_config") or {})}
         width = _positive_int(config.get("d_model", 2048), "d_model")
-        heads = _positive_int(config.get("attention_heads", 16), "attention_heads")
+        heads = _positive_int(config.get("attn_heads", 16), "attn_heads")
         layers = _positive_int(config.get("layers_hidden", 24), "layers_hidden")
         vocab = _positive_int(config.get("vocab", 32000), "vocab")
         kv = _positive_int(attn["kv_n_heads"], "kv_n_heads")
@@ -129,7 +129,7 @@ class StandaloneDbrx(_StandaloneDecoder):
             **config,
             "d_model": width,
             "hidden_size": width,
-            "attention_heads": heads,
+            "attn_heads": heads,
             "vocab": vocab,
             "attn_config": attn,
             "ffn_config": ffn,
@@ -165,7 +165,8 @@ class StandaloneDbrx(_StandaloneDecoder):
             refs[key] = ref
 
         for name, ref in index.refs.items():
-            expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts)\.mlp\.(w1|v1|w2)", name)
+            name = name.replace(".ffn.", ".mlp.")
+            expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.mlp\.experts)\.mlp\.(w1|v1|w2)", name)
             if expert:
                 projection = {"w1": "gate", "v1": "up", "w2": "down"}[expert[2]]
                 pieces = [(f"{expert[1]}.{i}.{projection}.weight", inner) for i in range(count)]

@@ -31,7 +31,7 @@ class StandaloneNanbeige(_ScaledRotaryDecoder):
     def __init__(self, config):
         options = {
             "vocab": 32000, "hidden_size": 4096, "intermediate_size": 11008,
-            "layers_hidden": 32, "attention_heads": 32, **config,
+            "layers_hidden": 32, "attn_heads": 32, **config,
         }
         for name in ("qk_layernorm", "skip_loop_final_norm"):
             if type(options.get(name, False)) is not bool:

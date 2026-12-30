@@ -411,8 +411,9 @@ from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
-from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamQModel  # noqa: E402
+from .definitions.sam2 import Sam2QModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -424,7 +425,7 @@ from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
-from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
@@ -466,12 +467,12 @@ from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
-from .definitions.hubert import HubertCTCQModel  # noqa: E402
+from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.sew import SEWCTCQModel  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
-from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa: E402
 from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
@@ -499,6 +500,7 @@ from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
+from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -603,6 +605,7 @@ MODEL_MAP = {
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "sam": SamQModel,
+    "sam2_video": Sam2QModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,
@@ -664,6 +667,7 @@ MODEL_MAP = {
     "detr": DetrQModel,
     "rt_detr": RTDetrQModel,
     "pp_doclayout_v2": PPDocLayoutV2QModel,
+    "pp_doclayout_v3": PPDocLayoutV3QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
@@ -1294,11 +1298,21 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "hiera":
+        return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
 
     if model_type in ("dinov2", "dinov2_with_registers"):
         return dinov2_definition(model_type, getattr(config, "architectures", None))
+
+    if model_type == "videomae":
+        return videomae_definition(getattr(config, "architectures", None))
+
+    if model_type == "hubert":
+        return hubert_definition(getattr(config, "architectures", None))
+    if model_type == "wav2vec2":
+        return wav2vec2_definition(getattr(config, "architectures", None))
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))

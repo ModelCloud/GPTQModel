@@ -404,29 +404,29 @@ class CloverAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_bias = config.attention_bias
         self.q = nn.Linear(
             self.hidden_size,
-            2 * self.num_heads * self.head_dim,
+            2 * self.attn_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.k = nn.Linear(
             self.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.key_value_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.v = nn.Linear(
             self.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.key_value_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.out = nn.Linear(
-            self.num_heads * self.head_dim,
+            self.attn_heads * self.head_dim,
             self.hidden_size,
             bias=self.attention_bias,
         )
@@ -481,14 +481,14 @@ class CloverAttn(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, torch.Tensor | None]]:
         batch, length, _ = hidden_states.shape
         qg = self.q(hidden_states).view(
-            batch, length, self.num_heads, 2 * self.head_dim
+            batch, length, self.attn_heads, 2 * self.head_dim
         )
         query, gate = qg.chunk(2, dim=-1)
         key = self.k(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+            batch, length, self.key_value_heads, self.head_dim
         )
         value = self.v(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+            batch, length, self.key_value_heads, self.head_dim
         )
         query = self.q_norm(query).transpose(1, 2)
         key = self.k_norm(key).transpose(1, 2)
@@ -943,7 +943,7 @@ class CloverMoeModel(CloverMoeModelBase):
         config: CloverMoeConfig,
     ):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(
             config.vocab,
             config.hidden_size,
@@ -1098,7 +1098,7 @@ class CloverMoeModel(CloverMoeModelBase):
                 raise ValueError("input_ids must be a rank-two token matrix")
             if input_ids.dtype == torch.bool or input_ids.is_floating_point():
                 raise ValueError("input_ids must contain integer token IDs")
-            if (input_ids < 0).any() or (input_ids >= self.vocab_size).any():
+            if (input_ids < 0).any() or (input_ids >= self.vocab).any():
                 raise ValueError("input_ids contains an out-of-vocabulary token ID")
             if input_ids.shape[0] == 0 or input_ids.shape[1] == 0:
                 raise ValueError("input_ids must be nonempty")
@@ -1260,7 +1260,7 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
     ):
         super().__init__(config)
         self.model = CloverMoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)

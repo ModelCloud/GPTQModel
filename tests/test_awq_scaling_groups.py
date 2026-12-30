@@ -572,7 +572,7 @@ def test_routed_and_shared_experts_share_one_group(family):
         ("olmo3", ["post_attn_layernorm"]),
         ("exaone4", ["post_attn_layernorm"]),
         ("phi", ["input_layernorm", "self_attn.out", "mlp.up"]),
-        ("gptj", ["input_layernorm", "self_attn.out", "mlp.fc_in"]),
+        ("gptj", ["input_layernorm", "self_attn.out", "mlp.up"]),
         ("starcoder2", ["mlp.up"]),
         ("apertus", ["mlp.up"]),
         ("mpt", ["mlp.up"]),

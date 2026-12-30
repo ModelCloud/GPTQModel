@@ -18,6 +18,7 @@ _VISION_LAYER = {
     "conv2": "mlp_conv",
     "norm1": "input_layernorm",
     "norm2": "pre_mlp_layernorm",
+    "qkv": "fused_qkv",
     "channel_attn": "self_attn",
     "window_attn": "self_attn",
     "ffn": "mlp",
@@ -29,7 +30,7 @@ _VISION_LAYER = {
 
 def checkpoint_key(name):
     if name.startswith("model.vision_tower.stages."):
-        return name.replace(".attention_conv.", ".attn_conv.")
+        return name.replace(".attention_conv.", ".attn_conv.").replace(".self_attn.qkv.", ".self_attn.fused_qkv.")
     if name.startswith("model.language_model."):
         return canonicalize_checkpoint_key(
             name.replace(".fc1.", ".up.").replace(".fc2.", ".down.")

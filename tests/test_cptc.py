@@ -1880,10 +1880,10 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
         expected_logits = expected.model(ids, use_cache=False).logits
         assert expected_logits.isfinite().all()
         for loaded in (restored, final):
-            attention = loaded.model.model.layers[0].self_attn
-            assert attention.q.bits == 3
-            assert isinstance(attention.k, torch.nn.Linear)
-            assert attention.v.bits == 4
+            attn = loaded.model.model.layers[0].self_attn
+            assert attn.q.bits == 3
+            assert isinstance(attn.k, torch.nn.Linear)
+            assert attn.v.bits == 4
             state = loaded.model.state_dict()
             for name, tensor in canonical.items():
                 assert torch.equal(state[name], tensor), name

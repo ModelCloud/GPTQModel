@@ -114,19 +114,19 @@ def test_hybrid_sam_switches_attention_backend_after_construction():
         DeepseekVLHybridConfig(**_options(), attn_implementation="eager"),
     ).eval()
     sam = model.model.high_res_vision_model
-    attention = sam.layers[0].self_attn
+    attn = sam.layers[0].self_attn
     width = sam.config.hidden_size
     features = torch.linspace(-1.0, 1.0, 4 * width).reshape(1, 2, 2, width)
-    eager, weights = attention(features)
+    eager, weights = attn(features)
     assert weights is not None
 
     model.set_attn_implementation("sdpa")
-    sdpa, weights = attention(features)
+    sdpa, weights = attn(features)
     assert weights is None
     torch.testing.assert_close(sdpa, eager)
 
     model.set_attn_implementation("eager")
-    restored, weights = attention(features)
+    restored, weights = attn(features)
     assert weights is not None
     torch.testing.assert_close(restored, eager, atol=0, rtol=0)
 

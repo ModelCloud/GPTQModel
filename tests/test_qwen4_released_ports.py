@@ -553,12 +553,12 @@ def test_public_engram_cached_generation(bits, tmp_path):
     backend = Tokenizer(WordLevel({str(i): i for i in range(40)}, unk_token="0"))
     TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
     prompt = torch.tensor([[5, 11, 19, 22, 7, 8]])
-    attention = torch.ones_like(prompt)
-    dense_logits = model(input_ids=prompt, attention_mask=attention).logits.float()
+    attn = torch.ones_like(prompt)
+    dense_logits = model(input_ids=prompt, attention_mask=attn).logits.float()
 
     loaded = GPTQModel.load(str(tmp_path), dtype=torch.bfloat16, device="cpu", engram=EngramConfig(bits=bits))
     generated = loaded.model.generate(
-        prompt, attention_mask=attention, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
+        prompt, attention_mask=attn, min_new_tokens=4, max_new_tokens=4, do_sample=False, use_cache=True,
     )
     assert generated.shape == (1, 10)
     logits = loaded.model(input_ids=generated, attention_mask=torch.ones_like(generated), use_cache=False).logits.float()

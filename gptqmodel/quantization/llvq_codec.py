@@ -89,6 +89,8 @@ class Tables(NamedTuple):
 
 
 @lru_cache(maxsize=1)
+# Dynamo bypasses lru_cache and would trace the 4096-row NumPy table construction.
+@torch.compiler.assume_constant_result
 def _cpu_tables():
     # For a fixed coset and Golay weight, permuting the one positions
     # first makes suffix counts independent of the actual Golay codeword.
@@ -137,14 +139,17 @@ def llvq_tables(device):
 @lru_cache(maxsize=1)
 def _cuda_kernels():
     try:
-        from . import llvq_triton
+        from . import llvq_cuda
     except ImportError:
         return None
-    return llvq_triton
+    return llvq_cuda
 
 
 def _kernels(tensor):
-    if tensor.is_cuda and (torch.version.cuda is not None or torch.version.hip is not None):
+    # The driver launch consumes raw pointers. Keep fullgraph traces in Torch.
+    if dynamo_is_compiling():
+        return None
+    if tensor.is_cuda and torch.version.cuda is not None and torch.version.hip is None:
         return _cuda_kernels()
     return None
 

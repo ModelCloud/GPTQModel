@@ -35,7 +35,7 @@ def mimo_expert_selection(count, groups, keep, top_k, normalize, scale):
 
 def mimo_v2_config(config):
     settings = {
-        "attention_heads": 64, "key_value_heads": 4, "head_dim": 192, "v_head_dim": 128,
+        "attn_heads": 64, "key_value_heads": 4, "head_dim": 192, "v_head_dim": 128,
         "n_routed_experts": 256, "n_shared_experts": None, "moe_intermediate_size": 2048,
         "experts_per_token": 8, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
         "attention_value_scale": 0.707, "add_swa_attention_sink_bias": True, "add_full_attention_sink_bias": False,
@@ -101,6 +101,6 @@ def mimo_v2_fused_config(config):
     if config.get("layer_types") is None and config.get("hybrid_layer_pattern") is None:
         raise ValueError("Standalone MiMo V2 requires an explicit attention schedule")
     return mimo_v2_config({
-        "attention_heads": 128, "key_value_heads": 8, "n_routed_experts": 384,
+        "attn_heads": 128, "key_value_heads": 8, "n_routed_experts": 384,
         "attention_value_scale": 0.612, "rope_theta": 10_000_000, **config,
     })

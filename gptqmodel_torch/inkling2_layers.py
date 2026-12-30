@@ -183,7 +183,7 @@ class Inkling2LoopRelativePositionBias(nn.Module):
 
     def __init__(self, config: Any, num_heads: int, rel_extent: int, log_scaling: bool):
         super().__init__()
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.rel_extent = rel_extent
         self.linear = nn.Linear(config.hidden_size, num_heads * config.d_rel, bias=False)
         if log_scaling:
@@ -202,7 +202,7 @@ class Inkling2LoopRelativePositionBias(nn.Module):
         relative_distance: torch.Tensor,
         position_ids: torch.Tensor,
     ) -> torch.Tensor:
-        states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
+        states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.attn_heads, -1)
         states = self.norm(states, position_ids)
         logits = (states @ self.proj).transpose(1, 2)
         gather_index = relative_distance.clamp(0, self.rel_extent - 1).expand(
@@ -316,7 +316,7 @@ class Inkling2LoopDynamicShortConvolution(nn.Module):
         self.layer_idx = layer_idx
         self.conv_idx = conv_idx
         self.conv_kernel_size = kernel_size
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.static_weight = nn.Parameter(torch.zeros(kernel_size, hidden_size))
         self.weight_proj = nn.Linear(input_size, num_heads * kernel_size, bias=False)
 
@@ -334,8 +334,8 @@ class Inkling2LoopDynamicShortConvolution(nn.Module):
         kernel = self.conv_kernel_size
 
         dynamic = self.weight_proj(dynamic_input).float()
-        dynamic = dynamic.view(batch, seq_len, self.num_heads, 1, kernel)
-        taps = self.static_weight.float().T.view(self.num_heads, -1, kernel) + dynamic
+        dynamic = dynamic.view(batch, seq_len, self.attn_heads, 1, kernel)
+        taps = self.static_weight.float().T.view(self.attn_heads, -1, kernel) + dynamic
 
         states = hidden_states.float()
         residual = states
@@ -350,7 +350,7 @@ class Inkling2LoopDynamicShortConvolution(nn.Module):
         context = F.pad(context, (kernel - 1, 0))[..., -(seq_len + kernel - 1):]
         # windows[..., lag] is the token `lag` steps back
         windows = context.unfold(-1, kernel, 1).flip(-1).transpose(1, 2)
-        windows = windows.reshape(batch, seq_len, self.num_heads, -1, kernel)
+        windows = windows.reshape(batch, seq_len, self.attn_heads, -1, kernel)
 
         seq_idx = kwargs.get("seq_idx")
         if seq_idx is not None:
@@ -467,27 +467,27 @@ class _Inkling2LoopAttn(nn.Module):
         self.is_sliding = config.is_sliding_layer(layer_idx)
         if self.is_sliding:
             self.head_dim = config.sliding_attention.head_dim
-            self.num_heads = config.sliding_attention.attention_heads
-            self.num_key_value_heads = config.sliding_attention.key_value_heads
+            self.attn_heads = config.sliding_attention.attn_heads
+            self.key_value_heads = config.sliding_attention.key_value_heads
             self.sliding_window = config.sliding_window_size
             self.rel_extent = config.sliding_window_size
         else:
             self.head_dim = config.head_dim
-            self.num_heads = config.attention_heads
-            self.num_key_value_heads = config.key_value_heads
+            self.attn_heads = config.attn_heads
+            self.key_value_heads = config.key_value_heads
             self.sliding_window = None
             self.rel_extent = config.rel_extent
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
         self.q = Inkling2LoopQueryProjection(
-            config, self.num_heads, self.head_dim, log_scaling=self.log_scaling
+            config, self.attn_heads, self.head_dim, log_scaling=self.log_scaling
         )
         self.k = Inkling2LoopKeyValueProjection(
             config,
-            self.num_key_value_heads,
+            self.key_value_heads,
             self.head_dim,
             layer_idx,
             conv_idx=0,
@@ -496,17 +496,17 @@ class _Inkling2LoopAttn(nn.Module):
         )
         self.v = Inkling2LoopKeyValueProjection(
             config,
-            self.num_key_value_heads,
+            self.key_value_heads,
             self.head_dim,
             layer_idx,
             conv_idx=1,
             is_key=False,
             dynamic=self.dynamic_conv,
         )
-        self.out = Inkling2LoopGatedOutputProjection(config, self.num_heads, self.head_dim)
-        self.sink_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+        self.out = Inkling2LoopGatedOutputProjection(config, self.attn_heads, self.head_dim)
+        self.sink_proj = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         self.relative_position_bias = Inkling2LoopRelativePositionBias(
-            config, self.num_heads, self.rel_extent, log_scaling=self.log_scaling
+            config, self.attn_heads, self.rel_extent, log_scaling=self.log_scaling
         )
 
     def forward(

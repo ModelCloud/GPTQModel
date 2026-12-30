@@ -25,8 +25,10 @@ Operation System/Version + Python Version
 
 Show output of:
 ```
-pip show gptqmodel torch transformers accelerate triton
+pip show gptqmodel torch transformers accelerate
 ```
+
+For a backend-specific issue, include the backend name and version if available.
 
 **If you are reporting an inference bug of a post-quantized model, please post the content of `config.json` and `quantize_config.json`.**
 

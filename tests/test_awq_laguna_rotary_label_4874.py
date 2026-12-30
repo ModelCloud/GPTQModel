@@ -37,7 +37,7 @@ class _TypedRotary(nn.Module):
         return torch.ones(shape), torch.zeros(shape)
 
 
-class _LagunaAttention(nn.Module):
+class _LagunaAttn(nn.Module):
     """No ``layer_type``/``attention_type``/``rope_layer_type`` attribute."""
 
     def __init__(self, *, local: bool):
@@ -71,60 +71,60 @@ def _processor(rotary, *, layer_types=None, layer_index=None):
 
 def test_selector_falls_back_to_the_config_layer_type():
     rotary = _TypedRotary()
-    attention = _LagunaAttention(local=True)
+    attn = _LagunaAttn(local=True)
 
     processor = _processor(
         rotary, layer_types=["full_attention", "sliding_attention"], layer_index=1
     )
 
-    assert processor._rotary_layer_type_kwargs(rotary, attention) == {
+    assert processor._rotary_layer_type_kwargs(rotary, attn) == {
         "layer_type": "sliding_attention"
     }
 
 
 def test_selector_uses_the_layer_index_of_the_layer_being_scaled():
     rotary = _TypedRotary()
-    attention = _LagunaAttention(local=False)
+    attn = _LagunaAttn(local=False)
 
     processor = _processor(
         rotary, layer_types=["full_attention", "sliding_attention"], layer_index=0
     )
 
-    assert processor._rotary_layer_type_kwargs(rotary, attention) == {
+    assert processor._rotary_layer_type_kwargs(rotary, attn) == {
         "layer_type": "full_attention"
     }
 
 
 def test_selector_ignores_a_config_label_the_rotary_cannot_resolve():
     rotary = _TypedRotary()
-    attention = _LagunaAttention(local=True)
+    attn = _LagunaAttn(local=True)
 
     processor = _processor(rotary, layer_types=["full_attention", "compressed"], layer_index=1)
 
-    assert processor._rotary_layer_type_kwargs(rotary, attention) is None
+    assert processor._rotary_layer_type_kwargs(rotary, attn) is None
 
 
 def test_selector_keeps_the_attention_attribute_first():
     rotary = _TypedRotary()
-    attention = _LagunaAttention(local=False)
-    attention.layer_type = "sliding_attention"
+    attn = _LagunaAttn(local=False)
+    attn.layer_type = "sliding_attention"
 
     processor = _processor(
         rotary, layer_types=["full_attention", "full_attention"], layer_index=1
     )
 
-    assert processor._rotary_layer_type_kwargs(rotary, attention) == {
+    assert processor._rotary_layer_type_kwargs(rotary, attn) == {
         "layer_type": "sliding_attention"
     }
 
 
 def test_selector_without_a_layer_index_keeps_the_previous_behaviour():
     rotary = _TypedRotary()
-    attention = _LagunaAttention(local=True)
+    attn = _LagunaAttn(local=True)
 
     processor = _processor(rotary, layer_types=["full_attention", "sliding_attention"])
 
-    assert processor._rotary_layer_type_kwargs(rotary, attention) is None
+    assert processor._rotary_layer_type_kwargs(rotary, attn) is None
 
 
 def test_awq_quantize_on_laguna_with_varying_lengths_completes(tmp_path):

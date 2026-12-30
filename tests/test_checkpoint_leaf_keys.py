@@ -357,3 +357,31 @@ def test_chatglm_checkpoint_aliases_round_trip(runtime, released):
     assert chatglm_checkpoint_key_for_load(runtime) == runtime
     assert chatglm_checkpoint_key_for_load(released) == runtime
     assert chatglm_checkpoint_key_for_save(runtime) == released
+
+
+@pytest.mark.parametrize("leaf", ["gate_up", "gate_up_proj"])
+def test_fused_gate_up_requires_ffn_context(leaf):
+    unrelated = f"vision.unrelated.{leaf}.weight"
+    assert canonicalize_checkpoint_key(unrelated) == unrelated
+    canonical = "layers.0.mlp.fused_gate_up.weight"
+    assert canonicalize_checkpoint_key(f"layers.0.ffn.{leaf}.weight") == canonical
+    assert canonicalize_checkpoint_key(canonical) == canonical
+
+
+@pytest.mark.parametrize("child", ["fc1", "fc2"])
+def test_nested_norm_mlp_preserves_child_names(child):
+    published = f"layers.1.post_attention_layernorm.mlp.{child}.weight"
+    runtime = f"layers.1.post_attn_layernorm.mlp.{child}.weight"
+    assert canonicalize_checkpoint_key(published) == runtime
+    assert canonicalize_checkpoint_key(runtime) == runtime
+    assert default_checkpoint_leaf(runtime) == published
+
+
+@pytest.mark.parametrize("family", ["codegen", "moss"])
+def test_fused_qkv_export_uses_published_projection(family):
+    from gptqmodel.models.auto import MODEL_MAP
+
+    runtime = "transformer.h.0.self_attn.fused_qkv.weight"
+    published = MODEL_MAP[family].checkpoint_key_for_save(runtime)
+    assert published == "transformer.h.0.self_attn.qkv_proj.weight"
+    assert canonicalize_checkpoint_key(published) == runtime

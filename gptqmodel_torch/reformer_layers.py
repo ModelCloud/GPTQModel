@@ -81,9 +81,9 @@ class ChunkAttn(nn.Module):
         super().__init__()
         self.config = config
         self.kind = kind
-        self.heads = config.attention_heads
-        self.width = config.attention_head_size
-        size = self.heads * self.width
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.attention_head_size
+        size = self.attn_heads * self.head_dim
         self.v = linear(config.hidden_size, size, bias=False)
         if kind == "lsh":
             self.fused_qk = linear(config.hidden_size, size, bias=False)
@@ -93,7 +93,7 @@ class ChunkAttn(nn.Module):
         self.chunks = config.lsh_chunks if kind == "lsh" else config.local_chunks
 
     def project(self, projection, x):
-        return projection(x).unflatten(-1, (self.heads, self.width)).transpose(1, 2)
+        return projection(x).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def buckets(self, q, mask, rounds, generator, cache=None, layer_idx=0, previous=None):
         length = self.chunks.length
@@ -109,7 +109,7 @@ class ChunkAttn(nn.Module):
             if cache is not None:
                 cache.factors[layer_idx] = count
         factors = [count] if isinstance(count, int) else count
-        rotations = torch.randn(self.heads, self.width, rounds, sum(factors) // 2,
+        rotations = torch.randn(self.attn_heads, self.head_dim, rounds, sum(factors) // 2,
                                 device=q.device, dtype=q.dtype, generator=generator)
         rotated = torch.einsum("bhtd,hdrf->bhrtf", q.detach(), rotations)
         code, multiplier = 0, 1
@@ -148,9 +148,9 @@ class ChunkAttn(nn.Module):
         q = self.project(self.fused_qk if self.kind == "lsh" else self.q, x)
         v = self.project(self.v, x)
         if self.kind == "lsh":
-            k = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
+            k = q * torch.rsqrt(q.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.head_dim)
         else:
-            k = self.project(self.k, x) / math.sqrt(self.width)
+            k = self.project(self.k, x) / math.sqrt(self.head_dim)
         length = q.size(2)
         # Calibration sends only live rows through projections. Padding their
         # outputs still produces the complete chunk layout for attention.
@@ -202,19 +202,19 @@ class ChunkAttn(nn.Module):
         if current.shape[1] != 1:
             raise ValueError("Cached Reformer attention expects one new token per step")
         q = self.project(self.fused_qk if self.kind == "lsh" else self.q, current)
-        last = torch.full((b, self.heads, 1), t - 1, device=q.device, dtype=torch.long)
+        last = torch.full((b, self.attn_heads, 1), t - 1, device=q.device, dtype=torch.long)
         if self.kind == "local":
             start = max(0, (t - 1) // length - self.chunks.before) * length
             states = all_states[:, start:]
-            k = self.project(self.k, states) / math.sqrt(self.width)
+            k = self.project(self.k, states) / math.sqrt(self.head_dim)
             v = self.project(self.v, states)
-            positions = torch.arange(start, t, device=q.device).expand(b, self.heads, -1)
+            positions = torch.arange(start, t, device=q.device).expand(b, self.attn_heads, -1)
             result, _ = self.attend(q, k, v, last, positions, mask[:, None, start:])
         else:
             k = self.project(self.fused_qk, all_states)
             v = self.project(self.v, all_states)
-            normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.width)
-            positions = torch.arange(t, device=q.device).expand(b, self.heads, -1)
+            normalized = k * torch.rsqrt(k.square().mean(-1, keepdim=True) + 1e-6) / math.sqrt(self.head_dim)
+            positions = torch.arange(t, device=q.device).expand(b, self.attn_heads, -1)
             old = cache.buckets_cache.get(layer_idx)
             if old is None:
                 result, _ = self.attend(q, normalized, v, last, positions, mask[:, None])
@@ -232,8 +232,8 @@ class ChunkAttn(nn.Module):
                 selected = order.gather(-1, (slot.div(length, rounding_mode="floor") * length + offsets) % t)
                 def gather(tensor):
                     return tensor.unsqueeze(2).expand(-1, -1, rounds, -1, -1).gather(
-                        3, selected.unsqueeze(-1).expand(-1, -1, -1, -1, self.width))
-                valid = mask[:, None, None].expand(-1, self.heads, rounds, -1).gather(-1, selected)
+                        3, selected.unsqueeze(-1).expand(-1, -1, -1, -1, self.head_dim))
+                valid = mask[:, None, None].expand(-1, self.attn_heads, rounds, -1).gather(-1, selected)
                 result, score = self.attend(q.unsqueeze(2), gather(normalized), gather(v), last.unsqueeze(2), selected, valid)
                 mix = (score - score.logsumexp(2, keepdim=True)).exp()
                 result = (result * mix.unsqueeze(-1)).sum(2)
@@ -246,7 +246,7 @@ class AttnBlock(nn.Module):
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.attn = ChunkAttn(config, kind, linear)
         self.output = nn.Module()
-        self.output.out = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
+        self.output.out = linear(config.attn_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
 
     def forward(self, x, mask, hashes, cache, layer_idx, valid_length, hash_seed):

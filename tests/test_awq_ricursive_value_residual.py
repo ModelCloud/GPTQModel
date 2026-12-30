@@ -35,23 +35,23 @@ def _capture_layer0(model, input_ids=None, inputs_embeds=None):
 
     layer = model.model.layers[0]
     captured = {}
-    attention = {}
+    attn = {}
     v_proj = {}
 
     def record_layer(module, args, kwargs):
         captured["args"] = args
         captured["kwargs"] = dict(kwargs)
 
-    def record_attention(module, args, kwargs):
-        attention["hidden_states"] = args[0]
-        attention["value_residual"] = kwargs.get("value_residual")
+    def record_attn(module, args, kwargs):
+        attn["hidden_states"] = args[0]
+        attn["value_residual"] = kwargs.get("value_residual")
 
     def record_v_proj(module, args):
         v_proj["input"] = args[0]
 
     handles = [
         layer.register_forward_pre_hook(record_layer, with_kwargs=True),
-        layer.self_attn.register_forward_pre_hook(record_attention, with_kwargs=True),
+        layer.self_attn.register_forward_pre_hook(record_attn, with_kwargs=True),
         layer.self_attn.v.register_forward_pre_hook(record_v_proj),
     ]
     try:
@@ -63,7 +63,7 @@ def _capture_layer0(model, input_ids=None, inputs_embeds=None):
     finally:
         for handle in handles:
             handle.remove()
-    return layer, captured, attention, v_proj
+    return layer, captured, attn, v_proj
 
 
 def _capture_and_replay_layer0(
@@ -114,14 +114,14 @@ def _capture_and_replay_layer0(
 
     replayed = {}
 
-    def record_attention(module, args, kwargs):
+    def record_attn(module, args, kwargs):
         replayed["value_residual"] = kwargs.get("value_residual")
 
     def record_v_proj(module, args):
         replayed["v_proj_input"] = args[0]
 
     handles = [
-        layer.self_attn.register_forward_pre_hook(record_attention, with_kwargs=True),
+        layer.self_attn.register_forward_pre_hook(record_attn, with_kwargs=True),
         layer.self_attn.v.register_forward_pre_hook(record_v_proj),
     ]
     try:
@@ -242,13 +242,13 @@ def test_non_ricursive_models_keep_base_replay_contract():
     )
     assert len(captured) == 1 and captured[0] is hidden_states
 
-    class _Attention(nn.Module):
+    class _Attn(nn.Module):
         def forward(self, hidden_states, value_residual=None):
             return hidden_states
 
     input_ids = torch.zeros(1, 4, dtype=torch.long)
     out_x, out_kwargs = LlamaQModel.awq_module_replay_inputs(
-        None, _Attention(), hidden_states, {"input_ids": input_ids}
+        None, _Attn(), hidden_states, {"input_ids": input_ids}
     )
     assert out_x is hidden_states
     assert set(out_kwargs) == {"input_ids"}

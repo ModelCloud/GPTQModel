@@ -69,7 +69,7 @@ class OrderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = OrderAttn(config, width, config.attention_heads, 0.0)
+        self.self_attn = OrderAttn(config, width, config.attn_heads, 0.0)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = DFineFeedForward(width, config.intermediate_size, config.hidden_act)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -88,7 +88,7 @@ class ReadingOrder(nn.Module):
         self.embeddings = RegionEmbeddings(config)
         self.label_embeddings = nn.Embedding(config.classes, config.hidden_size)
         self.label_features_projection = nn.Linear(config.hidden_size, config.hidden_size)
-        self.relation_projection = nn.Conv2d(4 * config.relation_bias_embed_dim, config.attention_heads, 1)
+        self.relation_projection = nn.Conv2d(4 * config.relation_bias_embed_dim, config.attn_heads, 1)
         self.layers = nn.ModuleList(OrderLayer(config) for _ in range(config.layers_hidden))
         self.fused_qk = nn.Linear(config.hidden_size, 2 * config.global_pointer_head_size)
 

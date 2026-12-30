@@ -113,8 +113,8 @@ def oracle(model, ids, mask=None, positions=None):
                 valid = valid & ((rows - cols) < c.sliding_window)[None, None]
             scores = (q @ k.transpose(-1, -2)) / c.head_dim**0.5
             probs = scores.masked_fill(~valid, torch.finfo(torch.float64).min).softmax(-1)
-            attention = (probs @ v).transpose(1, 2).reshape(batch, length, -1)
-            x = x + norm(linear(attention, prefix + "self_attn.out"), prefix + "input_layernorm_2")
+            attn = (probs @ v).transpose(1, 2).reshape(batch, length, -1)
+            x = x + norm(linear(attn, prefix + "self_attn.out"), prefix + "input_layernorm_2")
             n = norm(x, prefix + "post_attn_layernorm")
             mlp = linear(
                 F.silu(linear(n, prefix + "mlp.gate")) * linear(n, prefix + "mlp.up"),

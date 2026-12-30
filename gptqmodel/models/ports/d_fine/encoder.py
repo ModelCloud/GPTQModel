@@ -12,7 +12,7 @@ from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
 from ..pp_ocrv5_server_rec.modeling import HGNetStage, HGNetStem
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer
 
 
 class FrozenBatchNorm(nn.Module):
@@ -132,7 +132,7 @@ class DFineSelfAttn(nn.Module):
         def split(value):
             return value.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         context, _ = attend(
             self, split(self.q(queries)), split(self.k(keys)), split(self.v(values)),
             attention_mask=mask, scaling=self.head_dim ** -0.5 if scaling is None else scaling,

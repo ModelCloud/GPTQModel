@@ -278,7 +278,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             from ..utils.moe_affinity import MoEAffinityCapture
 
             self._moe_affinity = MoEAffinityCapture()
-            if calibration.has_attention_sink_weight:
+            if calibration.has_attn_sink_weight:
                 raise ValueError(
                     "Weighted SinkTokenPolicy cannot be combined with MoEQuant AGQ, "
                     "which sets its own calibration row weights."
@@ -318,11 +318,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             )
             return mlp_recipe if mlp_mode == "w4a_nvfp4" else None
         if ".self_attn." in full_name:
-            attention_mode = (getattr(self.qcfg, "activation_attention_mode", None)
+            attention_mode = (getattr(self.qcfg, "activation_attn_mode", None)
                               or self.qcfg.activation_mode)
             if attention_mode != "w4a_nvfp4":
                 return None
-            attention_recipe = getattr(self.qcfg, "activation_attention_recipe", None)
+            attention_recipe = getattr(self.qcfg, "activation_attn_recipe", None)
             if attention_recipe is None:
                 attention_recipe = recipe
             return normalize_nvfp4_recipe(attention_recipe)
@@ -480,7 +480,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         else:
             tmp = GPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
             tmp.fallback = qcfg_clone.fallback
-        if self.calibration.has_attention_sink_weight and type(tmp) is not GPTQ:
+        if self.calibration.has_attn_sink_weight and type(tmp) is not GPTQ:
             raise ValueError(
                 "Weighted SinkTokenPolicy applies to plain GPTQ only; "
                 f"`{module.full_name}` resolves to {type(tmp).__name__}."
@@ -941,7 +941,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
     def _sink_row_weights(self, batch_index, grid_shape, device) -> Optional[torch.Tensor]:
         """Return this batch's ``[B, S]`` attention-sink row weights on ``device``, or ``None``.
 
-        ``None`` when ``CalibrationConfig.has_attention_sink_weight`` is off, the batch has no
+        ``None`` when ``CalibrationConfig.has_attn_sink_weight`` is off, the batch has no
         BOS token, or the keep-mask grid does not match the calibration rows
         (for example a VLM whose forward expands image placeholders); such
         batches keep weight 1, as ``SinkTokenPolicy(exclude=False)`` keeps
@@ -960,7 +960,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         calibration = getattr(self, "calibration", None)
         if (
             calibration is None
-            or not calibration.has_attention_sink_weight
+            or not calibration.has_attn_sink_weight
             or getattr(self, "_routed_sink_weight_warned", False)
         ):
             return

@@ -116,10 +116,10 @@ def _vision_equations(model, pixels):
             batch, length, 3, block.attn.num_heads, -1,
         ).permute(2, 0, 3, 1, 4).unbind(0)
         probabilities = ((q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5)).softmax(-1)
-        attention = linear((probabilities @ v).transpose(1, 2).reshape(batch, length, width), p + "attn.proj")
+        attn = linear((probabilities @ v).transpose(1, 2).reshape(batch, length, width), p + "attn.proj")
         if p + "ls1.scale_factor" in weights:
-            attention = attention * weights[p + "ls1.scale_factor"]
-        x = x + attention
+            attn = attn * weights[p + "ls1.scale_factor"]
+        x = x + attn
         hidden = linear(norm(x, p + "norm2", block.norm2.eps), p + "mlp.fc1")
         if type(block.mlp.act).__name__ == "QuickGELU":
             hidden = hidden * torch.sigmoid(1.702 * hidden)
@@ -183,8 +183,8 @@ def _llama_equations(model, embeddings, padding):
         k = rotate(k).repeat_interleave(heads // kv, dim=1)
         v = v.repeat_interleave(heads // kv, dim=1)
         scores = ((rotate(q) @ k.transpose(-1, -2)) / (dim ** 0.5)).masked_fill(~allowed, -torch.inf)
-        attention = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, width)
-        x = x + linear(attention, p + "self_attn.out")
+        attn = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, width)
+        x = x + linear(attn, p + "self_attn.out")
         hidden = norm(x, p + "post_attn_layernorm")
         hidden = F.silu(linear(hidden, p + "mlp.gate")) * linear(hidden, p + "mlp.up")
         x = x + linear(hidden, p + "mlp.down")

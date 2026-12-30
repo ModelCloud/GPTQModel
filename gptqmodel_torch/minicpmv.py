@@ -27,7 +27,7 @@ _VISION_DEFAULTS = {
     "hidden_size": 1152,
     "image_size": 980,
     "intermediate_size": 4304,
-    "attention_heads": 16,
+    "attn_heads": 16,
     "layers_hidden": 27,
     "patch_size": 14,
     "channels": 3,
@@ -53,7 +53,7 @@ def _original_vision(config):
     return {
         "image_size": _positive_int(options.get("img_size", 384), "vision img_size"),
         "width": _positive_int(options.get("embed_dim", 1152), "vision embed_dim"),
-        "heads": _positive_int(options.get("attention_heads", 16), "vision num_heads"),
+        "heads": _positive_int(options.get("attn_heads", 16), "vision num_heads"),
         "layers": _positive_int(options.get("layers_hidden", 27), "vision depth") - int(
             config.get("drop_vision_last_layer", True)
         ),

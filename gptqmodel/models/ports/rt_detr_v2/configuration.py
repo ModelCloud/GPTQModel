@@ -89,7 +89,7 @@ class RTDetrV2Config(ModelingConfig):
                 or not self.with_box_refine or not self.use_focal_loss or self.decoder_method != "default"):
             raise ValueError("RT-DETR requires one intra-scale stack and bilinear focal detection")
         if (min(self.layers_hidden, self.decoder_layers, self.queries, self.decoder_n_points) < 1
-                or self.encoder_hidden_dim % 4 or self.encoder_hidden_dim % self.attention_heads
+                or self.encoder_hidden_dim % 4 or self.encoder_hidden_dim % self.attn_heads
                 or self.hidden_size % self.decoder_attention_heads):
             raise ValueError("RT-DETR requires nonempty layers and compatible attention geometry")
         if self.eval_size is not None or self.anchor_image_size is not None:

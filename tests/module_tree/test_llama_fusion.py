@@ -205,29 +205,29 @@ def test_real_llama_fusion_oracle_logits_and_generation(method, dtype, device):
 
 def test_fused_llama_attention_updates_cache():
     model, _ = _wrapper(native_port=True)
-    attention = model.model.model.layers[0].self_attn
-    original = attention.forward
+    attn = model.model.model.layers[0].self_attn
+    original = attn.forward
     x = torch.randn(1, 3, model.model.config.hidden_size, dtype=torch.float16)
-    cos = torch.ones(1, 3, attention.head_dim, dtype=x.dtype)
+    cos = torch.ones(1, 3, attn.head_dim, dtype=x.dtype)
     rope = (cos, torch.zeros_like(cos))
     config = model.model.config
     baseline_cache = DynamicCache(config=config)
     with torch.inference_mode():
-        expected = attention(x, rope, cache=baseline_cache)[0]
+        expected = attn(x, rope, cache=baseline_cache)[0]
     try:
         plan = model.fuse()
-        group = next(group for group in plan.groups if group.parent is attention)
-        assert inspect.signature(attention.forward) == inspect.signature(original)
-        assert attention.forward.lpcd_gqa is original.lpcd_gqa
+        group = next(group for group in plan.groups if group.parent is attn)
+        assert inspect.signature(attn.forward) == inspect.signature(original)
+        assert attn.forward.lpcd_gqa is original.lpcd_gqa
         cache = DynamicCache(config=config)
         with torch.inference_mode():
-            actual = attention(x, rope, cache=cache)[0]
+            actual = attn(x, rope, cache=cache)[0]
         assert group.calls == 1
         assert cache.get_seq_length() == baseline_cache.get_seq_length() == x.shape[1]
         torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     finally:
         model.fuse(False)
-    assert attention.forward == original
+    assert attn.forward == original
 
 
 def test_automatic_opt_out_and_definition_overrides(monkeypatch):

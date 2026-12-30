@@ -32,7 +32,7 @@ _RECURRENT_TYPES = {
     "linear_attention", "gated_deltanet", "deltanet", "gla", "recurrent",
     "mamba", "mamba2", "ssm", "lightning_attention",
 }
-_ATTENTION_TYPES = {
+_ATTN_TYPES = {
     "full_attention", "attention", "self_attention", "indexed_attention",
     "deepseek_sparse_attention", "sparse_attention", "mla", "multi_latent_attention",
     "sliding_attention", "sliding_window_attention", "window_attention",
@@ -100,7 +100,7 @@ def test_supported_model_resolves_without_raising(model_type):
 
     assert estimate.growing_layers > 0, model_type
     assert estimate.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
-    assert any(entry in _ATTENTION_TYPES for entry in (estimate.unclassified or ())) is False
+    assert any(entry in _ATTN_TYPES for entry in (estimate.unclassified or ())) is False
     # Growth is monotonic in the token count.
     assert estimate.kv_bytes_for(2048) >= estimate.kv_bytes_for(1024) >= 0
 

@@ -33,7 +33,7 @@ from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 # Every tensor of a full-attention layer (`layer_types[i] == "full_attention"`).
-FULL_ATTENTION_LAYER_SUFFIXES = frozenset(
+FULL_ATTN_LAYER_SUFFIXES = frozenset(
     {
         "input_layernorm.weight",
         "self_attn.q_norm.weight",
@@ -51,7 +51,7 @@ FULL_ATTENTION_LAYER_SUFFIXES = frozenset(
 
 # Every tensor of a linear-attention layer, plus the mHC routers that the
 # looped block 4..27 adds on top of it.
-LINEAR_ATTENTION_LAYER_SUFFIXES = frozenset(
+LINEAR_ATTN_LAYER_SUFFIXES = frozenset(
     {
         "input_layernorm.weight",
         "linear_attn.A_log",
@@ -74,7 +74,7 @@ LINEAR_ATTENTION_LAYER_SUFFIXES = frozenset(
     }
 )
 
-CHECKPOINT_LAYER_SUFFIXES = FULL_ATTENTION_LAYER_SUFFIXES | LINEAR_ATTENTION_LAYER_SUFFIXES
+CHECKPOINT_LAYER_SUFFIXES = FULL_ATTN_LAYER_SUFFIXES | LINEAR_ATTN_LAYER_SUFFIXES
 
 
 def _declared_entries(definition):

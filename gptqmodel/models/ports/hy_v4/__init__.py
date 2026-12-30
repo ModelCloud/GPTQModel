@@ -53,7 +53,7 @@ class HYV4ForCausalLM(DeepseekV32ForCausalLM):
     def __init__(self, config):
         DeepseekV32ModelBase.__init__(self, config)
         self.model = HYV4Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

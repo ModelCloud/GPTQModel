@@ -28,7 +28,7 @@ class BeitRelativeBias:
     def _setup_relative_bias(self, config):
         self.side = config.image_size // config.patch_size
         self.patch_offsets = (2 * self.side - 1) ** 2
-        self.relative_position_bias = nn.Parameter(torch.empty(self.patch_offsets + 3, config.attention_heads))
+        self.relative_position_bias = nn.Parameter(torch.empty(self.patch_offsets + 3, config.attn_heads))
         self.register_buffer("relative_position_index", self.position_index())
 
     def position_index(self, device=None):

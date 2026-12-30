@@ -50,7 +50,7 @@ class GptJQModel(BaseQModel):
             # output projection follows the GELU.
             "input_layernorm": ("input_layernorm:!:nosrc",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc"),
-            "mlp": ("fc_in:0:nosrc", "fc_out:1"),
+            "mlp": ("up:0:nosrc", "down:1"),
         }
     ]
     # `out` carries no o role.

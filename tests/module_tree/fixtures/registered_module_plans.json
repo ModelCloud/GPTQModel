@@ -18,6 +18,7 @@
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "sam": "SamQModel",
+    "sam2_video": "Sam2QModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -118,6 +119,7 @@
     "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
     "pp_doclayout_v2": "PPDocLayoutV2QModel",
+    "pp_doclayout_v3": "PPDocLayoutV3QModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
@@ -1311,6 +1313,18 @@
         ["mlp.down"]
       ]
     },
+    "PPDocLayoutV3QModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "RTDetrV2QModel/gptq": {
       "layers": ["model.encoder.layers"],
       "blocks": [
@@ -1606,6 +1620,18 @@
         ["mlp.down"]
       ]
     },
+    "Sam2QModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["residual_projection:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "VitMatteQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
@@ -1854,7 +1880,8 @@
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
-        ["mlp.down"]
+        ["mlp.down"],
+        ["mlp.experts.0:!", "mlp.experts.1:!", "mlp.experts.2:!", "mlp.experts.3:!", "mlp.experts.4:!", "mlp.experts.5:!"]
       ]
     },
     "DPTQModel/gptq": {
@@ -3113,8 +3140,8 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["mlp.fc_in"],
-        ["mlp.fc_out"]
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "DecisionTransformerQModel/gptq": {
@@ -4986,9 +5013,9 @@
         ["norm_attn_norm.self_attn.fused_qkv"],
         ["norm_attn_norm.self_attn.out"],
         ["norm_attn_norm.norm_2:!"],
-        ["ffn.router.layer:!"],
-        ["ffn.experts.{expert_index}.gate", "ffn.experts.{expert_index}.up"],
-        ["ffn.experts.{expert_index}.down"]
+        ["mlp.router.layer:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"]
       ]
     },
     "DeepSeekV2QModel/gptq": {

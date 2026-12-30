@@ -32,7 +32,7 @@ class SeamlessM4TAdapterLayer(GradientCheckpointingLayer):
         self.residual_conv = nn.Conv1d(width, width * 2, **geometry)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=eps)
         self.self_attn_conv = nn.Conv1d(width, width * 2, **geometry)
-        self.self_attn = BartAttn(width, config.attention_heads, config.attention_dropout, config=config)
+        self.self_attn = BartAttn(width, config.attn_heads, config.attention_dropout, config=config)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = Speech2TextMLP(config, activation_function=config.adapter_activation, hidden_size=width)
         self.dropout = nn.Dropout(config.adapter_dropout)

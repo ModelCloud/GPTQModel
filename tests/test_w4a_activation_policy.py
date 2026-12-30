@@ -38,14 +38,7 @@ def test_fp8_replay_import_does_not_require_native_fp4_apis():
             assert torch.isfinite(core(input_ids=torch.arange(4)[None], use_cache=False).logits).all()
         valid, error = W4ANVFP4Linear.validate_once()
         assert not valid
-        # validate_once() reports a missing Triton (the activation packer)
-        # before it probes the Torch FP4 API, so the block-scaled FP4 reason is
-        # only reachable on a host that has Triton.
-        import importlib.util
-        if importlib.util.find_spec('triton') is not None:
-            assert 'block-scaled FP4' in str(error), error
-        else:
-            assert 'Triton' in str(error), error
+        assert 'block-scaled FP4' in str(error), error
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}, timeout=60)
@@ -66,8 +59,8 @@ def test_attention_split_accepts_fp8_attention():
     })
     assert config.activation_mode == NVFP4
     assert config.activation_recipe == "least_squares"
-    assert config.activation_attention_mode == FP8
-    assert config.activation_attention_recipe is None
+    assert config.activation_attn_mode == FP8
+    assert config.activation_attn_recipe is None
 
 
 def test_attention_split_inherits_nvfp4_recipe():
@@ -75,8 +68,8 @@ def test_attention_split_inherits_nvfp4_recipe():
         "mode": NVFP4, "recipe": "least_squares",
         "attention": {"mode": NVFP4},
     })
-    assert config.activation_attention_mode == NVFP4
-    assert config.activation_attention_recipe == "least_squares"
+    assert config.activation_attn_mode == NVFP4
+    assert config.activation_attn_recipe == "least_squares"
 
 
 def test_attention_split_rejects_fp8_recipe():
@@ -98,7 +91,7 @@ def test_attention_split_rejects_unknown_fields():
 
 
 def test_split_view_is_metadata_only(tmp_path):
-    from tests.models.w4a_quality_regression import prepare_attention_split_view
+    from tests.models.w4a_quality_regression import prepare_attn_split_view
 
     source = tmp_path / "source"
     source.mkdir()
@@ -109,7 +102,7 @@ def test_split_view_is_metadata_only(tmp_path):
         "activation": {"mode": NVFP4, "recipe": "lsq"},
     }))
     view = tmp_path / "view"
-    prepare_attention_split_view(source, view)
+    prepare_attn_split_view(source, view)
     assert (view / "model.safetensors").samefile(source / "model.safetensors")
     assert (view / "model.safetensors").read_bytes() == b"native-int4-weights"
     config = json.loads((view / "quantize_config.json").read_text())
@@ -125,7 +118,7 @@ def test_mlp_override_accepts_fp8_layers():
     })
     assert config.activation_mlp_fp8_layers == (0, 7)
     assert config.activation_mode == NVFP4
-    assert config.activation_attention_mode == FP8
+    assert config.activation_attn_mode == FP8
 
 
 def test_mlp_override_sorts_and_deduplicates_shape():
@@ -337,7 +330,7 @@ def test_quantize_config_stores_canonical_activation_dict():
         "attention": {"mode": FP8},
         "mlp": {"mode": FP8, "layers": [1, 3]},
     }
-    assert config.activation_attention_mode == FP8
+    assert config.activation_attn_mode == FP8
     assert config.activation_mlp_fp8_layers == (1, 3)
 
 
@@ -370,8 +363,8 @@ def test_w4a_modules_import_without_gluon_mma_v2():
         assert 'mma_v2' in str(error) and '3.6.0' in str(error)
 
         # The NVFP4 packer does not depend on Gluon and must still load.
-        from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton
-        assert callable(w4a_nvfp4_triton.nvfp4_pack_and_swizzle)
+        from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda
+        assert callable(w4a_nvfp4_cuda.nvfp4_pack_and_swizzle)
         print('ok')
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,

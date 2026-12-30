@@ -28,7 +28,7 @@ class RotaryEmbedding(nn.Module):
     @torch.no_grad()
     def forward(self, x, position_ids):
         config, rope = self.config, self.config.rope_parameters
-        dim = int(config.hidden_size // config.attention_heads * rope["partial_rotary_factor"])
+        dim = int(config.hidden_size // config.attn_heads * rope["partial_rotary_factor"])
         power = torch.arange(0, dim, 2, device=x.device).float() / dim
         frequency = rope["rope_theta"] ** power
         scale = 1.0
@@ -194,7 +194,7 @@ class AudioAttn(native.Phi4MultimodalAudioAttn):
 
     def forward(self, hidden_states, attention_mask, **kwargs):
         batch, length, width = hidden_states.shape
-        heads = self.config.attention_heads
+        heads = self.config.attn_heads
         q, k, v = [
             projection(hidden_states).reshape(batch, length, heads, self.head_dim).transpose(1, 2)
             for projection in (self.q, self.k, self.v)

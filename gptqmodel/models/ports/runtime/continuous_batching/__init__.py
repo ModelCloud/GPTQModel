@@ -42,7 +42,7 @@ from .input_outputs import (
     ContinuousBatchingAsyncIOs,
     ContinuousBatchingIOs,
     HostDeviceIOPair,
-    PagedAttentionArgs,
+    PagedAttnArgs,
 )
 from .model_runner import ModelRunner, infer_max_single_request_tokens
 from .offloading_manager import OffloadingManager, contiguous_runs
@@ -67,7 +67,7 @@ from .utils import (
     WorkloadHints,
     aligned_divide,
     attn_mask_is_needed,
-    build_attention_mask,
+    build_attn_mask,
     drain_queue,
     exact_div,
     find_head_dim,
@@ -107,7 +107,7 @@ __all__ = [
     "ModelRunner",
     "OffloadingManager",
     "OutputRouter",
-    "PagedAttentionArgs",
+    "PagedAttnArgs",
     "PrefillFirstScheduler",
     "ProtoModel",
     "RequestState",
@@ -117,7 +117,7 @@ __all__ = [
     "WorkloadHints",
     "aligned_divide",
     "attn_mask_is_needed",
-    "build_attention_mask",
+    "build_attn_mask",
     "check_cb_values_bounds",
     "contiguous_runs",
     "create_warmup_future_states",

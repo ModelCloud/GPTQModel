@@ -16,7 +16,7 @@ from .model_config import _positive_float, _positive_int
 
 def _vision_settings(source, text_width):
     config = {
-        "hidden_size": 1024, "layers_hidden": 23, "attention_heads": 16,
+        "hidden_size": 1024, "layers_hidden": 23, "attn_heads": 16,
         "channels": 3, "posemb_grid_size": 32, "hidden_act": "gelu",
         "layer_norm_eps": 1e-5, "attention_dropout": 0.0, "mlp_ratio": 4.0,
         "layer_scale_init_value": 0.1, "projection_hidden_dim": 4096,
@@ -26,7 +26,7 @@ def _vision_settings(source, text_width):
     config["patch_size"] = source.get("patch_size", source.get("native_patch_size", 20))
     config["spatial_merge_size"] = source.get("spatial_merge_size", source.get("adapter_merge_size", 2))
     width = _positive_int(config["hidden_size"], "vision.hidden_size")
-    heads = _positive_int(config["attention_heads"], "vision.attention_heads")
+    heads = _positive_int(config["attn_heads"], "vision.attn_heads")
     if width % (4 * heads) or config["text_hidden_size"] != text_width:
         raise ValueError("Inkling 2 requires complete rotary pairs on both image axes and the text projection width")
     config["head_dim"] = width // heads

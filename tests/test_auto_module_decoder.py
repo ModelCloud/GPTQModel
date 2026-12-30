@@ -274,13 +274,13 @@ def _build_gpt_oss_mxfp4_source(path: Path) -> None:
             hidden, dtype=torch.bfloat16
         )
         state[prefix + "self_attn.sinks"] = bf16((heads,))
-        attention = (
+        attn = (
             ("q_proj", heads * head_dim, hidden),
             ("k_proj", kv_heads * head_dim, hidden),
             ("v_proj", kv_heads * head_dim, hidden),
             ("o_proj", hidden, heads * head_dim),
         )
-        for name, out_features, in_features in attention:
+        for name, out_features, in_features in attn:
             state[prefix + f"self_attn.{name}.weight"] = bf16(
                 (out_features, in_features)
             )

@@ -32,13 +32,13 @@ from torch import nn
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig, GenerationConfig
 from ..generation_primitives import LogitsProcessorList
-from ..generic import is_flash_attention_requested
+from ..generic import is_flash_attn_requested
 from ..import_utils import (
     is_flash_attn_2_available,
     is_flash_attn_3_available,
     is_torch_greater_or_equal,
 )
-from ..paged_attention_cache import SLIDING_ATTENTION, PagedAttentionCache
+from ..paged_attention_cache import SLIDING_ATTN, PagedAttnCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
 from .distributed import DistributedHelper
 from .initialization import resolve_continuous_batching_config, update_cb_config_after_cache_creation
@@ -303,7 +303,7 @@ class ContinuousBatchProcessor:
 
     def __init__(
         self,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         config: ConfigBase,
         generation_config: GenerationConfig,
         continuous_batching_config: ContinuousBatchingConfig,
@@ -320,7 +320,7 @@ class ContinuousBatchProcessor:
         """Initialize the continuous batch processor.
 
         Args:
-            cache: A [`PagedAttentionCache`] object
+            cache: A [`PagedAttnCache`] object
             config: The model configuration
             generation_config: The generation configuration
             continuous_batching_config: The continuous batching configuration
@@ -756,7 +756,7 @@ class ContinuousBatchingManager:
         target_implem = original_attn_impl
 
         # Check if flash attention is supported and available
-        is_flash = is_flash_attention_requested(requested_attention_implementation=target_implem)
+        is_flash = is_flash_attn_requested(requested_attention_implementation=target_implem)
         is_paged = target_implem == "paged|eager"
         # Flash attention only runs in half precision: a model in another dtype (e.g. float32) is not switched
         is_half_precision = model.dtype in (torch.float16, torch.bfloat16)
@@ -784,7 +784,7 @@ class ContinuousBatchingManager:
         target_implem = "paged|eager" if target_implem == "eager" else target_implem
 
         # Check the implementation is valid for CB
-        is_flash = is_flash_attention_requested(requested_attention_implementation=target_implem)
+        is_flash = is_flash_attn_requested(requested_attention_implementation=target_implem)
         if not (target_implem in ["paged|eager", "sdpa"] or is_flash):
             raise ValueError(
                 f"Implementation {target_implem} is not supported for continuous batching. Use 'paged|eager', 'sdpa' "
@@ -1175,9 +1175,9 @@ class ContinuousBatchingManager:
             batch_processor.reset()
             return batch_processor
 
-        # Create the PagedAttentionCache
+        # Create the PagedAttnCache
         supports_logits_to_keep = getattr(self.model, "_supports_logits_to_keep", None)
-        paged_attention_cache = PagedAttentionCache(
+        paged_attention_cache = PagedAttnCache(
             config=self.model.config.get_text_config(),
             continuous_batching_config=self.continuous_batching_config,
             device=self.model.device,
@@ -1195,7 +1195,7 @@ class ContinuousBatchingManager:
         )
 
         # Disable the decode path if the model has sliding window attention (TODO)
-        if SLIDING_ATTENTION in paged_attention_cache.cache_allocators:
+        if SLIDING_ATTN in paged_attention_cache.cache_allocators:
             self.continuous_batching_config.max_blocks_per_request = 0
 
         # Retrieve the scheduler class

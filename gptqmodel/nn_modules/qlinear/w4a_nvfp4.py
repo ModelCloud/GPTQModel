@@ -173,13 +173,6 @@ class W4ANVFP4Linear(W4AFP8Linear):
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
-        try:
-            from . import w4a_nvfp4_triton  # noqa: F401
-        except (ImportError, OSError) as exc:
-            return False, RuntimeError(f"W4ANVFP4 needs Triton for activation packing: {exc}")
-        # The FP4 packer and accumulator are plain ``tl.jit`` kernels, so pure
-        # NVFP4 does not need the Gluon FP8 GEMM. A mixed recipe that steps the
-        # attention lane down to FP8 reports the Triton floor when it runs.
         if not hasattr(torch, "float4_e2m1fn_x2"):
             return False, RuntimeError("W4ANVFP4 requires native PyTorch FP4 support.")
         if not all(hasattr(torch.nn.functional, name) for name in ("scaled_mm", "ScalingType", "SwizzleType")):
@@ -271,7 +264,7 @@ class W4ANVFP4Linear(W4AFP8Linear):
             raise RuntimeError("NVFP4 weight cache is absent; call post_init() after loading or packing.")
         self._require_current_weights()
         from .w4a_activation import W4AActivation, _CalibratedNVFP4Scale, pack_activation
-        from .w4a_nvfp4_triton import nvfp4_accumulate_group, nvfp4_pack_and_swizzle
+        from .w4a_nvfp4_cuda import nvfp4_accumulate_group, nvfp4_pack_and_swizzle
 
         encoded = isinstance(x, W4AActivation)
         if not encoded and getattr(self, "_require_activation_stream", False):

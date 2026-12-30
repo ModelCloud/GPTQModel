@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -79,10 +79,10 @@ class AudioAttn(nn.Module):
     def forward(self, x, attention_mask, **kwargs):
         b, t, width = x.shape
         def split(proj):
-            return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
+            return proj(x).view(b, t, self.config.attn_heads, -1).transpose(1, 2)
 
         q, k, v = split(self.q), split(self.k), split(self.v)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         y, weights = fn(self, q, k, v, attention_mask, scaling=q.size(-1) ** -0.5,
                         dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(y.reshape(b, t, width)), weights

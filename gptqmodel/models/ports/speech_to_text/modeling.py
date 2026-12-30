@@ -75,7 +75,7 @@ class Speech2TextLayer(GradientCheckpointingLayer):
         super().__init__()
         width = config.hidden_size
         attn = {
-            "embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
+            "embed_dim": width, "num_heads": config.attn_heads, "dropout": config.attention_dropout,
             "is_decoder": config.is_causal, "config": config, "layer_idx": index, "bias": attention_bias,
         }
         self.self_attn = BartAttn(**attn, is_causal=config.is_causal)

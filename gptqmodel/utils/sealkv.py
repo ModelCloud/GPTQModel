@@ -514,7 +514,6 @@ class SealKVLayer(TurboQuantLayer):
                 self.cuda_backend.replay(
                     packed, name, bits, self.book, self.signs, self.dtype,
                     out=dense, token_offset=start,
-                    tiled=cached * self.batch_size * self.num_heads * self.block_size >= 1024,
                 )
             output.append(dense)
         output = tuple(output)

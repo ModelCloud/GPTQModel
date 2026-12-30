@@ -30,7 +30,7 @@ from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     ConfigBase,
@@ -41,7 +41,7 @@ from ..runtime import (
     auto_docstring,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
     force_module_hooks,
     is_tracing,
@@ -85,7 +85,7 @@ class Lfm3RotaryEmbedding(PatternRotaryEmbedding):
         """
         base = config.rope_parameters[layer_type]["rope_theta"]
         partial_rotary_factor = config.rope_parameters[layer_type].get("partial_rotary_factor", 1.0)
-        dim = config.head_dim or config.hidden_size // config.attention_heads
+        dim = config.head_dim or config.hidden_size // config.attn_heads
         rope_angles = int(partial_rotary_factor * dim) // 2
         inv_freq = 1.0 / (base ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float) / dim))
         inv_freq = torch.cat((inv_freq, torch.zeros(dim // 2 - rope_angles, dtype=torch.float)))
@@ -121,7 +121,7 @@ class Lfm3RotaryEmbedding(PatternRotaryEmbedding):
         inv_freq, attention_factor = ROPE_INIT_FUNCTIONS[rope_params["rope_type"]](
             full_config, device, layer_type=layer_type
         )
-        dim = config.head_dim or config.hidden_size // config.attention_heads
+        dim = config.head_dim or config.hidden_size // config.attn_heads
         rope_angles = int(rope_params.get("partial_rotary_factor", 1.0) * dim) // 2
         inv_freq = torch.cat((inv_freq[:rope_angles], inv_freq.new_zeros(dim // 2 - rope_angles)))
         return inv_freq, attention_factor
@@ -156,16 +156,16 @@ class Lfm3Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=False)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = Lfm3RMSNorm(self.head_dim, eps=config.norm_eps)
         self.k_norm = Lfm3RMSNorm(self.head_dim, eps=config.norm_eps)
-        self.gate = nn.Linear(config.hidden_size, config.attention_heads, bias=False)
+        self.gate = nn.Linear(config.hidden_size, config.attn_heads, bias=False)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
 
     def forward(
@@ -189,7 +189,7 @@ class Lfm3Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
 
@@ -459,7 +459,7 @@ def create_masks_by_layer_type(
             **mask_kwargs, layer_idx=layer_idx
         )
     if "conv" in layer_types:
-        causal_mask_mapping["conv"] = create_recurrent_attention_mask(**mask_kwargs)
+        causal_mask_mapping["conv"] = create_recurrent_attn_mask(**mask_kwargs)
     return causal_mask_mapping
 
 
@@ -523,7 +523,7 @@ class Lfm3Model(Lfm3ModelBase):
     def __init__(self, config: Lfm3Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(

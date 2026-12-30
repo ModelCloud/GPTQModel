@@ -9,7 +9,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import (
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
 )
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key, import_lfm_mlp_key
@@ -20,7 +20,7 @@ from ..base import BaseQModel, outer_replay_key
 from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_RAW_ATTN_MASK = outer_replay_key("attention_mask")
 _POSITION_IDS = outer_replay_key("position_ids")
 
 
@@ -179,7 +179,7 @@ class LFM3QModel(BaseQModel):
         raw_mask = nested_move_to(raw_mask, device=target_device)
         layer_types = getattr(text_config, "layer_types", ())
         if layer_type == "conv":
-            return create_recurrent_attention_mask(
+            return create_recurrent_attn_mask(
                 config=text_config,
                 inputs_embeds=hidden_states,
                 attention_mask=raw_mask,
@@ -221,7 +221,7 @@ class LFM3QModel(BaseQModel):
         if layer_type is None:
             return additional_inputs
 
-        raw_mask = additional_inputs.pop(_RAW_ATTENTION_MASK, None)
+        raw_mask = additional_inputs.pop(_RAW_ATTN_MASK, None)
         position_ids = additional_inputs.pop(_POSITION_IDS, None)
         if raw_mask is None:
             # The capture hook only fires when the outer text loop ran this

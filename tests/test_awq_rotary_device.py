@@ -25,7 +25,7 @@ class _TrackingRotary(nn.Module):
         return x, x
 
 
-class _MetaSelfAttention(nn.Module):
+class _MetaSelfAttn(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.proj = nn.Linear(4, 4, bias=False, device="meta")
@@ -40,7 +40,7 @@ class _MetaSelfAttention(nn.Module):
         return x
 
 
-class _RecordingMetaSelfAttention(nn.Module):
+class _RecordingMetaSelfAttn(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.proj = nn.Linear(4, 4, bias=False, device="meta")
@@ -52,7 +52,7 @@ class _RecordingMetaSelfAttention(nn.Module):
         return x
 
 
-class _RecordingSelfAttention(nn.Module):
+class _RecordingSelfAttn(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.proj = nn.Linear(4, 4, bias=False)
@@ -104,13 +104,13 @@ class _LayerTypeTrackingRotary(_TypedTrackingRotary):
         return x, x
 
 
-class _AttentionTypeTrackingRotary(_TypedTrackingRotary):
+class _AttnTypeTrackingRotary(_TypedTrackingRotary):
     def forward(self, x, position_ids, attention_type):
         self.calls.append(attention_type)
         return x, x
 
 
-class _TypedSelfAttention(nn.Module):
+class _TypedSelfAttn(nn.Module):
     def __init__(self, parameter_name: str = "layer_type", value: str = "sliding_attention") -> None:
         super().__init__()
         self.proj = nn.Linear(4, 4, bias=False, device="meta")
@@ -127,7 +127,7 @@ class _TypedDecoderLayer(nn.Module):
 
     def __init__(self, parameter_name: str = "layer_type", value: str = "full_attention") -> None:
         super().__init__()
-        self.self_attn = _TypedSelfAttention(parameter_name, value)
+        self.self_attn = _TypedSelfAttn(parameter_name, value)
 
     def forward(self, x, position_embeddings=None, position_ids=None):
         assert position_embeddings is not None
@@ -158,7 +158,7 @@ def _make_processor(rotary: nn.Module, *, preserve_explicit_position_embeddings:
 def test_module_forward_builds_rotary_embeddings_on_module_device():
     rotary = _TrackingRotary()
     processor = _make_processor(rotary)
-    attn = _MetaSelfAttention()
+    attn = _MetaSelfAttn()
     hidden_states = torch.empty(2, 3, 4, device="meta")
 
     output = processor._module_forward(hidden_states, attn, {})
@@ -178,7 +178,7 @@ def test_module_forward_builds_rotary_embeddings_on_module_device():
 def test_module_forward_rebuilds_explicit_position_embeddings_by_default():
     rotary = _TrackingRotary()
     processor = _make_processor(rotary)
-    attn = _RecordingMetaSelfAttention()
+    attn = _RecordingMetaSelfAttn()
     hidden_states = torch.empty(2, 3, 4, device="meta")
 
     output = processor._module_forward(
@@ -195,7 +195,7 @@ def test_module_forward_rebuilds_explicit_position_embeddings_by_default():
 def test_module_forward_preserves_explicit_none_position_embeddings_when_model_opts_in():
     rotary = _TrackingRotary()
     processor = _make_processor(rotary, preserve_explicit_position_embeddings=True)
-    attn = _RecordingMetaSelfAttention()
+    attn = _RecordingMetaSelfAttn()
     hidden_states = torch.empty(2, 3, 4, device="meta")
 
     output = processor._module_forward(
@@ -213,7 +213,7 @@ def test_module_forward_preserves_explicit_none_position_embeddings_when_model_o
 def test_module_forward_preserves_explicit_rotary_embeddings_when_model_opts_in():
     rotary = _TrackingRotary()
     processor = _make_processor(rotary, preserve_explicit_position_embeddings=True)
-    attn = _RecordingMetaSelfAttention()
+    attn = _RecordingMetaSelfAttn()
     hidden_states = torch.empty(1, 3, 4, device="meta")
     position_embeddings = (
         torch.empty(1, 3, 4, device="meta"),
@@ -269,7 +269,7 @@ def test_module_forward_passes_layer_type_to_typed_rotary():
 
     rotary = _LayerTypeTrackingRotary()
     processor = _make_processor(rotary)
-    attn = _TypedSelfAttention("layer_type", "full_attention")
+    attn = _TypedSelfAttn("layer_type", "full_attention")
     hidden_states = torch.empty(1, 3, 4, device="meta")
 
     output = processor._module_forward(hidden_states, attn, {})
@@ -281,9 +281,9 @@ def test_module_forward_passes_layer_type_to_typed_rotary():
 def test_module_forward_passes_attention_type_to_typed_rotary():
     """OLMo 3 spells the rotary selector `attention_type`."""
 
-    rotary = _AttentionTypeTrackingRotary()
+    rotary = _AttnTypeTrackingRotary()
     processor = _make_processor(rotary)
-    attn = _TypedSelfAttention("attention_type", "full_attention")
+    attn = _TypedSelfAttn("attention_type", "full_attention")
     hidden_states = torch.empty(1, 3, 4, device="meta")
 
     output = processor._module_forward(hidden_states, attn, {})
@@ -335,7 +335,7 @@ def test_module_forward_runs_a_stateless_rotary_on_the_module_device():
 
     rotary = _StatelessRotary()
     processor = _make_processor(rotary)
-    attn = _MetaSelfAttention()
+    attn = _MetaSelfAttn()
     hidden_states = torch.empty(2, 3, 4, device="meta")
 
     output = processor._module_forward(hidden_states, attn, {})
@@ -377,7 +377,7 @@ def test_module_forward_derives_required_seq_len_from_replayed_positions():
 
     rotary = _SeqLenTrackingRotary()
     processor = _make_processor(rotary)
-    attn = _RecordingSelfAttention()
+    attn = _RecordingSelfAttn()
     hidden_states = torch.randn(1, 5, 4)
     position_ids = torch.tensor([[7, 8, 9, 10, 11]])
 
@@ -402,7 +402,7 @@ def test_module_forward_reports_an_underivable_rotary_argument():
     with pytest.raises(_AWQScaleGroupError, match="cache_position"):
         processor._module_forward(
             torch.randn(1, 5, 4),
-            _RecordingSelfAttention(),
+            _RecordingSelfAttn(),
             {},
         )
 

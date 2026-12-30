@@ -150,8 +150,8 @@ class KimiLinearConfig(KimiDeltaConfigMixin, ModelingConfig):
         return self.linear_attn_config is not None and (layer_idx + 1) in self.linear_attn_config["kda_layers"]
 
     @property
-    def linear_attention_heads(self):
-        return self.linear_attn_config.attention_heads
+    def linear_attn_heads(self):
+        return self.linear_attn_config.attn_heads
 
 
 class KimiK3VisionConfig(ModelingConfig):

@@ -108,7 +108,7 @@ class XGLMDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         attn_cls = XGLMAttn if attn_cls is None else attn_cls
         width = config.d_model
-        options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
+        options = {"embed_dim": width, "num_heads": config.attn_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
         self.self_attn = attn_cls(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)

@@ -10,6 +10,7 @@ recursive-include gptqmodel_ext/machete *.h *.hpp *.cuh *.cu *.cpp *.py
 recursive-include gptqmodel_ext/cutlass_extensions *.h *.hpp *.cuh *.cu *.cpp *.py
 recursive-include gptqmodel_ext/paro *.h *.cuh *.cu *.cpp
 recursive-include gptqmodel_ext/qqq *.h *.cuh *.cu *.cpp
+recursive-include gptqmodel_ext/bitsandbytes *.cu
 recursive-include gptqmodel_ext/twla_feedback *.h *.cu *.cpp
 recursive-include gptqmodel_ext/cptc *.cu *.cpp
 recursive-include gptqmodel_ext/cptc_cpu *.h *.cpp
@@ -70,3 +71,9 @@ recursive-include gptqmodel_torch *.cu *.cuh *.h
 include scripts/build_standalone_wheel.py
 include scripts/standalone-wheel.toml
 recursive-include gptqmodel_ext/fp8 *.cu
+recursive-include gptqmodel_ext/lora *.cu
+recursive-include gptqmodel_ext/leapquant *.cu
+recursive-include gptqmodel_ext/sealkv *.cu
+recursive-include gptqmodel_ext/ftq *.cu
+recursive-include gptqmodel_ext/llvq *.cu
+recursive-include gptqmodel_ext/tetra *.cu

@@ -77,17 +77,17 @@ def test_multihead_attention_partial_load_keeps_loaded_tensors():
 
     model = object.__new__(ModelBase)
     model.config = SimpleNamespace(initializer_range=0.02)
-    attention = nn.MultiheadAttention(embed_dim=8, num_heads=2)
+    attn = nn.MultiheadAttention(embed_dim=8, num_heads=2)
     loaded_weight = 0.123
     with torch.no_grad():
-        attention.in_proj_weight.fill_(loaded_weight)
-        attention.in_proj_bias.fill_(0.456)
-    attention.in_proj_weight._is_hf_initialized = True
+        attn.in_proj_weight.fill_(loaded_weight)
+        attn.in_proj_bias.fill_(0.456)
+    attn.in_proj_weight._is_hf_initialized = True
 
-    model._init_weights(attention)
+    model._init_weights(attn)
 
-    torch.testing.assert_close(attention.in_proj_weight, torch.full_like(attention.in_proj_weight, loaded_weight))
-    torch.testing.assert_close(attention.in_proj_bias, torch.zeros_like(attention.in_proj_bias))
+    torch.testing.assert_close(attn.in_proj_weight, torch.full_like(attn.in_proj_weight, loaded_weight))
+    torch.testing.assert_close(attn.in_proj_bias, torch.zeros_like(attn.in_proj_bias))
 
 
 def test_nested_pretrained_model_in_plain_wrapper_uses_its_own_initializer():

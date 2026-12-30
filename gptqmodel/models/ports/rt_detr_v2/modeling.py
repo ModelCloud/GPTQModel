@@ -140,27 +140,41 @@ class RTDetrV2DecoderLayer(nn.Module):
         return self.pre_mlp_layernorm(state + self.mlp(state))
 
 
-class RTDetrV2Decoder(nn.Module):
+class BoxRefinement(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
         self.layers = nn.ModuleList(RTDetrV2DecoderLayer(config) for _ in range(config.decoder_layers))
         self.query_pos_head = RegressionHead(4, 2 * width, width, 2)
+
+    def refine(self, state, boxes, memory, spatial_shapes, regressors):
+        for layer, regression in zip(self.layers, regressors, strict=True):
+            positions = self.query_pos_head(boxes)
+            state = layer(state, positions, memory, boxes, spatial_shapes)
+            updated = (regression(state) + inverse_sigmoid(boxes)).sigmoid()
+            yield state, updated
+            boxes = updated.detach()
+
+
+def inverse_sigmoid(boxes):
+    coordinates = boxes.clamp(0, 1)
+    return (coordinates.clamp_min(1e-5) / (1 - coordinates).clamp_min(1e-5)).log()
+
+
+class RTDetrV2Decoder(BoxRefinement):
+    def __init__(self, config):
+        super().__init__(config)
+        width = config.hidden_size
         self.bbox_embed = nn.ModuleList(RegressionHead(width, width, 4, 3) for _ in self.layers)
         self.class_embed = nn.ModuleList(nn.Linear(width, config.num_labels) for _ in self.layers)
 
     def forward(self, state, boxes, memory, spatial_shapes):
         captured, scores, predicted = [], [], []
-        for layer, regression, classifier in zip(self.layers, self.bbox_embed, self.class_embed, strict=True):
-            positions = self.query_pos_head(boxes)
-            state = layer(state, positions, memory, boxes, spatial_shapes)
-            coordinates = boxes.clamp(0, 1)
-            previous = (coordinates.clamp_min(1e-5) / (1 - coordinates).clamp_min(1e-5)).log()
-            updated = (regression(state) + previous).sigmoid()
+        steps = self.refine(state, boxes, memory, spatial_shapes, self.bbox_embed)
+        for (state, updated), classifier in zip(steps, self.class_embed, strict=True):
             captured.append(state)
             scores.append(classifier(state))
             predicted.append(updated)
-            boxes = updated.detach()
         return tuple(torch.stack(values, dim=1) for values in (captured, scores, predicted))
 
 
@@ -175,6 +189,7 @@ class RTDetrV2DetectionOutput(DFineDetectionOutput):
 class RTDetrV2Detector(nn.Module):
     backbone_class = RTDetrV2Backbone
     denoising_padding = 1
+    decoder_class = RTDetrV2Decoder
 
     def __init__(self, config):
         super().__init__()
@@ -194,7 +209,7 @@ class RTDetrV2Detector(nn.Module):
         self.enc_output = nn.Sequential(nn.Linear(width, width), nn.LayerNorm(width, eps=config.layer_norm_eps))
         self.enc_score_head = nn.Linear(width, config.num_labels)
         self.enc_bbox_head = RegressionHead(width, width, 4, 3)
-        self.decoder = RTDetrV2Decoder(config)
+        self.decoder = self.decoder_class(config)
         self.denoising_class_embed = (nn.Embedding(config.num_labels + self.denoising_padding, width,
                                                    padding_idx=config.num_labels if self.denoising_padding else None)
                                       if config.denoising else None)
@@ -205,6 +220,16 @@ class RTDetrV2Detector(nn.Module):
             self.encoder_input_proj, self.backbone(pixels), strict=True,
         )]
         encoded = self.encoder(features)
+        memory, spatial_shapes, queries, boxes, scores, _, _ = self.proposals(encoded)
+        states, logits, predicted = self.decoder(queries, boxes.detach(), memory, spatial_shapes)
+        return RTDetrV2DetectionOutput(
+            logits=logits[:, -1], pred_boxes=predicted[:, -1], last_hidden_state=states[:, -1],
+            enc_topk_logits=scores, enc_topk_bboxes=boxes, intermediate_hidden_states=states,
+            intermediate_logits=logits, intermediate_reference_points=predicted,
+            encoder_last_hidden_state=tuple(encoded),
+        )
+
+    def proposals(self, encoded):
         multiscale = [projection(source) for projection, source in zip(
             self.decoder_input_proj, encoded, strict=True,
         )]
@@ -223,13 +248,7 @@ class RTDetrV2Detector(nn.Module):
             queries = proposals.gather(1, indices.expand(-1, -1, proposals.shape[-1])).detach()
         else:
             queries = self.weight_embedding.weight.unsqueeze(0).expand(memory.shape[0], -1, -1)
-        states, logits, predicted = self.decoder(queries, boxes.detach(), memory, spatial_shapes)
-        return RTDetrV2DetectionOutput(
-            logits=logits[:, -1], pred_boxes=predicted[:, -1], last_hidden_state=states[:, -1],
-            enc_topk_logits=scores, enc_topk_bboxes=boxes, intermediate_hidden_states=states,
-            intermediate_logits=logits, intermediate_reference_points=predicted,
-            encoder_last_hidden_state=tuple(encoded),
-        )
+        return memory, spatial_shapes, queries, boxes, scores, class_scores, coordinates
 
 
 class RTDetrV2ForObjectDetection(TypedModelBase):

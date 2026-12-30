@@ -164,8 +164,8 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
                for _, module in selected)
     model.save(str(saved))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda", dtype=torch.bfloat16)
-    assert loaded.quantize_config.activation_attention_mode == "w4afp8"
-    assert loaded.quantize_config.activation_attention_recipe is None
+    assert loaded.quantize_config.activation_attn_mode == "w4afp8"
+    assert loaded.quantize_config.activation_attn_recipe is None
     seen = {}
     layer = loaded.model.model.layers[0]
     def _record_q(_module, args):

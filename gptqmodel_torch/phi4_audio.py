@@ -16,7 +16,7 @@ _ENCODER_BLOCK = 500
 
 def audio_config(config, legacy):
     defaults = {
-        "hidden_size": 1024, "intermediate_size": 1536, "attention_heads": 16,
+        "hidden_size": 1024, "intermediate_size": 1536, "attn_heads": 16,
         "blocks": 24, "input_size": 80, "nemo_conv_channels": 1024, "time_reduction": 8,
         "kernel_size": 3, "depthwise_multiplier": 1, "chunk_size": -1, "left_chunk": 18,
         "activation": "swish", "nemo_activation": "relu", "conv_activation": "swish",
@@ -46,11 +46,11 @@ def audio_config(config, legacy):
     if defaults.get("downsample_rate", 1) != 1:
         raise ValueError("Phi-4 audio projection requires one input per Conformer frame")
     for key in (
-        "hidden_size", "intermediate_size", "attention_heads", "blocks", "input_size",
+        "hidden_size", "intermediate_size", "attn_heads", "blocks", "input_size",
         "nemo_conv_channels", "time_reduction", "kernel_size", "depthwise_multiplier", "bias_max_distance",
     ):
         _positive_int(defaults[key], key)
-    if width % defaults["attention_heads"]:
+    if width % defaults["attn_heads"]:
         raise ValueError("Phi-4 audio width must be divisible by its attention head count")
     reduction = defaults["time_reduction"]
     if reduction < 2 or reduction & (reduction - 1):
@@ -108,7 +108,7 @@ class _AudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
-        self.head_dim = width // config["attention_heads"]
+        self.head_dim = width // config["attn_heads"]
         self.masked_softmax = config["masked_softmax"]
         self.linear_q = nn.Linear(width, width)
         self.linear_k = nn.Linear(width, width)
@@ -183,7 +183,7 @@ class _CascadesEncoder(nn.Module):
         self.symmetric = config["bias_symmetric"]
         self.relative_attn_bias_layer = nn.Module()
         self.relative_attn_bias_layer.bias_values = nn.Embedding(
-            self.max_distance * (1 if self.symmetric else 2), config["attention_heads"],
+            self.max_distance * (1 if self.symmetric else 2), config["attn_heads"],
         )
 
     def attn_inputs(self, hidden, valid):

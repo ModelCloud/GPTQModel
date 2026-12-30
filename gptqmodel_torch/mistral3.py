@@ -86,7 +86,7 @@ def _build_pixtral(config, text):
         raise ValueError("Expected a Pixtral vision configuration")
     vision.setdefault("channels", 3)
     vision.setdefault("hidden_act", "gelu")
-    vision["head_dim"] = vision["hidden_size"] // vision["attention_heads"]
+    vision["head_dim"] = vision["hidden_size"] // vision["attn_heads"]
     vision.setdefault("rope_parameters", {"rope_theta": vision.get("rope_theta", 10000.0)})
     args = SimpleNamespace(
         vision_config=SimpleNamespace(**vision),

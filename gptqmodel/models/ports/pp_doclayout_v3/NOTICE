@@ -1,0 +1,5 @@
+Independent implementation of PP-DocLayoutV3 detection, page masks and
+reading order using the native HGNetV2 and RT-DETR components.
+Compatibility checked against Transformers 5.26.0 and the public
+PaddlePaddle/PP-DocLayoutV3_safetensors checkpoint at revision
+e4f489dc536556fc1be02b973ba06756e0d4a2ac.

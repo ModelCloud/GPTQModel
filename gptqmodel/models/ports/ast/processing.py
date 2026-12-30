@@ -5,7 +5,8 @@
 import numpy as np
 import torch
 
-from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
+from ..audio_processing import AudioFeatureProcessor
+from ..runtime import BatchFeature, SequenceFeatureExtractor
 from ..runtime.audio_utils import make_list_of_audio_chat_template, mel_filter_bank, spectrogram, window_function
 
 
@@ -51,18 +52,6 @@ class ASTFeatureExtractor(SequenceFeatureExtractor):
         return BatchFeature({"input_values": batch}, tensor_type=return_tensors)
 
 
-class ASTProcessor(ProcessorMixin):
-    model_input_names = ["input_values"]
-
-    def __init__(self, feature_extractor):
-        super().__init__(feature_extractor=feature_extractor)
-
-    @classmethod
-    def load(cls, src, config=None, tokenizer=None, **kwargs):
-        return cls(ASTFeatureExtractor.load(src, **kwargs))
-
-    def save(self, dst, **kwargs):
-        return self.feature_extractor.save(dst, **kwargs)
-
-    def __call__(self, audio, **kwargs):
-        return self.feature_extractor(audio, **kwargs)
+class ASTProcessor(AudioFeatureProcessor):
+    feature_extractor_class = ASTFeatureExtractor
+    model_input_names = ASTFeatureExtractor.model_input_names

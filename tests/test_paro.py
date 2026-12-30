@@ -1631,8 +1631,8 @@ def _paro_fused_affine_kernel_counts() -> dict[str, int]:
     }
 
 
-def _paro_triton_affine_kernel_counts() -> dict[str, int]:
-    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+def _paro_cuda_affine_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules import ste as cuda_ste
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -1652,13 +1652,13 @@ def _paro_triton_affine_kernel_counts() -> dict[str, int]:
 
     return {
         "torch": _paro_cuda_kernel_count(lambda: _run(paro_optimization._AffineQuantDequantSTE)),
-        "triton": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantTritonSTE)),
-        "hybrid": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantHybridSTE)),
+        "cuda": _paro_cuda_kernel_count(lambda: _run(cuda_ste._AffineQuantDequantCudaSTE)),
+        "hybrid": _paro_cuda_kernel_count(lambda: _run(cuda_ste._AffineQuantDequantHybridSTE)),
     }
 
 
-def _paro_triton_value_only_kernel_counts() -> dict[str, int]:
-    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+def _paro_cuda_value_only_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules import ste as cuda_ste
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -1670,7 +1670,7 @@ def _paro_triton_value_only_kernel_counts() -> dict[str, int]:
 
     def _value_only() -> None:
         with torch.no_grad():
-            triton_ste.affine_quant_dequant_ste_forward(
+            cuda_ste.affine_quant_dequant_ste_forward(
                 weight,
                 scale,
                 zero_point,
@@ -1888,11 +1888,11 @@ def test_paro_fused_affine_ste_dispatch_gates():
     assert _dispatch(weight, scale, zero_point.reshape(1, -1)) is None
     # A detached graph has nothing to fuse for.
     assert _dispatch(weight.detach(), scale.detach(), zero_point.detach()) is None
-    # A value-only call has no graph to fuse either, but with Triton it still
+    # A value-only call has no graph to fuse either, but with CUDA it still
     # takes the fused forward instead of the composed reference's ten launches.
     with torch.no_grad():
         value_only = _dispatch(weight, scale, zero_point)
-    if paro_optimization._get_triton_affine_kernels() is None:
+    if paro_optimization._get_cuda_affine_kernels() is None:
         assert value_only is None
     else:
         assert value_only is not None
@@ -1973,25 +1973,27 @@ def test_paro_fused_affine_ste_emits_fewer_kernels_than_composed_reference():
     assert counts["fused"] < counts["composed"]
 
 
-def _paro_triton_affine_ste():
-    """Return the Triton affine STE module, or skip when Triton is not installed."""
-    return pytest.importorskip("gptqmodel.quantization.paro.modules.triton.affine_ste")
+def _paro_cuda_affine_ste():
+    """Import the native STE module."""
+    from gptqmodel.quantization.paro.modules import ste
+
+    return ste
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_matches_composed_reference():
-    """Guard both Triton affine STE nodes against the composed reference graph.
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_matches_composed_reference():
+    """Guard both CUDA affine STE nodes against the composed reference graph.
 
     The fused forward runs in one kernel, so every floating point step has to
     keep the reference rounding: round-to-nearest division, round-half-to-even
     quantization, and the reference clamp order. The oracle is the composed
     graph spelled out here, and the forward value plus the weight, scale, and
-    zero-point gradients all have to agree bitwise for the Triton backward and
+    zero-point gradients all have to agree bitwise for the CUDA backward and
     for the hybrid node that keeps the torch elementwise backward.
     """
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -2026,7 +2028,7 @@ def test_paro_triton_affine_ste_matches_composed_reference():
             grad_outputs=upstream,
         )
 
-        for node in (triton_ste._AffineQuantDequantTritonSTE, triton_ste._AffineQuantDequantHybridSTE):
+        for node in (cuda_ste._AffineQuantDequantCudaSTE, cuda_ste._AffineQuantDequantHybridSTE):
             actual_weight = weight.clone().requires_grad_(True)
             actual_scale = scale.clone().requires_grad_(True)
             actual_zero_point = zero_point.clone().requires_grad_(True)
@@ -2043,9 +2045,9 @@ def test_paro_triton_affine_ste_matches_composed_reference():
             assert torch.equal(actual_grads[2], torch.zeros_like(zero_point))
 
 
-def test_paro_triton_affine_ste_dispatch_and_kill_switch():
+def test_paro_cuda_affine_ste_dispatch_and_kill_switch():
     """Guard the availability probe, the kill switch, and the routed node."""
-    triton_ste = _paro_triton_affine_ste()
+    cuda_ste = _paro_cuda_affine_ste()
     weight = torch.randn(16, 8, dtype=torch.float32, requires_grad=True)
     scale = torch.rand(16, 1, dtype=torch.float32, requires_grad=True)
     zero_point = torch.randn(16, 1, dtype=torch.float32, requires_grad=True)
@@ -2053,7 +2055,7 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     if not torch.cuda.is_available():
         # The kernels are CUDA-only; a host without a GPU must still report
         # availability consistently with the dispatch helper.
-        assert triton_ste.affine_quant_dequant_ste_available() in (True, False)
+        assert cuda_ste.affine_quant_dequant_ste_available() in (True, False)
         return
 
     device = torch.device("cuda", torch.cuda.current_device())
@@ -2062,10 +2064,10 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     zero_point = zero_point.detach().to(device).requires_grad_(True)
     previous_kernel_config = get_kernel_config()
     try:
-        configure_kernel(KernelConfig(paro_affine_ste_triton=False))
-        assert not triton_ste.affine_quant_dequant_ste_available()
+        configure_kernel(KernelConfig(paro_affine_ste_cuda=False))
+        assert not cuda_ste.affine_quant_dequant_ste_available()
         assert (
-            triton_ste.affine_quant_dequant_ste(weight, scale, zero_point, qmin=0, qmax=15, group_size=8) is None
+            cuda_ste.affine_quant_dequant_ste(weight, scale, zero_point, qmin=0, qmax=15, group_size=8) is None
         )
         # The optimization entry point falls back to the torch fused node.
         fallback = paro_optimization.pseudo_quantize_dequant(
@@ -2093,31 +2095,31 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     assert "AffineQuantDequant" in type(routed.grad_fn).__name__
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_emits_fewer_kernels_than_torch_fused():
-    """Guard the launch-count win that motivates the fused Triton kernels."""
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_emits_fewer_kernels_than_torch_fused():
+    """Guard the launch-count win that motivates the fused CUDA kernels."""
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
-    counts = _run_paro_launch_count_measurement("_paro_triton_affine_kernel_counts")
-    assert counts["triton"] < counts["torch"]
+    counts = _run_paro_launch_count_measurement("_paro_cuda_affine_kernel_counts")
+    assert counts["cuda"] < counts["torch"]
     assert counts["hybrid"] < counts["torch"]
-    assert counts["triton"] <= counts["hybrid"]
+    assert counts["cuda"] <= counts["hybrid"]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_value_only_forward():
-    """Guard the value-only Triton forward used by the no-grad replay evaluations.
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_value_only_forward():
+    """Guard the value-only CUDA forward used by the no-grad replay evaluations.
 
     The calibration loop evaluates the replayed model under ``torch.no_grad()``
     once per epoch, so those calls have no graph to fuse but still pay the
     composed reference's ten launches each. They take the fused forward instead,
     and the value has to stay bitwise identical.
     """
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -2141,7 +2143,7 @@ def test_paro_triton_affine_ste_value_only_forward():
                 zero_point_float=zero_point,
                 use_ste=False,
             )
-            actual = triton_ste.affine_quant_dequant_ste_forward(
+            actual = cuda_ste.affine_quant_dequant_ste_forward(
                 weight,
                 scale,
                 zero_point,
@@ -2152,7 +2154,7 @@ def test_paro_triton_affine_ste_value_only_forward():
         assert actual is not None
         assert torch.equal(actual, expected)
 
-    counts = _run_paro_launch_count_measurement("_paro_triton_value_only_kernel_counts")
+    counts = _run_paro_launch_count_measurement("_paro_cuda_value_only_kernel_counts")
     assert counts["value_only"] < counts["composed"]
 
 
@@ -5612,7 +5614,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
             self._attn_implementation = "flash_attention_2"
             self.attn_implementation = "flash_attention_2"
 
-    class _ToyAttention(torch.nn.Module):
+    class _ToyAttn(torch.nn.Module):
         def __init__(self, config):
             super().__init__()
             self.config = config
@@ -5621,7 +5623,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
         def __init__(self, config):
             super().__init__()
             self.config = config
-            self.self_attn = _ToyAttention(config)
+            self.self_attn = _ToyAttn(config)
 
     processor = object.__new__(ParoProcessor)
     shared_config = _Config()

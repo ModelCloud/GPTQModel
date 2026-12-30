@@ -89,7 +89,6 @@ def test_build_startup_banner_aligns_versions():
         gptqmodel_version="5.8.0",
         transformers_version="5.3.0",
         torch_version="2.10.0+cu130",
-        triton_version="3.6.0",
     )
 
     lines = banner.splitlines()
@@ -97,43 +96,22 @@ def test_build_startup_banner_aligns_versions():
     assert lines[1].strip().endswith("5.8.0")
     assert lines[2].strip().endswith("5.3.0")
     assert lines[3].strip().endswith("2.10.0+cu130")
-    assert lines[4].strip().endswith("3.6.0")
+    assert len(lines) == 4
     assert lines[1].startswith("GPT-QModel")
     assert lines[2].startswith("Transformers")
     assert lines[3].startswith("Torch")
-    assert lines[4].startswith("Triton")
     assert {line.index(":") for line in lines[1:]} == {13}
 
 
-def test_build_startup_banner_skips_missing_optional_versions():
-    banner = banner_module.build_startup_banner(
-        "LOGO\n",
-        gptqmodel_version="5.8.0",
-        transformers_version="5.3.0",
-        torch_version="2.10.0+cu130",
+def test_startup_does_not_probe_optional_backends(monkeypatch):
+    def unexpected_probe(name):
+        pytest.fail(f"Startup queried optional package metadata for {name}")
+
+    monkeypatch.setattr("importlib.metadata.version", unexpected_probe)
+    module = importlib.util.module_from_spec(MODULE_SPEC)
+    MODULE_SPEC.loader.exec_module(module)
+    monkeypatch.setattr(module, "_get_git_commit", lambda: "+abc123")
+    banner = module.get_startup_banner(
+        "LOGO\n", gptqmodel_version="8.0.0", torch_version="2.15.0",
     )
-
-    assert "Triton version" not in banner
-    assert "Triton" not in banner
-
-
-def test_get_startup_banner_resolves_optional_versions(monkeypatch):
-    def fake_resolve(package_names):
-        if tuple(package_names) == banner_module.TRITON_PACKAGE_CANDIDATES:
-            return "3.6.0"
-        raise AssertionError(f"Unexpected package candidates: {package_names}")
-
-    monkeypatch.setattr(
-        banner_module,
-        "resolve_installed_package_version",
-        fake_resolve,
-    )
-
-    banner = banner_module.get_startup_banner(
-        "LOGO\n",
-        gptqmodel_version="5.8.0",
-        transformers_version="5.3.0",
-        torch_version="2.10.0+cu130",
-    )
-
-    assert any(line.startswith("Triton") and line.endswith("3.6.0") for line in banner.splitlines())
+    assert banner.splitlines() == ["LOGO", "GPT-QModel : 8.0.0+abc123", "Torch      : 2.15.0"]

@@ -12,7 +12,7 @@ from gptqmodel_torch.attention import encoder_eager_attn
 from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineFeedForward
 from ..detr.modeling import DetrForObjectDetection, DetrModel, DetrOutput
-from ..runtime import ALL_ATTENTION_FUNCTIONS
+from ..runtime import ALL_ATTN_FUNCTIONS
 from .configuration import ConditionalDetrConfig
 
 
@@ -43,7 +43,7 @@ class ConditionalDetrAttn(nn.Module):
         if self.query_sine is not None:
             q = torch.cat((q, split(self.query_sine(sine))), dim=-1)
             k = torch.cat((k, split(spatial)), dim=-1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         scaling = q.shape[-1] ** -0.5
         if self.config.scale_queries:
             q = q * scaling

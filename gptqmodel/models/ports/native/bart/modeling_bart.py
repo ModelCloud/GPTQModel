@@ -16,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -73,7 +73,7 @@ class BartAttn(nn.Module):
                  config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
         self.embed_dim = embed_dim
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.head_dim = embed_dim // num_heads
         if self.head_dim * num_heads != embed_dim:
             raise ValueError("Attention heads must divide the embedding width")
@@ -96,7 +96,7 @@ class BartAttn(nn.Module):
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
-            return projected.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         cross = key_value_states is not None
         if cross:
@@ -118,7 +118,7 @@ class BartAttn(nn.Module):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))

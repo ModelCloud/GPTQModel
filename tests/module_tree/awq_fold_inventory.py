@@ -107,6 +107,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "detr": {"default": _released("detr/config.json")},
     "rt_detr": {"default": _released("rt_detr/r18vd.json")},
     "pp_doclayout_v2": {"default": _released("pp_doclayout_v2/config.json")},
+    "pp_doclayout_v3": {"default": _released("pp_doclayout_v3/config.json")},
     "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
     "yolos": {"default": _released("yolos/config.json")},
     "d_fine": {"default": _released("d_fine/config.json")},
@@ -130,6 +131,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},
     "sam": {"default": _released("sam/config.json")},
+    "sam2_video": {"default": _released("sam2_video/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
     "vitpose": {"default": _released("vitpose/config.json")},
     "mobilevit": {"default": _released("mobilevit/config.json")},
@@ -450,8 +452,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "nas_layouts": {"overrides": {
             "vocab_size": 32, "hidden_size": 32, "num_hidden_layers": 10, "num_attention_heads": 4,
             "max_position_embeddings": 32, "rms_norm_eps": 1e-5, "block_configs": [
-                {"attention": attention, "ffn": ffn}
-                for attention in ({"n_heads_in_group": 1}, {"replace_with_linear": True}, {"no_op": True})
+                {"attention": attn, "ffn": ffn}
+                for attn in ({"n_heads_in_group": 1}, {"replace_with_linear": True}, {"no_op": True})
                 for ffn in ({"ffn_mult": 2.0}, {"replace_with_linear": True}, {"no_op": True})
             ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
         }},

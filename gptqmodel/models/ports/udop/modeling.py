@@ -23,7 +23,7 @@ class UdopLayoutBias(nn.Module):
     def __init__(self, heads):
         super().__init__()
         geometry = SimpleNamespace(
-            attention_heads=heads, relative_attention_num_buckets=32,
+            attn_heads=heads, relative_attention_num_buckets=32,
             relative_attention_max_distance=100, is_causal=False,
         )
         self.horizontal = T5RelativeAttnBias(geometry)
@@ -45,7 +45,7 @@ class UdopEncoder(T5Encoder):
         self.patch_embedding = nn.Conv2d(config.channels, config.hidden_size, config.patch_size, config.patch_size)
         self.x_position_embedding = nn.Embedding(config.max_2d_position_embeddings, config.hidden_size)
         self.y_position_embedding = nn.Embedding(config.max_2d_position_embeddings, config.hidden_size)
-        self.layout_bias = UdopLayoutBias(config.attention_heads)
+        self.layout_bias = UdopLayoutBias(config.attn_heads)
         self.patches_per_side = config.image_size // config.patch_size
         self.post_init()
 
@@ -131,7 +131,7 @@ class UdopDecoder(T5Decoder):
     def __init__(self, config):
         super().__init__(config)
         # Published decoder tables are checkpoint state. Decoder attention uses its causal sequence table.
-        self.layout_bias = UdopLayoutBias(config.attention_heads)
+        self.layout_bias = UdopLayoutBias(config.attn_heads)
         self.post_init()
 
 

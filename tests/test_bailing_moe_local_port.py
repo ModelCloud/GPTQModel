@@ -16,14 +16,14 @@ from gptqmodel.models.ports.bailing_moe.modeling_bailing import (
     LinearAttn,
     RotaryEmbedding,
 )
-from gptqmodel.models.ports.runtime import LinearAttentionLayer
+from gptqmodel.models.ports.runtime import LinearAttnLayer
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def recurrent_states(cache):
     return {
         idx: layer.recurrent_states[0] for idx, layer in enumerate(cache.layers)
-        if isinstance(layer, LinearAttentionLayer) and layer.has_previous_state[0]
+        if isinstance(layer, LinearAttnLayer) and layer.has_previous_state[0]
     }
 
 
@@ -435,13 +435,13 @@ def _checkpoint_oracle(config, weights, ids, mask):
             slopes = -torch.tensor([1 / 16, 1 / 256]) * (1 - (layer - 1) / (config.num_hidden_layers - 1) + 1e-5)
             distance = torch.arange(length)[:, None] - torch.arange(length)[None, :]
             decay = (slopes[:, None, None] * distance[None]).exp() * causal
-            attention = (scores * decay[None]) @ (value * mask[:, None, :, None])
-            attention = attention.transpose(1, 2).reshape(batch, length, -1)
-            attention = norm(attention, attn + ".g_norm", config.group_norm_size) * linear(x, attn + ".g_proj").sigmoid()
+            attn_result = (scores * decay[None]) @ (value * mask[:, None, :, None])
+            attn_result = attn_result.transpose(1, 2).reshape(batch, length, -1)
+            attn_result = norm(attn_result, attn + ".g_norm", config.group_norm_size) * linear(x, attn + ".g_proj").sigmoid()
         else:
             scores = scores.masked_fill(~(causal[None, None] & mask[:, None, None].bool()), torch.finfo(scores.dtype).min)
-            attention = (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2).reshape(batch, length, -1)
-        hidden = hidden + linear(attention, attn + ".out")
+            attn_result = (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2).reshape(batch, length, -1)
+        hidden = hidden + linear(attn_result, attn + ".out")
         x = norm(hidden, prefix + ".post_attn_layernorm")
         if layer < config.first_k_dense_replace or config.num_experts is None:
             out = mlp(x, prefix + ".mlp")

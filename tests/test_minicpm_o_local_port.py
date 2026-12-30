@@ -308,7 +308,7 @@ def norm(x, module):
     return F.layer_norm(x, module.normalized_shape, module.weight.double(), module.bias.double(), module.eps)
 
 
-def attention(x, module, heads):
+def attn(x, module, heads):
     query = linear(x, module.q).view(1, -1, heads, x.shape[-1] // heads).transpose(1, 2)
     key = linear(x, module.k).view_as(query.transpose(1, 2)).transpose(1, 2)
     value = linear(x, module.v).view_as(query.transpose(1, 2)).transpose(1, 2)
@@ -333,7 +333,7 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
         .transpose(1, 2)
     )
     x = x + embedding.position_embedding.weight.double()[[0, 2, 8, 10]].unsqueeze(0)
-    x = x + attention(norm(x, layer.input_layernorm), layer.self_attn, 2)
+    x = x + attn(norm(x, layer.input_layernorm), layer.self_attn, 2)
     x = x + linear(F.gelu(linear(norm(x, layer.post_attn_layernorm), layer.mlp.up), approximate="tanh"), layer.mlp.down)
     expected = norm(x, model.vpm.final_layernorm)
     with torch.no_grad():
@@ -346,7 +346,7 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
     x = F.gelu(F.conv1d(x, apm.conv2.weight.double(), apm.conv2.bias.double(), padding=1, stride=2)).transpose(1, 2)
     x = x + apm.embed_positions.weight[:10].double()
     al = apm.layers[0]
-    x = x + attention(norm(x, al.self_attn_layer_norm), al.self_attn, 2)
+    x = x + attn(norm(x, al.self_attn_layer_norm), al.self_attn, 2)
     x = x + linear(F.gelu(linear(norm(x, al.final_layernorm), al.up)), al.down)
     expected_audio = norm(x, apm.layer_norm)
     with torch.no_grad():

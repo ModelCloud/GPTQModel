@@ -60,7 +60,7 @@ class StepRoboticsVisionConfig(ModelingConfig):
     model_type = "step_robotics_vision"
     attribute_map = {
         "layers": "layers_hidden",
-        "heads": "attention_heads",
+        "heads": "attn_heads",
         "width": "hidden_size",
     }
 
@@ -81,13 +81,13 @@ class StepRoboticsVisionConfig(ModelingConfig):
     ):
         self.hidden_size = _positive_int("vision width", width)
         self.layers_hidden = _positive_int("vision layers", layers)
-        self.attention_heads = _positive_int("vision heads", heads)
+        self.attn_heads = _positive_int("vision heads", heads)
         self.num_channels = _positive_int("vision channels", num_channels)
         self.image_size = _positive_int("vision image_size", image_size)
         self.patch_size = _positive_int("vision patch_size", patch_size)
-        if self.hidden_size % self.attention_heads:
+        if self.hidden_size % self.attn_heads:
             raise ValueError("vision width must be divisible by heads")
-        if self.hidden_size % (4 * self.attention_heads):
+        if self.hidden_size % (4 * self.attn_heads):
             raise ValueError("vision head width must be divisible by four")
         self.mlp_ratio = _positive_float("vision mlp_ratio", mlp_ratio)
         self.hidden_act = hidden_act
@@ -101,14 +101,14 @@ class StepRoboticsVisionConfig(ModelingConfig):
         for canonical in (
             "hidden_size",
             "layers_hidden",
-            "attention_heads",
+            "attn_heads",
             "num_channels",
         ):
             data.pop(canonical, None)
         data.update(
             width=self.hidden_size,
             layers=self.layers_hidden,
-            heads=self.attention_heads,
+            heads=self.attn_heads,
             num_channels=self.num_channels,
             image_size=self.image_size,
             patch_size=self.patch_size,

@@ -614,12 +614,12 @@ class ConditionalChatTTS(TypedModelBase):
         model_config = LlamaConfig(
             hidden_size=config.hidden_size,
             intermediate_size=config.intermediate_size,
-            num_attention_heads=config.attention_heads,
+            num_attention_heads=config.attn_heads,
             layers_hidden=config.layers_hidden,
             max_position_embeddings=config.max_position_embeddings,
             attn_implementation=config.attn_implementation,
-            num_key_value_heads=config.attention_heads,
-            head_dim=config.hidden_size // config.attention_heads,
+            num_key_value_heads=config.attn_heads,
+            head_dim=config.hidden_size // config.attn_heads,
         )
 
         model = LlamaModel(model_config)

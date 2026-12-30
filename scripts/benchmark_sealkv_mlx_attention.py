@@ -49,8 +49,8 @@ def measure(baseline, dtype, context, warmups, repeats):
 
     calls = (baseline, packed_attn)
     for _ in range(warmups):
-        for attention in calls:
-            mx.eval(attention(*arguments))
+        for attn in calls:
+            mx.eval(attn(*arguments))
 
     times = ([], [])
     for index in range(repeats):

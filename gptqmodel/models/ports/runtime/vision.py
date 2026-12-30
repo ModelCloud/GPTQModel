@@ -19,7 +19,7 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
-from .generic import is_flash_attention_requested
+from .generic import is_flash_attn_requested
 
 
 def get_max_seqlen(
@@ -35,7 +35,7 @@ def get_max_seqlen(
     """
     if kwargs is not None and (max_seqlen := kwargs.pop(kwarg_name, None)) is not None:
         return max_seqlen
-    if not is_flash_attention_requested(config):
+    if not is_flash_attn_requested(config):
         return None
     return (cu_seqlens[1:] - cu_seqlens[:-1]).max().item()
 
@@ -66,7 +66,7 @@ def get_vision_cu_seqlens(
     return F.pad(seqlens.cumsum(dim=0, dtype=dtype), (1, 0), value=0)
 
 
-def get_vision_attention_seqlens(
+def get_vision_attn_seqlens(
     grid_thw: torch.Tensor,
     config,
     merge_temporal: bool = False,
@@ -388,7 +388,7 @@ def deformable_bilinear_sample(memory, spatial_shapes, sampling_locations, weigh
 __all__ = [
     "deformable_bilinear_sample",
     "get_max_seqlen",
-    "get_vision_attention_seqlens",
+    "get_vision_attn_seqlens",
     "get_vision_cu_seqlens",
     "get_vision_interpolation_indices_and_weights",
     "get_vision_merged_shape",

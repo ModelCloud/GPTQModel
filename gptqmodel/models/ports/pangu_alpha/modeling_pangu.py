@@ -28,8 +28,8 @@ class GPTPanguAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = width // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.layer_idx = layer_idx
         self.scale_attn_weights = config.scale_attn_weights
         length = config.max_position_embeddings
@@ -56,7 +56,7 @@ class GPTPanguAttn(nn.Module):
         batch, length, width = hidden_states.shape
 
         def split(x):
-            return x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+            return x.view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
 
         query = split(self.q(hidden_states if custom_query is None else custom_query))
         key, value = split(self.k(hidden_states)), split(self.v(hidden_states))
@@ -219,7 +219,7 @@ class GPTPanguModel(GPTPanguModelBase):
             additive_mask = (
                 attention_mask.ndim == 4
                 and attention_mask.shape[0] in (1, batch)
-                and attention_mask.shape[1] in (1, self.config.attention_heads)
+                and attention_mask.shape[1] in (1, self.config.attn_heads)
                 and attention_mask.shape[-2] in (1, length)
                 and attention_mask.shape[-1] == total
                 and attention_mask.is_floating_point()
@@ -227,9 +227,9 @@ class GPTPanguModel(GPTPanguModelBase):
             if not (keep_mask or additive_mask):
                 raise ValueError("attention_mask must be a full 2D keep mask or broadcastable 4D additive mask")
         if head_mask is not None:
-            if head_mask.shape == (self.config.attention_heads,):
+            if head_mask.shape == (self.config.attn_heads,):
                 head_mask = head_mask[None, None, :, None, None].expand(len(self.h), -1, -1, -1, -1)
-            elif head_mask.shape == (len(self.h), self.config.attention_heads):
+            elif head_mask.shape == (len(self.h), self.config.attn_heads):
                 head_mask = head_mask[:, None, :, None, None]
             else:
                 raise ValueError("head_mask must have shape [heads] or [layers, heads]")

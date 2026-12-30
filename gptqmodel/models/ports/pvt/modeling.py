@@ -40,7 +40,7 @@ class PvtLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         width = config.hidden_sizes[index]
-        heads = config.attention_heads[index]
+        heads = config.attn_heads[index]
         ratio = config.sr_ratios[index]
         self.side = config.image_size // prod(config.strides[:index + 1])
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)

@@ -137,8 +137,8 @@ class ProjectorAttn(nn.Module):
     def __init__(self, config, source_width):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.depth = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.depth = width // self.attn_heads
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(source_width, width)
         self.v = nn.Linear(source_width, width)
@@ -149,7 +149,7 @@ class ProjectorAttn(nn.Module):
 
     def forward(self, hidden, source):
         def heads(values):
-            return values.unflatten(-1, (self.heads, self.depth)).transpose(1, 2)
+            return values.unflatten(-1, (self.attn_heads, self.depth)).transpose(1, 2)
 
         attended = F.scaled_dot_product_attention(
             heads(self.q(hidden)), heads(self.k(source)), heads(self.v(source)),

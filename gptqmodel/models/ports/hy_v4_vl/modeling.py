@@ -138,7 +138,7 @@ class _IndexedAttn(nn.Module):
         self.config = config
         self.layer_idx = idx
         self.attention_dropout = config.attention_dropout
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
@@ -146,19 +146,19 @@ class _IndexedAttn(nn.Module):
         self.v_head_dim = config.v_head_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
-        self.sinks = nn.Parameter(torch.full((self.num_heads,), config.learnable_sink_init))
+        self.sinks = nn.Parameter(torch.full((self.attn_heads,), config.learnable_sink_init))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, config.projection_norm_eps)
-        self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
+        self.q_b_proj = nn.Linear(config.q_lora_rank, self.attn_heads * self.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, config.projection_norm_eps)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
-        self.gate = nn.Linear(config.hidden_size, self.num_heads * self.v_head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, self.attn_heads * self.v_head_dim, bias=False)
         self.skip_topk = config.indexer_types[idx] == "shared"
         self.indexer = None if self.skip_topk else _Indexer(config, idx)
         if self.indexer is not None:
@@ -167,7 +167,7 @@ class _IndexedAttn(nn.Module):
     def forward(self, x, mask, embedding, positions, cache, indices):
         b, t, _ = x.shape
         q_latent = self.q_a_layernorm(self.q_a_proj(x))
-        q = self.q_b_proj(q_latent).view(b, t, self.num_heads, self.qk_head_dim).transpose(1, 2)
+        q = self.q_b_proj(q_latent).view(b, t, self.attn_heads, self.qk_head_dim).transpose(1, 2)
         q0, qr = q.split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         kv, kr = self.kv_a_proj_with_mqa(x).split([self.kv_lora_rank, self.qk_rope_head_dim], -1)
         qr, kr = apply_rotary_pos_emb_interleave(qr, kr.unsqueeze(1), *embedding)

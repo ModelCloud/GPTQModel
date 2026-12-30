@@ -26,7 +26,7 @@ from gptqmodel.weight_loader import safe_open
 FIXTURE = Path(__file__).resolve().parent / "fixtures/cleanroom/sdar"
 RELEASE = Path(__file__).resolve().parent / "fixtures/ports/sdar/release"
 CHECKPOINT_SHAPES_SHA256 = "d92ffd3717c69f43dc0093099f9381cc401da8d029aeea1ca875e40f09a847d5"
-ATTENTION_DEVICES = (
+ATTN_DEVICES = (
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(
         not torch.cuda.is_available(), reason="requires an accelerator"
@@ -121,7 +121,7 @@ def test_config_normalization_and_validation():
     assert config.hidden_size == 256
     assert config.intermediate_size == 512
     assert config.layers_hidden == config.num_hidden_layers == 2
-    assert config.attention_heads == config.num_attention_heads == 2
+    assert config.attn_heads == config.num_attention_heads == 2
     assert config.key_value_heads == config.num_key_value_heads == 1
     assert config.head_dim == 128
     assert config.rms_norm_eps == 1e-6
@@ -138,7 +138,7 @@ def test_config_normalization_and_validation():
 
     released = SDARConfig.load(RELEASE)
     assert (released.vocab, released.hidden_size, released.intermediate_size) == (151936, 2048, 6144)
-    assert (released.layers_hidden, released.attention_heads, released.key_value_heads) == (28, 16, 8)
+    assert (released.layers_hidden, released.attn_heads, released.key_value_heads) == (28, 16, 8)
     assert released.head_dim == 128 and released.rope_theta == 1e6
     assert released.bos_token_id == released.eos_token_id == released.pad_token_id == 151643
     serialized = released.to_dict()
@@ -147,7 +147,7 @@ def test_config_normalization_and_validation():
 
     defaults = SDARConfig()
     assert (defaults.vocab, defaults.hidden_size, defaults.intermediate_size) == (151936, 4096, 22016)
-    assert (defaults.layers_hidden, defaults.attention_heads, defaults.key_value_heads) == (32, 32, 32)
+    assert (defaults.layers_hidden, defaults.attn_heads, defaults.key_value_heads) == (32, 32, 32)
     assert defaults.head_dim == 128 and defaults.sliding_window == 4096
     assert defaults.layer_types == ["full_attention"] * 32
     assert defaults.rope_parameters == {"rope_type": "default", "rope_theta": 10000.0}
@@ -412,7 +412,7 @@ def test_visibility_mask_broadcasts_across_batch():
             model(ids, attention_mask=torch.tensor([0.0, float("-inf"), 0.0, 0.0]), use_cache=False)
 
 
-@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@pytest.mark.parametrize("device", ATTN_DEVICES)
 @torch.inference_mode()
 def test_head_specific_visibility_matches_dense_attention(device):
     generator = torch.Generator(device=device).manual_seed(31)
@@ -433,7 +433,7 @@ def test_head_specific_visibility_matches_dense_attention(device):
     torch.testing.assert_close(_grouped_attn(query, key, value, visible), expected)
 
 
-@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@pytest.mark.parametrize("device", ATTN_DEVICES)
 @torch.inference_mode()
 def test_dense_cache_reads_only_committed_positions(device):
     model = tiny_model().to(device)

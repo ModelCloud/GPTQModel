@@ -249,8 +249,7 @@ def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
 def test_lora16_pitched_epilogue_matches_fp64_and_rejects_partial_blocks():
-    pytest.importorskip("triton")
-    from gptqmodel.nn_modules.triton_utils.lora import lora16_into
+    from gptqmodel.nn_modules.qlinear.lora_cuda import lora16_into
 
     with torch.inference_mode():
         # Dyadic operands make the entire FP64 oracle exact in FP32, but
@@ -272,8 +271,7 @@ def test_lora16_pitched_epilogue_matches_fp64_and_rejects_partial_blocks():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMV")
 @pytest.mark.parametrize("transposed", [True, False])
 def test_lora16_decode_preserves_cancellation_and_rank_order(transposed):
-    pytest.importorskip("triton")
-    from gptqmodel.nn_modules.triton_utils.lora import lora16_decode
+    from gptqmodel.nn_modules.qlinear.lora_cuda import lora16_decode
 
     x = torch.full((1, 4096), 16.0, device="cuda", dtype=torch.float16)
     ranks = torch.arange(1, 17, device="cuda", dtype=torch.float16)
@@ -311,3 +309,44 @@ def test_lora_prefill_preserves_wide_first_projection_weights():
         result = module(x)
     assert module.adapter.lora_A.dtype == torch.float32
     torch.testing.assert_close(result, torch.zeros_like(result), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("transposed", [False, True])
+def test_lora16_native_decode_matches_wide_reference(transposed):
+    from gptqmodel.nn_modules.qlinear import lora_cuda
+
+    if not torch.cuda.is_available() or torch.version.hip is not None or lora_cuda.driver is None:
+        pytest.skip("Requires CUDA Python bindings on NVIDIA")
+    generator = torch.Generator(device="cuda").manual_seed(22)
+    with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
+        x = torch.randn((1, 4096), device="cuda", dtype=torch.float16, generator=generator)
+        a = torch.randn((16, 4096), device="cuda", dtype=torch.float16, generator=generator).t()
+        b = torch.randn((16, 4096), device="cuda", dtype=torch.float16, generator=generator)
+        base = torch.randn((1, 4096), device="cuda", generator=generator)
+        adapter = Lora(rank=16, lora_A=a if transposed else a.contiguous(), lora_B=b)
+        # Convert FP64 directly to FP16. CUDA Tensor.half() can round via FP32.
+        wide = base.double() + x.double() @ a.double() @ b.double()
+        expected = torch.from_numpy(wide.cpu().numpy().astype("float16")).to(x.device)
+        actual = lora_cuda.lora16_decode(x, base, adapter)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
+@pytest.mark.parametrize("width,offset", [(64, 1), (256, 1), (512, 0), (4096, 0)])
+@pytest.mark.parametrize("portable", [True, False])
+def test_lora_pitched_prefill_tiles(width, offset, portable, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import lora_cuda
+
+    if portable:
+        monkeypatch.setattr(lora_cuda, "driver", None)
+    with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
+        pitch = width + 64
+        projection = torch.arange(64 * 16, device="cuda").reshape(64, 16).float() % 31
+        b = (torch.arange(16 * pitch, device="cuda").reshape(16, pitch) % 17).half() / 8
+        base = torch.full((64, width), -127., device="cuda")
+        out = torch.full((64, pitch), -1., device="cuda", dtype=torch.float16)
+        cols = slice(offset, offset + width)
+        expected = out.clone()
+        expected[:, cols] = (base.double() + projection.double() @ b[:, cols].double()).half()
+        lora_cuda.lora16_into(base, projection, b[:, cols], out[:, cols])
+        torch.testing.assert_close(out, expected, rtol=0, atol=0)

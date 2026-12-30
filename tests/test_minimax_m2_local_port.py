@@ -138,7 +138,7 @@ def rms(x, weight, eps):
     return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + eps) * weight.double()
 
 
-def full_attention_oracle(attn, x, config, *, m2=False, rotary_dim=None):
+def full_attn_oracle(attn, x, config, *, m2=False, rotary_dim=None):
     """Independent float64 checkpoint equations, not native attention helpers."""
     b, s, _ = x.shape
     h, kv, d = config.num_attention_heads, config.num_key_value_heads, config.head_dim
@@ -223,7 +223,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
         for idx, layer in enumerate(model.model.layers):
             normed = rms(x, layer.input_layernorm.weight, config.rms_norm_eps)
             if m2 or config.layer_types[idx] == "full_attention":
-                attn = full_attention_oracle(layer.self_attn, normed, config, m2=m2)
+                attn = full_attn_oracle(layer.self_attn, normed, config, m2=m2)
             else:
                 attn = lightning_oracle(layer.self_attn, normed, config, idx)
             x = (
@@ -421,8 +421,8 @@ def test_released_rotary_width_64_of_128_has_independent_source_equations():
         rope = model.model.rotary_emb(x, torch.arange(7)[None])
         mask = torch.zeros(7, 7).masked_fill(torch.ones(7, 7, dtype=torch.bool).triu(1), -torch.inf)
         actual = attn(x, rope, attention_mask=mask)[0]
-        expected = full_attention_oracle(attn, x.double(), model.config, rotary_dim=64)
-        wrong = full_attention_oracle(attn, x.double(), model.config, rotary_dim=128)
+        expected = full_attn_oracle(attn, x.double(), model.config, rotary_dim=64)
+        wrong = full_attn_oracle(attn, x.double(), model.config, rotary_dim=128)
     torch.testing.assert_close(actual.double(), expected, rtol=2e-5, atol=3e-7)
     assert (actual.double() - wrong).abs().max() > 1e-4
 

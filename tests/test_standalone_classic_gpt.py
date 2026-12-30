@@ -56,7 +56,12 @@ def packed_classic(request, tmp_path_factory):
         for name, param in model.named_parameters():
             if name.endswith(".bias"):
                 param.uniform_(-0.1, 0.1)
-    model.half().save_pretrained(dense, max_shard_size="54KB")
+    if family == "ctrl":
+        from gptqmodel import ShardConfig
+
+        model.half().save(dense, shard=ShardConfig(layout="flat", max_shard_size="54KB"))
+    else:
+        model.half().save_pretrained(dense, max_shard_size="54KB")
     if variant == "neo":
         # The GPT-Neo 125M release stores a global mask and scalar sentinels
         # in both global and local layers.
@@ -223,7 +228,7 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
     config._attn_implementation = "eager"
     reference = GPTNeoAttention(config, 0).eval()
     local = _NeoAttn(
-        {"hidden_size": width, "attention_heads": heads, "scale_attn_weights": True, "model_type": "gpt_neo"},
+        {"hidden_size": width, "attn_heads": heads, "scale_attn_weights": True, "model_type": "gpt_neo"},
         0,
         None,
     ).eval()
@@ -255,7 +260,7 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
 
 
-def _classic_attention_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
+def _classic_attn_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
     from transformers import CodeGenConfig, GPTBigCodeConfig
     from transformers.models.codegen.modeling_codegen import CodeGenAttention, CodeGenRotaryEmbedding
     from transformers.models.gpt_bigcode.modeling_gpt_bigcode import GPTBigCodeAttention
@@ -286,7 +291,7 @@ def _classic_attention_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
         local = _CodeGenAttn(
             {
                 "hidden_size": width,
-                "attention_heads": heads,
+                "attn_heads": heads,
                 "partitions": 4,
                 "rotary_dim": rotary_dim,
                 "attn_pdrop": attn_pdrop,
@@ -323,7 +328,7 @@ def _classic_attention_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
     local = _BigCodeAttn(
         {
             "hidden_size": width,
-            "attention_heads": heads,
+            "attn_heads": heads,
             "multi_query": True,
             "scale_attn_weights": True,
             "attn_pdrop": attn_pdrop,
@@ -344,7 +349,7 @@ def _classic_attention_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
 @pytest.mark.parametrize("family", ["codegen", "gpt_bigcode"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_standalone_classic_eager_attention_matches_reference(family, dtype):
-    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attention_pair(family)
+    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attn_pair(family)
     reference = reference.to(dtype).eval()
     local = local.to(dtype).eval()
     hidden = hidden.to(dtype)
@@ -361,7 +366,7 @@ def test_standalone_classic_eager_attention_matches_reference(family, dtype):
 
 @pytest.mark.parametrize("family", ["codegen", "gpt_bigcode"])
 def test_standalone_classic_attention_dropout_matches_reference(family):
-    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attention_pair(
+    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attn_pair(
         family, attn_pdrop=0.5
     )
     reference = reference.half().train()
@@ -382,7 +387,7 @@ def test_standalone_classic_attention_dropout_matches_reference(family):
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-def _openai_gpt_attention_pair(dtype, *, attn_pdrop=0.0, resid_pdrop=0.0):
+def _openai_gpt_attn_pair(dtype, *, attn_pdrop=0.0, resid_pdrop=0.0):
     from transformers import OpenAIGPTConfig
     from transformers.models.openai.modeling_openai import Attention
 
@@ -404,7 +409,7 @@ def _openai_gpt_attention_pair(dtype, *, attn_pdrop=0.0, resid_pdrop=0.0):
     local = _Attn(
         {
             "hidden_size": width,
-            "attention_heads": heads,
+            "attn_heads": heads,
             "scale_attn_weights": True,
             "attn_pdrop": attn_pdrop,
             "resid_pdrop": resid_pdrop,
@@ -427,7 +432,7 @@ def _openai_gpt_attention_pair(dtype, *, attn_pdrop=0.0, resid_pdrop=0.0):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_standalone_openai_gpt_attention_matches_reference(dtype):
-    reference, local, hidden, mask = _openai_gpt_attention_pair(dtype)
+    reference, local, hidden, mask = _openai_gpt_attn_pair(dtype)
     reference.eval()
     local.eval()
     with torch.inference_mode():
@@ -438,7 +443,7 @@ def test_standalone_openai_gpt_attention_matches_reference(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_standalone_openai_gpt_causal_attention_without_mask_matches_reference(dtype):
-    reference, local, hidden, _ = _openai_gpt_attention_pair(dtype)
+    reference, local, hidden, _ = _openai_gpt_attn_pair(dtype)
     reference.eval()
     local.eval()
     with torch.inference_mode():
@@ -448,7 +453,7 @@ def test_standalone_openai_gpt_causal_attention_without_mask_matches_reference(d
 
 
 def test_standalone_openai_gpt_attention_dropout_matches_reference():
-    reference, local, hidden, mask = _openai_gpt_attention_pair(
+    reference, local, hidden, mask = _openai_gpt_attn_pair(
         torch.float16, attn_pdrop=0.5, resid_pdrop=0.5
     )
     reference.train()
@@ -468,7 +473,7 @@ def test_standalone_openai_gpt_uses_reference_eager_attention():
             "model_type": "openai-gpt",
             "architectures": ["OpenAIGPTLMHeadModel"],
             "n_embd": 32,
-            "attention_heads": 4,
+            "attn_heads": 4,
             "layers_hidden": 1,
             "n_positions": 32,
             "vocab": 41,

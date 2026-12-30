@@ -81,8 +81,8 @@ class Pix2StructConfig(ModelingConfig):
             raise ValueError("Pix2Struct encoder and decoder must use the same hidden width")
         if min(vision.layers_hidden, text.layers_hidden, vision.patch_input_size, vision.max_position_embeddings) < 1:
             raise ValueError("Pix2Struct layer counts and patch dimensions must be positive")
-        text.num_key_value_heads = text.attention_heads
-        vision.num_key_value_heads = vision.attention_heads
+        text.num_key_value_heads = text.attn_heads
+        vision.num_key_value_heads = vision.attn_heads
         self.decoder_start_token_id = text.decoder_start_token_id
         self.pad_token_id = text.pad_token_id
         self.eos_token_id = text.eos_token_id

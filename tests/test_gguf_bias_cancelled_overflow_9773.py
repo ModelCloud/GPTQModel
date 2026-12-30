@@ -218,7 +218,7 @@ def test_triton_fp32_finite_bias_cancels_fp32_overflow(bits):
 @pytest.mark.cuda
 @requires_triton_cuda
 @pytest.mark.parametrize("bits", ["q4_k", "q5_k", "q6_k", "q1_0"])
-def test_triton_finite_outputs_match_legacy_bias_cast(bits):
+def test_triton_finite_outputs_match_torch_bias_cast(bits):
     _, module = _triton_pair(bits)
     torch.manual_seed(0)
     x = torch.randn(5, 256, device="cuda", dtype=torch.bfloat16)
@@ -228,17 +228,12 @@ def test_triton_finite_outputs_match_legacy_bias_cast(bits):
             x.float(), output_dtype=torch.float32, wide_dot=True
         )
         bias = module.bias.to(device="cuda").contiguous()
-        legacy = torch.empty_like(dot, dtype=torch.bfloat16)
-        grid = (gguf_triton_module.triton.cdiv(dot.numel(), 256),)
-        with torch.cuda.device(dot.device):
-            gguf_triton_module._gguf_bias_cast_output_kernel[grid](
-                dot, bias, legacy, dot.shape[-1], dot.numel(), 256,
-            )
+        finite_reference = (dot + bias.float()).to(x.dtype)
         actual = module(x)
 
     assert torch.isfinite(actual).all()
     assert actual.dtype == x.dtype
-    assert torch.equal(actual, legacy)
+    assert torch.equal(actual, finite_reference)
 
 
 @pytest.mark.cuda
@@ -252,19 +247,14 @@ def test_triton_repair_matches_dense_oracle(bits):
             x.float().contiguous(), output_dtype=torch.float32, wide_dot=True
         )
         out = module(x)
-        legacy = torch.empty_like(raw, dtype=torch.bfloat16)
-        grid = (gguf_triton_module.triton.cdiv(raw.numel(), 256),)
-        with torch.cuda.device(raw.device):
-            gguf_triton_module._gguf_bias_cast_output_kernel[grid](
-                raw, bias, legacy, raw.shape[-1], raw.numel(), 256,
-            )
+        finite_reference = (raw + bias.float()).to(x.dtype)
 
     expected = (dot + bias.double()).to(torch.bfloat16)
     repaired = ~torch.isfinite(raw)
     assert repaired[1, j0]
     assert torch.isfinite(out[1, j0])
     assert out.dtype == x.dtype
-    assert torch.equal(out[~repaired], legacy[~repaired])
+    assert torch.equal(out[~repaired], finite_reference[~repaired])
     assert torch.equal(out[repaired], expected[repaired])
 
 

@@ -179,13 +179,13 @@ def test_nvfp4_and_tt_block_float_kernels_use_the_package_jit_function():
                 "_decode_e2m1",
                 "_decode_e4m3",
                 "_nvfp4_w4a16_kernel",
-                "_nvfp4_wide_bias_kernel",
+                "_nvfp4_wide_tile",
                 "_mxfp8_w8a16_kernel",
             ),
         ),
         (
             tt_blockfloat_triton,
-            ("_decode_tile", "_gemv_partials", "_split_k_epilogue", "_gemm"),
+            ("_decode_tile", "_gemm"),
         ),
     )
     for module, names in bindings:
