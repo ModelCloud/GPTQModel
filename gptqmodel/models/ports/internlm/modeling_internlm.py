@@ -14,7 +14,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -167,7 +167,7 @@ class InternLMAttn(nn.Module):
         weights = None
         if self.config._attn_implementation != "eager" and not output_attentions:
             # The explicit additive mask covers the raw-key cache; never is_causal.
-            result, _ = ALL_ATTENTION_FUNCTIONS[self.config._attn_implementation](
+            result, _ = ALL_ATTN_FUNCTIONS[self.config._attn_implementation](
                 self, query, key, value, attention_mask, scaling=self.scaling,
             )
         else:

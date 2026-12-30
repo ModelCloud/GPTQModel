@@ -2178,9 +2178,9 @@ class BaseQModel(nn.Module):
     # native ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) set ``"router"``.
     published_moe_router_name: str = "gate"
 
-    ATTENTION_MASKS_DTYPE = torch.bool # default to bool
+    ATTN_MASKS_DTYPE = torch.bool # default to bool
 
-    ATTENTION_MASKS_REQUIRED_FOR_INPUT: bool = False
+    ATTN_MASKS_REQUIRED_FOR_INPUT: bool = False
 
     INPUT_EMBEDDING_EXTRA_ARGS = None
 
@@ -5598,7 +5598,7 @@ class BaseQModel(nn.Module):
         self,
         example: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if self.ATTENTION_MASKS_DTYPE is torch.long and "attention_mask" in example:
+        if self.ATTN_MASKS_DTYPE is torch.long and "attention_mask" in example:
             example["attention_mask"] = example["attention_mask"].long()
 
         return example

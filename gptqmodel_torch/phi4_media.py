@@ -142,7 +142,7 @@ _NATIVE_AUDIO_PROJECTIONS = {
     "up_proj_for_vision_speech": "audio_projection.vision.0",
     "down_proj_for_vision_speech": "audio_projection.vision.2",
 }
-_NATIVE_AUDIO_ATTENTION = {
+_NATIVE_AUDIO_ATTN = {
     "q": "linear_q",
     "k": "linear_k",
     "v": "linear_v",
@@ -184,7 +184,7 @@ def _media_checkpoint_name(name, *, legacy=False):
             path[0] = _NATIVE_AUDIO_PROJECTIONS.get(path[0], path[0])
         if path[:2] == ["encoder", "encoders"] and len(path) == 6:
             if path[3] == "self_attn":
-                path[4] = _NATIVE_AUDIO_ATTENTION.get(path[4], path[4])
+                path[4] = _NATIVE_AUDIO_ATTN.get(path[4], path[4])
             elif not legacy and path[3] in ("feed_forward_in", "feed_forward_out"):
                 path[4] = _NATIVE_AUDIO_FFN.get(path[4], path[4])
     return root + ".".join((section, *path))

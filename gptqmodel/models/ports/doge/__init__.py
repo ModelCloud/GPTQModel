@@ -20,7 +20,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     apply_rotary_pos_emb,
     eager_attn_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class DogeConfig(LlamaConfig):
@@ -60,7 +60,7 @@ class DogeAttn(Qwen3MoeAttn):
             k, v = cache.update(k, v, self.layer_idx)
         bias = doge_attn_bias(v, attention_mask, t, self.num_key_value_groups, self.A, self.dt_proj,
                                    self.keep_window_size)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         output, weights = interface(self, q, k, v, bias, scaling=self.scaling,
                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(output.reshape(b, t, -1)), weights

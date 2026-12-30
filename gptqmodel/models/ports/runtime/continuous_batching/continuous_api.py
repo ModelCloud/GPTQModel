@@ -38,7 +38,7 @@ from ..import_utils import (
     is_flash_attn_3_available,
     is_torch_greater_or_equal,
 )
-from ..paged_attention_cache import SLIDING_ATTENTION, PagedAttnCache
+from ..paged_attention_cache import SLIDING_ATTN, PagedAttnCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
 from .distributed import DistributedHelper
 from .initialization import resolve_continuous_batching_config, update_cb_config_after_cache_creation
@@ -1195,7 +1195,7 @@ class ContinuousBatchingManager:
         )
 
         # Disable the decode path if the model has sliding window attention (TODO)
-        if SLIDING_ATTENTION in paged_attention_cache.cache_allocators:
+        if SLIDING_ATTN in paged_attention_cache.cache_allocators:
             self.continuous_batching_config.max_blocks_per_request = 0
 
         # Retrieve the scheduler class

@@ -14,7 +14,7 @@ from ..native.llama.modeling_llama import eager_attn_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attn, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
@@ -121,7 +121,7 @@ class VisionAttn(nn.Module):
         q = self.q(query).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         k = self.k(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         v = self.v(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         hidden, weights = attn(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,

@@ -726,14 +726,14 @@ _GRANITE_ROUTED = _RoutedGatedPlan(
     shared_groups=(("input_linear",), ("output_linear",)),
 )
 _TWO_PROJECTION = CalibrationPlan((*_GROUPS[:2], ("mlp.up",), _GROUPS[3]))
-_FUSED_ATTENTION = (("self_attn.fused_qkv",), ("self_attn.out",))
+_FUSED_ATTN = (("self_attn.fused_qkv",), ("self_attn.out",))
 _FUSED_MLP = (("mlp.up",), ("mlp.down",))
 _NEOX = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "gpt_neox.layers")
-_NESTED_ATTENTION = (
+_NESTED_ATTN = (
     ("self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"),
     ("self_attn.attn.out",),
 )
-_NESTED_SELF_ATTENTION = (
+_NESTED_SELF_ATTN = (
     ("self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"),
     ("self_attn.attn.out",),
 )
@@ -742,7 +742,7 @@ _GPT2 = CalibrationPlan(
     (("self_attn.fused_qkv",), ("self_attn.out",), *_GPT2_MLP),
     "transformer.h", ("transformer.wpe",),
 )
-_FALCON = CalibrationPlan((*_FUSED_ATTENTION, *_FUSED_MLP), "transformer.h")
+_FALCON = CalibrationPlan((*_FUSED_ATTN, *_FUSED_MLP), "transformer.h")
 _BLOOM = CalibrationPlan((("self_attn.fused_qkv",), ("self_attn.out",), *_FUSED_MLP), "transformer.h")
 _CALIBRATION_PLANS = dict.fromkeys((
     "diffllama", "doge", "dream", "emu3", "emu3_text_model", "glm", "glm4",
@@ -903,10 +903,10 @@ _CALIBRATION_PLANS.update({
         ("self_attn.out",), ("mlp.0",), ("mlp.2",),
     ), "transformer.h"),
     "exaone": CalibrationPlan(
-        (*_NESTED_ATTENTION, ("mlp.gate", "mlp.up"), ("mlp.down",)),
+        (*_NESTED_ATTN, ("mlp.gate", "mlp.up"), ("mlp.down",)),
         "transformer.h",
     ),
-    "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTENTION, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
+    "gpt_neo": CalibrationPlan((*_NESTED_SELF_ATTN, *_GPT2_MLP), _GPT2.layers, _GPT2.extra_embeddings),
     "gpt_pangu": _PanguPlan(
         (("self_attn.q", "self_attn.k", "self_attn.v"), ("self_attn.out",), ("mlp.up",), ("mlp.down",)),
         _GPT2.layers, _GPT2.extra_embeddings,

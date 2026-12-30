@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -125,7 +125,7 @@ class Kimi_K25VisionAttn(nn.Module):
         q, k, v = [project(p) for p in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos[None], sin[None])
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if segment_lengths is None:
             segment_lengths = cu_seqlens.diff().tolist()
         if self.config._attn_implementation == "sdpa" and len(segment_lengths) > 1 and len(set(segment_lengths)) == 1:

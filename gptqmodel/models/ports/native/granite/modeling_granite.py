@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -66,7 +66,7 @@ class GraniteAttn(nn.Module):
         value = heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         values, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs

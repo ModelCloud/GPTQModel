@@ -32,7 +32,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -148,7 +148,7 @@ class InternLM2Attn(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         output, weights = attn_interface(

@@ -6,7 +6,7 @@ from torch import nn
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class PersimmonConfig(LlamaConfig):
@@ -52,7 +52,7 @@ class PersimmonAttn(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, query, key, value, attention_mask,
                                      scaling=self.head_dim**-0.5,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)

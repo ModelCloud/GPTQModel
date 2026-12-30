@@ -10,7 +10,7 @@ from torch import nn
 from gptqmodel_torch.attention import eager_attn
 
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTENTION_FUNCTIONS, ModelOutput, can_return_tuple
+from ..runtime import ALL_ATTN_FUNCTIONS, ModelOutput, can_return_tuple
 from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VJEPA2Config
@@ -59,7 +59,7 @@ class VJEPA2Attn(ViTAttn):
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(
             self, _rotate(query, position_embeddings), _rotate(key, position_embeddings), value,
             attention_mask, scaling=self.scale, dropout=self.dropout if self.training else 0.0,

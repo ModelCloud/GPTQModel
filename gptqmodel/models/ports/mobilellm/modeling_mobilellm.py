@@ -29,7 +29,7 @@ from ..native.llama.modeling_llama import (
     eager_attn_forward,
 )
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -170,7 +170,7 @@ class MobileLLMAttn(LlamaAttn):
             slot = self.layer_idx if cache_slot is None else cache_slot
             key_states, value_states = cache.update(key_states, value_states, slot)
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

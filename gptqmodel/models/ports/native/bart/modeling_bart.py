@@ -16,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -118,7 +118,7 @@ class BartAttn(nn.Module):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))

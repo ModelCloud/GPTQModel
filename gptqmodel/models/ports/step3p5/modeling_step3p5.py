@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import apply_rotary_prefix
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -254,7 +254,7 @@ class Step3p5Attn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, _eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

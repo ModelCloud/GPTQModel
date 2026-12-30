@@ -16,7 +16,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -146,7 +146,7 @@ class CLIPAttn(nn.Module):
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scale,
             dropout=self.dropout if self.training else 0.0, **kwargs,

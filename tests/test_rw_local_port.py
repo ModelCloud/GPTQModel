@@ -619,7 +619,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
 
             return _capture
 
-    monkeypatch.setattr(modeling_falcon, "ALL_ATTENTION_FUNCTIONS", _StubRegistry())
+    monkeypatch.setattr(modeling_falcon, "ALL_ATTN_FUNCTIONS", _StubRegistry())
     sdpa_attn(hidden, attention_mask=mask)
     assert captured == {"backend": "sdpa", "dropout": 0.5}
     sdpa_attn.eval()

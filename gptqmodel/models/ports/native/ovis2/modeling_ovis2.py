@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GenerationMixin,
@@ -78,7 +78,7 @@ class Ovis2VisionAttn(nn.Module):
         def split(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         x, w = fn(
             self,
             split(self.q),

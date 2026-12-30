@@ -7,7 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.longcat_flash import _LongcatRouter, identity_expert_output
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from .configuration_longcat_flash import LongcatFlashConfig
@@ -52,7 +52,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attn):
             kv, kr = cache.update(kv, kr, self.layer_idx)
         key, value = self.expand_kv(kv, kr)
         query = torch.cat((q, qr), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,

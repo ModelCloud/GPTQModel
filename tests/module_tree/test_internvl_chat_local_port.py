@@ -75,7 +75,7 @@ def test_prequant_hooks_preserve_embedding_and_rotary_owners(architecture, monke
     assert all(model.get_submodule(path) in visited for path in rotary_paths)
 
 
-ATTENTION = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
+ATTN = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
 VALUE = ("self_attn.v", ["self_attn.out"])
 MLP = ("post_attn_layernorm", ["mlp.gate", "mlp.up"])
 DOWN = ("mlp.up", ["mlp.down"])
@@ -85,16 +85,16 @@ MOE = ("post_attn_layernorm",
 EXPERT_DOWN = [(f"mlp.experts.{index}.up", [f"mlp.experts.{index}.down"]) for index in range(2)]
 EXPECTED_AWQ_GROUPS = {
     # kv=1 is GQA (v_proj narrower than o_proj); kv=2 is MHA, where v_proj -> o_proj is exact.
-    ("LlamaForCausalLM", 1): [ATTENTION, MLP, DOWN],
-    ("LlamaForCausalLM", 2): [ATTENTION, VALUE, MLP, DOWN],
-    ("Qwen2ForCausalLM", 1): [ATTENTION, MLP, DOWN],
-    ("Qwen2ForCausalLM", 2): [ATTENTION, VALUE, MLP, DOWN],
+    ("LlamaForCausalLM", 1): [ATTN, MLP, DOWN],
+    ("LlamaForCausalLM", 2): [ATTN, VALUE, MLP, DOWN],
+    ("Qwen2ForCausalLM", 1): [ATTN, MLP, DOWN],
+    ("Qwen2ForCausalLM", 2): [ATTN, VALUE, MLP, DOWN],
     # Qwen3 q_norm/k_norm act per head after the projections, so input scaling is exact.
-    ("Qwen3ForCausalLM", 1): [ATTENTION, MLP, DOWN],
-    ("Qwen3ForCausalLM", 2): [ATTENTION, VALUE, MLP, DOWN],
+    ("Qwen3ForCausalLM", 1): [ATTN, MLP, DOWN],
+    ("Qwen3ForCausalLM", 2): [ATTN, VALUE, MLP, DOWN],
     # The router reads the same normed input and is compensated as a scale consumer.
-    ("Qwen3MoeForCausalLM", 1): [ATTENTION, MOE, *EXPERT_DOWN],
-    ("Qwen3MoeForCausalLM", 2): [ATTENTION, VALUE, MOE, *EXPERT_DOWN],
+    ("Qwen3MoeForCausalLM", 1): [ATTN, MOE, *EXPERT_DOWN],
+    ("Qwen3MoeForCausalLM", 2): [ATTN, VALUE, MOE, *EXPERT_DOWN],
     # Fused/interleaved QKV never sources out: its output is not out's input.
     ("Phi3ForCausalLM", 1): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],
     ("Phi3ForCausalLM", 2): [("input_layernorm", ["self_attn.fused_qkv"]), MLP, DOWN],

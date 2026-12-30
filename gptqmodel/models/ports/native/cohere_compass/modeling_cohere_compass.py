@@ -21,7 +21,7 @@ from gptqmodel_torch.qwen3_vl_ops import (
 from ...rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -268,7 +268,7 @@ class CohereCompassVisionAttn(nn.Module):
         q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.head_dim).unbind(1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [t.transpose(0, 1).unsqueeze(0) for t in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if self.config._attn_implementation.startswith("flash_attention"):
             result, _ = attend(
                 self,

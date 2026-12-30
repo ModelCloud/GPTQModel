@@ -1180,8 +1180,8 @@ ATTN_TYPE_TO_ALLOCATOR = {
     SlidingAttnCacheAllocator.layer_type: SlidingAttnCacheAllocator,
 }
 
-FULL_ATTENTION = FullAttnCacheAllocator.layer_type
-SLIDING_ATTENTION = SlidingAttnCacheAllocator.layer_type
+FULL_ATTN = FullAttnCacheAllocator.layer_type
+SLIDING_ATTN = SlidingAttnCacheAllocator.layer_type
 
 
 def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
@@ -1190,8 +1190,8 @@ def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
     if layer_types is None:
         sliding_window = getattr(config, "sliding_window", None)
         if sliding_window is not None:
-            return {SLIDING_ATTENTION: list(range(config.num_hidden_layers))}
-        return {FULL_ATTENTION: list(range(config.num_hidden_layers))}
+            return {SLIDING_ATTN: list(range(config.num_hidden_layers))}
+        return {FULL_ATTN: list(range(config.num_hidden_layers))}
 
     layer_counts = {}
     for i, layer_type in enumerate(layer_types):
@@ -1291,7 +1291,7 @@ class PagedAttnCache:
         layer_indices: list[int],
         num_key_value_heads: int,
     ) -> CacheAllocator:
-        if attn_type == FULL_ATTENTION and getattr(self.config, "kv_lora_rank", None) is not None:
+        if attn_type == FULL_ATTN and getattr(self.config, "kv_lora_rank", None) is not None:
             allocator_class = MLACacheAllocator
         else:
             allocator_class = ATTN_TYPE_TO_ALLOCATOR[attn_type]
@@ -1308,8 +1308,8 @@ class PagedAttnCache:
 
     def _infer_read_cache_limit(self) -> int | None:
         allocators = list(self.cache_allocators.keys())
-        if allocators == [SLIDING_ATTENTION]:
-            return self.cache_allocators[SLIDING_ATTENTION].sliding_window  # type: ignore
+        if allocators == [SLIDING_ATTN]:
+            return self.cache_allocators[SLIDING_ATTN].sliding_window  # type: ignore
         return None
 
     def _infer_max_decode_fast_path_length(self) -> int:
@@ -1569,7 +1569,7 @@ class PagedAttnMemoryHandler:
             self.num_attention_masks = 0
             self.kv_heads_at_peak = 2 * self.num_key_value_heads
         else:
-            self.num_attention_masks = 2 if SLIDING_ATTENTION in attn_types else 1
+            self.num_attention_masks = 2 if SLIDING_ATTN in attn_types else 1
             self.kv_heads_at_peak = 2 * self.num_attention_heads + self.num_key_value_heads
 
         if cb_config.max_blocks_per_request is None:
@@ -1692,8 +1692,8 @@ class PagedAttnMemoryHandler:
 
 __all__ = [
     "ATTN_TYPE_TO_ALLOCATOR",
-    "FULL_ATTENTION",
-    "SLIDING_ATTENTION",
+    "FULL_ATTN",
+    "SLIDING_ATTN",
     "BlockLedger",
     "CacheAllocator",
     "CachePool",

@@ -129,7 +129,7 @@ def sdpa_attn(q, k, v, q_cu_seqlens=None, k_cu_seqlens=None, **kwargs):
     return torch.cat(outputs)
 
 
-VL_VISION_ATTENTION_FUNCTIONS = {
+VL_VISION_ATTN_FUNCTIONS = {
     "flash_attention_2": multihead_attn,
     "eager": eager_attn,
     "sdpa": sdpa_attn,
@@ -479,7 +479,7 @@ class MoonViTEncoderLayer(nn.Module):
 
         xq, xk = apply_rope(xq, xk, rope_freqs_cis)
 
-        attn_func = VL_VISION_ATTENTION_FUNCTIONS[self.attn_implementation]
+        attn_func = VL_VISION_ATTN_FUNCTIONS[self.attn_implementation]
         attn_out = attn_func(
             xq,
             xk,

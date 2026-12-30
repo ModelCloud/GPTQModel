@@ -8,7 +8,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -84,14 +84,14 @@ class GPTNeoSelfAttn(nn.Module):
 
 class GPTNeoFlashAttn2(GPTNeoSelfAttn):
     def _attn(self, query, key, value, attention_mask, query_offset, key_offset):
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         window = self.config.window_size if self.attention_type == "local" else None
         context, weights = backend(self, query, key, value, attention_mask, scaling=1.0,
                                    dropout=self.attn_dropout.p if self.training else 0.0, sliding_window=window)
         return context.transpose(1, 2), weights
 
 
-GPT_NEO_ATTENTION_CLASSES = {"eager": GPTNeoSelfAttn, "flash_attention_2": GPTNeoFlashAttn2}
+GPT_NEO_ATTN_CLASSES = {"eager": GPTNeoSelfAttn, "flash_attention_2": GPTNeoFlashAttn2}
 
 
 class GPTNeoAttn(nn.Module):
@@ -99,7 +99,7 @@ class GPTNeoAttn(nn.Module):
         super().__init__()
         self.layer_id = layer_id
         self.attention_type = config.attention_layers[layer_id]
-        attn = GPT_NEO_ATTENTION_CLASSES[config._attn_implementation or "eager"]
+        attn = GPT_NEO_ATTN_CLASSES[config._attn_implementation or "eager"]
         self.attn = attn(config, self.attention_type, layer_id)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, use_cache=False, output_attentions=False, **kwargs):

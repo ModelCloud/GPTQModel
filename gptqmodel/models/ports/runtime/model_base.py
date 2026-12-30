@@ -21,7 +21,7 @@ import torch
 from torch import nn
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from .attention import ALL_ATTENTION_FUNCTIONS, attn_backend_name
+from .attention import ALL_ATTN_FUNCTIONS, attn_backend_name
 from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
@@ -290,7 +290,7 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
             return "sdpa" if self._supports_sdpa else "eager"
 
         backend = attn_backend_name(attn_implementation)
-        if backend != "eager" and (backend not in ALL_ATTENTION_FUNCTIONS or backend.startswith("paged|")):
+        if backend != "eager" and (backend not in ALL_ATTN_FUNCTIONS or backend.startswith("paged|")):
             raise ValueError(f"Unknown attention implementation {attn_implementation!r}.")
 
         if backend.startswith("flash_attention_") and not self._supports_flash_attn:

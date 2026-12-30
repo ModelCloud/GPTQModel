@@ -28,7 +28,7 @@ from .mixtral import iter_expert_routes
 from .model_config import _positive_float, _positive_int
 
 
-_PACKED_ATTENTION = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
+_PACKED_ATTN = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
 _FLOAT32_PARTS = (
     ".conv1d.", ".attn_input.", ".mlp_input.", ".final_input.", ".message_input.",
     ".forget_gate_proj.", ".message_gate_proj.", ".mlp.router.",
@@ -191,7 +191,7 @@ class StandaloneInkling2Text(InklingDecoder):
         )
         if group is not None:
             for layer in backbone.layers:
-                for path in _PACKED_ATTENTION:
+                for path in _PACKED_ATTN:
                     attn = layer.self_attn
                     linear = attn.get_submodule(path)
                     parent, attr = path.rsplit(".", 1)

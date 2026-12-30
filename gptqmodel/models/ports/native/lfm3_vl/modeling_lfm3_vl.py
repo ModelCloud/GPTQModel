@@ -10,7 +10,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalBaseModelOutputWithPast,
@@ -106,7 +106,7 @@ class Lfm3VlVisionAttn(nn.Module):
             self.q_norm(project(self.q)), self.k_norm(project(self.k)), *position_embeddings, unsqueeze_dim=1
         )
         q, k, v = (z.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for z in (q, k, project(self.v)))
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         values, weights = zip(
             *(fn(self, a, b, c, None, scaling=self.scaling, is_causal=False, **kwargs) for a, b, c in zip(q, k, v))
         )

@@ -30,7 +30,7 @@ from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balan
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -158,7 +158,7 @@ class GRINMoEAttn(nn.Module):
         key = key * cos + rotate_half(key) * sin
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         output, weights = attn_interface(

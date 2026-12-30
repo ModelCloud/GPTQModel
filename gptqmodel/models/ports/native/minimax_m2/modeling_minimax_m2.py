@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -89,7 +89,7 @@ class MiniMaxM2Attn(nn.Module):
         k = torch.cat((kr, k[..., width:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             q,

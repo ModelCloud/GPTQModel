@@ -14,7 +14,7 @@ from ..mbart.configuration import MBartStackConfig
 from ..mbart.modeling import MBartDecoder
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -107,7 +107,7 @@ class DonutWindowAttn(WindowAttn):
         if region_mask is not None:
             batch = windows.size(0) // region_mask.size(0)
             mask = (mask + region_mask[:, None]).repeat(batch, 1, 1, 1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         hidden, weights = attend(self, query, key, value, mask, scaling=self.scaling,
                                  dropout=self.dropout.p if self.training else 0.0)
         return self.dropout(self.out(hidden.flatten(-2))), weights

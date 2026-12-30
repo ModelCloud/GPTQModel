@@ -51,7 +51,7 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
         return context, None
 
     monkeypatch.setattr(
-        modeling_llama.ALL_ATTENTION_FUNCTIONS,
+        modeling_llama.ALL_ATTN_FUNCTIONS,
         "get_interface",
         lambda *args, **kwargs: fake_attn,
     )

@@ -9,7 +9,7 @@ from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
+from ...runtime import ALL_ATTN_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward528, PreNormDecoderForward
@@ -55,7 +55,7 @@ class Ernie4_5Attn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling, dropout=0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
 

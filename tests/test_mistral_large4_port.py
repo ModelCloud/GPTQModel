@@ -30,7 +30,7 @@ from gptqmodel.models.ports.mistral_large4.checkpoint import (
     from_external_state_dict,
     to_external_state_dict,
 )
-from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, TokenizersBackend
+from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS, TokenizersBackend
 from gptqmodel.quantization import (
     AWQConfig,
     CalibrationConfig,
@@ -232,13 +232,13 @@ def test_indexed_attention_runs_sdpa_for_prefill_and_decode(monkeypatch):
         expected_decode = model(input_ids=new_token, cache=reference.cache, use_cache=True)
 
     calls = []
-    sdpa = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    sdpa = ALL_ATTN_FUNCTIONS["sdpa"]
 
     def record(module, q, k, v, attention_mask, **kwargs):
         calls.append((q.shape[2], k.shape[2], attention_mask.shape))
         return sdpa(module, q, k, v, attention_mask, **kwargs)
 
-    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", record)
+    monkeypatch.setitem(ALL_ATTN_FUNCTIONS, "sdpa", record)
     model.set_attn_implementation("sdpa")
     with torch.no_grad():
         actual = model(input_ids=prompt, attention_mask=mask, use_cache=True)

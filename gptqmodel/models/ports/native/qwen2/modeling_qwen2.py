@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...residual_paths import lpcd_gqa
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -69,7 +69,7 @@ class Qwen2Attn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)

@@ -6,7 +6,7 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_check
 from .llama import _positive_int
 
 
-_ATTENTION_NAMES = {
+_ATTN_NAMES = {
     "conv_qk.0": "qkv_proj.conv_qk_depthwise",
     "conv_qk.1": "qkv_proj.conv_qk_grouped",
     "linear_q": "qkv_proj.q_proj",
@@ -114,7 +114,7 @@ def _legacy_key(name, depth):
         if projection == "temp":
             return prefix + "self_attn.qk_norm.temp"
         owner, _, field = projection.rpartition(".")
-        mapped = _ATTENTION_NAMES.get(owner)
+        mapped = _ATTN_NAMES.get(owner)
         return prefix + f"self_attn.{mapped}.{field}" if mapped is not None else name
     router = "zaya_block.router."
     if expert_layer and leaf.startswith(router):

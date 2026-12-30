@@ -8,7 +8,7 @@ from torch import nn
 from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -75,7 +75,7 @@ class AfmoeAttn(nn.Module):
             q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, qwen.eager_attn_forward
         )
         context, weights = attn(

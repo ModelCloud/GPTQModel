@@ -22,7 +22,7 @@ from ..native.qwen2.modeling_qwen2 import (
 )
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     GenerationMixin,
@@ -93,7 +93,7 @@ class DotsVisionAttn(nn.Module):
         q = (q.float() * cos + rotate_half(q.float()) * sin).to(v.dtype)
         k = (k.float() * cos + rotate_half(k.float()) * sin).to(v.dtype)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         contexts = []
         for q_image, k_image, v_image in zip(q.split(lengths), k.split(lengths), v.split(lengths), strict=True):
             context, _ = attend(

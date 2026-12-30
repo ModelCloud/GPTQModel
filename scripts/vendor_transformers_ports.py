@@ -672,6 +672,8 @@ def _port_names(text):
         .replace("PretrainedModel", "Model")
         .replace("pretrained_model_name_or_path", "src")
         .replace("save_directory", "dst")
+        .replace("ALL_ATTENTION_FUNCTIONS", "ALL_ATTN_FUNCTIONS")
+        .replace("ALL_MASK_ATTENTION_FUNCTIONS", "ALL_MASK_ATTN_FUNCTIONS")
     )
 
 

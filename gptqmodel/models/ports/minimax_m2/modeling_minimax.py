@@ -24,7 +24,7 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxRMSNorm,
     MiniMaxRotaryEmbedding,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS
+from ..runtime import ALL_ATTN_FUNCTIONS
 from ..runtime import initialization as init
 from .configuration_minimax import MiniMaxText01Config
 
@@ -112,7 +112,7 @@ class MiniMaxText01Attn(MiniMaxAttn):
         query, key = _partial_rotate(query, cos, sin), _partial_rotate(key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation or "eager", eager_masked_grouped_attn
         )
         output, weights = attn(

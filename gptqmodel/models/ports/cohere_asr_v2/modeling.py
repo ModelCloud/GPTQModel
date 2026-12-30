@@ -12,7 +12,7 @@ from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     EncoderDecoderCache,
     GenerationMixin,
@@ -144,7 +144,7 @@ class DecoderAttn(nn.Module):
                 k, v = selected.update(k, v, self.index)
                 if self.cross:
                     cache.is_updated[self.index] = True
-        context, _ = ALL_ATTENTION_FUNCTIONS["sdpa"](self, q, k, v, mask, is_causal=not self.cross)
+        context, _ = ALL_ATTN_FUNCTIONS["sdpa"](self, q, k, v, mask, is_causal=not self.cross)
         return self.out(context.flatten(2))
 
 

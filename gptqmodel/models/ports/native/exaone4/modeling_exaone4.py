@@ -12,7 +12,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -71,7 +71,7 @@ class Exaone4Attn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window if self.is_sliding else None,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)

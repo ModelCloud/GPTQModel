@@ -729,7 +729,7 @@ class AttnMaskInterface(GeneralInterface):
 
 
 # Global AttnMaskInterface shared by all models which do not need to overwrite any of the existing ones
-ALL_MASK_ATTENTION_FUNCTIONS: AttnMaskInterface = AttnMaskInterface()
+ALL_MASK_ATTN_FUNCTIONS: AttnMaskInterface = AttnMaskInterface()
 
 
 def find_packed_sequence_indices(position_ids: torch.Tensor) -> torch.Tensor | None:
@@ -827,7 +827,7 @@ def _preprocess_mask_arguments(
     # full graph dynamo tracing (i.e. torch.export or compile with `fullgraph=True`) will fail on Python<3.11
     # with `torch._dynamo.exc.Unsupported: 'inline in skipfiles:Mapping.__contains__ | __contains__, skipped
     # according trace_rules.lookup SKIP_DIRS'` -- can be removed when we require Python>=3.11
-    if attn_backend_name(config._attn_implementation) not in ALL_MASK_ATTENTION_FUNCTIONS._global_mapping:
+    if attn_backend_name(config._attn_implementation) not in ALL_MASK_ATTN_FUNCTIONS._global_mapping:
         return True, None, None, None, None, None, None
 
     # Move the mask to correct device, and potentially switch dtype for efficiency
@@ -963,7 +963,7 @@ def create_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = causal_mask_function
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1080,7 +1080,7 @@ def create_bidirectional_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = bidirectional_mask_function
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1224,7 +1224,7 @@ def create_sliding_window_causal_mask(
 
     batch_size, dtype, device = inputs_embeds.shape[0], inputs_embeds.dtype, inputs_embeds.device
     mask_factory_function = sliding_window_causal_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they
@@ -1348,7 +1348,7 @@ def create_bidirectional_sliding_window_mask(
     # device than `inputs_embeds` (e.g. cross-attention from a decoder to encoder states).
     device = inputs_embeds.device
     mask_factory_function = sliding_window_bidirectional_mask_function(sliding_window)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     use_vmap = False
 
@@ -1472,7 +1472,7 @@ def create_chunked_causal_mask(
     else:
         left_padding_tokens = torch.zeros(batch_size, device=device, dtype=int)
     mask_factory_function = chunked_causal_mask_function(chunk_size, left_padding_tokens)
-    mask_interface = ALL_MASK_ATTENTION_FUNCTIONS[attn_backend_name(config._attn_implementation)]
+    mask_interface = ALL_MASK_ATTN_FUNCTIONS[attn_backend_name(config._attn_implementation)]
 
     # Defaulting to using non-vmap based mask creations except when detecting
     # users passing custom mask functions (as we cannot guarantee that they

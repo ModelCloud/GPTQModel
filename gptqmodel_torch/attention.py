@@ -239,7 +239,7 @@ def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropou
     return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
-_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
+_ATTN_SCORE_ELEMENTS = 4 * 1024**2
 
 
 def _tile_mask(mask, start, stop, queries):
@@ -273,7 +273,7 @@ def tiled_eager_gqa(
         weights = query.new_empty((batch, heads, 0, keys)) if output_attentions else None
         return context.transpose(1, 2).contiguous(), weights
 
-    rows = max(1, _ATTENTION_SCORE_ELEMENTS // max(1, batch * heads * keys))
+    rows = max(1, _ATTN_SCORE_ELEMENTS // max(1, batch * heads * keys))
     if dropout > 0.0 and training:
         # Preserve the reference's single dropout draw over the full tensor.
         rows = max(rows, queries)
@@ -350,7 +350,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     # FP32 contractions can also change rounded results across CUDA prefill
     # and append shapes. Use FP64 there and keep the score budget in bytes.
     wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
-    score_elements = _ATTENTION_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
+    score_elements = _ATTN_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
     columns = keys + (sinks is not None)
     group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * columns)))
     query_stride = max(1, score_elements // (batch * group_stride * repeats * columns))

@@ -22,7 +22,7 @@ from ..residual_paths import lpcd_residual_paths, sequential_residual_paths
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     Cache,
     CacheLayerMixin,
@@ -1111,7 +1111,7 @@ class MistralLarge4Attn(nn.Module):
 
         mask = build_selection_mask(selected, key.shape[2]).unsqueeze(1)
         implementation = "eager" if context.output_attentions else self.config._attn_implementation
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
         output, weights = attn(
             self, q, key, values_heads, mask,
             scaling=self.scaling,
@@ -1517,7 +1517,7 @@ class MistralLarge4VisionAttn(nn.Module):
         q = rotate(q)
         k = rotate(k)
         implementation = "eager" if output_attentions else self.config._attn_implementation
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
         output, weights = attn(
             self, q, k, v, attention_mask[None, None],
             scaling=self.scaling,

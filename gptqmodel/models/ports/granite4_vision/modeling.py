@@ -17,7 +17,7 @@ from ..model_entry import TypedModelBase
 from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -166,7 +166,7 @@ class Granite4VisionAttn(GraniteAttn):
         value = heads("v")
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         result, weights = attn(
             self,
             query,

@@ -29,7 +29,7 @@ from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balan
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     Cache,
@@ -130,7 +130,7 @@ class InternS1VisionAttn(nn.Module):
         key_states = key_states.reshape(batch_size, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(batch_size, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
 

@@ -8,7 +8,7 @@ from torch import nn
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     capture_outputs,
@@ -64,7 +64,7 @@ class HrmTextAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx + cycle_offset)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,

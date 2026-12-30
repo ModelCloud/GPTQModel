@@ -61,7 +61,8 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
         getattr(attn, name).register_forward_hook(lambda *args, name=name: events.append(name))
 
     class Cache:
-        def update(self, key, value, layer_idx):
+        def update(self, key, value, layer_idx, *, kwargs):
+            assert kwargs == {"test_argument": 7}
             events.append("cache")
             assert layer_idx == 1 and key.shape == value.shape == (1, 2, 3, 8)
             return torch.cat((key, key), dim=2), torch.cat((value, value), dim=2)
@@ -80,7 +81,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
         assert fallback is eager
         return attn_interface
 
-    monkeypatch.setattr(llama.ALL_ATTENTION_FUNCTIONS, "get_interface", select_interface)
+    monkeypatch.setattr(llama.ALL_ATTN_FUNCTIONS, "get_interface", select_interface)
     rotations = torch.ones(1, 3, 8), torch.zeros(1, 3, 8)
     context, weights = attn(torch.randn(1, 3, 32), rotations, mask, Cache(), test_argument=7)
     assert events == ["q", "k", "v", "cache", "attention", "out"]

@@ -12,7 +12,7 @@ from gptqmodel_torch.gptj_ops import eager_attn_forward
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -78,7 +78,7 @@ class GPTJAttn(nn.Module):
         value = value.transpose(1, 2)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(
             self,
             query.to(value.dtype),

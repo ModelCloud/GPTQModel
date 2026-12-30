@@ -20,7 +20,7 @@ import torch
 
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig
-from ..paged_attention_cache import FULL_ATTENTION, SLIDING_ATTENTION, PagedAttnCache
+from ..paged_attention_cache import FULL_ATTN, SLIDING_ATTN, PagedAttnCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
 from .requests import TMP_TOKEN_ID, FutureRequestState
 from .utils import (
@@ -168,9 +168,9 @@ class ContinuousBatchingIOs:
 
         # For sequence length of KV, the entries in the dict depend on the model
         self.cumulative_seqlens_k: dict[str, torch.Tensor] = {}
-        if FULL_ATTENTION in self.cache.cache_allocators:
+        if FULL_ATTN in self.cache.cache_allocators:
             self.cumulative_seqlens_k["full_attention"] = full_attention_cumulative_seqlens_k
-        if SLIDING_ATTENTION in self.cache.cache_allocators:
+        if SLIDING_ATTN in self.cache.cache_allocators:
             self.cumulative_seqlens_k["sliding_attention"] = sliding_attention_cumulative_seqlens_k
 
         # Output tensor and scalars

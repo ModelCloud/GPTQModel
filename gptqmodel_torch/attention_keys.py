@@ -65,7 +65,7 @@ def resolve_projection_role(name):
     parts = name.split(".")
     role = _PROJECTION_ROLE_BY_LEAF.get(parts[-1])
     if role == "gate" and any(
-        part in _ATTENTION_CONTAINERS or part.endswith(("_attn", "_attention"))
+        part in _ATTN_CONTAINERS or part.endswith(("_attn", "_attention"))
         for part in parts[:-1]
     ):
         return "attention_gate"
@@ -147,20 +147,20 @@ NORM_PROJECTION_ALIASES = {
 
 # Attention output gates are scoped to the attention container, so they can
 # share the short canonical ``gate`` leaf with the feed-forward gate.
-ATTENTION_GATE_ALIASES = {
+ATTN_GATE_ALIASES = {
     "gate_proj": "gate",
     "g_proj": "gate",
 }
 
-ATTENTION_PROJECTION_ALIASES = {
+ATTN_PROJECTION_ALIASES = {
     **SPLIT_PROJECTION_ALIASES,
     **FUSED_PROJECTION_ALIASES,
     **OUTPUT_PROJECTION_ALIASES,
     **NORM_PROJECTION_ALIASES,
-    **ATTENTION_GATE_ALIASES,
+    **ATTN_GATE_ALIASES,
 }
 
-_ATTENTION_CONTAINERS = {
+_ATTN_CONTAINERS = {
     "attention",
     "attentions",
     "attn",
@@ -203,7 +203,7 @@ def _attn_projection_parts(name, aliases):
     parts = name.split(".")
     projection_names = set(aliases) | set(aliases.values())
     for index, part in enumerate(parts[:-1]):
-        if part in _ATTENTION_CONTAINERS or part.endswith(("_attn", "_attention")):
+        if part in _ATTN_CONTAINERS or part.endswith(("_attn", "_attention")):
             for projection_index in range(index + 1, len(parts)):
                 if parts[projection_index] in projection_names:
                     return parts, projection_index
@@ -212,7 +212,7 @@ def _attn_projection_parts(name, aliases):
 
 def attn_projection_path(name):
     """Return the module path through a direct attention projection child."""
-    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTN_PROJECTION_ALIASES)
     if located is None:
         return None
     parts, projection_index = located
@@ -232,15 +232,15 @@ def rename_attn_projection(name, aliases):
     parts[projection_index] = target
     if projection_index + 1 < len(parts):
         gate_target = _DEFAULT_CHECKPOINT_PROJECTIONS.get(parts[projection_index + 1])
-        if parts[projection_index + 1] in ATTENTION_GATE_ALIASES.values() and gate_target is not None:
+        if parts[projection_index + 1] in ATTN_GATE_ALIASES.values() and gate_target is not None:
             parts[projection_index + 1] = gate_target
     return ".".join(parts)
 
 
 def canonicalize_attn_key(name):
     """Map every recognized external attention projection spelling to its runtime name."""
-    renamed = rename_attn_projection(name, ATTENTION_PROJECTION_ALIASES)
-    located = _attn_projection_parts(renamed, ATTENTION_PROJECTION_ALIASES)
+    renamed = rename_attn_projection(name, ATTN_PROJECTION_ALIASES)
+    located = _attn_projection_parts(renamed, ATTN_PROJECTION_ALIASES)
     if located is None:
         return renamed
     parts, projection_index = located
@@ -256,7 +256,7 @@ def canonicalize_attn_key(name):
     # An output gate is a child of the projection (``out.gate_proj``), so the
     # first-projection pass above leaves it behind.
     if projection_index + 1 < len(parts):
-        target = ATTENTION_GATE_ALIASES.get(parts[projection_index + 1])
+        target = ATTN_GATE_ALIASES.get(parts[projection_index + 1])
         if target is not None:
             parts = list(parts)
             parts[projection_index + 1] = target
@@ -266,12 +266,12 @@ def canonicalize_attn_key(name):
 
 def attn_checkpoint_key_candidates(name):
     """Return published spellings for a canonical runtime attention projection."""
-    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTN_PROJECTION_ALIASES)
     if located is None:
         return ()
     parts, projection_index = located
     projection = parts[projection_index]
-    aliases = tuple(alias for alias, canonical in ATTENTION_PROJECTION_ALIASES.items() if canonical == projection)
+    aliases = tuple(alias for alias, canonical in ATTN_PROJECTION_ALIASES.items() if canonical == projection)
     candidates: list[str] = []
     for alias in aliases:
         candidates.append(".".join((*parts[:projection_index], alias, *parts[projection_index + 1 :])))
@@ -279,7 +279,7 @@ def attn_checkpoint_key_candidates(name):
         # while the runtime keeps the canonical ``gate`` child.
         if projection_index + 1 < len(parts):
             child = parts[projection_index + 1]
-            for gate_alias, gate_canonical in ATTENTION_GATE_ALIASES.items():
+            for gate_alias, gate_canonical in ATTN_GATE_ALIASES.items():
                 if gate_canonical == child:
                     candidates.append(
                         ".".join(
@@ -291,7 +291,7 @@ def attn_checkpoint_key_candidates(name):
 
 def default_checkpoint_attn_key(name):
     """Map a canonical runtime attention projection to the default published spelling."""
-    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTN_PROJECTION_ALIASES)
     if located is None:
         return name
     parts, projection_index = located
@@ -302,7 +302,7 @@ def default_checkpoint_attn_key(name):
     parts[projection_index] = target
     if projection_index + 1 < len(parts):
         child = parts[projection_index + 1]
-        for gate_alias, gate_canonical in ATTENTION_GATE_ALIASES.items():
+        for gate_alias, gate_canonical in ATTN_GATE_ALIASES.items():
             if gate_canonical == child:
                 parts[projection_index + 1] = gate_alias
                 break

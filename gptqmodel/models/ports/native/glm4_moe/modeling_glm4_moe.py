@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import eager_attn_forward
@@ -51,7 +51,7 @@ class Glm4MoeAttn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,

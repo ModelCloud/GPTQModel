@@ -177,7 +177,7 @@ def test_activation_amax_ignores_padded_rows_of_a_single_head_capture(monkeypatc
 
 VOCAB = 128
 LENGTHS = (9, 14, 6, 11, 17, 8, 13, 10)
-ATTENTION = (
+ATTN = (
     "self_attn.q_a_proj",
     "self_attn.kv_a_proj_with_mqa",
     "self_attn.q_b_proj",
@@ -241,7 +241,7 @@ def _attn_rows(directory, batch_size, monkeypatch):
         attn=EagerAttn(),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=batch_size, min_length=1))
-    return {name: rows[name] for name in rows if name in ATTENTION}
+    return {name: rows[name] for name in rows if name in ATTN}
 
 
 @pytest.mark.slow
@@ -258,7 +258,7 @@ def test_kv_b_proj_sample_is_the_same_at_batch_size_one_and_many(tmp_path, monke
     at_one = _attn_rows(single, 1, monkeypatch)
     at_many = _attn_rows(batched, 4, monkeypatch)
 
-    assert set(at_one) == set(ATTENTION), at_one
+    assert set(at_one) == set(ATTN), at_one
     assert at_many == at_one, (
         "batched calibration must accumulate the same rows per attention projection; "
         f"batch_size=4 {at_many} vs batch_size=1 {at_one}"

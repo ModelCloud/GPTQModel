@@ -12,7 +12,7 @@ _BLOCK_SLOTS = {
     "layernorm_before": "input_layernorm",
     "layernorm_after": "pre_mlp_layernorm",
 }
-_ATTENTION_SLOTS = {
+_ATTN_SLOTS = {
     "logit_scale": "logit_scale", "continuous_position_bias_mlp": "position_bias",
     "query": "q", "key": "k", "value": "v",
     "relative_position_bias_table": "relative_position_bias", "relative_position_index": "relative_position_index",
@@ -35,8 +35,8 @@ def checkpoint_key(name):
     stage, *tail = name.removeprefix(_STAGE_PREFIX).split(".")
     prefix = f"encoder.stages.{stage}"
     match tail:
-        case ["blocks", block, "attention", "self", slot, *state] if slot in _ATTENTION_SLOTS:
-            return ".".join((prefix, "layers", block, "self_attn", _ATTENTION_SLOTS[slot], *state))
+        case ["blocks", block, "attention", "self", slot, *state] if slot in _ATTN_SLOTS:
+            return ".".join((prefix, "layers", block, "self_attn", _ATTN_SLOTS[slot], *state))
         case ["blocks", block, "attention", "output", "dense", *state]:
             return ".".join((prefix, "layers", block, "self_attn", "out", *state))
         case ["blocks", block, "intermediate", "dense", *state]:

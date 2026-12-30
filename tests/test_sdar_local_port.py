@@ -26,7 +26,7 @@ from gptqmodel.weight_loader import safe_open
 FIXTURE = Path(__file__).resolve().parent / "fixtures/cleanroom/sdar"
 RELEASE = Path(__file__).resolve().parent / "fixtures/ports/sdar/release"
 CHECKPOINT_SHAPES_SHA256 = "d92ffd3717c69f43dc0093099f9381cc401da8d029aeea1ca875e40f09a847d5"
-ATTENTION_DEVICES = (
+ATTN_DEVICES = (
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(
         not torch.cuda.is_available(), reason="requires an accelerator"
@@ -412,7 +412,7 @@ def test_visibility_mask_broadcasts_across_batch():
             model(ids, attention_mask=torch.tensor([0.0, float("-inf"), 0.0, 0.0]), use_cache=False)
 
 
-@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@pytest.mark.parametrize("device", ATTN_DEVICES)
 @torch.inference_mode()
 def test_head_specific_visibility_matches_dense_attention(device):
     generator = torch.Generator(device=device).manual_seed(31)
@@ -433,7 +433,7 @@ def test_head_specific_visibility_matches_dense_attention(device):
     torch.testing.assert_close(_grouped_attn(query, key, value, visible), expected)
 
 
-@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@pytest.mark.parametrize("device", ATTN_DEVICES)
 @torch.inference_mode()
 def test_dense_cache_reads_only_committed_positions(device):
     model = tiny_model().to(device)

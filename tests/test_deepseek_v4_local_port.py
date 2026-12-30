@@ -24,7 +24,7 @@ from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
 from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
-ATTENTION_TYPES = ("sliding_attention", "compressed_sparse_attention", "heavily_compressed_attention")
+ATTN_TYPES = ("sliding_attention", "compressed_sparse_attention", "heavily_compressed_attention")
 MLP_TYPES = ("hash_moe", "moe")
 
 
@@ -204,7 +204,7 @@ def test_public_load_ignores_checkpoint_python(checkpoint, monkeypatch, trust, b
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_released_checkpoint_keys_convert_to_runtime_names(attention, mlp):
     from gptqmodel.models.loader import _checkpoint_key_converter
@@ -230,7 +230,7 @@ def test_released_checkpoint_keys_convert_to_runtime_names(attention, mlp):
     assert all(convert(name) == name for name in runtime)
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, mlp):
     reference = native_model(attention, mlp)
@@ -353,7 +353,7 @@ def test_native_and_defused_moe_match_source_routing_and_clamping(mlp):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
     reference = native_model(
-        num_hidden_layers=3, layer_types=list(ATTENTION_TYPES),
+        num_hidden_layers=3, layer_types=list(ATTN_TYPES),
         mlp_layer_types=["hash_moe", "moe", "moe"], hc_mult=4,
         num_attention_heads=4, o_groups=1, q_lora_rank=12,
     )

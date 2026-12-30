@@ -5,11 +5,11 @@
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
-_ATTENTION = {
+_ATTN = {
     "SelfAttention": "self_attn", "SelfAttn": "self_attn", "EncDecAttention": "cross_attn",
     "LocalSelfAttention": "self_attn", "TransientGlobalSelfAttention": "self_attn",
 }
-_ATTENTION_LEAVES = {
+_ATTN_LEAVES = {
     "o": "out", "global_input_layer_norm": "global_input_layernorm",
     "relative_attention_bias": "relative_attn_bias", "global_relative_attention_bias": "global_relative_attn_bias",
 }
@@ -30,9 +30,9 @@ def checkpoint_key(name):
         return canonicalize_checkpoint_key(name)
     stack, _, block, _, stage, module, *tail = parts
     prefix = f"{stack}.layers.{block}"
-    if module in _ATTENTION:
+    if module in _ATTN:
         leaf, *state = tail
-        return ".".join((prefix, _ATTENTION[module], _ATTENTION_LEAVES.get(leaf, leaf), *state))
+        return ".".join((prefix, _ATTN[module], _ATTN_LEAVES.get(leaf, leaf), *state))
     if module == "DenseReluDense" and tail[0] in _MLP:
         return ".".join((prefix, "mlp", _MLP[tail[0]], *tail[1:]))
     if module == "layer_norm":

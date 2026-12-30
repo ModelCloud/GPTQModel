@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Attention backends selected by ``config._attn_implementation``.
 
-Modeling code calls ``ALL_ATTENTION_FUNCTIONS.get_interface(...)`` with its own
+Modeling code calls ``ALL_ATTN_FUNCTIONS.get_interface(...)`` with its own
 eager implementation as the default. The SDPA and paged-eager backends live
 here so a port never imports ``transformers.modeling_utils``; flex attention
 is package-owned and the optional flash kernels are loaded on demand.
@@ -212,4 +212,4 @@ class AttnInterface(dict):
         return self.get(attn_implementation, default)
 
 
-ALL_ATTENTION_FUNCTIONS = AttnInterface()
+ALL_ATTN_FUNCTIONS = AttnInterface()

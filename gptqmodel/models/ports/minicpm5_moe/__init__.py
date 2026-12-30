@@ -19,7 +19,7 @@ from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeTopkRouter,
 )
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
 class MiniCPM5MoeConfig(ModelingConfig):
@@ -93,7 +93,7 @@ class MiniCPM5Attn(nn.Module):
         q, k = apply_rotary_pos_emb(q.transpose(1, 2), k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attn(
             self,
             q,

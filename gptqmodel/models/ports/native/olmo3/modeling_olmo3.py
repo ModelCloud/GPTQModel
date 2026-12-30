@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -57,7 +57,7 @@ class Olmo3Attn(DenseGqaAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         kwargs["sliding_window"] = self.sliding_window
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights

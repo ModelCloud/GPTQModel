@@ -43,7 +43,7 @@ from gptqmodel_torch.nn import rotary_cos_sin
 from ...rope_parameters import dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -162,7 +162,7 @@ class DeepseekV4Attn(ops.V4AttnForward, nn.Module):
             self.compressor = DeepseekV4Compressor(config, layer_idx)
 
     def get_attn(self):
-        return ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        return ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
 
 
 class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):

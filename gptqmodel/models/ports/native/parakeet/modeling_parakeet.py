@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutput,
     GenerationMixin,
@@ -153,7 +153,7 @@ class ParakeetEncoderAttn(nn.Module):
         indices = length - 1 - q_positions[:, None] + k_positions[None, :]
         rel = rel.gather(-1, indices.expand(*rel.shape[:-2], length, key_length))
         scale = self.head_dim**-0.5
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         if backend is not None:
             bias = rel * scale
             if attention_mask is not None:

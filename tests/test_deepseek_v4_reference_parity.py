@@ -24,7 +24,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
 )
 
 
-ATTENTION_TYPES = (
+ATTN_TYPES = (
     "sliding_attention",
     "compressed_sparse_attention",
     "heavily_compressed_attention",
@@ -79,7 +79,7 @@ def _canonical_state_dict(state_dict):
     return result
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_deepseek_v4_matches_reference(attention, dtype):
     torch.manual_seed(317)
@@ -93,7 +93,7 @@ def test_deepseek_v4_matches_reference(attention, dtype):
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("dtype", DTYPES)
 def test_deepseek_v4_padded_batch_matches_reference(attention, dtype):
     torch.manual_seed(317)

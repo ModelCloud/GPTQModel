@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -67,7 +67,7 @@ class LasrAttn(nn.Module):
                    for projection in (self.q, self.k, self.v))
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos.to(q.device), sin.to(q.device))
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,

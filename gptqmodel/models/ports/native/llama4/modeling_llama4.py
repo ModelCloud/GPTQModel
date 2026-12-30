@@ -44,7 +44,7 @@ from gptqmodel_torch.nn import rms_norm
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -163,7 +163,7 @@ class Llama4TextAttn(nn.Module):
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = backend(self, q, k, v, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0, **kwargs)
         return self.out(result.reshape(batch, length, -1)), weights
@@ -290,7 +290,7 @@ vision_eager_attn_forward = eager_attn_forward
 
 class Llama4VisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attn_forward)
         return backend(self, q, k, v, mask, scaling=self.scaling,
                        dropout=self.attention_dropout if self.training else 0, **kwargs)
 

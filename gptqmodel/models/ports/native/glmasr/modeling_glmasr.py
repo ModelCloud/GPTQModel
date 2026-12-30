@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
@@ -51,7 +51,7 @@ class GlmAsrAttn(nn.Module):
         qrot, krot = apply_rotary_pos_emb(query[..., :n], key[..., :n], cos, sin)
         query = torch.cat((qrot, query[..., n:]), dim=-1)
         key = torch.cat((krot, key[..., n:]), dim=-1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         state, weights = attend(self, query, key, value, None, scaling=self.scaling,
                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(state.reshape_as(hidden_states)), weights

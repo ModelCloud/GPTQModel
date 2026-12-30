@@ -50,7 +50,7 @@ def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device
         math_calls.append(args[0].shape[-2])
         return math_attention(*args, **kwargs)
 
-    monkeypatch.setattr(attention_math, "_ATTENTION_SCORE_ELEMENTS", 14)
+    monkeypatch.setattr(attention_math, "_ATTN_SCORE_ELEMENTS", 14)
     monkeypatch.setattr(torch, "_scaled_dot_product_attention_math", count_math_attn)
     sliced = attn.attend(q, k, v, grouped_mask)
     assert torch.equal(expected, sliced)

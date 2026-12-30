@@ -51,7 +51,7 @@ QWEN4_35B_INDEXER_CONFIG: dict[str, Any] = {
 
 # ``LAYER_PATTERN``: three Gated DeltaNet layers, then one QSA layer.
 QWEN4_35B_LAYER_PATTERN: tuple[str, ...] = ("linear_attention",) * 3 + ("full_attention",)
-QWEN4_35B_FULL_ATTENTION_INTERVAL = 4
+QWEN4_35B_FULL_ATTN_INTERVAL = 4
 QWEN4_35B_MAX_POSITION_EMBEDDINGS = 1_048_576
 QWEN4_35B_VOCAB_SIZE = 248_320
 QWEN4_35B_EOS_TOKEN_ID = 248_044

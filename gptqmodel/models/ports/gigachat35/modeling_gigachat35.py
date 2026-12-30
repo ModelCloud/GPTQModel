@@ -24,7 +24,7 @@ from ..model_entry import TypedModelBase
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -475,7 +475,7 @@ class GigaChat35Attn(nn.Module):
             )
 
         attention_mask, row_valid = _prepare_attn_mask(attention_mask, key_states.shape[-2])
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

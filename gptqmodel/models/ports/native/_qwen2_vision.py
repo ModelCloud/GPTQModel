@@ -11,7 +11,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -70,7 +70,7 @@ class VisionAttn(nn.Module):
         n = hidden_states.shape[0]
         q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attn_requested(self.config):

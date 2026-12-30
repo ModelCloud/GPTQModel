@@ -39,7 +39,7 @@ from ..native.qwen2.modeling_qwen2 import Qwen2Model
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -277,7 +277,7 @@ class MiMoV2Attn(nn.Module):
                 "Please use eager, sdpa, flex_attention, or flash_attention_2."
             )
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             attn_implementation, eager_attn_forward
         )
         if self.attn_sink_bias is not None and attn_implementation == "sdpa":

@@ -27,7 +27,7 @@ from ..runtime import logging
 logger = logging.get_logger(__name__)
 
 
-_MIMOV2_ATTENTION_PROJECTION_LAYOUTS = {"split", "fused_qkv"}
+_MIMOV2_ATTN_PROJECTION_LAYOUTS = {"split", "fused_qkv"}
 
 _MIMOV2_SPLIT_TP_PLAN = {
     "layers.*.self_attn.q": "colwise",
@@ -164,7 +164,7 @@ class MiMoV2Config(GroupedConfigMixin, ModelingConfig):
 
         if attention_projection_layout is None:
             attention_projection_layout = "split"
-        if attention_projection_layout not in _MIMOV2_ATTENTION_PROJECTION_LAYOUTS:
+        if attention_projection_layout not in _MIMOV2_ATTN_PROJECTION_LAYOUTS:
             raise ValueError(f"Unsupported MiMoV2 attention projection layout: {attention_projection_layout}")
 
         self.attention_projection_layout = attention_projection_layout

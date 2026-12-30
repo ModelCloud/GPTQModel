@@ -21,7 +21,7 @@ from ..model_entry import TypedModelBase
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     Concatenate,
     DynamicCache,
     GenerationMixin,
@@ -81,7 +81,7 @@ class BeamAttn(nn.Module):
             q = (q.float() * positions).to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         gated = beam_attn_gate(attended, self.gate(x), self.gate_bias)

@@ -11,7 +11,7 @@ from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     BaseModelOutputWithPoolingAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -105,7 +105,7 @@ class _ProjectedAttn(nn.Module):
                 k, v = store.update(k, v, self.layer_idx)
                 if cross and hasattr(cache, "cross_attention_cache"):
                     cache.is_updated[self.layer_idx] = True
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attn(
             self,
             q,

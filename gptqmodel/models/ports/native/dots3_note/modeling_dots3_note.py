@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -96,7 +96,7 @@ class Dots3NoteTextAttn(mla.DeepseekV3Attn):
         mask = attention_mask[self.layer_type] if isinstance(attention_mask, dict) else attention_mask
         if self.has_indexer:
             mask = self.indexed_mask(hidden_states, latent, rotary, mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             query,
@@ -275,7 +275,7 @@ class Dots3NoteAudioAttn(nn.Module):
         qr, kr = mla.apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
         q = torch.cat((qr, q[..., width:]), -1)
         k = torch.cat((kr, k[..., width:]), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             q,
@@ -414,7 +414,7 @@ class Dots3NoteVisionAttn(nn.Module):
         streams = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff())
         same = streams[:, None] == streams
         mask = q.new_zeros((1, 1, len(q), len(q))).masked_fill(~same, torch.finfo(q.dtype).min)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, _ = attend(
             self,
             *(t.transpose(0, 1)[None] for t in (q, k, v)),

@@ -12,7 +12,7 @@ from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, eager_attn_forward
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
@@ -144,7 +144,7 @@ class ZayaAttn(nn.Module):
         k = torch.cat((kr, k[..., rotary_width:]), dim=-1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)

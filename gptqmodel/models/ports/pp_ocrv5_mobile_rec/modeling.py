@@ -13,7 +13,7 @@ from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithNoAttention, can_return_tuple
+from ..runtime import ALL_ATTN_FUNCTIONS, BaseModelOutputWithNoAttention, can_return_tuple
 from ..runtime import initialization as init
 from .configuration import PPOCRV5MobileRecConfig
 
@@ -126,7 +126,7 @@ class SVTRAttn(nn.Module):
         batch, tokens, width = state.shape
         qkv = self.fused_qkv(state).unflatten(-1, (3, self.attn_heads, self.head_dim))
         query, key, value = qkv.permute(2, 0, 3, 1, 4).unbind()
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, encoder_eager_attn
         )
         context, weights = attend(

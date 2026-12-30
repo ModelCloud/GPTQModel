@@ -10,7 +10,7 @@ from gptqmodel_torch.attention import split_gated_query
 from gptqmodel_torch.axk2 import _AXK2GatedNorm, _AXK2GateMLP
 from gptqmodel_torch.mla import scaled_index_scores
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
 from ..mistral import modeling_mistral as mistral
@@ -98,7 +98,7 @@ class AXK2Attn(indexed.DeepseekV32Attn):
         query = torch.cat((q, qr), -1)
         if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,

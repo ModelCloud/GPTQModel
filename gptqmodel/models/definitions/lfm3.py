@@ -20,7 +20,7 @@ from ..base import BaseQModel, outer_replay_key
 from ..local import LocalModelLoader
 
 
-_RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
+_RAW_ATTN_MASK = outer_replay_key("attention_mask")
 _POSITION_IDS = outer_replay_key("position_ids")
 
 
@@ -221,7 +221,7 @@ class LFM3QModel(BaseQModel):
         if layer_type is None:
             return additional_inputs
 
-        raw_mask = additional_inputs.pop(_RAW_ATTENTION_MASK, None)
+        raw_mask = additional_inputs.pop(_RAW_ATTN_MASK, None)
         position_ids = additional_inputs.pop(_POSITION_IDS, None)
         if raw_mask is None:
             # The capture hook only fires when the outer text loop ran this

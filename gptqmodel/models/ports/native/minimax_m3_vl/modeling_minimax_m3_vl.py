@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -236,7 +236,7 @@ class MiniMaxM3VLAttn(nn.Module):
             counts.scatter_add_(-1, selected.clamp(0, size - 1), ((selected >= 0) & (selected < size)).int())
             attention_mask = torch.where(counts.bool(), q.new_tensor(0), q.new_tensor(torch.finfo(q.dtype).min))
             attention_mask = attention_mask.repeat_interleave(q.size(1) // selected.size(1), dim=1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, mistral.eager_attn_forward
         )
         values, weights = attend(
@@ -440,7 +440,7 @@ class MiniMaxM3VLVisionAttn(nn.Module):
         k = rotate_partial(self.k(hidden_states).reshape(shape), cos, sin)
         v = self.v(hidden_states).reshape(shape)
         q, k, v = [item.transpose(0, 1).unsqueeze(0) for item in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, mistral.eager_attn_forward
         )
         options = dict(

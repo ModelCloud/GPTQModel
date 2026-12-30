@@ -14,7 +14,7 @@ from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -68,7 +68,7 @@ class DoryAttn(nn.Module):
                 layer = cache.layers[slot]
                 k = torch.cat((layer.keys, k), dim=-2)
                 v = torch.cat((layer.values, v), dim=-2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,

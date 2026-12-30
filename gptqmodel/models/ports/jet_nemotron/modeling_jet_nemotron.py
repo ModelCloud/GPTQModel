@@ -21,7 +21,7 @@ from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -351,7 +351,7 @@ class JetNemotronAttn(nn.Module):
                 k, v = k[:, :, -keep:, :], v[:, :, -keep:, :]
             else:
                 k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attn(

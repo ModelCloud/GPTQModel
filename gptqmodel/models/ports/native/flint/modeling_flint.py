@@ -10,7 +10,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     MoeCausalLMOutputWithPast,
     OutputRecorder,
     can_return_tuple,
@@ -95,7 +95,7 @@ class FlintAttn(LlamaAttn):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attn)
         out, weights = attend(
             self,
             q,

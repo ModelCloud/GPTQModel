@@ -10,7 +10,7 @@ from gptqmodel_torch.nn import apply_rotary_prefix
 
 from ..residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -78,7 +78,7 @@ class HybridAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         x, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                dropout=self.attention_dropout if self.training else 0., **kwargs)
         return self.out(x.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights

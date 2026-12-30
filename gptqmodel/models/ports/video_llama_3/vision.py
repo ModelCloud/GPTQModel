@@ -14,7 +14,7 @@ from ..native.clip.modeling_clip import CLIPMLP
 from ..native.qwen2.modeling_qwen2 import eager_attn_forward
 from ..rotary import SPLIT_HALF, RotaryEmbedding, default_rotary_frequencies
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -63,7 +63,7 @@ class VideoLlama3VisionAttn(nn.Module):
     def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=True):
         q, k, v = (projection(hidden).unflatten(-1, (self.attn_heads, -1)) for projection in (self.q, self.k, self.v))
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         frames = zip(*(state.transpose(0, 1).unsqueeze(0).split(frame_lengths, dim=2) for state in (q, k, v)))
         outputs, weights = [], []
         for frame in frames:

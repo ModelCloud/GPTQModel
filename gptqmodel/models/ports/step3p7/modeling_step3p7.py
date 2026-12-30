@@ -21,7 +21,7 @@ from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     Cache,
     DynamicCache,
     FlashAttnKwargs,
@@ -352,7 +352,7 @@ class Step3p7Attn(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attend(

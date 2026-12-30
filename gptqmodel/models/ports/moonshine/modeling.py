@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs
 from ..model_entry import TypedModelBase
 from ..rotary import INTERLEAVED, RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -86,7 +86,7 @@ class MoonshineAttn(nn.Module):
         if self.head_dim_padding:
             pad = (0, self.head_dim_padding)
             q, k, v = F.pad(q, pad), F.pad(k, pad), F.pad(v, pad)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
         output, weights = attend(self, q, k, v, mask, scaling=self.scaling,
                                  dropout=self.dropout if self.training else 0.0)
         return self.out(output[..., :self.head_dim].flatten(-2)), weights

@@ -484,7 +484,7 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
     ``mlp.router``, and to ``mlp.router`` when it does.
     """
 
-    from .attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attn_key
+    from .attention_keys import ATTN_PROJECTION_ALIASES, canonicalize_attn_key
 
     runtime = set(runtime_names)
     prefix = (base_model_prefix or "").strip(".")
@@ -520,8 +520,8 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
         # direct projection only when its runtime destination actually exists.
         attention_prefix, _, leaf = attn.rpartition(".")
         owner, _, projection = attention_prefix.rpartition(".")
-        if owner.endswith(".mixer") and projection in ATTENTION_PROJECTION_ALIASES:
-            candidate = ".".join((owner, ATTENTION_PROJECTION_ALIASES[projection], leaf))
+        if owner.endswith(".mixer") and projection in ATTN_PROJECTION_ALIASES:
+            candidate = ".".join((owner, ATTN_PROJECTION_ALIASES[projection], leaf))
             if resolve_runtime(candidate) is not None:
                 attn = candidate
         candidates = (

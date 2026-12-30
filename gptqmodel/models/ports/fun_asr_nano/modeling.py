@@ -14,7 +14,7 @@ from gptqmodel_torch.attention import encoder_eager_attn
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalCausalLMOutputWithPast,
@@ -53,7 +53,7 @@ class FunAsrNanoAttn(nn.Module):
         k = self.k(states).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
         values = self.v(states)
         v = values.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, encoder_eager_attn
         )
         context, _ = attend(

@@ -19,7 +19,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rotary import SPLIT_HALF, PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -279,7 +279,7 @@ class Plamo3Attn(nn.Module):
             # A decode tile must fit the sparse mask's 128-token blocks.
             kwargs.setdefault("kernel_options", {"BLOCK_M": 128, "BLOCK_N": 128})
 
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attn(

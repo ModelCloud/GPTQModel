@@ -18,7 +18,7 @@ from gptqmodel_torch.inkling_ops import (
 )
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -124,7 +124,7 @@ class InklingAttn(nn.Module):
             tau = tau.view(1, 1, -1, 1)
             q = (q.float() * tau).to(q.dtype)
             bias = (bias.float() * tau).to(bias.dtype)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,

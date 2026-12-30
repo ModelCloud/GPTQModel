@@ -19,7 +19,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import iter_variants, join_path, split_spec
 
 
-ATTENTION_CONTAINERS = {
+ATTN_CONTAINERS = {
     "attn",
     "attention",
     "crossattention",
@@ -33,14 +33,14 @@ ATTENTION_CONTAINERS = {
 # spellings may appear only at the checkpoint boundary or as a nested
 # family-specific wrapper inside a canonical container, never as the block's
 # self-attention container.
-FORBIDDEN_SELF_ATTENTION_CONTAINERS = {"attn", "attention", "self_attention"}
+FORBIDDEN_SELF_ATTN_CONTAINERS = {"attn", "attention", "self_attention"}
 # BERT/Roberta-style encoder blocks own a distinct ``self``/``output``
 # decomposition instead of a single self-attention container. They are the
 # only definitions allowed to keep ``attention`` (including the pre-norm
 # variants whose bare ``attention`` key is the attention norm). The exception
 # is narrow: the model type must be listed here and its tree must declare
 # both nested ``attention.self`` and ``attention.output``.
-BERT_ROBERTA_ATTENTION_MODEL_TYPES = frozenset({
+BERT_ROBERTA_ATTN_MODEL_TYPES = frozenset({
     "bert",
     "bert-generation",
     "big_bird",
@@ -68,7 +68,7 @@ FFN_CONTAINERS = {
     "shared_experts",
     "shared_mlp",
 }
-FORBIDDEN_ATTENTION = {
+FORBIDDEN_ATTN = {
     "attention_out",
     "k_proj",
     "o_proj",
@@ -101,7 +101,7 @@ def _walk(node, path, in_attention, in_ffn):
                 continue
             name, _flags = split_spec(key)
             child = join_path(path, "#" if name == "#" else name)
-            attn = in_attention or name in ATTENTION_CONTAINERS
+            attn = in_attention or name in ATTN_CONTAINERS
             ffn = in_ffn or name in FFN_CONTAINERS
             yield child, name, in_attention, attn, ffn
             yield from _walk(value, child, attn, ffn)
@@ -132,21 +132,21 @@ def _violations(model_type, definition):
     if tree is None:
         return []
     bert_attention_exception = (
-        model_type in BERT_ROBERTA_ATTENTION_MODEL_TYPES
+        model_type in BERT_ROBERTA_ATTN_MODEL_TYPES
         and _declares_bert_attn_decomposition(tree)
     )
     found = []
     for variant in iter_variants(tree):
         for path, name, parent_attention, in_attention, in_ffn in _walk(variant, "", False, False):
             if (
-                name in FORBIDDEN_SELF_ATTENTION_CONTAINERS
+                name in FORBIDDEN_SELF_ATTN_CONTAINERS
                 and not parent_attention
                 and not bert_attention_exception
             ):
                 found.append((model_type, path, "self_attention_container"))
             elif name in {"ffn", "feed_forward", "feedforward", "mlp_block", "ff"} and "mlp" not in path.split("."):
                 found.append((model_type, path, "mlp_container"))
-            elif in_attention and name in FORBIDDEN_ATTENTION:
+            elif in_attention and name in FORBIDDEN_ATTN:
                 found.append((model_type, path, "attention"))
             elif in_ffn and name in FORBIDDEN_FFN:
                 found.append((model_type, path, "ffn"))

@@ -7,7 +7,7 @@ from torch import nn
 from ...runtime import GenerationMixin
 from ...runtime import is_flash_attn_requested
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS
+from ...runtime import ALL_ATTN_FUNCTIONS
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP
@@ -70,7 +70,7 @@ class Exaone4_5_VisionAttn(nn.Module):
         q, k, v = qkv.split((self.attn_heads, self.key_value_heads, self.key_value_heads), dim=1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attn_requested(self.config):
             out, _ = attend(

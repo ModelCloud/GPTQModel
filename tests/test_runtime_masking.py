@@ -119,7 +119,7 @@ def test_find_first_full_attention_index_without_cache():
 
 
 def test_registry_matches_the_framework_keys():
-    assert set(package.ALL_MASK_ATTENTION_FUNCTIONS) == set(framework.ALL_MASK_ATTENTION_FUNCTIONS)
+    assert set(package.ALL_MASK_ATTN_FUNCTIONS) == set(framework.ALL_MASK_ATTENTION_FUNCTIONS)
     assert set(package.LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING) == set(
         framework.LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING
     )

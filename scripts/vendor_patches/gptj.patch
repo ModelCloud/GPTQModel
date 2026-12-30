@@ -26,13 +26,15 @@
 -        "h.*.attn.k_proj": "colwise",
 -        "h.*.attn.v_proj": "colwise",
 -        "h.*.attn.out_proj": "rowwise",
+-        "h.*.mlp.fc_in": "colwise",
+-        "h.*.mlp.fc_out": "rowwise",
 +        "token_embedding": "embedding_rowwise",
 +        "h.*.attn.q": "colwise",
 +        "h.*.attn.k": "colwise",
 +        "h.*.attn.v": "colwise",
 +        "h.*.attn.out": "rowwise",
-         "h.*.mlp.fc_in": "colwise",
-         "h.*.mlp.fc_out": "rowwise",
++        "h.*.mlp.up": "colwise",
++        "h.*.mlp.down": "rowwise",
      }
      base_model_pp_plan = {
 -        "wte": (["input_ids"], ["inputs_embeds"]),

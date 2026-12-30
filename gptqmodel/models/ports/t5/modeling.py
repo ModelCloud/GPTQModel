@@ -14,7 +14,7 @@ from gptqmodel_torch.baichuan_layers import RMSNorm
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
@@ -140,7 +140,7 @@ class T5Attn(nn.Module):
         if not self.is_causal:
             # Decoder defaults must not restrict the vision encoder or cross-attention.
             kwargs["is_causal"] = False
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,

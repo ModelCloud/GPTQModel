@@ -7,7 +7,7 @@ from torch import nn
 from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, can_return_tuple, capture_outputs
+from ..runtime import ALL_ATTN_FUNCTIONS, BaseModelOutputWithPooling, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import DINOv3ViTConfig
@@ -59,7 +59,7 @@ class DINOv3Attn(DinoV2Attn):
         shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query, key, value = (projection(hidden_states).reshape(shape).transpose(1, 2)
                              for projection in (self.q, self.k, self.v))
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(
             self, _rotate_patches(query, position_embeddings), _rotate_patches(key, position_embeddings), value,
             attention_mask, scaling=self.scale, dropout=self.dropout if self.training else 0.0,

@@ -11,7 +11,7 @@ from typing import Any
 
 from gptqmodel_torch.qwen4_metadata import (
     QWEN4_35B_EOS_TOKEN_ID,
-    QWEN4_35B_FULL_ATTENTION_INTERVAL,
+    QWEN4_35B_FULL_ATTN_INTERVAL,
     QWEN4_35B_INDEXER_CONFIG,
     QWEN4_35B_LAYER_PATTERN,
     QWEN4_35B_MAX_POSITION_EMBEDDINGS,
@@ -50,7 +50,7 @@ def qwen4_35b_text_config(**overrides: Any):
     kwargs["bos_token_id"] = 1
     kwargs["pad_token_id"] = 0
     kwargs.update(model_dimensions(Qwen4ExpTextConfig.checkpoint_options(overrides)))
-    interval = int(kwargs.pop("full_attention_interval", QWEN4_35B_FULL_ATTENTION_INTERVAL))
+    interval = int(kwargs.pop("full_attention_interval", QWEN4_35B_FULL_ATTN_INTERVAL))
     if "layer_types" not in overrides:
         layers_hidden = int(kwargs["layers_hidden"])
         if interval < 1:
@@ -108,7 +108,7 @@ _PLE = (
     "ple_embedding:!", "ple_embedding.ngram_embedding:!", "value_proj:!",
 )
 _EXPERIMENTAL_BLOCKS = Qwen4ExpQModel.module_tree[-1]
-_ATTENTION_BLOCKS = {
+_ATTN_BLOCKS = {
     "attn_hyper_connection:!": _HYPER_CONNECTION,
     "self_attn": _EXPERIMENTAL_BLOCKS["self_attn"],
     "linear_attn:!": _EXPERIMENTAL_BLOCKS["linear_attn"],
@@ -137,7 +137,7 @@ class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
     module_tree = [
         "model", "language_model", "layers", "#",
         {
-            **_ATTENTION_BLOCKS,
+            **_ATTN_BLOCKS,
             "mlp": ("gate:0", "up:0", "down:1"),
         },
     ]
@@ -166,7 +166,7 @@ class Qwen4MoeQModel(_PlainQwen4AWQ, Qwen4ExpQModel):
         "model", "language_model", "layers", "#",
         {
             "ple:!": _PLE,
-            **_ATTENTION_BLOCKS,
+            **_ATTN_BLOCKS,
             "mlp:moe": _EXPERIMENTAL_BLOCKS["mlp:moe"],
         },
     ]
@@ -196,7 +196,7 @@ __all__ = [
     "QWEN4_35B_A3B_LAYER_PATTERN",
     "QWEN4_35B_A3B_TEXT_CONFIG",
     "QWEN4_35B_EOS_TOKEN_ID",
-    "QWEN4_35B_FULL_ATTENTION_INTERVAL",
+    "QWEN4_35B_FULL_ATTN_INTERVAL",
     "QWEN4_35B_INDEXER_CONFIG",
     "QWEN4_35B_LAYER_PATTERN",
     "QWEN4_35B_MAX_POSITION_EMBEDDINGS",

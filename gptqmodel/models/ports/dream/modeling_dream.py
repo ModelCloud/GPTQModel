@@ -39,7 +39,7 @@ from ..native.qwen2.modeling_qwen2 import (
     repeat_kv,
 )
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     DynamicCache,
@@ -128,7 +128,7 @@ class DreamAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, dream_eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

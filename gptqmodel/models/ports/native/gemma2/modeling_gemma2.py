@@ -14,7 +14,7 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, postnorm_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     CausalLMOutputWithPast,
     GenerationMixin,
     GenericForSequenceClassification,
@@ -68,7 +68,7 @@ class Gemma2Attn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)

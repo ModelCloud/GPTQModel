@@ -8,7 +8,7 @@ from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_container_key
 
 
-SELF_ATTENTION_SPELLINGS = (
+SELF_ATTN_SPELLINGS = (
     "self_attn",
     "self_attention",
     "self_att",
@@ -16,7 +16,7 @@ SELF_ATTENTION_SPELLINGS = (
     "attn",
     "multi_head_attention",
 )
-CROSS_ATTENTION_SPELLINGS = (
+CROSS_ATTN_SPELLINGS = (
     "cross_attn",
     "cross_attention",
     "crossattention",
@@ -25,13 +25,13 @@ CROSS_ATTENTION_SPELLINGS = (
 )
 
 
-@pytest.mark.parametrize("spelling", SELF_ATTENTION_SPELLINGS)
+@pytest.mark.parametrize("spelling", SELF_ATTN_SPELLINGS)
 def test_self_attention_container_spellings_collapse_to_self_attn(spelling):
     key = f"model.layers.0.{spelling}.q.weight"
     assert canonicalize_container_key(key) == "model.layers.0.self_attn.q.weight"
 
 
-@pytest.mark.parametrize("spelling", CROSS_ATTENTION_SPELLINGS)
+@pytest.mark.parametrize("spelling", CROSS_ATTN_SPELLINGS)
 def test_cross_attention_container_spellings_collapse_to_cross_attn(spelling):
     key = f"model.layers.0.{spelling}.q.weight"
     assert canonicalize_container_key(key) == "model.layers.0.cross_attn.q.weight"
@@ -131,7 +131,7 @@ def test_attention_leaf_canonicalization_is_idempotent(key):
 def test_attention_container_table_covers_checkpoint_spellings():
     from gptqmodel_torch import attention_keys
 
-    assert set(SELF_ATTENTION_SPELLINGS) | set(CROSS_ATTENTION_SPELLINGS) <= attention_keys._ATTENTION_CONTAINERS
+    assert set(SELF_ATTN_SPELLINGS) | set(CROSS_ATTN_SPELLINGS) <= attention_keys._ATTN_CONTAINERS
 
 
 def test_projection_role_scopes_attention_gate_by_container():

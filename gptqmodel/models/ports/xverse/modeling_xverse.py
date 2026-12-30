@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import inverse_rms
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -193,7 +193,7 @@ class XverseAttn(nn.Module):
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attn_forward
         )
         out, probabilities = attn_interface(

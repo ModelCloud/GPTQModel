@@ -39,7 +39,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
     eager_attn_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 from .configuration import (
     BltConfig,
     BltGlobalTransformerConfig,
@@ -62,7 +62,7 @@ class _BltSelfAttn(LlamaAttn):
         key = rotate_pairs(heads(self.k), sin, cos)
         value = heads(self.v)
         query, attention_mask = normalize_empty_attn_queries(query, attention_mask)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = backend(
             self,
             query,
@@ -118,7 +118,7 @@ class _CrossAttn(nn.Module):
 
         key = self.k_norm(context)
         query, mask = normalize_empty_attn_queries(heads(self.q(self.q_norm(x))), mask)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, _ = backend(
             self,
             query,

@@ -7,7 +7,7 @@ from copy import copy
 from dataclasses import replace
 
 from gptqmodel.weight_loader import safe_open
-from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attn_key
+from gptqmodel_torch.attention_keys import ATTN_PROJECTION_ALIASES, canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -38,10 +38,10 @@ def _scoped_attn_target(suffix, scope, runtime):
     # A scoped QKV split may specify only q_proj.weight. Recover the missing
     # attention container from the receiver before canonicalizing that suffix.
     projection, _, parameter = suffix.partition(".")
-    if not scope or projection not in ATTENTION_PROJECTION_ALIASES or parameter not in {"weight", "bias"}:
+    if not scope or projection not in ATTN_PROJECTION_ALIASES or parameter not in {"weight", "bias"}:
         return None
     source = f".{suffix}"
-    canonical = f"{ATTENTION_PROJECTION_ALIASES[projection]}.{parameter}"
+    canonical = f"{ATTN_PROJECTION_ALIASES[projection]}.{parameter}"
     scoped = [name for name in runtime if f".{scope}." in f".{name}"]
     if any(name.endswith(source) for name in scoped):
         return None

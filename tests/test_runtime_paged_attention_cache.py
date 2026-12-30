@@ -14,8 +14,8 @@ from transformers.generation.continuous_batching.cache import (
 from gptqmodel.models.ports.runtime import masking
 from gptqmodel.models.ports.runtime.generation_config import ContinuousBatchingConfig
 from gptqmodel.models.ports.runtime.paged_attention_cache import (
-    FULL_ATTENTION,
-    SLIDING_ATTENTION,
+    FULL_ATTN,
+    SLIDING_ATTN,
     DistributedHelper,
     PagedAttnCache,
     RequestState,
@@ -72,8 +72,8 @@ def test_construction_builds_allocators_pool_and_cache_tensor():
     config = _config(layer_types=("full_attention", "full_attention"))
     cache = _cache(config)
 
-    assert list(cache.cache_allocators) == [FULL_ATTENTION]
-    allocator = cache.cache_allocators[FULL_ATTENTION]
+    assert list(cache.cache_allocators) == [FULL_ATTN]
+    allocator = cache.cache_allocators[FULL_ATTN]
     assert cache.layer_to_allocator == {0: allocator, 1: allocator}
     assert cache.max_batch_tokens == 8
     assert cache.num_sectors == 4
@@ -89,7 +89,7 @@ def test_construction_builds_allocators_pool_and_cache_tensor():
 
 def test_full_attention_allocator_and_update_round_trip():
     cache = _cache()
-    allocator = cache.cache_allocators[FULL_ATTENTION]
+    allocator = cache.cache_allocators[FULL_ATTN]
     state = RequestState(request_id="req", initial_tokens=[1, 2, 3], position_offset=3)
 
     assert cache.can_store_request_tokens(state, 1)
@@ -105,8 +105,8 @@ def test_full_attention_allocator_and_update_round_trip():
     keys = torch.full((1, 1, 1, 4), 3.0)
     values = torch.full((1, 1, 1, 4), 7.0)
     kwargs = {
-        "cu_seq_lens_k": {FULL_ATTENTION: torch.tensor([0, 4])},
-        "max_length_k": {FULL_ATTENTION: 4},
+        "cu_seq_lens_k": {FULL_ATTN: torch.tensor([0, 4])},
+        "max_length_k": {FULL_ATTN: 4},
         "read_index": [torch.tensor(read_index[0], dtype=torch.long)],
         "write_index": [torch.tensor(write_index[0], dtype=torch.long)],
     }
@@ -131,8 +131,8 @@ def test_update_write_only_path_returns_new_states():
     keys = torch.arange(4, dtype=torch.float32).view(1, 1, 1, 4)
     values = keys + 10
     kwargs = {
-        "cu_seq_lens_k": {FULL_ATTENTION: torch.tensor([0, 4])},
-        "max_length_k": {FULL_ATTENTION: 4},
+        "cu_seq_lens_k": {FULL_ATTN: torch.tensor([0, 4])},
+        "max_length_k": {FULL_ATTN: 4},
         "read_index": [torch.empty(0, dtype=torch.long)],
         "write_index": [torch.tensor(write_index[0], dtype=torch.long)],
     }
@@ -148,7 +148,7 @@ def test_sliding_attention_allocator_and_prefix_sharing_disabled():
     config = _config(layer_types=("sliding_attention",), sliding_window=3)
     cache = _cache(config, _cb_config(page_size=2, num_blocks=2))
 
-    allocator = cache.cache_allocators[SLIDING_ATTENTION]
+    allocator = cache.cache_allocators[SLIDING_ATTN]
     assert allocator.get_seqlen_k(past_length=5, query_length=1) == 3
     assert cache.read_cache_limit == 3
     assert cache.max_decode_fast_path_length == 0

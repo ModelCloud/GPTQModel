@@ -21,6 +21,9 @@ These rules apply to config consumed by modeling, registered modules,
 parameters, buffers, local variables that carry the same concept, and modeling
 operation names.
 
+- Use `ATTN` in package-owned constants and registries, including
+  `ALL_ATTN_FUNCTIONS` and `ALL_MASK_ATTN_FUNCTIONS`. Preserve external
+  framework names, environment variables and serialized metadata keys.
 - Spell attention as `Attn` in model class names, including compound names
   such as `LlamaAttn`, `RobertaSelfAttn` and `GPTNeoFlashAttn2`. Use `attn`
   in functions, methods, local objects and factories, for example
@@ -177,8 +180,8 @@ Modeling code imports framework primitives from
 
 | Module | Provides |
 | --- | --- |
-| `runtime` | attention backends and `ALL_ATTENTION_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttnKwargs`, `Unpack`, `ModelOutput` and the output dataclasses, the generic task heads |
-| `runtime.attention` | `ALL_ATTENTION_FUNCTIONS`, `AttnInterface`, package-owned SDPA and eager paged-attention backends, `pack_gqa`, `use_gqa_in_sdpa`, `create_position_bias_mask`, `slice_logits_to_keep` |
+| `runtime` | attention backends and `ALL_ATTN_FUNCTIONS`, `GradientCheckpointingLayer`, `TransformersKwargs`, `FlashAttnKwargs`, `Unpack`, `ModelOutput` and the output dataclasses, the generic task heads |
+| `runtime.attention` | `ALL_ATTN_FUNCTIONS`, `AttnInterface`, package-owned SDPA and eager paged-attention backends, `pack_gqa`, `use_gqa_in_sdpa`, `create_position_bias_mask`, `slice_logits_to_keep` |
 | `runtime.flex_attention` | package-owned FlexAttention bridge (`flex_attention_forward`, `WrappedFlexAttention`, `compile_friendly_flex_attention`, `make_flex_block_causal_mask`, `get_flex_attention_lse_kwargs`, `repeat_kv`) |
 | `runtime.layers` | `GradientCheckpointingLayer` and the generic task heads (`GenericForSequenceClassification`, `GenericForTokenClassification`, `GenericForQuestionAnswering`) |
 | `runtime.model_output` | package-owned `ModelOutput` (`OrderedDict` behavior, legacy cache aliases, pytree registration) |

@@ -32,7 +32,7 @@ from .reformer_config import REFORMER_CONFIG_GROUPS
 from .ssd_config import BambaMixerConfig, Zamba2MixerConfig
 
 
-_SLIDING_ATTENTION = {
+_SLIDING_ATTN = {
     "mimo_v2": MiMoProjectionConfig,
     "mimo_v2_flash": MiMoProjectionConfig,
     "inkling_text": SlidingAttnConfig,
@@ -223,13 +223,13 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             source = source.copy()
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
-    if family in _SLIDING_ATTENTION:
+    if family in _SLIDING_ATTN:
         for wire, name in (("swa_num_attention_heads", "swa_attn_heads"), ("swa_num_key_value_heads", "swa_key_value_heads")):
             _move(result, name, wire)
             if source is not None and name in source:
                 source = source.copy()
                 _move(source, name, wire)
-        _SLIDING_ATTENTION[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
+        _SLIDING_ATTN[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
     if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
         selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
         _move(result, "experts_per_token", "num_experts_per_tok")

@@ -210,6 +210,49 @@ class Stage:
     assert sorted(n.lineno for n in _long_attn_symbols(tree, activation_config=True)) == [5, 6, 9, 10]
 
 
+def _long_attn_constants(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.alias):
+            name = node.asname or node.name
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            name = node.attr
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in {"getattr", "setattr", "hasattr", "delattr"} and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
+            name = node.args[1].value
+        else:
+            continue
+        if "ATTENTION" in name and name.isupper() and name not in {
+            "META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES", "META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS",
+        }:
+            yield node.lineno, name
+
+
+def test_attn_constant_contract():
+    tree = ast.parse("""
+ALL_ATTENTION_FUNCTIONS = {}
+from upstream import ALL_ATTENTION_FUNCTIONS as ALL_ATTN_FUNCTIONS
+obj.M2_ATTENTION_TABLE = framework.ALL_MASK_ATTENTION_FUNCTIONS
+getattr(obj, "OLD_ATTENTION_TABLE")
+""")
+    assert sorted(_long_attn_constants(tree)) == [
+        (2, "ALL_ATTENTION_FUNCTIONS"), (4, "M2_ATTENTION_TABLE"), (5, "OLD_ATTENTION_TABLE"),
+    ]
+
+
+def test_package_constants_use_attn():
+    root = Path(__file__).resolve().parents[1]
+    violations = []
+    for directory in ("gptqmodel", "gptqmodel_torch", "tests", "scripts"):
+        for path in (root / directory).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "ATTENTION" in source:
+                violations.extend((str(path.relative_to(root)), *item) for item in _long_attn_constants(ast.parse(source)))
+    assert not violations
+
+
 def test_runtime_and_test_helpers_use_attn():
     root = Path(__file__).resolve().parents[1]
     runtime = root / "gptqmodel/models/ports/runtime"

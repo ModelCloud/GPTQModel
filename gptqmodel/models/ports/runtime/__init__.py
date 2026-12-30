@@ -11,7 +11,7 @@ generation runtime. Modeling code imports from here, never from
 """
 
 from . import constants, initialization, logging
-from .attention import ALL_ATTENTION_FUNCTIONS, AttnInterface, slice_logits_to_keep
+from .attention import ALL_ATTN_FUNCTIONS, AttnInterface, slice_logits_to_keep
 from .audio_utils import (
     AudioInput,
     amplitude_to_db,
@@ -310,7 +310,7 @@ from .layers import (
 )
 from .loss import LOSS_MAPPING
 from .masking import (
-    ALL_MASK_ATTENTION_FUNCTIONS,
+    ALL_MASK_ATTN_FUNCTIONS,
     LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
     create_bidirectional_mask,
     create_bidirectional_padding_mask,
@@ -423,7 +423,7 @@ from .vision import (
 
 __all__ = [
     "ModelOutput",
-    "ALL_ATTENTION_FUNCTIONS",
+    "ALL_ATTN_FUNCTIONS",
     "AttnInterface",
     "slice_logits_to_keep",
     "AudioTokenizerBase",
@@ -753,7 +753,7 @@ __all__ = [
     "WhisperNoSpeechDetection",
     "WhisperTimeStampLogitsProcessor",
     "validate_stopping_criteria",
-    "ALL_MASK_ATTENTION_FUNCTIONS",
+    "ALL_MASK_ATTN_FUNCTIONS",
     "ALL_EXPERTS_FUNCTIONS",
     "ExpertsInterface",
     "use_experts_implementation",

@@ -4,7 +4,7 @@
 
 from ...runtime import create_masks_for_generate
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..dense_attention import DenseGqaAttn
 from ..llama.modeling_llama import LlamaRotaryEmbedding
@@ -50,7 +50,7 @@ class Dots1Attn(DenseGqaAttn):
         q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, qwen.eager_attn_forward
         )
         context, weights = attn(

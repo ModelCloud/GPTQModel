@@ -246,20 +246,20 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
 
 @torch.no_grad()
 def test_application_registered_attention_backend(monkeypatch):
-    from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, ALL_MASK_ATTENTION_FUNCTIONS
+    from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS, ALL_MASK_ATTN_FUNCTIONS
 
     calls = []
 
     def custom_sdpa(*args, **kwargs):
         calls.append(1)
-        return ALL_ATTENTION_FUNCTIONS["sdpa"](*args, **kwargs)
+        return ALL_ATTN_FUNCTIONS["sdpa"](*args, **kwargs)
 
     name = "exaone_test_sdpa"
-    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, name, custom_sdpa)
+    monkeypatch.setitem(ALL_ATTN_FUNCTIONS, name, custom_sdpa)
     monkeypatch.setitem(
-        ALL_MASK_ATTENTION_FUNCTIONS._global_mapping,
+        ALL_MASK_ATTN_FUNCTIONS._global_mapping,
         name,
-        ALL_MASK_ATTENTION_FUNCTIONS["sdpa"],
+        ALL_MASK_ATTN_FUNCTIONS["sdpa"],
     )
     tokens = torch.tensor([[1, 3, 7, 8, 9]])
     expected = tiny_model(attn_implementation="sdpa")(tokens, use_cache=False).logits

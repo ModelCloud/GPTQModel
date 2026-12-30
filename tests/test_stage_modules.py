@@ -282,8 +282,8 @@ class _TinyModel(torch.nn.Module):
 
 
 class _TinyGptqModel:
-    ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-    ATTENTION_MASKS_DTYPE = torch.long
+    ATTN_MASKS_REQUIRED_FOR_INPUT = False
+    ATTN_MASKS_DTYPE = torch.long
     INPUT_EMBEDDING_EXTRA_ARGS = {}
     finalize_input_capture_example = BaseQModel.finalize_input_capture_example
     capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs

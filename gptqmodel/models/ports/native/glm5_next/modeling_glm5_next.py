@@ -11,7 +11,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -114,7 +114,7 @@ class Glm5NextVisionAttn(vision.VisionAttn):
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
         q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.q_norm.weight.numel()).unbind(1)
         q, k = vision.apply_rotary_pos_emb_vision(self.q_norm(q), self.k_norm(k), *position_embeddings)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         lengths = cu_seqlens.diff().tolist()
         heads = (x.transpose(0, 1).unsqueeze(0).split(lengths, dim=2) for x in (q, k, v))
         result = [attn(self, *group, None, scaling=self.scaling, is_causal=False)[0] for group in zip(*heads)]
@@ -458,7 +458,7 @@ class Glm5NextTextAttn(nn.Module):
             hidden_states, latent, attention_mask, cache=cache,
         )
         mask = indexed_attn_mask(q, indices, k.shape[-2], cfg._attn_implementation)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(cfg._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(cfg._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self, q, k, v, mask, scaling=cfg.qk_head_dim**-0.5, dropout=cfg.attention_dropout if self.training else 0.0
         )
