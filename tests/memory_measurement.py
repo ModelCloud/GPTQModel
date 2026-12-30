@@ -142,9 +142,10 @@ def measure_peak_memory(
     action returns preallocated inputs.
 
     The baseline operator (or action from ``baseline_setup``) uses preallocated
-    inputs. It may preallocate its output or return the newly allocated output
-    so its bytes can be excluded from the workspace. When matmul baselines are
-    also supplied, the largest workspace across the separate calls is used.
+    inputs. It runs the same cold and warmup trials before measurement, with
+    fresh setup state for each trial. It may preallocate its output or return
+    the newly allocated output so its bytes can be excluded from the workspace.
+    When matmul baselines are also supplied, the largest workspace is used.
     """
     resolved = _device(device)
     if baseline_operator is not None and baseline_setup is not None:
@@ -164,11 +165,11 @@ def measure_peak_memory(
         validate(steady_result)
     del steady_result
 
-    if baseline_setup is not None:
-        baseline_operator = baseline_setup()
     baseline = 0
-    if baseline_operator is not None:
-        peak, result = _measure_once(baseline_operator, resolved)
+    if baseline_operator is not None or baseline_setup is not None:
+        for _ in range(1 + warmup):
+            _trial_action(baseline_operator, baseline_setup)()
+        peak, result = _measure_once(_trial_action(baseline_operator, baseline_setup), resolved)
         baseline = max(0, peak - tensor_bytes(result, device=resolved))
         del result
     for shape_a, shape_b, dtype in baseline_matmul_shapes or ():

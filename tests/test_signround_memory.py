@@ -452,7 +452,8 @@ print(hwm() - baseline)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
 def test_signround_train_peak_memory_bounded_cuda():
     torch.manual_seed(0)
-    weight = torch.randn(2048, 2048, dtype=torch.float16, device="cuda")
+    # Three row chunks keep the full-plane regression visible even with a large workspace.
+    weight = torch.randn(4096, 2048, dtype=torch.float16, device="cuda")
     activations = torch.randn(128, 2048, dtype=torch.float32, device="cuda")
 
     def run():
@@ -466,12 +467,12 @@ def test_signround_train_peak_memory_bounded_cuda():
     report = measure_peak_memory(
         run,
         validate=validate,
-        baseline_matmul_shapes=[((128, 2048), (2048, 1024), torch.float32)],
+        baseline_matmul_shapes=[((128, 2048), (2048, 1366), torch.float32)],
         device="cuda",
     )
-    # Full-plane base commit peaks at ~154 MiB on CUDA; bounded chunks stay
-    # within the measured matmul workspace plus 128 MiB of algorithm scratch.
-    report.assert_within(128 * MIB, label="SignRound train")
+    # After workspace and outputs, chunked training used at most 101 MiB
+    # across backends, while full-plane training needed at least 131 MiB.
+    report.assert_within(116 * MIB, label="SignRound train")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")

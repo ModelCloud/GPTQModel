@@ -97,7 +97,6 @@ def test_baseline_credits_workspace_without_its_output():
         report.assert_within(MIB, label="temporary")
 
 
-
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
 def test_setup_state_is_released_before_the_next_trial():
     state_refs = []
@@ -116,3 +115,30 @@ def test_setup_state_is_released_before_the_next_trial():
     assert len(state_refs) == 4
     assert all(ref() is None for ref in state_refs)
     assert report.returned_bytes == MIB
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
+def test_baseline_uses_fresh_setup_and_steady_workspace():
+    calls = []
+    states = []
+
+    def setup():
+        assert all(ref() is None for ref in states)
+        state = torch.empty(MIB, dtype=torch.uint8, device="cuda")
+        states.append(weakref.ref(state))
+
+        def run():
+            calls.append(weakref.ref(state))
+            # A one-time allocation must not enlarge the steady budget.
+            torch.empty((4 if len(calls) == 1 else 1) * MIB, dtype=torch.uint8, device="cuda")
+
+        return run
+
+    def allocate():
+        torch.empty(3 * MIB, dtype=torch.uint8, device="cuda")
+
+    report = measure_peak_memory(allocate, baseline_setup=setup)
+    assert report.baseline_operator_bytes == MIB
+    assert len(states) == len(calls) == 2
+    with pytest.raises(AssertionError, match="steady peak"):
+        report.assert_within(MIB, label="temporary")
