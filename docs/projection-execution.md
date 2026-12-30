@@ -19,6 +19,12 @@ hooks, replacement and scoped bindings. Compare `fused_calls` across two
 snapshots to see whether the group executed. These checks do not evaluate
 input-specific guards, allocate packed operands or trace individual requests.
 
+For a weighted selection, `adapter_terms` lists the rank and coefficient of
+each update for this projection in application order. On TorchLinear,
+`reduced_base_dtype` and `output_dtype` describe the requested reduction result
+and final activation dtype after the first forward establishes an input dtype.
+They do not describe the internal arithmetic of an individual CUDA kernel.
+
 ## Select adapters
 
 After materializing the quantized model on its final device, register a local
@@ -58,7 +64,11 @@ For [continuous text decoding](continuous-decoding.md), pass
 Omission selects the base model even inside a named scope. The worker groups
 requests by captured registration and keeps prefix pages separate. Unloading
 and registering the same name creates a new cache identity. Requests using
-different adapters can be pending together and execute in separate batches.
+different adapters normally execute in separate batches. On a resident
+native Llama decoder, `model.continuous_dispatch(group_adapters=True)` can
+share single-token forwards across eligible TorchLinear attention and MLP
+targets. The same option works with `model.continuous_batcher`. Ineligible
+requests keep separate execution.
 
 To combine registered updates on a single request, pass
 `adapters={"finance": 0.75, "coding": 0.25}`. The mapping identifies
@@ -86,9 +96,10 @@ coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
 | Continuous text | Workers lacked an explicit adapter choice | Each request retains its selection across decode steps and prefix reuse |
 | VPTQ CUDA | Reduction kernels handled optional bias at runtime | An isolated [benchmark build](vptq.md) selects a compiled bias or bias-free reduction |
 | Local normalization | 52 implementations were allowlisted | Shared operators own the reductions and the guard rejects local copies |
-| Klear, Bailing MoE, Xing4.0 and LLaDA2 routed experts | Expert projections were excluded | The explicit `expert_gate_up` override can pair frozen Torch GPTQ LoRA leaves within each expert |
+| Klear, Bailing MoE, Xing4.0 and LLaDA2 routed experts | Expert projections were excluded | The `expert_gate_up` override supports frozen static or matching named Torch GPTQ LoRA pairs |
 | Scan precision | Autocast could narrow FP32 contractions | Shared scan precision guards protect recurrence and pre-norm residual handling |
-| Output operations | Each backend selected bias and adapter rounding separately | Shared helpers handle adapters and wide AWQ GEMV bias across 14 backend files |
+| Output operations | Each backend selected bias and adapter rounding separately | [Shared helpers](adapter-output.md) own the generic adapter call and wide AWQ GEMV bias |
+| Mixed requests | Each adapter selection required a separate forward | Eligible native Llama requests can share a forward while retaining distinct prefix keys |
 | Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
 
 ```mermaid
@@ -100,7 +111,10 @@ flowchart TD
     E --> F{FusionPlanner eligible?}
     F -->|Static frozen Torch LoRA on every slice| G[Shared packed projection]
     G --> H[_ProjectionLora.apply per slice before narrowing]
-    F -->|Scoped or partial LoRA| I[Independent projections]
+    F -->|Named routed expert pair| M{Two frozen bindings selected?}
+    M -->|Yes| G
+    M -->|No| I[Independent projections]
+    F -->|Other scoped or partial LoRA| I
     I --> J[ScopedAdapter or static binding]
     J --> K[Current Torch adapter output policy]
     F -->|Eligible without adapter| L[Existing fused executor]
@@ -127,8 +141,10 @@ flowchart LR
   no autocast and the resolved bias-free layout. Other layouts retain their
   existing paths. See [AWQ tiling](awq-dequantize-tiling.md).
 - [Projection fusion](fusion-planner.md) remains opt-in. Partial adapter
-  coverage, named bindings, trainable adapters and unsupported backends keep
-  independent projections. Each eligible static slice owns its rank and scaling.
+  coverage, trainable adapters and unsupported backends keep independent
+  projections. Named routed experts require both leaves on the same manager
+  before planning. Weighted, partial and base selections use native expert
+  projections. Each eligible slice owns its rank and scaling.
 - Llama-family gain presets and gated scan paths in Mamba2, Zamba2 and Falcon H1
   retain existing checkpoint names. The modeling CI check catches new local
   reductions in named norm implementations and common pre-gate casts.
@@ -169,3 +185,21 @@ With `--rank 16` the same comparison gave 423.62 versus 397.30 ms and
 1,126,858,240 versus 1,162,314,752 peak allocated bytes. Maximum absolute
 logit drift was 0.03906 with full prompt top-1 and generated token agreement.
 These GB10 measurements do not exercise the SM89 or gfx1201 prefill kernels.
+
+## Mixed adapter benchmark
+
+Run `python -m tests.benchmark_adapter_cohorts /path/to/checkpoint` with the
+same Llama checkpoint. The benchmark registers rank-eight and rank-16 updates
+on Q and V, then submits four requests for the base, each name, and a weighted
+mixture. Each uses the same six-token prompt and generates eight tokens.
+Prefix reuse is disabled. After warmup it alternates execution order twice
+and checks every generated sequence against separate forwards.
+
+| GB10 execution | Model calls | Median time for four requests | Peak allocated bytes |
+| --- | ---: | ---: | ---: |
+| Separate | 52 | 1,146.58 ms | 1,085,788,672 |
+| Grouped | 13 | 483.68 ms | 1,084,473,344 |
+
+The four requests produced two distinct sequences. All four matched their
+respective baselines. The comparison includes submission and scheduling.
+It measures this synthetic workload with a shared GPU.
