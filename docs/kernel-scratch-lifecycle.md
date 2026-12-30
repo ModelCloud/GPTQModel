@@ -14388,6 +14388,71 @@ flowchart LR
     end
 ```
 
+### Residual fusion, WOMI and retraction lifecycle
+
+Three remaining call-local copies survived the first bounded-scratch pass:
+`fuse_state` built the complete seven-projection effective layer before copying
+it into the model, `_womi_matrix` kept the centered projection, covariance,
+eigenvectors and random orthogonal matrix alive together, and the optimizer's
+square Stiefel retraction called `torch.linalg.qr`, whose workspace grows with
+the matrix order.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: retained fusion, eigensolve and QR scratch"]
+        F0["fuse_state"] --> F1["layer_effective_weights returns all seven projections"]
+        F1 --> F2["seven storage copies live beside the FP32 working plane"]
+        W0["_womi_matrix"] --> W1["centered copy and covariance stay live through eigh"]
+        W1 --> W2["random orthogonal allocated beside eigenvectors and covariance"]
+        Q0["retract_qr 2048x2048"] --> Q1["torch.linalg.qr workspace 224 MiB"]
+        Q1 --> Q2["full Q and R output planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one projection, released eigensolve inputs, Cholesky retraction"]
+        F3["fuse_state"] --> F4["_iter_layer_weight_tensors yields one projection"]
+        F4 --> F5["copy into the parameter and drop before the next"]
+        W3["_womi_matrix"] --> W4["release centered rows each iteration"]
+        W4 --> W5["release eigenvalues and covariance before orthogonal"]
+        W5 --> W6["multiply eigenvectors and orthogonal, then release both"]
+        Q3["retract_qr square n > 128"] --> Q4{"diagonal ratio >= 0.25?"}
+        Q4 -- Yes --> Q5["Cholesky QR: X^T X = R^T R<br/>Q = X R^-1 via triangular solve"]
+        Q4 -- No --> Q6["Householder QR fallback"]
+        Q5 -. Cholesky failure .-> Q6
+        Q5 --> Q7["canonicalize column signs"]
+        Q6 --> Q7
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Layer fusion | `layer_effective_weights` retained all seven storage-dtype projections until all were copied | `_iter_layer_weight_tensors` yields one projection; `fuse_state` copies and releases it before the next |
+| WMI initialization | Widened centered rows, covariance, eigenvalues, eigenvectors and random orthogonal matrix overlapped through eigensolve | Each centered row is released after `addmm`; eigenvalues and covariance are released before the orthogonal matrix; eigenvectors and orthogonal are released after the product |
+| Stiefel retraction | `torch.linalg.qr` allocated a full Householder workspace for every square matrix | Cholesky QR with a conservative diagonal-ratio guard; ill-conditioned inputs fall back to Householder QR |
+| Fusion precision | Each projection was cast to storage dtype before copying | Fusion keeps the active projection in FP32 and lets `copy_` perform the single storage-dtype cast, preserving the same result bits |
+
+Measured on the same shared RTX 4090 host with the alternating A/B harness
+(`scripts/bench_ostquant_memory.py --baseline-root ... --rounds 4 --iters 3`,
+noise floor 3-72%):
+
+| Case | Live peak before -> after (MiB) | CUDA peak before -> after (MiB) | Latency before -> after |
+| --- | ---: | ---: | ---: |
+| `_womi_matrix` 11008x4096 FP16, one projection | 492.0 -> **256.0** | 558.1 -> **386.1** | 234.7 -> 193.9 ms (within 71.6% noise) |
+| `fuse_state` one 2048/8192 layer FP16 | 340.1 -> **316.1** | 224.1 -> **200.1** | 46.7 -> 46.1 ms (within 3.0% noise) |
+| `OstOptimizer.step` retraction 2048x2048 FP32 | 96.0 -> **64.0** | 256.0 -> **56.1** | 10.14 -> **3.47 ms** (2.92x faster) |
+| `_layer_weight_tensors` 2048/8192 FP16, fake-quant | 216.0 -> 216.0 | 224.1 -> 224.1 | 11.75 -> 11.42 ms (within 5.5% noise) |
+| `train_ost_transforms` 1 uncached step, 4 layers FP16 | 483.7 -> 483.7 | 483.7 -> 483.7 | 63.1 -> 62.3 ms (within 3.0% noise) |
+
+The regression is [tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py).
+On base commit `2c086d070`, the five added scratch bounds fail (fusion CPU
+196.0 vs 180 MiB and CUDA 128.1 vs 112 MiB; WOMI 129.1 vs 115 MiB; optimizer
+CPU 24.0 vs 20 MiB and CUDA 212.0 vs 32 MiB). The four retraction
+parity/fallback controls pass on base; all nine nodes pass after the change. The Cholesky
+retraction is checked against an independent Householder oracle within 1e-5
+and against `torch.linalg.qr` for ill-conditioned fallback.
+
 ### Measurement and contract
 
 Measured on 2026-12-30 on a shared host (AMD Eng Sample 100-000001458-01,

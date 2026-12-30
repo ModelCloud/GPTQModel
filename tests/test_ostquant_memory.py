@@ -92,18 +92,18 @@ class _Owner:
 def _llama_model(vocab_size=64, **config_overrides):
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    config = LlamaConfig(
-        hidden_size=32,
-        intermediate_size=64,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        num_hidden_layers=2,
-        vocab_size=vocab_size,
-        tie_word_embeddings=False,
-        attention_bias=True,
-        mlp_bias=True,
-        **config_overrides,
-    )
+    config_kwargs = {
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "num_hidden_layers": 2,
+        "tie_word_embeddings": False,
+        "attention_bias": True,
+        "mlp_bias": True,
+    }
+    config_kwargs.update(config_overrides)
+    config = LlamaConfig(vocab_size=vocab_size, **config_kwargs)
     torch.manual_seed(0)
     model = LlamaForCausalLM(config).float().eval()
     for layer in model.model.layers:
@@ -306,6 +306,64 @@ def test_layer_weight_scratch_is_bounded(device, fake_quant, bound_mib):
     assert peak <= bound_mib * _MIB, f"layer weight scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
 
 
+@pytest.mark.parametrize(
+    ("device", "bound_mib"),
+    [
+        ("cpu", 180),
+        pytest.param(
+            "cuda",
+            112,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="accelerator unavailable"
+            ),
+        ),
+    ],
+)
+def test_fuse_state_does_not_retain_all_layer_projections(device, bound_mib):
+    model = _llama_model(
+        vocab_size=512,
+        hidden_size=2048,
+        intermediate_size=4096,
+        num_attention_heads=16,
+        num_key_value_heads=8,
+        num_hidden_layers=1,
+        attention_bias=False,
+        mlp_bias=False,
+    )
+    model.to(device=device, dtype=torch.float16)
+    state = _state(model)
+
+    rollback = []
+
+    def fuse():
+        rollback.append(fuse_state(state, model))
+
+    peak, _ = _peak(device, fuse)
+    rollback[0]()
+    assert peak <= bound_mib * _MIB, (
+        f"fuse_state scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
+def test_womi_covariance_scratch_is_bounded():
+    width, rows = 2048, 4096
+    torch.manual_seed(0)
+    projections = [torch.randn(rows, width, dtype=torch.float16, device="cuda")]
+    generator = torch.Generator().manual_seed(1)
+    peak, _ = _peak(
+        "cuda",
+        lambda: ost_state._womi_matrix(
+            projections,
+            width=width,
+            generator=generator,
+            device=torch.device("cuda"),
+            dtype=torch.float32,
+        ),
+    )
+    assert peak <= 115 * _MIB, f"WOMI scratch {peak / _MIB:.1f} MiB exceeded 115 MiB"
+
+
 def _layer_reference(layer, r_res, *, work=torch.float64):
     r = r_res.to(work)
     w_in = layer.w_in.to(work)
@@ -388,7 +446,8 @@ def test_layer_weight_tensors_match_fp64_oracle(device):
 
 @pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("mse", [0.0, 2.4])
-def test_layer_weight_fake_quant_matches_reference(device, mse):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_layer_weight_fake_quant_matches_reference(device, mse, dtype):
     layer = _layer_fixture(
         device,
         hidden=8,
@@ -396,7 +455,7 @@ def test_layer_weight_fake_quant_matches_reference(device, mse):
         heads=2,
         kv_heads=1,
         head_dim=4,
-        dtype=torch.float32,
+        dtype=dtype,
         seed=7,
     )
     torch.manual_seed(9)
@@ -640,6 +699,90 @@ def test_optimizer_step_matches_reference_algorithm():
     reference_scaling.add_(-scaling_lr * update.to(reference_scaling.dtype))
     reference_scaling.clamp_(min=1e-3)
     torch.testing.assert_close(scaling.detach(), reference_scaling, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    ("device", "bound_mib"),
+    [
+        ("cpu", 20),
+        pytest.param(
+            "cuda",
+            32,
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="accelerator unavailable"
+            ),
+        ),
+    ],
+)
+def test_optimizer_step_scratch_is_bounded(device, bound_mib):
+    torch.manual_seed(0)
+    size = 1024
+    orthogonal, _ = torch.linalg.qr(
+        torch.randn(size, size, device=device, dtype=torch.float32)
+    )
+    rotation = torch.nn.Parameter(orthogonal)
+    gradient = torch.randn_like(rotation)
+    optimizer = ost_optim.OstOptimizer(
+        [("rotation", rotation)],
+        [],
+        rotation_learning_rate=0.02,
+        scaling_learning_rate=0.0,
+    )
+
+    def step():
+        rotation.grad = gradient.clone()
+        optimizer._step = 0
+        optimizer.step(2)
+
+    peak, _ = _peak(device, step)
+    assert peak <= bound_mib * _MIB, (
+        f"optimizer step scratch {peak / _MIB:.1f} MiB exceeded {bound_mib} MiB"
+    )
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_large_retraction_matches_householder_oracle(device):
+    torch.manual_seed(0)
+    size = 256
+    param, _ = torch.linalg.qr(
+        torch.randn(size, size, device=device, dtype=torch.float32)
+    )
+    step = 0.01 * torch.randn_like(param)
+    expected_q, expected_r = torch.linalg.qr(param + step, mode="reduced")
+    signs = torch.where(
+        torch.diagonal(expected_r) < 0,
+        -torch.ones(size, device=device),
+        torch.ones(size, device=device),
+    )
+    expected = expected_q * signs.unsqueeze(0)
+    actual = ost_optim.retract_qr(param, step)
+    dots = (expected.transpose(0, 1) @ actual).diagonal()
+    actual = actual * torch.where(
+        dots < 0, -torch.ones_like(dots), torch.ones_like(dots)
+    ).unsqueeze(0)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+    identity = torch.eye(size, device=device)
+    torch.testing.assert_close(
+        actual.transpose(0, 1) @ actual,
+        identity,
+        rtol=1e-5,
+        atol=1e-5,
+    )
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_retraction_falls_back_for_ill_conditioned_matrix(device):
+    size = 256
+    param = torch.ones(size, size, device=device, dtype=torch.float32)
+    step = torch.ones_like(param)
+    actual = ost_optim.retract_qr(param, step)
+    identity = torch.eye(size, device=device)
+    torch.testing.assert_close(
+        actual.transpose(0, 1) @ actual,
+        identity,
+        rtol=1e-4,
+        atol=1e-4,
+    )
 
 
 @pytest.mark.parametrize("device", _DEVICES)

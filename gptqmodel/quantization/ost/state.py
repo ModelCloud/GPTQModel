@@ -104,10 +104,14 @@ def _womi_matrix(
         centered = row.to(device=device, dtype=torch.float32, copy=True)
         centered.sub_(mean)
         covariance.addmm_(centered.transpose(0, 1), centered)
+        del centered
     covariance.div_(total - 1)
-    _, eigenvectors = _metal_eigh(covariance)
+    eigenvalues, eigenvectors = _metal_eigh(covariance)
+    del eigenvalues, covariance
     orthogonal = _random_orthogonal(width, generator, device, torch.float32)
-    return (eigenvectors @ orthogonal).to(dtype=dtype)
+    product = eigenvectors @ orthogonal
+    del eigenvectors, orthogonal
+    return product.to(dtype=dtype)
 
 
 @dataclass
@@ -557,7 +561,7 @@ def _expand_rotary_pair_scales(layer: OstLayer, scale: torch.Tensor) -> torch.Te
     return torch.cat((half, half), dim=-1).reshape(-1)
 
 
-def _layer_weight_tensors(
+def _iter_layer_weight_tensors(
     layer: OstLayer,
     r_res: torch.Tensor,
     s_norm_qkv: torch.Tensor,
@@ -573,13 +577,17 @@ def _layer_weight_tensors(
     sym: bool,
     mse: float = 0.0,
     grid_budget: Optional[int] = None,
-) -> Tuple[torch.Tensor, ...]:
-    """Return the fused (optionally fake-quantized) layer projections.
+    cast_to_storage: bool = True,
+) -> Iterable[torch.Tensor]:
+    """Yield the fused (optionally fake-quantized) layer projections.
 
     The operation order matches the fusion code: fold the norm gain into the
     projection, apply the row/column scalings, rotate, then apply the remaining
     column scaling. Keeping one implementation for training and fusion is what
     makes the post-fusion equivalence check meaningful.
+
+    Fusion consumes one projection at a time so it never retains a complete
+    effective layer beside the storage parameters.
     """
 
     storage_dtype = layer.q_proj.weight.dtype
@@ -613,17 +621,17 @@ def _layer_weight_tensors(
             )
         return weight
 
-    # Materialize and cast one projection at a time.  Holding all seven FP32
-    # working planes beside their storage casts doubled the per-layer transient.
-    weights: List[torch.Tensor] = []
+    cast_projection = fake_quant or cast_to_storage
 
     weight = layer.q_proj.weight.to(dtype=dtype, copy=True)
     weight.mul_(w_in)
     weight.div_(s_qk_expanded.view(-1, 1))
     weight = weight @ r
     weight.mul_(s_norm_qkv)
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.k_proj.weight.to(dtype=dtype, copy=True)
@@ -631,8 +639,10 @@ def _layer_weight_tensors(
     weight.mul_(s_qk.view(-1, 1))
     weight = weight @ r
     weight.mul_(s_norm_qkv)
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.v_proj.weight.to(dtype=dtype, copy=True)
@@ -642,8 +652,10 @@ def _layer_weight_tensors(
     weight.mul_(s_norm_qkv)
     weight = weight.reshape(layer.kv_heads, layer.head_dim, layer.hidden_size)
     weight = torch.matmul(r_ov.transpose(-1, -2), weight).reshape(-1, layer.hidden_size)
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.o_proj.weight.to(dtype=dtype, copy=True)
@@ -656,16 +668,20 @@ def _layer_weight_tensors(
     weight = torch.einsum("hkgi,kij->hkgj", weight, r_ov)
     weight = weight.reshape(layer.hidden_size, -1)
     weight = r.transpose(0, 1) @ weight
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.gate_proj.weight.to(dtype=dtype, copy=True)
     weight.mul_(w_post)
     weight = weight @ r
     weight.mul_(s_norm_upgate)
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.up_proj.weight.to(dtype=dtype, copy=True)
@@ -673,18 +689,60 @@ def _layer_weight_tensors(
     weight.div_(s_up_down.view(-1, 1))
     weight = weight @ r
     weight.mul_(s_norm_upgate)
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
     weight = layer.down_proj.weight.to(dtype=dtype, copy=True)
     weight.mul_(s_up_down.view(1, -1))
     weight = r.transpose(0, 1) @ weight
-    weight = weight.to(storage_dtype)
-    weights.append(finish(weight))
+    if cast_projection:
+        weight = weight.to(storage_dtype)
+    weight = finish(weight)
+    yield weight
     del weight
 
-    return tuple(weights)
+
+
+def _layer_weight_tensors(
+    layer: OstLayer,
+    r_res: torch.Tensor,
+    s_norm_qkv: torch.Tensor,
+    s_norm_upgate: torch.Tensor,
+    s_qk: torch.Tensor,
+    s_ov: torch.Tensor,
+    s_up_down: torch.Tensor,
+    r_ov: torch.Tensor,
+    *,
+    fake_quant: bool,
+    bits: int,
+    group_size: int,
+    sym: bool,
+    mse: float = 0.0,
+    grid_budget: Optional[int] = None,
+) -> Tuple[torch.Tensor, ...]:
+    """Return the fused (optionally fake-quantized) layer projections."""
+
+    return tuple(
+        _iter_layer_weight_tensors(
+            layer,
+            r_res,
+            s_norm_qkv,
+            s_norm_upgate,
+            s_qk,
+            s_ov,
+            s_up_down,
+            r_ov,
+            fake_quant=fake_quant,
+            bits=bits,
+            group_size=group_size,
+            sym=sym,
+            mse=mse,
+            grid_budget=grid_budget,
+        )
+    )
 
 
 def _layer_bias_tensors(
@@ -1146,21 +1204,36 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                 embedding.weight, dtype=dtype, out_dtype=storage_dtype, r=r
             )
             for layer in state.layers:
-                weights = layer_effective_weights(
+                projections = (
+                    ("q", layer.q_proj),
+                    ("k", layer.k_proj),
+                    ("v", layer.v_proj),
+                    ("o", layer.o_proj),
+                    ("gate", layer.gate_proj),
+                    ("up", layer.up_proj),
+                    ("down", layer.down_proj),
+                )
+                weights = _iter_layer_weight_tensors(
                     layer,
                     state.r_res,
+                    layer.s_norm_qkv,
+                    layer.s_norm_upgate,
+                    layer.s_qk,
+                    layer.s_ov,
+                    layer.s_up_down,
+                    layer.r_ov,
                     fake_quant=False,
                     bits=state.bits,
                     group_size=state.group_size,
                     sym=state.sym,
+                    mse=state.mse,
+                    grid_budget=state.grid_budget,
+                    cast_to_storage=False,
                 )
-                layer.q_proj.weight.copy_(weights["q"])
-                layer.k_proj.weight.copy_(weights["k"])
-                layer.v_proj.weight.copy_(weights["v"])
-                layer.o_proj.weight.copy_(weights["o"])
-                layer.gate_proj.weight.copy_(weights["gate"])
-                layer.up_proj.weight.copy_(weights["up"])
-                layer.down_proj.weight.copy_(weights["down"])
+                for (_, module), weight in zip(projections, weights, strict=True):
+                    module.weight.copy_(weight)
+                    del weight
+                biases = _layer_bias_tensors(layer, state.r_res)
                 for projection, key in (
                     ("q_proj", "q_bias"),
                     ("k_proj", "k_bias"),
@@ -1171,7 +1244,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                     ("down_proj", "down_bias"),
                 ):
                     module = getattr(layer, projection)
-                    bias = weights[key]
+                    bias = biases[key]
                     if module.bias is not None and bias is not None:
                         module.bias.copy_(bias)
                 layer.input_layernorm.weight.copy_(

@@ -344,6 +344,13 @@ learned transforms or the exported GPTQ checkpoint:
 - `_layer_weight_tensors` widens, folds, scales, rotates, casts and
   fake-quantizes one projection at a time, so only one FP32 working plane
   survives beside the stored projections.
+- `_iter_layer_weight_tensors` yields one projection at a time for fusion;
+  `fuse_state` copies each into its parameter and releases it before the next,
+  letting the parameter copy perform the storage-dtype cast.
+- `_womi_matrix` releases each widened centered row after its covariance
+  update, drops the eigenvalues and covariance before constructing the random
+  orthogonal matrix, and releases eigenvectors and orthogonal matrix after the
+  product.
 - `effective_outer_parameters` tiles embedding and head rows at 4M elements
   into one storage-dtype output plane, and `fuse_state` rotates each row tile
   in place. Single-tile inputs keep the direct path.
@@ -354,6 +361,9 @@ learned transforms or the exported GPTQ checkpoint:
 - `OstOptimizer` symmetrization, Stiefel projection, update, QR retraction and
   orthogonality checks reuse owned planes; no optimizer scratch survives a
   step.
+- Square Stiefel retractions above 128 rows use Cholesky QR
+  (`X^T X = R^T R`, `Q = X R^-1`) when the Cholesky diagonal ratio bounds the
+  matrix near orthogonality; otherwise they fall back to Householder QR.
 
 Measured on an RTX 4090 (FP16 unless noted; peak live bytes above resident
 inputs): fake-quant plain 4096x4096 drops from 256.1 to 112.0 MiB, MSE
@@ -366,6 +376,15 @@ layer, outer and projection cases; the training step's median changed from
 60.2 to 67.3 ms within a measured 15.4% noise floor. The full measurement
 table, diagrams and scratch contract are in
 [kernel scratch lifecycle](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch).
+
+A residual pass on the same RTX 4090 host drops the 11008x4096 WOMI
+initialization from 492.0 to 256.0 MiB live (558.1 to 386.1 MiB CUDA), one
+2048/8192 fusion layer from 340.1 to 316.1 MiB live (224.1 to 200.1 MiB CUDA),
+and a 2048x2048 optimizer step from 96.0 to 64.0 MiB live and 256.0 to 56.1
+MiB CUDA, with the step's median falling from 10.14 to 3.47 ms (2.92x). The
+fusion and WOMI medians stay within the measured noise floor, and training
+peak is unchanged. The retraction oracle and memory regressions are in
+[tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py).
 
 ## Flow
 
