@@ -1108,6 +1108,16 @@
       }
     }
   },
+  "vilt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vilt/config.json"},
+      "layers": {
+        "vilt.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "groupvit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/groupvit/config.json"},

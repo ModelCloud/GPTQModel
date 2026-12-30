@@ -1131,6 +1131,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": [
         "videomae"
     ],
+    "gptqmodel.models.ports.vilt.configuration.ViltConfig": [
+        "vilt"
+    ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
     ],

@@ -272,6 +272,10 @@
       "definition": "BridgeTowerQModel",
       "reason": "BridgeTower has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "vilt": {
+      "definition": "ViltQModel",
+      "reason": "Vilt has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "groupvit": {
       "definition": "GroupViTQModel",
       "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
