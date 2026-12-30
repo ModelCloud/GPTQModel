@@ -61,12 +61,12 @@ flowchart TD
 
 | Property | Contract |
 | --- | --- |
-| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. |
+| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. Tuned targets are SM89, SM120 and gfx1201. |
 | Streaming | Measured targets only. At least 2048 rows in multiples of 32. Tile widths from 512 to 2048 in multiples of 64. The final tile may be shorter, with at least 64 columns and no partial block. |
-| Eager | Both tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
+| Eager | The tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
 | Arithmetic | Each thread reduces 16 ranks over two or eight rows. Aligned tiles divisible by 256 columns use four-wide vector loads. Other tiles use scalar loads. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
 | Memory | On the current stream, only one decoded tile and one wide base tile are needed at once. The final output and B share the parent column pitch. The final lane addresses row M−1 and column N−1. The launcher checks alignment, pitch and 32-bit index range. No decoded tensor persists across forwards. |
-| Decode | On SM89 and SM121, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes and ROCm use the general adapter. |
+| Decode | On SM89, SM120, SM121 and gfx1201, a contiguous 4096-element FP16 input with a contiguous FP32 base and folded rank-16 adapter can use two vector reductions with gradients and compilation disabled. A may be contiguous or transposed. B must be contiguous. The first launch covers 16 ranks and exactly 4096 inputs per rank. The second covers 64 blocks of 64 output columns. Other shapes and untuned ROCm architectures use the general adapter. |
 
 The numerical checks in `tests/test_lora_fp16_projection_overflow_10892.py`
 cover overflow, changed tile widths, a short last tile, pitched writes,
@@ -74,31 +74,57 @@ rank order and both A layouts. The packed-column test in
 `tests/kernels/test_gptq_ada_dequant.py` checks nonuniform words and
 permuted groups against an independent CPU decoder.
 
-### CUDA vector decode
+### CUDA and HIP vector decode
 
-The two native CUDA launches on the current stream use 16 FP64 projection
+The two native CUDA or HIP launches on the current stream use 16 FP64 projection
 values (128 bytes). Both reductions accumulate in FP64. Adding the FP32
 base before the final FP64-to-FP16 conversion preserves cancellation.
-The CUDA helper falls back to Torch if CUDA bindings are unavailable.
+The CUDA helper uses NVRTC and the HIP helper uses HIPRTC with the same
+wave32 launch layout on gfx1201. Both helpers fall back to Torch if their
+runtime bindings are unavailable.
 
 On NVIDIA GB10, median latency for a 4096-element vector dropped from
 81.44 to 56.78 µs with transposed A and from 81.04 to 56.11 µs with
 contiguous A. CUDA events measured 50 calls after 10 warmups in alternating
 order.
 
-### CUDA prefill epilogue
+On this host, the native decode kernel measured against the Torch fallback
+with contiguous A and 200 calls per round (median of seven rounds):
 
-The CUDA epilogue uses 64 threads per block and handles two rows when
+| GPU | Native | Torch fallback | Speedup |
+| --- | ---: | ---: | ---: |
+| RTX 4090 (SM89) | 21.60 µs | 38.60 µs | 1.79x |
+| RTX 5090 (SM120) | 22.11 µs | 39.60 µs | 1.79x |
+| Radeon AI PRO R9700 (gfx1201) | 37.89 µs | 135.91 µs | 3.59x |
+
+### CUDA and HIP prefill epilogue
+
+The CUDA and HIP epilogues use 64 threads per block and handle two rows when
 the tile exceeds 2048 columns, eight otherwise. Only weight decoding
-still requires Triton for this tiled path. ROCm, missing CUDA bindings
-and row counts beyond the CUDA grid limit use Torch with chunked FP32
-addition. The CUDA path reads the parent pitch for both B and output.
+still requires Triton for this tiled path. Missing runtime bindings and
+row counts beyond the grid limit use Torch with chunked FP32 addition.
+Both native paths read the parent pitch for both B and output.
 
 On GB10 the epilogue took 45.38 µs versus 55.26 µs for Triton at 512 × 4096
 and 118.80 versus 121.58 µs at 2048 × 2048 under the same timing protocol.
 The larger tile difference is small. These figures exclude weight decoding
 and the base GEMM. The two implementations can differ in the last FP16
 bit because of FP32 reduction order.
+
+On this host, the native epilogue measured against the chunked Torch
+fallback (median of seven rounds, 20 calls per round):
+
+| GPU | Shape | Native | Torch fallback | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| RTX 4090 (SM89) | 512 × 2048 | 15.21 µs | 24.28 µs | 1.60x |
+| RTX 4090 (SM89) | 2048 × 2048 | 14.80 µs | 71.58 µs | 4.84x |
+| RTX 5090 (SM120) | 512 × 2048 | 14.77 µs | 25.43 µs | 1.72x |
+| RTX 5090 (SM120) | 2048 × 2048 | 15.35 µs | 73.73 µs | 4.80x |
+| Radeon AI PRO R9700 (gfx1201) | 512 × 2048 | 26.60 µs | 49.16 µs | 1.85x |
+| Radeon AI PRO R9700 (gfx1201) | 2048 × 2048 | 54.38 µs | 160.11 µs | 2.94x |
+
+These timings exclude weight decoding and the base GEMM. The R9700 run had
+one scheduler outlier in each prefill shape; the table reports the median.
 
 ## Adapter output contract
 
@@ -112,7 +138,7 @@ Backend code still owns weight decoding and the lifetime of each tile.
 | --- | --- |
 | Base reduction | For half activations with an adapter, request at least FP32 and preserve wider bias precision. Add bias once in the base path. |
 | Prefill | After the normal fused kernel check, only the exact Torch layer and LoRA type can enter tiled rank-16 inference. Both factors must already reside on the input device. Preserve the existing FP16, bias-free, scale, packed-layout, architecture and shape guards. |
-| Decode | The exact Torch layer can opt into rank-16 decode on SM89 and SM121. The CUDA helper checks tensor layouts and may decline the call. |
+| Decode | The exact Torch layer can opt into rank-16 decode on SM89, SM120, SM121 and gfx1201. The CUDA or HIP helper checks tensor layouts and may decline the call. |
 | Fallback | For an active binding, call its `apply` once on the input and reduced output. With no binding, return the base result directly. |
 
 The helpers retain no weight or binding state across calls. Changing an

@@ -25,7 +25,7 @@ def apply_adapter_output(x: torch.Tensor, out: torch.Tensor, adapter: Adapter, *
         and x.is_cuda
         and not torch.is_grad_enabled()
         and not dynamo_is_compiling()
-        and arch_key(x.device) in ("sm_89", "sm_121")
+        and arch_key(x.device) in ("sm_89", "sm_120", "sm_121", "gfx1201")
     ):
         from .lora_cuda import lora16_decode
 
@@ -92,7 +92,7 @@ def lora_prefill_tile(module, x, streaming, arch_key):
     ):
         return 0
     arch = arch_key(x.device)
-    if arch not in ("gfx1201", "sm_89"):
+    if arch not in ("gfx1201", "sm_89", "sm_120"):
         return 0
     if streaming:
         tile = module._stream_tile_width()
@@ -101,7 +101,7 @@ def lora_prefill_tile(module, x, streaming, arch_key):
     elif x.shape[0] in (512, 2048) and x.shape[1] == module.out_features == 4096:
         # At 512 rows on CUDA a second launch costs more than the
         # smaller workspace saves. Release the weight before allocating out.
-        tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
+        tile = 4096 if arch in ("sm_89", "sm_120") and x.shape[0] == 512 else 2048
     else:
         return 0
     if (

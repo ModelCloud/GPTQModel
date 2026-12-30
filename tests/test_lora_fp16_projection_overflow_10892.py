@@ -216,7 +216,7 @@ def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
     module = _torchlinear(1.0, "cuda", inputs=inputs, outputs=outputs)
     from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
 
-    if _fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89"):
+    if _fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89", "sm_120"):
         pytest.skip("Requires a tuned LoRA prefill target")
     module.scales[:, -64:].mul_(0.5)
     module.post_init()
@@ -312,11 +312,21 @@ def test_lora_prefill_preserves_wide_first_projection_weights():
 
 
 @pytest.mark.parametrize("transposed", [False, True])
-def test_lora16_native_decode_matches_wide_reference(transposed):
+def test_lora16_native_decode_matches_wide_reference(transposed, monkeypatch):
     from gptqmodel.nn_modules.qlinear import lora_cuda
+    from gptqmodel.utils.arch import rocm_arch
 
-    if not torch.cuda.is_available() or torch.version.hip is not None or lora_cuda.driver is None:
+    if not torch.cuda.is_available():
+        pytest.skip("Requires an accelerator")
+    if torch.version.hip is not None:
+        if rocm_arch(torch.device("cuda")) != "gfx1201" or lora_cuda._hip_tools() is None:
+            pytest.skip("Requires HIPRTC on gfx1201")
+    elif lora_cuda.driver is None:
         pytest.skip("Requires CUDA Python bindings on NVIDIA")
+    monkeypatch.setattr(
+        lora_cuda, "_decode_fallback",
+        lambda *args: pytest.fail("native decode unexpectedly used the Torch fallback"),
+    )
     generator = torch.Generator(device="cuda").manual_seed(22)
     with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
         x = torch.randn((1, 4096), device="cuda", dtype=torch.float16, generator=generator)
@@ -339,6 +349,7 @@ def test_lora_pitched_prefill_tiles(width, offset, portable, monkeypatch):
 
     if portable:
         monkeypatch.setattr(lora_cuda, "driver", None)
+        monkeypatch.setattr(lora_cuda, "_hip_tools", lambda: None)
     with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
         pitch = width + 64
         projection = torch.arange(64 * 16, device="cuda").reshape(64, 16).float() % 31
@@ -381,7 +392,33 @@ def test_rank16_prefill_replays_wide_reference_across_tile_boundaries(device):
             module.enable_streaming(True, tile_cols=tile)
             streaming = module._should_use_streaming(x)
             assert streaming == x.is_cuda
-            if tile == 511 or not x.is_cuda or _fused_arch_key(x.device) not in ("sm_89", "gfx1201"):
+            if tile == 511 or not x.is_cuda or _fused_arch_key(x.device) not in (
+                "sm_89", "sm_120", "gfx1201",
+            ):
                 assert module._lora_prefill_tile(x, streaming) == 0
             actual = module(x.view(2, rows // 2, inputs))
             torch.testing.assert_close(actual, expected.view(2, rows // 2, outputs), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires an accelerator")
+def test_lora16_prefill_uses_native_backend(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import lora_cuda
+    from gptqmodel.utils.arch import rocm_arch
+
+    if torch.version.hip is not None:
+        if rocm_arch(torch.device("cuda")) != "gfx1201" or lora_cuda._hip_tools() is None:
+            pytest.skip("Requires HIPRTC on gfx1201")
+    elif lora_cuda.driver is None:
+        pytest.skip("Requires CUDA Python bindings on NVIDIA")
+    monkeypatch.setattr(
+        lora_cuda, "_lora16_into_torch",
+        lambda *args: pytest.fail("native prefill unexpectedly used the Torch fallback"),
+    )
+    with torch.inference_mode(), torch.cuda.stream(torch.cuda.Stream()):
+        projection = torch.arange(64 * 16, device="cuda").reshape(64, 16).float() % 31
+        b = (torch.arange(16 * 128, device="cuda").reshape(16, 128) % 17).half() / 8
+        base = torch.full((64, 64), -127., device="cuda")
+        out = torch.empty((64, 128), device="cuda", dtype=torch.float16)
+        lora_cuda.lora16_into(base, projection, b[:, :64], out[:, :64])
+        expected = (base.double() + projection.double() @ b[:, :64].double()).half()
+        torch.testing.assert_close(out[:, :64], expected, rtol=0, atol=0)
