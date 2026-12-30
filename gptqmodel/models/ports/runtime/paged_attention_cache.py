@@ -54,7 +54,7 @@ _NUMA_BIND_POLICY_PATTERN = pcre.compile(r"bind(=[a-z|]+)?:(?P<nodes>\d+(-\d+)?(
 _NUMA_NODE_MEMTOTAL_PATTERN = pcre.compile(r"Node \d+ MemTotal:\s+(?P<size_kb>\d+) kB")
 
 
-def find_num_key_value_heads(config: ConfigBase) -> int:
+def find_kv_heads(config: ConfigBase) -> int:
     """Find the number of key-value heads for the given config."""
     kv_heads = getattr(config, "num_key_value_heads", None)
     if kv_heads is not None:
@@ -71,9 +71,9 @@ def find_head_dim(config: ConfigBase) -> int:
     if head_dim is not None:
         return head_dim
     hidden_size = getattr(config, "hidden_size", None)
-    num_attention_heads = getattr(config, "num_attention_heads", None)
-    if hidden_size is not None and num_attention_heads is not None:
-        return hidden_size // num_attention_heads
+    attn_heads = getattr(config, "num_attention_heads", None)
+    if hidden_size is not None and attn_heads is not None:
+        return hidden_size // attn_heads
     raise ValueError(f"head_dim or (hidden_size and num_attention_heads) could not be found in the config:\n{config}")
 
 
@@ -525,11 +525,18 @@ class DistributedHelper:
             logger.info(f"Found no user-specified seed in the config. Setting the config seed to: {tp_seed}.")
         torch.manual_seed(tp_seed + self.dp_rank)
 
-    def are_kv_heads_tp_ed(self) -> bool:
-        for name in ("k_proj", "v_proj"):
-            if not any(plan_key.endswith(f"layers.*.self_attn.{name}") for plan_key in self.tp_plan):
-                return False
-        return True
+    def kv_heads_are_sharded(self) -> bool:
+        for key, style in self.tp_plan.items():
+            parent, _, projection = key.rpartition(".")
+            if style != "colwise" or not parent.endswith("layers.*.self_attn"):
+                continue
+            if projection in {"fused_qkv", "qkv_proj", "query_key_value"}:
+                return True
+            if projection in {"k", "k_proj"}:
+                value = "v" if projection == "k" else "v_proj"
+                if self.tp_plan.get(f"{parent}.{value}") == "colwise":
+                    return True
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -875,16 +882,16 @@ class FullAttnCacheAllocator(CacheAllocator):
         self,
         index: int,
         config: ConfigBase,
-        num_key_value_heads: int,
+        kv_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
         layer_indices: list[int],
         allow_block_sharing: bool,
     ) -> None:
         self.head_dim = find_head_dim(config)
-        self.kv_heads = num_key_value_heads
+        self.kv_heads = kv_heads
         self.cache_dtype = cache_dtype
-        bytes_per_page = self.get_bytes_per_page(num_key_value_heads, self.head_dim, cache_dtype, page_size)
+        bytes_per_page = self.get_bytes_per_page(kv_heads, self.head_dim, cache_dtype, page_size)
         self._before_cache_tensor_init(
             index=index,
             layer_indices=layer_indices,
@@ -924,9 +931,9 @@ class FullAttnCacheAllocator(CacheAllocator):
 
     @classmethod
     def get_bytes_per_page(
-        cls, num_key_value_heads: int, head_dim: int, cache_dtype: torch.dtype, page_size: int
+        cls, kv_heads: int, head_dim: int, cache_dtype: torch.dtype, page_size: int
     ) -> int:
-        return 2 * num_key_value_heads * head_dim * cache_dtype.itemsize * page_size
+        return 2 * kv_heads * head_dim * cache_dtype.itemsize * page_size
 
     def _compute_blocks_needed(self, allocated_blocks: int, past_length: int, query_length: int) -> int:
         total_length = past_length + query_length
@@ -1019,7 +1026,7 @@ class SlidingAttnCacheAllocator(FullAttnCacheAllocator):
         self,
         index: int,
         config: ConfigBase,
-        num_key_value_heads: int,
+        kv_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
         layer_indices: list[int],
@@ -1032,7 +1039,7 @@ class SlidingAttnCacheAllocator(FullAttnCacheAllocator):
         super().__init__(
             index=index,
             config=config,
-            num_key_value_heads=num_key_value_heads,
+            kv_heads=kv_heads,
             cache_dtype=cache_dtype,
             page_size=page_size,
             layer_indices=layer_indices,
@@ -1119,7 +1126,7 @@ class MLACacheAllocator(FullAttnCacheAllocator):
         self,
         index: int,
         config: ConfigBase,
-        num_key_value_heads: int,
+        kv_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
         layer_indices: list[int],
@@ -1220,22 +1227,22 @@ class PagedAttnCache:
         self.max_blocks_per_request = continuous_batching_config.max_blocks_per_request or 0
         self._block_table_key: str | None = None
 
-        num_key_value_heads = find_num_key_value_heads(config)
+        kv_heads = find_kv_heads(config)
         kv_tp_size = 1
-        if distributed_helper.tp_size > 1 and distributed_helper.are_kv_heads_tp_ed():
-            if num_key_value_heads % distributed_helper.tp_size != 0:
+        if distributed_helper.tp_size > 1 and distributed_helper.kv_heads_are_sharded():
+            if kv_heads % distributed_helper.tp_size != 0:
                 raise ValueError(
-                    f"Number of key value heads {num_key_value_heads} must be divisible by tensor parallel size "
+                    f"Number of key value heads {kv_heads} must be divisible by tensor parallel size "
                     f"{distributed_helper.tp_size}."
                 )
             kv_tp_size = distributed_helper.tp_size
-            num_key_value_heads //= kv_tp_size
+            kv_heads //= kv_tp_size
 
         self.cache_allocators: dict[str, CacheAllocator] = {}
         self.layer_to_allocator: dict[int, CacheAllocator] = {}
         for index, (attn_type, layer_indices) in enumerate(group_layers_by_attn_type(config).items()):
             allocator = self._create_allocator(
-                continuous_batching_config, attn_type, index, layer_indices, num_key_value_heads
+                continuous_batching_config, attn_type, index, layer_indices, kv_heads
             )
             self.cache_allocators[attn_type] = allocator
             self.layer_to_allocator = self.layer_to_allocator | dict.fromkeys(layer_indices, allocator)
@@ -1289,7 +1296,7 @@ class PagedAttnCache:
         attn_type: str,
         index: int,
         layer_indices: list[int],
-        num_key_value_heads: int,
+        kv_heads: int,
     ) -> CacheAllocator:
         if attn_type == FULL_ATTN and getattr(self.config, "kv_lora_rank", None) is not None:
             allocator_class = MLACacheAllocator
@@ -1299,7 +1306,7 @@ class PagedAttnCache:
         return allocator_class(
             index=index,
             layer_indices=layer_indices,
-            num_key_value_heads=num_key_value_heads,
+            kv_heads=kv_heads,
             config=self.config,
             cache_dtype=self.dtype,
             page_size=continuous_batching_config.page_size,
@@ -1564,7 +1571,7 @@ class PagedAttnMemoryHandler:
         self.num_groups = len(attn_types)
 
         self.attn_heads = self.config.num_attention_heads // kv_tp_size
-        self.kv_heads = find_num_key_value_heads(self.config) // kv_tp_size
+        self.kv_heads = find_kv_heads(self.config) // kv_tp_size
         if is_flash_attn_requested(self.config):
             self.num_attention_masks = 0
             self.kv_heads_at_peak = 2 * self.kv_heads
@@ -1710,7 +1717,7 @@ __all__ = [
     "compute_block_hash",
     "exact_div",
     "find_head_dim",
-    "find_num_key_value_heads",
+    "find_kv_heads",
     "get_device_and_memory_breakdown",
     "group_layers_by_attn_type",
 ]
