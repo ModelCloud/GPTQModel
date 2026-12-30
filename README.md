@@ -73,7 +73,7 @@
   | [Audio understanding](docs/supported-models.md#music-flamingo) | NVIDIA Music Flamingo 2601 |
   | CTC speech encoders | Data2Vec Audio, Granite Speech 5.0 TurboCTC, HuBERT, LASR, OmniASR, SEW, SEW-D, UniSpeech, UniSpeech-SAT, Wav2Vec2, Wav2Vec2-BERT, Wav2Vec2-Conformer, WavLM |
   | Speaker verification | [UniSpeech-SAT Base Plus SV](docs/supported-models.md#unispeech-sat-xvector), [WavLM Base Plus SV](docs/supported-models.md#wavlm-xvector) |
-  | Speaker diarization | [WavLM Base Plus SD](docs/supported-models.md#wavlm-frame-classification) |
+  | Speaker diarization | [UniSpeech-SAT Base Plus SD](docs/supported-models.md#unispeech-sat-diarization), [WavLM Base Plus SD](docs/supported-models.md#wavlm-frame-classification) |
   | Speech synthesis | [MMS VITS English](docs/supported-models.md#mms-vits-speech-synthesis) |
   | Music generation | MusicGen and MusicGen Melody composite checkpoints |
 
@@ -614,7 +614,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
 | [Data2Vec Audio CTC](docs/supported-models.md#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](docs/supported-models.md#unispeech-ctc) | `unispeech` |
-| [UniSpeech-SAT CTC](docs/supported-models.md#unispeech-sat-ctc) and [XVector](docs/supported-models.md#unispeech-sat-xvector) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](docs/supported-models.md#unispeech-sat-ctc), [XVector](docs/supported-models.md#unispeech-sat-xvector), [diarization](docs/supported-models.md#unispeech-sat-diarization) | `unispeech-sat` |
 | [Kyutai Speech-to-Text](docs/supported-models.md#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | NVIDIA Nemotron ASR Streaming | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |

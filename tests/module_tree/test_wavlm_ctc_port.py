@@ -8,11 +8,15 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatXVectorQModel
+from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatFrameClassificationQModel, UniSpeechSatXVectorQModel
 from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMFrameClassificationQModel, WavLMXVectorQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
-from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForXVector
+from gptqmodel.models.ports.unispeech_sat.modeling import (
+    UniSpeechSatForAudioFrameClassification,
+    UniSpeechSatForXVector,
+)
+from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key as acoustic_checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
@@ -137,15 +141,17 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert len(packed.processor.batch_decode(output.sequences)) == 2
 
 
-def test_base_plus_diarization_checkpoint_inventory():
-    # Canonical microsoft/wavlm-base-plus-sd tensor inventory at 5bd86f06.
+@pytest.mark.parametrize(("frame_model", "count", "digest"), [
+    # Translated microsoft/wavlm-base-plus-sd at 5bd86f06 and microsoft/unispeech-sat-base-plus-sd at 5aba16d1.
+    (WavLMForAudioFrameClassification, 251, "70e1c03caf9707008f72641a13e2f9c576e30f39c044924f22fce0257d4d844d"),
+    (UniSpeechSatForAudioFrameClassification, 214, "1fbdeaa3d9a4c8c8720284cdbf41168c5d6723282f825a302b8a4999c8e7e841"),
+])
+def test_base_plus_diarization_checkpoint_inventory(frame_model, count, digest):
     with torch.device("meta"):
-        model = WavLMForAudioFrameClassification(WavLMConfig(use_weighted_layer_sum=True))
+        model = frame_model(frame_model.config_class(use_weighted_layer_sum=True))
     shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
-    assert len(shapes) == 251
-    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
-        "70e1c03caf9707008f72641a13e2f9c576e30f39c044924f22fce0257d4d844d"
-    )
+    assert len(shapes) == count
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
 
 
 def test_base_plus_speaker_checkpoint_inventory():
@@ -183,15 +189,19 @@ def speaker_model(request):
     return request.param
 
 
-def speaker_config(model_class, **kwargs):
+def speaker_settings(model_class, **kwargs):
     options = settings(
-        architectures=[model_class.__name__], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
+        architectures=[model_class.__name__], tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
         tdnn_dilation=(1, 2), xvector_output_dim=8, **kwargs,
     )
-    if model_class is UniSpeechSatForXVector:
+    if model_class.config_class is UniSpeechSatConfig:
         options.pop("num_buckets")
         options.pop("max_bucket_distance")
-    return model_class.config_class(**options)
+    return options
+
+
+def speaker_config(model_class, num_labels=5, **kwargs):
+    return model_class.config_class(**speaker_settings(model_class, num_labels=num_labels, **kwargs))
 
 
 @pytest.mark.parametrize("weighted", (False, True))
@@ -222,16 +232,27 @@ def test_speaker_vectors_match_explicit_dilated_windows(weighted, speaker_model)
         model(torch.ones(1, 33))
 
 
+@pytest.fixture(params=[WavLMForAudioFrameClassification, UniSpeechSatForAudioFrameClassification])
+def frame_model(request):
+    return request.param
+
+
 @torch.no_grad()
-def test_wavlm_frame_classifier_reference():
+def test_frame_classifier_reference(frame_model):
     upstream = pytest.importorskip("transformers")
-    options = settings(use_weighted_layer_sum=True)
+    options = speaker_settings(frame_model, use_weighted_layer_sum=True)
+    if frame_model is UniSpeechSatForAudioFrameClassification:
+        config, reference_model = upstream.UniSpeechSatConfig, upstream.UniSpeechSatForAudioFrameClassification
+        translate = acoustic_checkpoint_key
+    else:
+        config, reference_model = upstream.WavLMConfig, upstream.WavLMForAudioFrameClassification
+        translate = checkpoint_key
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(21)
-        reference = upstream.WavLMForAudioFrameClassification(upstream.WavLMConfig(**options)).eval()
+        reference = reference_model(config(**options)).eval()
         reference.layer_weights.copy_(torch.tensor([1., 2., -2.]))
-    model = WavLMForAudioFrameClassification(WavLMConfig(**options)).eval()
-    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()}, strict=True)
+    model = frame_model(frame_model.config_class(**options)).eval()
+    model.load_state_dict({translate(name): value for name, value in reference.state_dict().items()}, strict=True)
     inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
     labels = torch.nn.functional.one_hot(torch.arange(78).reshape(2, 39) % 2)
     expected = reference(**inputs, labels=labels, output_hidden_states=True, output_attentions=True)
@@ -244,9 +265,8 @@ def test_wavlm_frame_classifier_reference():
 
 @pytest.mark.parametrize("weighted", [False, True])
 @torch.no_grad()
-def test_frame_logits(weighted):
-    options = settings(architectures=["WavLMForAudioFrameClassification"], num_labels=3, use_weighted_layer_sum=weighted)
-    model = WavLMForAudioFrameClassification(WavLMConfig(**options)).eval()
+def test_frame_logits(weighted, frame_model):
+    model = frame_model(speaker_config(frame_model, num_labels=3, use_weighted_layer_sum=weighted)).eval()
     if weighted:
         model.layer_weights.copy_(torch.tensor([2., 0., -1.]))
     inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
@@ -268,6 +288,7 @@ def test_frame_logits(weighted):
     (WavLMForXVector, WavLMXVectorQModel),
     (UniSpeechSatForXVector, UniSpeechSatXVectorQModel),
     (WavLMForAudioFrameClassification, WavLMFrameClassificationQModel),
+    (UniSpeechSatForAudioFrameClassification, UniSpeechSatFrameClassificationQModel),
 ])
 def test_speaker_round_trip(tmp_path, method, speaker_model, definition):
     config = speaker_config(speaker_model, use_weighted_layer_sum=True)
