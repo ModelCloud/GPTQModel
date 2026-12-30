@@ -212,6 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [VisualBERT VQA](#visualbert-vqa) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1708,6 +1709,20 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+### VisualBERT VQA
+
+Load the [VisualBERT VQA safetensors revision](https://huggingface.co/uclanlp/visualbert-vqa/tree/6ffa1c08c38f4ef95a63570cb3480003b128640d)
+with `model = GPTQModel.load("uclanlp/visualbert-vqa", hub=HubConfig(revision="6ffa1c08c38f4ef95a63570cb3480003b128640d"))`.
+The original binary release predates PyTorch ZIP serialization.
+Supply right-padded BERT question IDs ending in a question mark and separator,
+an attention mask, precomputed 2048-wide detector region features and their mask.
+Use `model.model(input_ids=ids, attention_mask=mask, visual_embeds=regions, visual_attention_mask=valid).logits`
+for 3129 answer scores. The caller supplies the detector, question IDs and answer
+vocabulary. Aligned regions and the bypass encoder are unsupported.
+Calibrate with the same tensor dictionaries. GPTQ and plain AWQ quantize six
+projections per joint encoder layer. Embeddings, region projection, pooler and
+answer head stay dense. AWQ applies no scale folds.
+
 
 ### ViLT VQA
 

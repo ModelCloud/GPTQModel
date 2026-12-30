@@ -276,6 +276,10 @@
       "definition": "ChineseCLIPQModel",
       "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "visual_bert": {
+      "definition": "VisualBertQModel",
+      "reason": "VisualBERT has no qualified fusion profile for its joint encoder."
+    },
     "bridgetower": {
       "definition": "BridgeTowerQModel",
       "reason": "BridgeTower has no qualified fusion profile for the bidirectional vision encoder."

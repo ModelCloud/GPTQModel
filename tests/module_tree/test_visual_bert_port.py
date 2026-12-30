@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.visual_bert import VisualBertQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.visual_bert.configuration import VisualBertConfig
+from gptqmodel.models.ports.visual_bert.modeling import VisualBertForQuestionAnswering
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+TARGETS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
+           "intermediate.up", "output.down"}
+
+
+def test_visual_bert_release():
+    config = VisualBertConfig.load(Path(__file__).parents[1] / "fixtures/ports/visual_bert")
+    with torch.device("meta"):
+        model = VisualBertForQuestionAnswering(config)
+    assert model.cls.out_features == 3129
+    assert len(model.visual_bert.encoder.layer) == 12
+    plan = ModulePlan.from_tree(VisualBertQModel.module_tree)
+    for layer in model.visual_bert.encoder.layer:
+        owners = {k.rpartition(".")[0] for k in layer.state_dict()}
+        assert {k for k in owners if plan.find(k).quantize} == TARGETS
+        assert owners - TARGETS == {"attention.output.LayerNorm", "output.LayerNorm"}
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_visual_bert_reload(tmp_path, recipe):
+    config = VisualBertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
+                              num_hidden_layers=2, visual_embedding_dim=32, num_labels=7)
+    native = VisualBertForQuestionAnswering(config).eval()
+    state = native.state_dict()
+    state["visual_bert.encoder.layer.0.attention.self.query.weight"] = state.pop(
+        "visual_bert.encoder.layer.0.attention.self.q.weight"
+    )
+    native.save(tmp_path, state_dict=state)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
+               "hub": HubConfig(offline=True)}
+    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [{"input_ids": torch.tensor([[2, i, 4, 5, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 1, 0]]),
+             "visual_embeds": torch.randn(1, 4, 32), "visual_attention_mask": torch.tensor([[1, 1, 1, 0]])}
+            for i in range(8, 12)]
+    with torch.inference_mode():
+        row = rows[0]
+        logits = native(**row).logits
+        short = native(input_ids=row["input_ids"][:, :-1], visual_embeds=row["visual_embeds"][:, :-1])
+        torch.testing.assert_close(logits, short.logits, atol=1e-5, rtol=1e-5)
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, device="cpu", **options)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"visual_bert.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        result = packed.model(**row).logits
+        assert result.shape == (1, 7) and result.isfinite().all()
+        torch.testing.assert_close(result, loaded.model(**row).logits, rtol=0, atol=0)
+        torch.testing.assert_close(packed.model.cls.weight, native.cls.weight.bfloat16())

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **503 registered model types**: **75 qualified** and **428 not
+accounts for all **504 registered model types**: **75 qualified** and **429 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -579,6 +579,7 @@ layout alone does not authorize it.
 | `videomae` | `VideoMAEQModel` | VideoMAE uses bidirectional attention. Projection fusion remains unqualified. |
 | `vilt` | `ViltQModel` | Vilt has no qualified fusion profile for the bidirectional vision encoder. |
 | `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
+| `visual_bert` | `VisualBertQModel` | VisualBERT has no qualified fusion profile for its joint encoder. |
 | `vit` | `ViTQModel` | ViT uses bidirectional attention. Projection fusion remains unqualified. |
 | `vit_mae` | `ViTMAEQModel` | ViTMAE uses bidirectional attention. Projection fusion remains unqualified. |
 | `vit_msn` | `ViTMSNQModel` | ViT-MSN encoder projection fusion awaits qualification. |

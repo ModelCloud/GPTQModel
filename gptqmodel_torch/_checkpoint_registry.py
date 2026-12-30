@@ -1140,6 +1140,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
     ],
+    "gptqmodel.models.ports.visual_bert.configuration.VisualBertConfig": [
+        "visual_bert"
+    ],
     "gptqmodel.models.ports.vit.configuration.ViTConfig": [
         "vit"
     ],
