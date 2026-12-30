@@ -4963,51 +4963,59 @@ a full-row FP32 product before adding the bias and rounding to the activation
 dtype; `MarlinLinear._unpack_checkpoint_weight` also built full unpacked code,
 zero-point and scale planes.
 
-On Ada (SM 8.9) and for `rows <= 64`, the fallback now tiles output columns
-under a 32 MiB FP32 weight budget and streams row chunks (24 MiB FP32 product
-target, at most four chunks) into the activation-dtype output.
-`AwqMarlinLinear` reconstructs each panel through the native CUDA `awq_dequantize` for
-eligible 4-bit inputs or `dequantize_gemm` for 8-bit and portable execution. `MarlinLinear`
-decodes eligible INT4 and INT8 checkpoints with native CUDA. Both the full
-and tiled routes read the parent row strides and write only the requested FP32
-columns. Symmetric decoding uses the midpoint code directly. Unsupported
-layouts retain the Triton decoder where eligible. Otherwise
-`_unpack_checkpoint_weight` reconstructs panels in 16 MiB row chunks.
-The 8-bit AWQ-Marlin tile alignment uses
-`pack_factor = 32 // bits` for the word width and slicing instead of a
-hard-coded 8. Rows above 64, non-tileable broadcast biases, grad-enabled calls,
-and CUDA families other than Ada keep the legacy full-weight path; Blackwell
-measured 0.55-0.57x on the tiled M=64 fallback, so it stays legacy there.
+Both fallbacks keep the original Ada (SM 8.9) `rows <= 64` 32 MiB FP32
+output-column tile. For layers whose full FP32 weight is at least 128 MiB, the
+bounded tile is extended only to the measured decode and small-batch cells:
+
+- GPTQ `MarlinLinear`: 48 MiB tile for Ada `rows` 65..128 and Blackwell
+  `rows` 1..128.
+- AWQ `AwqMarlinLinear`: 64 MiB tile for Blackwell `rows` 1..32.
+
+Rows above those limits, weights below 128 MiB, non-tileable broadcast biases,
+grad-enabled calls, and other CUDA families keep the legacy full-weight path.
+`linear_wide_bias_tiled` streams row chunks (24 MiB FP32 product target, at most
+four chunks) into the activation-dtype output. `AwqMarlinLinear` reconstructs
+each panel through the native CUDA `awq_dequantize` for eligible 4-bit inputs or
+`dequantize_gemm` for 8-bit and portable execution. `MarlinLinear` decodes
+eligible INT4 and INT8 checkpoints with native CUDA. Both the full and tiled
+routes read the parent row strides and write only the requested FP32 columns.
+Symmetric decoding uses the midpoint code directly. Unsupported layouts retain
+the Triton decoder where eligible. Otherwise `_unpack_checkpoint_weight`
+reconstructs panels in 16 MiB row chunks. The 8-bit AWQ-Marlin tile alignment
+uses `pack_factor = 32 // bits` for the word width and slicing instead of a
+hard-coded 8.
 
 ```mermaid
-flowchart LR
-    subgraph OLD["Before: full fallback weight"]
-        Q0["packed qweight / qzeros / scales"] --> D0["triton_dequant or unpack"]
-        D0 --> W0["full FP32 weight"]
-        X0["x [M, K]"] --> P0["linear_wide_bias full-row product"]
-        W0 --> P0
-        P0 --> B0["bias add"]
-        B0 --> C0["cast to activation dtype"]
-    end
+flowchart TD
+    A0["fallback forward"] --> B0{"Ada and M at most 64?"}
+    B0 -- "yes" --> C0["32 MiB output-column tile"]
+    B0 -- "no" --> D0["legacy full FP32 weight<br/>and full-row product"]
+    C0 --> E0["bias add and one cast to activation dtype"]
+    D0 --> E0
+    classDef legacy fill:#fff4ce,stroke:#986800,color:#111
+    class D0 legacy
 ```
 
 ```mermaid
-flowchart LR
-    subgraph NEW["After: bounded fallback forward"]
-        X1["x [M, K]"] --> G1{"Ada, M at most 64,<br/>tileable bias, aligned N?"}
-        G1 -- "no" --> L1["legacy full-weight path"]
-        G1 -- "yes" --> T1["output-column tile<br/>32 MiB weight budget"]
-        Q1["packed qweight / qzeros / scales"] --> T1
-        T1 --> W1["FP32 weight tile<br/>CUDA, Triton or unpack rows"]
-        W1 --> P1["row chunk<br/>24 MiB product budget"]
-        X1 --> P1
-        P1 --> B1["add bias tile in place"]
-        B1 --> C1["copy_ into activation-dtype output"]
-        C1 --> M1{"more column tiles?"}
-        M1 -- "yes" --> T1
-    end
+flowchart TD
+    A1["fallback forward"] --> G1{"which Marlin fallback?"}
+    G1 -- "GPTQ" --> B1{"_marlin_fallback_tile_budget"}
+    B1 -- "Ada, M at most 64" --> C1["32 MiB tile"]
+    B1 -- "Ada/Blackwell, M at most 128,<br/>weight at least 128 MiB" --> D1["48 MiB tile"]
+    B1 -- "otherwise" --> E1["legacy full weight"]
+    G1 -- "AWQ" --> F1{"_awq_marlin_fallback_tile_budget"}
+    F1 -- "Ada, M at most 64" --> H1["32 MiB tile"]
+    F1 -- "Blackwell, M at most 32,<br/>weight at least 128 MiB" --> I1["64 MiB tile"]
+    F1 -- "otherwise" --> E1
+    C1 --> J1{"tileable bias, aligned N,<br/>no grad operands?"}
+    D1 --> J1
+    H1 --> J1
+    I1 --> J1
+    J1 -- "yes" --> K1["linear_wide_bias_tiled<br/>24 MiB row chunks"]
+    J1 -- "no" --> E1
+    E1 --> L1["linear_wide_bias full row"]
     classDef fallback fill:#fff4ce,stroke:#986800,color:#111
-    class L1 fallback
+    class E1,L1 fallback
 ```
 
 ```mermaid
@@ -5034,43 +5042,68 @@ flowchart LR
     end
 ```
 
-Measured against base `a162dd4f8` with
+Measured against base `ad1f0f047` with
 [`scripts/bench_awq_qlinear_scratch.py`](../scripts/bench_awq_qlinear_scratch.py)
-(interleaved arms, RTX 4090, shared host, noise floor 3.0%, FP16, 4096x4096):
+(interleaved arms in one process, `bench_ab.py --self-check` noise floor 3.0%,
+shared host, FP16; `--marlin-shapes` and `--marlin-rows` select the cells):
 
-| Path | M | Peak before | Peak after | Latency before | Latency after | Verdict |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| AWQ-Marlin fallback | 64 | 74.12 MiB | 42.12 MiB | 185.8 us | 175.7 us | 1.06x faster, rel 1.24e-5 |
-| AWQ-Marlin fallback | 512 | 88.12 MiB | 88.12 MiB | 420.7 us | 421.0 us | within noise, bitwise |
-| GPTQ-Marlin fallback | 64 | 74.12 MiB | 42.12 MiB | 178.6 us | 168.7 us | 1.06x faster, rel 1.17e-5 |
-| GPTQ-Marlin fallback | 512 | 88.12 MiB | 88.12 MiB (legacy) | 420.0 us | 420.7 us | within noise, bitwise |
+```bash
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_qlinear_scratch.py \
+  --baseline-root <base-checkout> --skip-gemm --skip-gemv --skip-cpu \
+  --marlin-shapes 4096x11008 --marlin-rows 1,16,32,64,128 \
+  --rounds 6 --iters 10
+```
+
+| Path | GPU | Shape | M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | :--- |
+| GPTQ-Marlin fallback | RTX 5090 | 4096x11008 | 1 | 204.06 MiB | 80.05 MiB | 252.1 us | 187.3 us | 1.35x faster, rel 1.93e-5 |
+| GPTQ-Marlin fallback | RTX 5090 | 4096x11008 | 64 | 207.69 MiB | 83.09 MiB | 279.2 us | 262.8 us | 1.06x faster, rel 1.54e-5 |
+| GPTQ-Marlin fallback | RTX 5090 | 4096x11008 | 128 | 211.38 MiB | 86.19 MiB | 338.3 us | 320.6 us | 1.06x faster, rel 5.55e-6 |
+| GPTQ-Marlin fallback | RTX 5090 | 4096x8192 | 512 | 184.00 MiB | 184.00 MiB | 599.3 us | 602.4 us | within noise, bitwise |
+| GPTQ-Marlin fallback | RTX 5090 | 4096x8192 | 2048 | 256.00 MiB | 256.00 MiB | 2239.4 us | 2227.1 us | within 4.3% noise, bitwise |
+| GPTQ-Marlin fallback (Ada 48 MiB tile) | RTX 4090 | 4096x8192 | 128 | 142.12 MiB | 61.62 MiB | 380.7 us | 376.5 us | 1.01x, within 3.0% noise, rel 1.47e-5 |
+| GPTQ-Marlin fallback (Ada legacy) | RTX 4090 | 4096x8192 | 512 | 160.12 MiB | 160.12 MiB | 807.9 us | 808.8 us | within noise, bitwise |
+| AWQ-Marlin fallback | RTX 5090 | 4096x11008 | 1 | 204.06 MiB | 96.05 MiB | 248.1 us | 198.6 us | 1.25x faster, rel 1.83e-5 |
+| AWQ-Marlin fallback | RTX 5090 | 4096x11008 | 16 | 204.92 MiB | 96.84 MiB | 265.4 us | 246.3 us | 1.08x faster, rel 1.24e-5 |
+| AWQ-Marlin fallback | RTX 5090 | 4096x11008 | 32 | 205.84 MiB | 97.67 MiB | 255.8 us | 243.0 us | 1.05x faster, rel 1.69e-5 |
+| AWQ-Marlin fallback | RTX 5090 | 4096x11008 | 64 | 207.69 MiB | 207.69 MiB | 276.9 us | 276.7 us | within noise, bitwise |
+| AWQ-Marlin fallback (Ada 32 MiB tile) | RTX 4090 | 4096x8192 | 64 | 42.62 MiB | 42.62 MiB | 301.4 us | 295.4 us | 1.02x, within 4.9% noise, bitwise |
+| AWQ-Marlin fallback (Ada legacy) | RTX 4090 | 4096x8192 | 128 | 142.12 MiB | 142.12 MiB | 377.3 us | 377.7 us | within noise, bitwise |
+
+The 4096x8192 prefill runs used `--marlin-rows 1,64,128,512,2048` on both GPUs.
+Rows above the tiled gate keep the legacy path and match baseline bitwise; the
+tiled rows differ only by FP32 GEMM column grouping and remain within the
+independent FP64 oracle tolerance.
 
 The regression is pinned by
 [`test_marlin_awq_memory_scratch.py`](../tests/kernels/test_marlin_awq_memory_scratch.py).
-On unmodified base `a162dd4f8`, 8 of its 24 nodes fail at the peak assertions
-(4-bit, 8-bit, Triton-less, unpack and symmetric fallback paths); the 16
-correctness, boundary and control nodes pass. After the change all 24 pass on
-RTX 4090; on RTX 5090 the 8 tiling peak nodes are skipped because tiling is
-Ada-only, and the remaining 16 pass. The shared Triton decoder's column-tile
-cases are pinned by [`test_gptq_ada_dequant.py`](../tests/kernels/test_gptq_ada_dequant.py):
-upstream already supports 2/4/8-bit non-symmetric column tiles, so on base
-`a162dd4f8` 3 of its 42 nodes fail (implicit-zero column tiles) while 39 pass;
-after the change all 42 pass on RTX 4090.
+On unmodified base `ad1f0f047`, the new large-weight GPU tests fail at the peak
+assertions for both FP16 and BF16: RTX 4090 GPTQ M=128 peaks at 142.1 MiB
+(2 failures, limit 112 MiB), and RTX 5090 GPTQ M=1/64/128 peak at
+160/163/166 MiB while AWQ M=1/16/32 peak at 160/160.8/161.5 MiB (12 failures;
+limits 112/128 MiB). The 24 pre-existing nodes retain their prior red evidence
+against `a162dd4f8` (8 tiling peak failures on RTX 4090). After the change all
+67 nodes pass or skip as expected: RTX 4090 55 pass / 12 skip and RTX 5090 53
+pass / 14 skip, with the skips limited to architecture-specific families. The
+25 policy boundary nodes cover the 128 MiB weight threshold, rows 64/65/128/129
+and 32/33, and Ada/Blackwell/Hopper/other families. Repeated runs in the GPU
+tests are bitwise identical and remain within `2e-3` of the FP64 oracle.
 
 ### Kernel contract
 
 | Field | Value |
 | --- | --- |
 | Operation | Fallback affine decode `(code - zero) * scale` into FP32, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; 4-bit and 8-bit GPTQ/AWQ packed layouts |
-| Regimes | Any M in the fallback; Ada tiles M at most 64; legacy full weight for M above 64 and non-Ada families. Bits 4/8 for Marlin, 2/4/8 for the shared Triton decoder column tiles, group sizes `-1/32/64/128` |
-| Dispatch domain | `_marlin_scale_fallback` true (FP32 scales not exact in the activation dtype); Ada (SM 8.9), `rows <= 64`, tileable bias (scalar, 1-D `[N]` or 2-D `[1, N]`), `out_features % pack_factor == 0`, and no grad-requiring operands. GPTQ Marlin Triton tiles also require contiguous 32-bit packed buffers, whole-word alignment, matching shapes and devices, and `max(K * tile_width, qweight.numel(), scales.numel()) < 2**31`; a Triton path that fails these keeps the legacy full-weight path. Without Triton, `_unpack_checkpoint_weight` row-chunks both tiled and legacy paths |
+| Regimes | Any M in the fallback. Ada keeps M at most 64 at 32 MiB for every weight size; Ada M 65..128 and Blackwell M 1..128 use a 48 MiB GPTQ tile when the full FP32 weight is at least 128 MiB; Blackwell AWQ M 1..32 uses a 64 MiB tile under the same weight threshold. Larger M and other families use the legacy full weight. Bits 4/8 for Marlin, 2/4/8 for the shared Triton decoder column tiles, group sizes `-1/32/64/128` |
+| Dispatch domain | `_marlin_scale_fallback` true (FP32 scales not exact in the activation dtype). `_marlin_fallback_tile_budget` / `_awq_marlin_fallback_tile_budget` select the budget from `in_features * out_features * 4`, `rows`, and `tuning_family`; a non-`None` budget requires tileable bias (scalar, 1-D `[N]` or 2-D `[1, N]`), `out_features % pack_factor == 0`, and no grad-requiring operands. GPTQ Marlin Triton tiles also require contiguous 32-bit packed buffers, whole-word alignment, matching shapes and devices, and `max(K * tile_width, qweight.numel(), scales.numel()) < 2**31`; a Triton path that fails these keeps the legacy full-weight path. Without Triton, `_unpack_checkpoint_weight` row-chunks both tiled and legacy paths |
 | Layouts | Unchanged packed buffers: GPTQ `qweight [K/pack, N]` and `qzeros [groups, N/pack]`; AWQ `qweight [K, N/pack]` and `qzeros [groups, N/pack]`; scales keep FP32 for the fallback; no repack |
-| Numerics | Legacy rows bitwise identical to the pre-change path; tiled M=64 relative difference at most `1.24e-5` (AWQ) / `1.17e-5` (GPTQ) against base and within `2e-3` of the independent FP64 packed-code oracle. Column-tile decode is bitwise identical to the full decode; the tiled forward differs only by the FP32 GEMM column grouping. FP64 bias promotes the product before the add. Bits 8 uses `pack_factor = 32 // 8 = 4` for tile and word slicing |
-| Determinism | Fixed output-column and row chunk sizes; no atomics or data-dependent ordering; repeated runs identical |
-| Arch coverage | RTX 4090 (SM 8.9) run for tiled and legacy paths; RTX 5090 (SM 12.0) run on the legacy fallback path (within noise after the dispatch gate short-circuits). Other architectures not run |
-| Resources | Ada tiled fallback: FP32 weight tile bounded by 32 MiB, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
+| Numerics | Legacy rows are bitwise identical to the pre-change path. Tiled rows differ only by FP32 GEMM column grouping: relative difference is at most `1.93e-5` against base across the measured cells and within `2e-3` of the independent FP64 packed-code oracle for FP16 and BF16. Column-tile decode is bitwise identical to the full decode. FP64 bias promotes the product before the add. Bits 8 uses `pack_factor = 32 // 8 = 4` for tile and word slicing |
+| Determinism | Fixed output-column and row chunk sizes; no atomics or data-dependent ordering; repeated runs are bitwise identical in the tests |
+| Arch coverage | RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run for tiled and legacy FP16/BF16 paths. Hopper and other families are policy-tested to keep the legacy path but not executed. Other architectures not run |
+| Resources | Tiled fallback: FP32 weight tile bounded by 32/48/64 MiB by cell, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
-| Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `a162dd4f8` |
+| Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `ad1f0f047` with `--baseline-root` |
 
 ## GPU linear algebra scratch
 
@@ -15078,6 +15111,11 @@ bitwise identical.
   into bounded row chunks and releases each padding/permutation staging tensor
   before allocating the next; only the final packed weights, scales and zero
   points are retained.
+- Marlin and AWQ-Marlin scale-fallback forwards keep the Ada `M <= 64` 32 MiB
+  tile, add a 48 MiB GPTQ tile for Ada `M` 65..128 and Blackwell `M` 1..128,
+  and add a 64 MiB AWQ Blackwell tile for `M` 1..32, all gated on a full FP32
+  weight of at least 128 MiB; larger batches and other families keep the
+  legacy full-weight path. No dense weight survives the call.
 - A SealKV encode scratch pair is keyed by device, stream, head width and
   dtype and sized by persistent program count, capped at 16 programs per SM
   and a 16 MiB backtrace budget. Growing a plane drops the old allocation and

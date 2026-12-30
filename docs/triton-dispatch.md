@@ -382,12 +382,14 @@ flowchart TD
 | Entry | Before | After |
 | --- | --- | --- |
 | `MarlinLinear._forward_checkpoint_scales` | Triton or Torch unpacking | Native CUDA for eligible INT4 and INT8 full weights and column tiles, with the same FP32 result |
+| `MarlinLinear._forward_checkpoint_scales` fallback tiling | Ada `M <= 64`, 32 MiB tile; all other rows full weight | Ada `M <= 64` keeps 32 MiB; Ada `M` 65..128 and Blackwell `M` 1..128 use 48 MiB when the full FP32 weight is at least 128 MiB; otherwise legacy full weight |
+| `AwqMarlinLinear.forward` fallback tiling | Ada `M <= 64`, 32 MiB tile; all other rows full weight | Ada `M <= 64` unchanged; Blackwell `M` 1..32 uses 64 MiB when the full FP32 weight is at least 128 MiB; otherwise legacy full weight |
 | `sealkv_cuda.encode` | Native through 2,048 rows at width 32 and 128 rows at width 128 | Native through 4,096 and 512 rows respectively |
 | `TorchFP8Linear` | Imported the fused block GEMV at module load | Defers the optional import to GPU planning and launch |
 
 ```mermaid
 flowchart TD
-    A[MarlinLinear._forward_checkpoint_scales] --> B{Ada and eligible small batch?}
+    A[MarlinLinear._forward_checkpoint_scales / AwqMarlinLinear.forward] --> B{_marlin_fallback_tile_budget or _awq_marlin_fallback_tile_budget?}
     B -->|Yes| C[Request a column tile]
     B -->|No| D[Request all columns]
     C --> E[_decode_checkpoint_weight]
