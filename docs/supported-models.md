@@ -214,7 +214,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [VisualBERT VQA](#visualbert-vqa) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
-| [ViLT VQA](#vilt-vqa) | `vilt` |
+| [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
@@ -1737,6 +1737,21 @@ per example or batch images with equal resized dimensions.
 Calibrate with paired questions and images. GPTQ and plain AWQ pack the
 72 attention and feed-forward projections in the joint encoder. Embeddings,
 patch projection, pooling and the answer classifier stay dense.
+
+### ViLT NLVR2
+
+Load the [two-image ViLT classifier](https://huggingface.co/dandelin/vilt-b32-finetuned-nlvr2/tree/d72f414aeb17ccbc50114a64346b3ce4bb6954b1)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-nlvr2", device="cpu", convert_bin=True)`.
+Pass two ordered RGB images per statement using
+`inputs = model.processor([left, right], text="Only the left image shows a dog.")`.
+Read the prediction with `model.model.config.id2label[model.model(**inputs).logits.argmax(-1).item()]`.
+Keep each statement within 40 tokens including special tokens. Images must
+have equal resized dimensions without padding. For batches, list consecutive
+pairs in statement order. Pixel tensors have shape `[batch, 2, 3, height, width]`.
+
+Use the same paired inputs for calibration. GPTQ and plain AWQ pack the 72
+shared encoder projections once. The two image positions have distinct
+modality embeddings. Their pooled representations feed a dense classifier.
 
 ### BridgeTower retrieval
 

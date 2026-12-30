@@ -10,7 +10,7 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.vilt import ViltQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vilt.configuration import ViltConfig
-from gptqmodel.models.ports.vilt.modeling import ViltForQuestionAnswering
+from gptqmodel.models.ports.vilt.modeling import ViltForImagesAndTextClassification, ViltForQuestionAnswering
 from gptqmodel.models.ports.vilt.processing import ViltImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -30,9 +30,14 @@ def test_vilt_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vilt_reload(tmp_path, recipe):
+@pytest.mark.parametrize("paired", [False, True])
+def test_vilt_reload(tmp_path, recipe, paired):
     config = ViltConfig(**TINY["vision_config"], vocab_size=64, num_labels=5)
-    native = ViltForQuestionAnswering(config).eval()
+    if paired:
+        config.num_images = 2
+        config.modality_type_vocab_size = 3
+    cls = ViltForImagesAndTextClassification if paired else ViltForQuestionAnswering
+    native = cls(config).eval()
     state = native.state_dict()
     state["vilt.encoder.layer.0.attention.attention.query.weight"] = state.pop(
         "vilt.encoder.layers.0.self_attn.q.weight"
@@ -49,6 +54,10 @@ def test_vilt_reload(tmp_path, recipe):
     quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
     loaded = GPTQModel.load(tmp_path, quant=quant, **options)
     images = torch.randint(0, 256, (3, 3, 72, 80), dtype=torch.uint8, generator=torch.Generator().manual_seed(9))
+    if paired:
+        with pytest.raises(ValueError, match="two consecutive"):
+            loaded.processor(images[0], text="a")
+        images = torch.stack([images, images.roll(1, 0)], dim=1)
     rows = [dict(loaded.processor(image, text="a", return_tensors="pt")) for image in images]
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
@@ -58,7 +67,7 @@ def test_vilt_reload(tmp_path, recipe):
         f"vilt.encoder.layers.{i}.{path}" for i in range(2) for path in TARGETS
     }
     with torch.inference_mode():
-        args = packed.processor(images, text=["a", "a b", "b"], return_tensors="pt")
+        args = packed.processor(images.flatten(0, 1) if paired else images, text=["a", "a b", "b"], return_tensors="pt")
         args["pixel_values"] = args["pixel_values"].bfloat16()
         result = packed.model(**args).logits
         assert result.shape == (3, 5) and result.isfinite().all()
@@ -79,3 +88,20 @@ def test_vilt_question_mask_and_image_contract():
             model(ids, pixels, pixel_mask=torch.zeros(1, 64, 96))
         with pytest.raises(ValueError, match="token limit"):
             model(ids.repeat(1, 2), pixels)
+
+
+def test_vilt_pair_order_and_batch_isolation():
+    config = ViltConfig(**TINY["vision_config"], vocab_size=64, num_labels=2, num_images=2, modality_type_vocab_size=3)
+    model = ViltForImagesAndTextClassification(config).eval()
+    pixels = torch.randn(2, 2, 3, 64, 64)
+    ids = torch.tensor([[1, 2], [3, 4]])
+    with torch.inference_mode():
+        logits = model(ids, pixels).logits
+        expected = torch.cat([model(ids[i:i+1], pixels[i:i+1]).logits for i in range(2)])
+        torch.testing.assert_close(logits, expected)
+        with pytest.raises(ValueError, match="two images"):
+            model(ids, pixels[:, :1])
+        features = model.vilt.embedder(ids[:1].expand(2, -1), pixels[0, :1].expand(2, -1, -1, -1), torch.zeros_like(ids), 2)
+        torch.testing.assert_close(features[0, :2], features[1, :2])
+        embeddings = model.vilt.embedder.token_type_embeddings.weight
+        torch.testing.assert_close(features[1, 2] - features[0, 2], embeddings[2] - embeddings[1])

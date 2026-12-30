@@ -35,14 +35,15 @@ class JointEmbedding(DinoV2Embeddings):
         self.text_embeddings = Text(config)
         self.token_type_embeddings = nn.Embedding(config.modality_type_vocab_size, config.hidden_size)
 
-    def forward(self, ids, pixels, types):
+    def forward(self, ids, pixels, types, count):
         words = self.text_embeddings(ids, types)
         patches = self.patch_embedding(pixels)
         grid = self.position_embedding[:, 1:].transpose(1, 2).reshape(1, -1, self.position_grid, self.position_grid)
         position = F.interpolate(grid, patches.shape[-2:], mode="bilinear", align_corners=True)
         image = (patches + position).flatten(2).transpose(1, 2)
         cls = (self.class_embedding + self.position_embedding[:, :1]).expand(ids.size(0), -1, -1)
-        text_type, image_type = self.token_type_embeddings.weight[:2]
+        text_type = self.token_type_embeddings.weight[0]
+        image_type = self.token_type_embeddings.weight[1:count + 1].repeat(ids.size(0) // count, 1)[:, None]
         return torch.cat((words + text_type, cls + image_type, image + image_type), dim=1)
 
 
@@ -55,6 +56,7 @@ class Backbone(ViTBackbone):
 
 
 class ViltForQuestionAnswering(TypedModelBase):
+    image_count = 1
     config_class = ViltConfig
     base_model_prefix = "vilt"
     _supports_sdpa = True
@@ -67,7 +69,7 @@ class ViltForQuestionAnswering(TypedModelBase):
         super().__init__(config)
         self.vilt = Backbone(config)
         d = config.hidden_size
-        self.classifier = nn.Sequential(nn.Linear(d, 2*d), nn.LayerNorm(2*d), nn.GELU(), nn.Linear(2*d, config.num_labels))
+        self.classifier = nn.Sequential(nn.Linear(d * self.image_count, 2*d), nn.LayerNorm(2*d), nn.GELU(), nn.Linear(2*d, config.num_labels))
         self.post_init()
 
     def _init_weights(self, module):
@@ -89,11 +91,30 @@ class ViltForQuestionAnswering(TypedModelBase):
         if pixel_mask is not None and not pixel_mask.all():
             raise ValueError("ViLT requires unpadded images")
         types = torch.zeros_like(input_ids) if token_type_ids is None else token_type_ids
-        hidden = self.vilt.embedder(input_ids, pixel_values, types)
+        count = self.image_count
+        batch = input_ids.size(0)
+        if count > 1:
+            if pixel_values.ndim != 5 or pixel_values.size(1) != count:
+                raise ValueError("ViLT NLVR2 requires two images per statement")
+            pixel_values = pixel_values.flatten(0, 1)
+            input_ids = input_ids.repeat_interleave(count, dim=0)
+            types = types.repeat_interleave(count, dim=0)
+            if attention_mask is not None:
+                attention_mask = attention_mask.repeat_interleave(count, dim=0)
+        hidden = self.vilt.embedder(input_ids, pixel_values, types, count)
         mask = None
         if attention_mask is not None:
             valid = F.pad(attention_mask, (0, hidden.size(1) - input_ids.size(1)), value=1)
             mask = (1 - valid.to(hidden))[:, None, None, :] * torch.finfo(hidden.dtype).min
         encoded = self.vilt.encoder(hidden, attention_mask=mask).last_hidden_state
         pooled = self.vilt.pooler.dense(self.vilt.final_layernorm(encoded[:, 0])).tanh()
-        return ImageClassifierOutput(logits=self.classifier(pooled))
+        return ImageClassifierOutput(logits=self.classifier(pooled.reshape(batch, -1)))
+
+
+class ViltForImagesAndTextClassification(ViltForQuestionAnswering):
+    image_count = 2
+
+    def __init__(self, config):
+        if config.num_images != 2 or config.modality_type_vocab_size != 3:
+            raise ValueError("ViLT NLVR2 requires two images and three modality embeddings")
+        super().__init__(config)
