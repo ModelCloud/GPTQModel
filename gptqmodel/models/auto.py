@@ -397,7 +397,7 @@ from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
-from .definitions.blip import BlipQModel, BlipRetrievalQModel  # noqa: E402
+from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVQAQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
@@ -1344,6 +1344,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
+    if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
+        return BlipVQAQModel
     if model_type == "blip" and "BlipForImageTextRetrieval" in (getattr(config, "architectures", None) or ()):
         return BlipRetrievalQModel
     if model_type == "hubert":

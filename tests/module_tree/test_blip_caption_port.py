@@ -13,7 +13,11 @@ from gptqmodel.models.definitions.blip import BlipQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
 from gptqmodel.models.ports.blip.configuration import BlipConfig
-from gptqmodel.models.ports.blip.modeling import BlipForConditionalGeneration, BlipForImageTextRetrieval
+from gptqmodel.models.ports.blip.modeling import (
+    BlipForConditionalGeneration,
+    BlipForImageTextRetrieval,
+    BlipForQuestionAnswering,
+)
 from gptqmodel.models.ports.blip.processing import BlipImageProcessor
 from gptqmodel.models.ports.runtime import EncoderDecoderCache
 
@@ -264,11 +268,13 @@ def test_retrieval_scores_with_padding_and_independent_queries():
 
 
 @pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
-def test_retrieval_packed_reload(checkpoint, tmp_path, quantizer):
+@pytest.mark.parametrize("vqa", [False, True])
+def test_retrieval_and_vqa_packed_reload(checkpoint, tmp_path, quantizer, vqa):
     from gptqmodel import DtypeConfig, HubConfig
 
     source, _ = checkpoint
-    model = BlipForImageTextRetrieval(BlipConfig(**retrieval_config())).eval()
+    model = (BlipForQuestionAnswering(BlipConfig(**vqa_config())) if vqa
+             else BlipForImageTextRetrieval(BlipConfig(**retrieval_config()))).eval()
     weights = model.state_dict()
     weights["text_encoder.encoder.layer.0.crossattention.self.key.weight"] = weights.pop(
         "text_encoder.layers.0.cross_attn.self.k.weight"
@@ -284,9 +290,39 @@ def test_retrieval_packed_reload(checkpoint, tmp_path, quantizer):
     assert sum(hasattr(layer, "qweight") for layer in loaded.model.vision_model.modules()) == 8
     assert not any(hasattr(layer, "qweight") for layer in loaded.model.text_encoder.modules())
     with torch.no_grad():
+        if vqa:
+            inputs = {"input_ids": torch.tensor([[2, 7, 3]]), "pixel_values": rows[0]["pixel_values"].bfloat16()}
+            assert torch.equal(loaded.model.generate(**inputs, max_new_tokens=3),
+                               wrapper.model.generate(**inputs, max_new_tokens=3))
+            return
         for paired in (True, False):
             inputs = {"input_ids": torch.tensor([[2, 7, 3]]), "pixel_values": rows[0]["pixel_values"].bfloat16(),
                           "use_itm_head": paired}
             actual = loaded.model(**inputs).itm_score
             assert torch.isfinite(actual).all()
             torch.testing.assert_close(actual, wrapper.model(**inputs).itm_score, atol=0, rtol=0)
+
+
+def vqa_config():
+    config = tiny_config(architectures=["BlipForQuestionAnswering"], attn_implementation="eager")
+    config["vision_config"]["hidden_size"] = config["text_config"]["encoder_hidden_size"] = 32
+    return config
+
+
+@torch.no_grad()
+def test_vqa_padded_questions():
+    transformers = pytest.importorskip("transformers")
+    reference = transformers.BlipForQuestionAnswering(transformers.BlipConfig(**vqa_config())).eval()
+    model = BlipForQuestionAnswering(BlipConfig(**vqa_config())).eval()
+    weights = {checkpoint_key(k): v for k, v in reference.state_dict().items()}
+    alias = weights.pop("text_decoder.cls.predictions.decoder.bias")
+    torch.testing.assert_close(alias, weights["text_decoder.lm_head.bias"])
+    model.load_state_dict(weights, strict=True)
+    ids = torch.tensor([[2, 7, 8, 3], [2, 11, 3, 0]])
+    inputs = {"input_ids": ids, "attention_mask": ids.ne(0), "pixel_values": torch.randn(2, 3, 16, 16)}
+    answers = torch.tensor([[5, 12, 3], [5, 11, 3]])
+    expected = reference(**inputs, labels=answers)
+    actual = model(**inputs, labels=answers)
+    for key in ("loss", "image_embeds", "last_hidden_state"):
+        torch.testing.assert_close(actual[key], expected[key])
+    assert torch.equal(model.generate(**inputs, max_new_tokens=4), reference.generate(**inputs, max_new_tokens=4))

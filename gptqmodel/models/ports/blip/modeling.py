@@ -268,6 +268,7 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
     supports_gradient_checkpointing = True
     _supports_sdpa = True
     _no_split_modules = ["BlipVisionLayer", "BlipTextLayer"]
+    question_encoder_class = None
     _tied_weights_keys = {"text_decoder.lm_head.weight": "text_decoder.embeddings.token_embedding.weight"}
     _keys_to_ignore_on_load_unexpected = [
         r"^text_decoder\.bert\.embeddings\.position_ids$",
@@ -278,6 +279,8 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
         super().__init__(config)
         self.vision_model = BlipVisionModel(config.vision_config)
         self.text_decoder = BlipTextDecoder(config.text_config)
+        if self.question_encoder_class is not None:
+            self.text_encoder = self.question_encoder_class(config.text_config)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -402,3 +405,43 @@ class BlipForImageTextRetrieval(TypedModelBase):
             text_features = F.normalize(self.text_proj(text[:, 0]), dim=-1)
             scores = image_features @ text_features.T
         return BlipRetrievalOutput(itm_score=scores, last_hidden_state=images, question_embeds=text)
+
+
+class BlipForQuestionAnswering(BlipForConditionalGeneration):
+    _keys_to_ignore_on_load_unexpected = [
+        *BlipForConditionalGeneration._keys_to_ignore_on_load_unexpected,
+        *BlipForImageTextRetrieval._keys_to_ignore_on_load_unexpected,
+    ]
+
+    question_encoder_class = BlipTextEncoder
+
+    def _encode_question(self, input_ids, pixel_values, attention_mask, interpolate_pos_encoding):
+        vision = self.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding)
+        return vision.last_hidden_state, self.text_encoder(input_ids, attention_mask, vision.last_hidden_state)
+
+    @can_return_tuple
+    def forward(
+        self, input_ids, pixel_values, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+        labels=None, interpolate_pos_encoding=False, **kwargs,
+    ):
+        if decoder_input_ids is None and labels is None:
+            raise ValueError("Provide decoder_input_ids or labels for BLIP answers")
+        images, question = self._encode_question(input_ids, pixel_values, attention_mask, interpolate_pos_encoding)
+        outputs = self.text_decoder(
+            input_ids=decoder_input_ids if decoder_input_ids is not None else labels,
+            attention_mask=decoder_attention_mask, encoder_hidden_states=question, labels=labels, **kwargs,
+        )
+        return BlipCaptionOutput(
+            loss=outputs.loss, logits=outputs.logits, image_embeds=images, last_hidden_state=images,
+        )
+
+    @torch.no_grad()
+    def generate(self, input_ids, pixel_values, attention_mask=None, interpolate_pos_encoding=False, **kwargs):
+        _, question = self._encode_question(input_ids, pixel_values, attention_mask, interpolate_pos_encoding)
+        config = self.config.text_config
+        kwargs.setdefault("eos_token_id", config.sep_token_id)
+        kwargs.setdefault("pad_token_id", config.pad_token_id)
+        return self.text_decoder.generate(
+            input_ids=input_ids.new_full((input_ids.shape[0], 1), config.bos_token_id),
+            encoder_hidden_states=question, **kwargs,
+        )
