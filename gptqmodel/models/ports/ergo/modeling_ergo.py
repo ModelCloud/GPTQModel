@@ -181,8 +181,8 @@ class ErgoTopkRouter(nn.Module):
         scores = logits.sigmoid()
         selected = (scores + self.e_score_correction_bias).topk(self.k, dim=-1).indices
         chosen = scores.gather(-1, selected)
-        weights = self.scale * chosen / chosen.sum(-1, keepdim=True)
-        return logits, weights, selected
+        weights = chosen / (chosen.sum(-1, keepdim=True) + 1e-20) * self.scale
+        return logits, weights.to(x.dtype).float(), selected
 
 
 class ErgoMoE(nn.Module):
