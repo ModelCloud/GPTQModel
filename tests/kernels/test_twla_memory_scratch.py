@@ -432,3 +432,64 @@ def test_portable_narrowing_handles_empty_and_strided_rows(shape):
     actual = narrow_rotated_activations(x)
     torch.testing.assert_close(actual, (expected, flags), rtol=0, atol=0, equal_nan=True)
     assert actual[0].is_contiguous()
+
+
+@pytest.mark.parametrize("dev_name", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_torch_fallback_bounds_rank_one_feedback_scratch(dev_name, monkeypatch):
+    """The Torch feedback fallback must chunk its rank-one update product."""
+
+    from gptqmodel.quantization import twla as quant_twla
+    from gptqmodel.quantization.twla import twla_block_quantize
+
+    device = torch.device(dev_name)
+    rows, cols, block = 4096, 2048, 1024
+    generator = torch.Generator().manual_seed(181)
+    weight = (torch.randn(rows, cols, generator=generator) * 0.1).to(device)
+
+    # Stub E2M so the probe isolates the feedback fallback.
+    trits = torch.zeros(rows, block, dtype=torch.float32, device=device)
+    alpha = torch.zeros(rows, dtype=torch.float32, device=device)
+    mu = torch.zeros(rows, dtype=torch.float32, device=device)
+    recon = torch.zeros(rows, block, dtype=torch.float32, device=device)
+
+    def stub_e2m(weight, second_moment=None, *, iters=0, **kwargs):
+        return trits, alpha, mu, recon
+
+    monkeypatch.setattr(quant_twla, "e2m_atq", stub_e2m)
+
+    matrix = torch.randn(cols, cols, generator=generator).to(device)
+    valid_factor = torch.linalg.cholesky(
+        torch.cholesky_inverse(
+            torch.linalg.cholesky(matrix @ matrix.t() + torch.eye(cols, device=device))
+        ),
+        upper=True,
+    )
+    zero_factor = torch.zeros_like(valid_factor)
+
+    def peak_mib(factor):
+        return _peak_mib(
+            lambda: twla_block_quantize(
+                weight,
+                None,
+                factor,
+                group_size=block,
+                blocksize=block,
+                e2m_iters=0,
+                use_native_feedback=False,
+            ),
+            weight,
+            factor,
+            trits,
+            alpha,
+            mu,
+            recon,
+        )[0]
+
+    baseline = peak_mib(zero_factor)
+    bounded = peak_mib(valid_factor)
+    growth = bounded - baseline
+    # The unchunked update peaks at rows x 1023 x 4 = 16 MiB; the 8 MiB row
+    # budget keeps the added transient below 10 MiB.
+    assert growth <= 10.0, (
+        f"Torch feedback rank-one scratch grew peak by {growth:.1f} MiB"
+    )

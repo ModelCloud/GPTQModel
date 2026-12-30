@@ -233,6 +233,8 @@ SealKV bounds CUDA trellis backtrace and grouped rotation staging with persisten
 
 GPTQ's quantization block pass writes quantized columns back into the working FP32 weight and uses bounded block and permutation scratch; its fallback and embedding passes reuse one working FP32 plane with bounded diagnostic, permutation and column-error chunks; see [GPTQ quantization block scratch](docs/kernel-scratch-lifecycle.md#gptq-quantization-block-scratch) and [GPTQ fallback and embedding quantization scratch](docs/kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch).
 
+TWLA column feedback stays native for every CUDA/ROCm block width by consuming wide blocks in 1024-column chunks, skips the final block that has no trailing columns, and bounds the Torch fallback's rank-one updates to an 8 MiB row budget; see [TWLA column-feedback scratch](docs/kernel-scratch-lifecycle.md#twla-column-feedback-scratch).
+
 RTN streams independent output rows through one bounded FP32 tile on CPU and CUDA instead of holding a full FP32 clone and quantized plane; see [RTN row-streamed quantization scratch](docs/kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch).
 
 CDQuant and ReCast quantization reuse bounded candidate, work-matrix and output buffers instead of full per-candidate and concatenation planes; see [CDQuant and ReCast quantization scratch](docs/kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch).

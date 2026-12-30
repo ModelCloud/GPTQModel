@@ -11731,6 +11731,111 @@ runs.
 The contract and selectability details for these reference kernels are in
 [Vendored Mamba and causal-conv1d kernels](hf-kernels.md).
 
+## TWLA column-feedback scratch
+
+`twla_block_quantize` propagates each block's GPTQ error into the columns that
+have not been fitted yet.  The sequential column loop runs in the native
+`gptqmodel_twla_feedback.column_feedback` op on CPU and CUDA/ROCm.  The native
+kernel itself keeps no global scratch: CPU allocates one value/error pair per
+worker, and the CUDA kernel uses a fixed `4 * 1024 + 1024` bytes of shared
+memory per launch.  Two caller-side paths still materialised large transients:
+blocks wider than 1024 columns on CUDA/ROCm fell back to a Torch loop that
+allocated one full `[rows, columns - end]` rank-one product per column, and
+the final block of every layer ran that feedback pass even though no columns
+remain to update.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: wide-block fallback and dead final pass"]
+        B0["block start..end"] --> Q0{"CUDA/ROCm and end - start > 1024?"}
+        Q0 -- No --> N0["native column_feedback"]
+        Q0 -- Yes --> F0["Torch loop: one [rows, tail] product per column"]
+        F0 --> R0["allocate up to rows x columns FP32 per column"]
+        N0 --> E0{"end == cols?"}
+        R0 --> E0
+        E0 -- Yes --> D0["feedback runs although no later columns exist"]
+        E0 -- No --> C0["trailing columns updated"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: native chunking, bounded fallback, no final pass"]
+        B1["block start..end"] --> E1{"end == cols?"}
+        E1 -- Yes --> S1["skip feedback"]
+        E1 -- No --> Q1{"native op available?"}
+        Q1 -- Yes --> N1["column_feedback: <=1024-column chunks inside the CUDA launcher"]
+        Q1 -- No --> F1["Torch fallback: row-chunked rank-one updates"]
+        F1 --> R1["transient product capped at 8 MiB"]
+        N1 --> C1["trailing columns updated"]
+        R1 --> C1
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Final block of a layer | Ran the full feedback pass even though `end == cols` leaves no trailing columns | Skipped: `w` is not returned and later blocks never read the final columns |
+| CUDA/ROCm block wider than 1024 columns | Torch fallback allocated one `[rows, columns - end]` FP32 product per column, up to 32 MiB at `4096 x 4096` | Native CUDA launcher consumes the block in consecutive 1024-column chunks with identical per-column arithmetic; no global scratch |
+| Torch fallback rank-one update | Full `error[:, None] * factor[None, :]` product per column | Rows processed in chunks bounded by an 8 MiB product budget |
+| Whole-row group (`group_size=-1`) | Single block triggered the full fallback pass for no effect | No feedback call at all |
+
+Scratch contract:
+
+- The native op consumes columns `[start, end)` to compute the sequential
+  errors and writes only columns at and beyond `end`.  Columns inside
+  `[start, end)` are intermediate scratch; callers must not rely on their final
+  contents.  The final block of a layer is skipped by the caller.
+- The CUDA/ROCm launcher splits a block wider than 1024 columns into
+  consecutive chunks of at most 1024 columns.  Each chunk writes its trailing
+  columns before the next chunk reads them, so the per-element multiply and
+  subtract order matches the sequential Torch loop bit for bit.
+- The Torch fallback (non-CPU/CUDA devices, extension unavailable, or
+  `use_native_feedback=False` for A/B validation) keeps the same per-element
+  arithmetic but chunks the rows of each rank-one update under
+  `_FEEDBACK_UPDATE_BYTES = 8 MiB`.  No full `[rows, columns]` product survives
+  a column step.
+- No scratch survives the call, no dense weight cache is introduced, and the
+  row budget is a module constant rather than an environment switch.
+
+### Measured impact
+
+Measured with [`scripts/bench_twla_feedback_scratch.py`](../scripts/bench_twla_feedback_scratch.py)
+on a shared host with an idle NVIDIA RTX 4090 (`CUDA_VISIBLE_DEVICES=4`,
+device `cuda:0`, torch 2.15.0+cu132, CUDA 13.2).  Both arms ran in one process
+through `scripts/bench_ab.py` with four alternating rounds; the A/A noise floor
+was 3.0-3.5%.  Peak is the CUDA allocator delta above the preallocated inputs
+and work tensors.  `end` is the block boundary (columns `[0, end)` receive
+feedback); `columns > end` gives observable trailing columns.
+
+| Rows | Columns | End | Peak before | Peak after | Before | After | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 | 4096 | 2048 | 16.0 MiB | 0.0 MiB | 175.086 ms | 36.033 ms | 4.86x |
+| 4096 | 4096 | 2048 | 32.0 MiB | 0.0 MiB | 308.252 ms | 69.768 ms | 4.42x |
+| 4096 | 2048 | 1024 | 16.0 MiB | 0.0 MiB | 77.143 ms | 19.920 ms | 3.87x |
+| 2048 | 2048 | 1024 | 8.0 MiB | 0.0 MiB | 64.525 ms | 10.389 ms | 6.21x |
+
+The baseline arm is the pre-change Torch fallback; the candidate arm is the
+shipped native op.  Trailing columns were checked bitwise equal before timing.
+
+The final-block skip also removes the dead pass from the full
+`twla_block_quantize` call.  For a `2048 x 2048` layer with
+`group_size=-1`, `e2m_iters=0` and `metadata_dtype=torch.float16` on the same
+GPU, the base commit took 54.7 ms and this tree 0.5 ms; both peaked at
+116.0 MiB because the E2M stage's full-block temporaries dominate the whole
+pass.  The feedback step's own transient and latency are what this change
+bounds.
+
+The regressions are in
+[`tests/test_twla.py`](../tests/test_twla.py)
+(`test_twla_feedback_wide_block_matches_independent_serial`,
+`test_twla_block_quantize_wide_block_dispatches_native_chunks`,
+`test_twla_single_group_skips_feedback_entirely`) and
+[`tests/kernels/test_twla_memory_scratch.py`](../tests/kernels/test_twla_memory_scratch.py)
+(`test_torch_fallback_bounds_rank_one_feedback_scratch`).  On the base commit
+the wide-block nodes fail with the 1024-column limit, the dispatch nodes see
+the Torch fallback or a second final-block call, and the fallback probe
+reports 12.0 MiB of rank-one scratch growth against the 10.0 MiB bound.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
