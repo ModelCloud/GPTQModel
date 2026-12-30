@@ -3943,6 +3943,126 @@ to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
 measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
 not run.
 
+## AWQ Torch output-column tiles
+
+`AwqTorchLinear.forward` used to reconstruct one full `[in_features,
+out_features]` dense weight for every call, then run the wide reduction over
+the whole output. On an 8192x28672 FP16 layer the weight is 448 MiB, so a
+one-row decode transiently held the full weight beside the packed buffers. The
+lower-level `dequantize_gemm` row tiling did not bound the returned dense
+weight that the forward retained until its matmul finished.
+
+The inference forward now slices 4-bit packed columns when the full weight is
+above 32 MiB, the output width exceeds 8192 columns, the batch is at most 2048
+rows, and no trainable operand requires grad. Each tile decodes only its own
+output columns, runs the existing reduction and bias epilogue, copies into a
+preallocated output, and releases the tile before decoding the next one. The
+default path, autograd, other bit widths and non-word-aligned widths are
+unchanged. Large prefill batches above 2048 rows keep the full path because
+tiling measured slower there; the same shape split at 4096 or 8192 rows was
+unchanged by the gate.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: one full dense weight per call"]
+        X1["x: M x K"] --> W1["dequantize full K x N weight"]
+        W1 --> MM1["wide matmul"]
+        MM1 --> B1["bias, cast and adapter"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded output-column tiles"]
+        X2["x: M x K"] --> G{"4-bit, N > 8192,<br/>weight > 32 MiB,<br/>M <= 2048, no grad?"}
+        G -- "no" --> F["full-weight forward"]
+        G -- "yes" --> T["_awq_torch_tile_columns<br/>64 MiB budget, 8-column aligned"]
+        T --> D["dequantize K x tile_columns"]
+        D --> MM2["wide matmul"]
+        MM2 --> B2["add bias slice and copy"]
+        B2 --> C{"more columns?"}
+        C -- "yes" --> D
+        C -- "no" --> OUT["return output"]
+    end
+```
+
+The tile policy uses 8192 columns for rows at most 64 and 4096 columns above
+that, then caps the tile by a 64 MiB reconstructed-weight budget and a
+multiple-of-eight output width. The weight, bias and activation dtypes decide
+the budget, so a wide bias or FP32/FP64 decode does not enlarge the tile beyond
+the budget. The output plane is the required return tensor; it is not retained
+after the call, and no dense weight is cached.
+
+```mermaid
+flowchart TD
+    A["AwqTorchLinear.forward"] --> B["_tile_columns_for"]
+    B --> C{"bits == 4 and<br/>grad inactive?"}
+    C -- "no" --> F["_dequantize_weight_for_inference full"]
+    C -- "yes" --> D{"_awq_torch_tile_columns<br/>returns out_features?"}
+    D -- "yes" --> F
+    D -- "no" --> T["_forward_tiled"]
+    T --> W["_dequantize_weight_for_inference<br/>col_start / col_stop"]
+    W --> R["matmul_fp32_reduce or linear_wide_bias"]
+    R --> O["output slice copy; del weight, tile"]
+    O --> N{"more columns?"}
+    N -- "yes" --> W
+    N -- "no" --> Z["return output"]
+    F --> R2["matmul_fp32_reduce or linear_wide_bias"]
+    R2 --> Z2["return output"]
+    classDef failure fill:#fce8e6,stroke:#a33,color:#111
+    classDef added fill:#e6f4ea,stroke:#2e7d32,color:#111
+    class W,R,O added
+```
+
+The small-branch oracle tests compare the tiled output bitwise with the full
+path across FP16/BF16/FP32 activations, FP16/BF16/FP32/FP64 scales and biases,
+and ambient autocast. On the large GPU shape, splitting the output columns
+changes cuBLAS reduction rounding by at most `0.03125` on a `467` output
+(relative `8.9e-4`, within the `2e-3` inference tolerance). An independent
+hand-decoded FP64 oracle pins the small branches. CUDA graph capture and
+replay, the full-graph trace, and trainable-operand fallback are covered by
+[tests/kernels/test_awq_torch_tile_scratch.py](../tests/kernels/test_awq_torch_tile_scratch.py)
+and
+[tests/kernels/test_awq_torch_tile_policy.py](../tests/kernels/test_awq_torch_tile_policy.py).
+
+Measured on an idle RTX 4090 (GPU 1), torch 2.15.0+cu132, with the alternating
+protocol in `scripts/bench_ab.py`; the A/A self-check reported 1.00x with a
+3.0% noise floor. Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_torch_tile_memory.py --device cuda:0
+```
+
+| Shape | Rows | Before peak | After peak | Latency change |
+| --- | ---: | ---: | ---: | ---: |
+| 4096x11008 | 1 | 92.72 MiB | 73.02 MiB | 1.29x faster |
+| 4096x11008 | 16 | 92.72 MiB | 73.34 MiB | 1.34x faster |
+| 4096x11008 | 128 | 94.06 MiB | 43.19 MiB | 1.26x faster |
+| 4096x11008 | 2048 | 215.00 MiB | 123.00 MiB | 1.24x faster |
+| 4096x11008 | 4096 | 344.00 MiB | 344.00 MiB | 1.00x, within noise |
+| 4096x28672 | 1 | 235.48 MiB | 73.06 MiB | 1.12x faster |
+| 4096x28672 | 2048 | 560.00 MiB | 192.00 MiB | 1.14x faster |
+| 8192x28672 | 1 | 462.98 MiB | 73.06 MiB | 1.15x faster |
+| 8192x28672 | 2048 | 784.00 MiB | 224.00 MiB | 1.10x faster |
+| 4096x4096 | 1 | 40.50 MiB | 40.50 MiB | 0.99x, within noise |
+| 4096x4096 | 2048 | 80.00 MiB | 80.00 MiB | 0.99x, within noise |
+
+Peak is the synchronized `torch.cuda.max_memory_allocated` delta around one
+forward after warmup, including the returned output. The baseline arm
+reproduces the pre-tiling full-weight forward in the same process. On the
+unmodified base commit `d80f3ba6c` the three behavioral regression tests fail
+with one full-width decode call and peaks of 235.5 MiB and 215.0 MiB against
+their 96 MiB and 144 MiB limits; the other regression tests pass as controls.
+
+The 4-bit gate, word-aligned columns, and `bits == 4` restriction match the
+packed INT4 layout; other bit widths use the continuous bit stream and remain
+on the full path. The tiled path is inference-only: a trainable input, scale
+or bias keeps the full differentiable path. CPU correctness follows the same
+tiled code and is covered by the oracle and trace tests; CPU peak RSS and ROCm
+latency were not measured here. The existing `TorchInt8AwqLinear` entry remains
+retired and still raises `NotImplementedError` before constructing a module.
+
 ## Paro and SINQ wide row-chunked reductions
 
 The [Paro dense fallback weight tiles](#paro-dense-fallback-weight-tiles) and
