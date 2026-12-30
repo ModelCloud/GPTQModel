@@ -20,9 +20,9 @@ import argparse
 import gc
 import json
 import math
-import os
 import sys
 import time
+from itertools import batched
 from pathlib import Path
 
 
@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 from datashoal.hf_compat import load_dataset
+from huggingface_hub import hf_hub_download
 
 from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
@@ -43,6 +44,7 @@ from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
 WIKITEXT_CONFIG = "wikitext-2-raw-v1"
+WIKITEXT_REVISION = "b08601e04326c79dfdd32d625aee71d232d685c3"
 BACKENDS = {
     "auto": BACKEND.AUTO,
     "flatquant_torch": BACKEND.FLATQUANT_TORCH,
@@ -70,20 +72,28 @@ def _load_windows(
     seq_len: int,
     local_only: bool = False,
 ) -> torch.Tensor:
-    dataset = load_dataset(
+    token_budget = rows * seq_len
+    data_path = hf_hub_download(
         WIKITEXT_DATASET,
-        WIKITEXT_CONFIG,
-        local_only=local_only,
-        split=split,
+        f"{WIKITEXT_CONFIG}/{split}-00000-of-00001.parquet",
+        repo_type="dataset",
+        revision=WIKITEXT_REVISION,
+        local_files_only=local_only,
     )
-    text = "\n\n".join(row["text"] for row in dataset)
-    tokens = tokenizer(
-        text,
-        return_tensors="pt",
-        add_special_tokens=False,
-        truncation=True,
-        max_length=rows * seq_len,
-    ).input_ids
+    dataset = load_dataset("parquet", data_files={split: data_path}, split=split, streaming=True)
+    text_rows = []
+    tokens = torch.empty((1, 0), dtype=torch.long)
+    for batch in batched(dataset, 64):
+        text_rows.extend(row["text"] for row in batch)
+        tokens = tokenizer(
+            "\n\n".join(text_rows),
+            return_tensors="pt",
+            add_special_tokens=False,
+            truncation=True,
+            max_length=token_budget,
+        ).input_ids
+        if tokens.shape[1] == token_budget:
+            return tokens
     usable = (tokens.shape[1] // seq_len) * seq_len
     if usable < seq_len:
         raise RuntimeError(f"Only {tokens.shape[1]} tokens available for split {split!r}.")
@@ -110,7 +120,6 @@ def _build_config(name: str, args: argparse.Namespace):
             diag_init="ones",
             lwc=False,
             lac=False,
-            offload_to_disk=False,
         )
     if name == "flatquant_w4a4":
         return FlatQuantConfig(
@@ -124,7 +133,6 @@ def _build_config(name: str, args: argparse.Namespace):
             diag_init="smoothquant",
             lwc=True,
             lac=True,
-            offload_to_disk=False,
         )
     if name == "flatquant_w4a16":
         return FlatQuantConfig(
@@ -138,7 +146,6 @@ def _build_config(name: str, args: argparse.Namespace):
             diag_init="smoothquant",
             lwc=True,
             lac=False,
-            offload_to_disk=False,
         )
     raise ValueError(f"Unsupported config: {name}")
 
@@ -146,10 +153,11 @@ def _build_config(name: str, args: argparse.Namespace):
 def _quantize(
     name: str,
     args: argparse.Namespace,
-    calibration: list[str],
+    calibration: list[dict[str, torch.Tensor]],
     output_dir: Path,
 ):
     quant_config = _build_config(name, args)
+    backend = BACKEND.GPTQ_TORCH if name == "rtn" else BACKENDS[args.backend]
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
     model = GPTQModel.load(
@@ -160,7 +168,7 @@ def _quantize(
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
-        backend=BACKENDS[args.backend],
+        backend=backend,
     )
     elapsed = time.perf_counter() - started
     peak_gib = torch.cuda.max_memory_allocated(args.device) / 2**30
@@ -201,7 +209,8 @@ def _evaluate(
 ):
     model = GPTQModel.load(
         str(checkpoint),
-        backend=BACKENDS[args.backend],
+        backend=BACKEND.GPTQ_TORCH if name == "rtn" else BACKENDS[args.backend],
+        device=args.device,
         dtype=torch.float16,
     )
     ppl = _perplexity(model.model, eval_tokens, args.device, args.eval_seq_len)
@@ -246,7 +255,6 @@ def main() -> None:
     args = parser.parse_args()
     args.device = _device(args.device)
     torch.cuda.set_device(args.device)
-    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
     tokenizer = load_tokenizer(args.model, local_files_only=args.local_files_only)
     calibration_ids = _load_windows(
@@ -256,7 +264,10 @@ def main() -> None:
         args.calibration_seq_len,
         local_only=args.local_files_only,
     )
-    calibration = [tokenizer.decode(row.tolist()) for row in calibration_ids.reshape(-1, args.calibration_seq_len)]
+    calibration = [
+        {"input_ids": row, "attention_mask": torch.ones_like(row)}
+        for row in calibration_ids.split(args.calibration_seq_len, dim=1)
+    ]
     eval_tokens = _load_windows(
         tokenizer,
         "test",

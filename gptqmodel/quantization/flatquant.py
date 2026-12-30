@@ -342,6 +342,44 @@ def _validate_quant_weight(weight: Any) -> torch.Tensor:
     return weight
 
 
+def _clip_weight_rows(
+    weight: torch.Tensor,
+    low_logit: Optional[torch.Tensor],
+    up_logit: Optional[torch.Tensor],
+) -> torch.Tensor:
+    # Anchor the extrema at zero so one-sided rows are only clipped toward zero.
+    row_max = weight.amax(dim=1, keepdim=True).clamp_min(0) if up_logit is not None else None
+    if low_logit is not None:
+        row_min = weight.amin(dim=1, keepdim=True).clamp_max(0)
+        weight = torch.maximum(weight, row_min * torch.sigmoid(low_logit))
+    if row_max is not None:
+        weight = torch.minimum(weight, row_max * torch.sigmoid(up_logit))
+    return weight
+
+
+def _quantize_activation_rows(
+    rows: torch.Tensor,
+    a_bits: int,
+    low_factor: Optional[torch.Tensor],
+    up_factor: Optional[torch.Tensor],
+    *,
+    ste: bool = False,
+) -> torch.Tensor:
+    amin = rows.amin(dim=-1, keepdim=True).clamp_max(0)
+    amax = rows.amax(dim=-1, keepdim=True).clamp_min(0)
+    if low_factor is not None:
+        amin = amin * low_factor
+    if up_factor is not None:
+        amax = amax * up_factor
+    qmax = float((1 << (a_bits - 1)) - 1)
+    scale = torch.maximum(-amin, amax) / qmax
+    # A collapsed grid decodes to zero, including one-sided rows clipped to zero.
+    divisor = scale.masked_fill(scale == 0, 1)
+    normalized = (rows / divisor).clamp(-(qmax + 1), qmax)
+    codes = _round_ste(normalized) if ste else torch.round(normalized)
+    return codes * scale
+
+
 def fake_quant_weight(
     weight: torch.Tensor,
     *,
@@ -362,15 +400,7 @@ def fake_quant_weight(
     low = _prepare_row_logit(low_logit, rows, name="low_logit", reference=weight)
     up = _prepare_row_logit(up_logit, rows, name="up_logit", reference=weight)
     work = weight.to(torch.float32) if weight.dtype not in (torch.float32, torch.float64) else weight
-    if low is not None or up is not None:
-        row_min = work.amin(dim=1, keepdim=True)
-        row_max = work.amax(dim=1, keepdim=True)
-        if low is not None:
-            low_bound = row_min * torch.sigmoid(low)
-            work = torch.maximum(work, low_bound)
-        if up is not None:
-            up_bound = row_max * torch.sigmoid(up)
-            work = torch.minimum(work, up_bound)
+    work = _clip_weight_rows(work, low, up)
     qmax = float((1 << (bits - 1)) - 1)
     lower = -(qmax + 1.0)
     if group_size <= 0 or group_size >= columns:
@@ -418,22 +448,15 @@ def fake_quant_activation(
     flat = work.reshape(rows, columns)
     low = _prepare_row_logit(low_logit, rows, name="low_logit", reference=flat)
     up = _prepare_row_logit(up_logit, rows, name="up_logit", reference=flat)
-    amin = flat.amin(dim=-1, keepdim=True).clamp(max=0)
-    amax = flat.amax(dim=-1, keepdim=True).clamp(min=0)
-    if low is not None:
-        amin = amin * torch.sigmoid(low)
-    if up is not None:
-        amax = amax * torch.sigmoid(up)
-    peak = torch.maximum(amin.abs(), amax)
-    qmax = float((1 << (a_bits - 1)) - 1)
-    scale = torch.where(
-        peak == 0,
-        torch.ones_like(peak),
-        peak / qmax,
+    quantized = _quantize_activation_rows(
+        flat,
+        a_bits,
+        torch.sigmoid(low) if low is not None else None,
+        torch.sigmoid(up) if up is not None else None,
+        ste=True,
     )
-    codes = _round_ste(flat / scale).clamp(-(qmax + 1.0), qmax)
-    quantized = (codes * scale).reshape(x.shape)
-    return quantized.to(dtype=x.dtype)
+    return quantized.reshape(x.shape).to(dtype=x.dtype)
+
 
 
 # ---------------------------------------------------------------------------
@@ -722,17 +745,8 @@ class FlatQuantBlockTrainer:
             widths = {sources[member.name].in_features for member in members}
             if len(widths) != 1:
                 raise FlatQuantError(f"FlatQuant transform group `{key}` mixes input widths {sorted(widths)}.")
-            if diag_init == "smoothquant":
-                missing = [
-                    member.name
-                    for member in members
-                    if activation_peaks is None
-                    or weight_peaks is None
-                    or member.name not in activation_peaks
-                    or member.name not in weight_peaks
-                ]
-                if missing:
-                    raise FlatQuantError(f"FlatQuant smoothquant initialization is missing peaks for {missing}.")
+        if diag_init == "smoothquant" and (activation_peaks is None or weight_peaks is None):
+            raise FlatQuantError("FlatQuant smoothquant initialization requires activation and weight peaks.")
 
         working = copy.deepcopy(pristine_block)
         working = working.to(device=self._device, dtype=torch.float32)
@@ -744,12 +758,13 @@ class FlatQuantBlockTrainer:
             members = groups[key]
             in_features = sources[members[0].name].in_features
             left_size, right_size = factor_dims(in_features)
-            if diag_init == "ones":
-                diag = torch.ones(in_features, dtype=torch.float32)
-            else:
+            diag = torch.ones(in_features, dtype=torch.float32)
+            # A routed expert without calibration tokens has no activation peak.
+            observed = [member for member in members if diag_init == "smoothquant" and member.name in activation_peaks]
+            if observed:
                 act = None
                 wgt = None
-                for member in members:
+                for member in observed:
                     act_peak = torch.as_tensor(activation_peaks[member.name], dtype=torch.float32).detach()
                     wgt_peak = torch.as_tensor(weight_peaks[member.name], dtype=torch.float32).detach()
                     if act_peak.ndim != 1 or act_peak.numel() != in_features:
@@ -1038,27 +1053,34 @@ class FlatQuantBlockTrainer:
         duration: float,
     ) -> Dict[str, FlatQuantTargetResult]:
         results: Dict[str, FlatQuantTargetResult] = {}
+        stored_transforms = {}
+        with torch.no_grad():
+            for key, transform in self._transforms.items():
+                factors = []
+                for name, matrix in (("left", transform.left_matrix()), ("right", transform.right_matrix())):
+                    stored = matrix.to(torch.float16)
+                    if not bool(torch.isfinite(stored).all()):
+                        raise FlatQuantError(f"FlatQuant {name} factor for `{key}` is not representable in FP16.")
+                    inverse, info = torch.linalg.inv_ex(stored.double())
+                    if bool(info != 0) or not bool(torch.isfinite(inverse).all()):
+                        raise FlatQuantError(f"FlatQuant {name} factor for `{key}` is singular in FP16.")
+                    factors.append((stored.float(), inverse.T.float()))
+                diag = transform.diag_scale().to(torch.float16).float()
+                if not bool((torch.isfinite(diag) & (diag > 0)).all()):
+                    raise FlatQuantError(f"FlatQuant channel scaling for `{key}` must be finite and positive in FP16.")
+                stored_transforms[key] = (*factors, diag)
         for spec in self.specs:
             source = self.pristine_block.get_submodule(spec.name)
             key = spec.transform_group if spec.transform_group is not None else f"single::{spec.name}"
-            transform = self._transforms[key]
+            (left, inv_left_t), (right, inv_right_t), diag = stored_transforms[key]
             wrapper = self._wrappers[spec.name]
             with torch.no_grad():
-                left = transform.left_matrix().detach().to(torch.float32).clone()
-                right = transform.right_matrix().detach().to(torch.float32).clone()
-                diag = transform.diag_scale().detach().to(torch.float32).clone()
                 weight = source.weight.detach().to(device=self._device, dtype=torch.float32)
-                folded = transform.fold_weight(weight).detach()
+                folded = kron_right(weight / diag, inv_left_t, inv_right_t)
                 if not bool(torch.isfinite(folded).all()):
                     raise FlatQuantError(f"FlatQuant folded weight for `{spec.name}` is non-finite.")
                 if self._lwc:
-                    row_min = folded.amin(dim=1, keepdim=True)
-                    row_max = folded.amax(dim=1, keepdim=True)
-                    low_bound = row_min * torch.sigmoid(wrapper.w_low.detach())
-                    up_bound = row_max * torch.sigmoid(wrapper.w_up.detach())
-                    lower = torch.minimum(low_bound, up_bound)
-                    upper = torch.maximum(low_bound, up_bound)
-                    folded = torch.maximum(torch.minimum(folded, upper), lower)
+                    folded = _clip_weight_rows(folded, wrapper.w_low, wrapper.w_up)
                 if not bool(torch.isfinite(folded).all()):
                     raise FlatQuantError(f"FlatQuant clipped weight for `{spec.name}` is non-finite.")
                 grid = encode_weight(

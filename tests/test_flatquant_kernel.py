@@ -120,8 +120,8 @@ def _make_module(in_features, out_features, *, bits, a_bits, group_size, bias, d
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("bits", [2, 4, 8])
-@pytest.mark.parametrize("a_bits", [4, 16])
+@pytest.mark.parametrize("bits", codec.SUPPORTED_BITS)
+@pytest.mark.parametrize("a_bits", codec.SUPPORTED_ACT_BITS)
 @pytest.mark.parametrize("group_size", [-1, 4])
 def test_flatquant_forward_matches_oracle(device, bits, a_bits, group_size):
     in_features, out_features = 12, 7
@@ -155,14 +155,11 @@ def test_flatquant_forward_matches_oracle(device, bits, a_bits, group_size):
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-4)
 
     # Force the output-row tiling path with a small tile budget.
-    original_tile = FlatQuantLinear.DECODE_TILE_VALUES
-    FlatQuantLinear.DECODE_TILE_VALUES = 2 * in_features
-    try:
-        with torch.inference_mode():
-            tiled = module(x.to(device)).cpu()
-    finally:
-        FlatQuantLinear.DECODE_TILE_VALUES = original_tile
-    torch.testing.assert_close(tiled, actual, rtol=1e-5, atol=1e-5)
+    module.DECODE_TILE_VALUES = 2 * in_features
+    with torch.inference_mode():
+        tiled = module(x.to(device)).cpu()
+    torch.testing.assert_close(tiled, expected, rtol=1e-4, atol=1e-4)
+    del module.DECODE_TILE_VALUES
     with torch.inference_mode():
         repeated = module(x.to(device)).cpu()
     torch.testing.assert_close(repeated, actual, rtol=0, atol=0)
@@ -300,3 +297,25 @@ def test_flatquant_kernel_validation_and_pack_checks():
     for bad_a_bits in (1, 5, 32, True):
         with pytest.raises((NotImplementedError, ValueError, TypeError)):
             _make_module(12, 7, bits=4, a_bits=bad_a_bits, group_size=-1, bias=False)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flatquant_zero_clip_decodes_to_zero(device):
+    weight = torch.ones(1, 2, device=device)
+    bias = torch.tensor([0.25], device=device)
+    result = _build_result(
+        weight=weight,
+        left=torch.ones(1, 1, device=device),
+        right=torch.eye(2, device=device),
+        diag=torch.ones(2, device=device),
+        bits=4,
+        a_bits=4,
+        group_size=-1,
+        bias=bias,
+        act_clip=(0.0, 1.0),
+    )
+    module = _make_module(2, 1, bits=4, a_bits=4, group_size=-1, bias=True).to(device)
+    module.pack(flatquant_result=result)
+    out = module(torch.tensor([[-4.0, -3.0], [0.0, 0.0], [4.0, 3.0]], device=device))
+    torch.testing.assert_close(out[:2], bias.expand(2, 1), rtol=0, atol=0)
+    assert out[2, 0] > 6.0

@@ -389,3 +389,72 @@ def test_trainer_generalizes_over_rtn():
     )
     trained_error = float(((act @ decoded.T - dense_hold) ** 2).sum())
     assert trained_error < rtn_error, (trained_error, rtn_error)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_weight_clipping_agrees_with_packed_student_on_one_sided_rows(device):
+    block = nn.Sequential(nn.Linear(2, 3, bias=False)).to(device)
+    weight = torch.tensor([[-3.0, -2.0], [2.0, 3.0], [-3.0, 4.0]], device=device)
+    with torch.no_grad():
+        block[0].weight.copy_(weight)
+    trainer = FlatQuantBlockTrainer(
+        block,
+        [FlatQuantTargetSpec("0", bits=2, a_bits=16, group_size=-1)],
+        transform_init="identity",
+        clip_init_logit=0.0,
+    )
+    with torch.no_grad():
+        trainer.working_block[0].w_low[0] = math.log(1 / 3)
+        trainer.working_block[0].w_up[1] = math.log(1 / 3)
+        x = torch.eye(2, device=device)
+        result = trainer.train(inputs=[[x]], targets=[block(x)], epochs=0)["0"]
+        student = trainer.working_block(x)
+    # Clip toward zero. The independent rows use exactly representable
+    # 2-bit grid steps (0.75, 0.75, 2.0) after clipping.
+    expected = torch.tensor([[-0.75, -0.75], [0.75, 0.75], [-2.0, 2.0]], device=device)
+    decoded = codec.decode_weight(result.codes, result.scales, in_features=2, group_size=-1, bits=2)
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+    torch.testing.assert_close(student, expected.T, rtol=0, atol=0)
+
+
+def test_flatquant_rejects_factor_that_becomes_singular_in_storage():
+    block = nn.Sequential(nn.Linear(4, 1, bias=False))
+    with torch.no_grad():
+        block[0].weight.fill_(0.125)
+    trainer = FlatQuantBlockTrainer(
+        block,
+        [FlatQuantTargetSpec("0", bits=4, a_bits=16, group_size=-1)],
+        transform_init="identity",
+        lwc=False,
+    )
+    transform = trainer.working_block[0].transform
+    with torch.no_grad():
+        transform.raw_u_left[0, 1] = math.tan(math.pi / 8)
+        transform.raw_v_left.copy_(transform.raw_u_left)
+        transform.log_sigma_left[1] = math.log(1e-5)
+        left = transform.left_matrix()
+        assert torch.linalg.det(left) > 0
+        assert torch.linalg.det(left.half().float()) == 0
+        x = torch.eye(4)
+        target = block(x)
+    with pytest.raises(FlatQuantError, match="left factor.*singular.*FP16"):
+        trainer.train(inputs=[[x]], targets=[target], epochs=0)
+
+
+def test_flatquant_folds_against_stored_channel_scaling():
+    block = nn.Sequential(nn.Linear(2, 1, bias=False))
+    with torch.no_grad():
+        block[0].weight.copy_(torch.tensor([[6e-5, -6e-5]]))
+    trainer = FlatQuantBlockTrainer(
+        block,
+        [FlatQuantTargetSpec("0", bits=8, a_bits=16, group_size=-1)],
+        transform_init="identity",
+        lwc=False,
+    )
+    with torch.no_grad():
+        trainer.working_block[0].transform.log_diag.fill_(math.log(2e-7))
+        x = torch.eye(2)
+        result = trainer.train(inputs=[[x]], targets=[block(x)], epochs=0)["0"]
+        decoded = codec.decode_weight(result.codes, result.scales, in_features=2, group_size=-1, bits=8)
+        native_weight = decoded.double() * result.diag.half().double()
+    torch.testing.assert_close(native_weight, block[0].weight.double(), rtol=5e-4, atol=0)

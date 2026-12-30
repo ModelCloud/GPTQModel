@@ -297,10 +297,11 @@ class FlatQuantProcessor(GPTQProcessor):
     ) -> str:
         if len(roles) == 1:
             role = roles[0]
+            parent = relative_name.rpartition(".")[0]
             if share_qkv and role in ("q", "k", "v"):
-                return "attn_input"
+                return f"{parent}:attn_input"
             if share_gate_up and role in ("gate", "up"):
-                return "mlp_input"
+                return f"{parent}:mlp_input"
         return relative_name
 
     def _collect_activation_peaks(
@@ -648,6 +649,12 @@ class FlatQuantProcessor(GPTQProcessor):
         for module in processed_modules.values():
             if isinstance(module, NamedModule):
                 self._remove_replay(module)
+
+    def prune_uncovered_module(self, module: NamedModule) -> None:
+        self._remove_replay(module)
+        with self._fq_lock:
+            self._fq_results.pop(module.full_name, None)
+        super().prune_uncovered_module(module)
 
     # ------------------------------------------------------------------ process
     def process(

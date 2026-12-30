@@ -15,7 +15,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.flatquant_processor import FlatQuantProcessor
 from gptqmodel.nn_modules.qlinear.flatquant import FlatQuantLinear
 from gptqmodel.quantization import flatquant_codec as codec
-from gptqmodel.quantization.config import FlatQuantConfig
+from gptqmodel.quantization.config import Fallback, FlatQuantConfig
 from gptqmodel.quantization.flatquant import factor_dims
 
 
@@ -200,3 +200,31 @@ def test_flatquant_tiny_model_quantize_save_reload(tmp_path, a_bits):
     resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.float32, device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("fallback", [None, Fallback()])
+def test_flatquant_quantizes_moe_with_unobserved_experts(tmp_path, fallback):
+    from tests.test_tiny_moe_quant_smoke import _build_tiny_qwen3_moe_fixture
+
+    source = tmp_path / "source"
+    _build_tiny_qwen3_moe_fixture(source, num_experts=8, num_experts_per_tok=1)
+    qcfg = FlatQuantConfig(epochs=0, transform_init="identity", device="cpu", fallback=fallback)
+    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.float32)
+    # Four tokens with top-1 routing cannot cover all eight experts.
+    calibration = _calibration()[:1]
+    input_ids = calibration[0]["input_ids"]
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
+    output = tmp_path / "quantized"
+    model.save(str(output))
+    reloaded = GPTQModel.load(str(output), dtype=torch.float32, device="cpu")
+    experts = reloaded.model.model.layers[0].mlp.experts
+    packed = [expert for expert in experts if isinstance(expert.gate, FlatQuantLinear)]
+    if fallback is None:
+        assert 0 < len(packed) <= input_ids.numel()
+    else:
+        assert len(packed) == len(experts)
+        assert sum(torch.equal(expert.gate.fq_diag, torch.ones_like(expert.gate.fq_diag)) for expert in packed) >= 4
+    for expert in packed:
+        torch.testing.assert_close(expert.gate.fq_diag, expert.up.fq_diag, rtol=0, atol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(reloaded.model(input_ids).logits, model.model(input_ids).logits, rtol=0, atol=0)

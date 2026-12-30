@@ -61,7 +61,7 @@ activations. With `lwc=True`, the transformed weight is first clipped per
 output row to
 
 ```
-[ row_min · sigmoid(low_logit),  row_max · sigmoid(up_logit) ]
+[ min(row_min, 0) · sigmoid(low_logit),  max(row_max, 0) · sigmoid(up_logit) ]
 ```
 
 and then quantized on a symmetric per-output-row, per-group grid. The weight
@@ -70,8 +70,8 @@ scale for a group of `bits`-bit codes is `max(group_peak, 1e-5) / qmax`, with
 `[-(qmax + 1), qmax]`. With `lac=True` and `a_bits < 16`, activations are
 clipped per token with a shared pair of sigmoid factors applied to the
 row's negative and positive extremes, then quantized symmetrically per token
-on the same code range. An all-zero activation row uses scale `1` and decodes
-to zeros.
+on the same code range. A row whose clipping produces a zero-width grid
+decodes to zeros.
 
 The transform factors are parameterized by Cayley orthogonal matrices and
 positive singular-value scales, so their inverses stay well-defined during
@@ -88,19 +88,24 @@ initialized at `clip_init_logit`.
    block.
 2. Projections that consume the same input share one transform: `q`, `k`, and
    `v` share the attention-input transform when `share_qkv=True`, and `gate`
-   and `up` share the MLP-input transform when `share_gate_up=True`. Other
+   and `up` share the MLP-input transform within their MLP or expert when
+   `share_gate_up=True`. Other
    projections, including `o` and `down`, own separate transforms. Clipping
-   parameters remain per projection.
+   parameters remain per projection. An unobserved expert uses unit channel
+   scales if retained by the coverage fallback. With `fallback=None`, the
+   subset coverage policy can leave unobserved projections dense.
 3. The block is optimized with AdamW against the MSE between the student and
    teacher block outputs. Transform parameters and clipping logits use
    separate learning rates (`lr` and `clip_lr`). A cosine schedule decays each
    group's rate to `1e-3` of its initial value; `warmup_steps` optionally
    applies a linear warmup. With `epochs=0`, the initial state is evaluated
    and encoded without optimizer steps.
-4. After training, the transform is frozen and the pristine weight is folded
-   into the transformed coordinates. If `lwc=True`, the final row clipping
-   bounds are applied; the result is encoded on symmetric FP16-readback
-   group grids. Activation clipping factors are stored as a two-element
+4. After training, the factors and channel scaling are rounded to their
+   stored FP16 values. The pristine weight is folded with the inverse of
+   those stored factors. Singular factors or invalid channel scales fail
+   before packed replay is installed. If `lwc=True`, packing uses the same
+   row clipping rule as training, then encodes the result on symmetric
+   FP16-readback group grids. Activation clipping factors are stored as a two-element
    vector when `lac=True` and `a_bits < 16`, and as `[1, 1]` otherwise.
 5. The block is replayed with temporary packed projections so the next block
    receives the quantized prefix output. The temporary forward is removed at
@@ -115,11 +120,19 @@ flowchart TD
     B --> C[Build float32 student block with shared transforms]
     C --> D[Initialize Kronecker factors, channel scaling and clip logits]
     D --> E[Optimize block output MSE with AdamW and cosine schedule]
-    E --> F[Fold transform into weight and apply final row clipping]
+    E --> J[Convert factors and channel scales to FP16]
+    J -->|Valid| F[Fold stored transform into weight and clip]
+    J -->|Singular or invalid| K[Stop before packed replay]
     F --> G[Encode FP16-readback group grids and store factors]
     G --> H[Replay packed projections for the next block]
     H --> I[Publish packed modules and save checkpoint]
 ```
+
+| Step | Existing quantization paths | FlatQuant |
+| --- | --- | --- |
+| Calibration | The selected quantizer consumes its configured calibration data. | `FlatQuantProcessor` captures clean block inputs and teacher outputs. |
+| Weight encoding | The selected method encodes its own weight layout. | `FlatQuantBlockTrainer` folds the FP16-readback transform and writes symmetric group codes. |
+| Replay and inference | The selected backend consumes the checkpoint's weight layout. | `FlatQuantLinear` transforms inputs, applies the optional activation grid, and decodes packed weight tiles. |
 
 ## Storage layout
 

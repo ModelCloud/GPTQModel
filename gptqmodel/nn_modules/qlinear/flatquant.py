@@ -19,7 +19,7 @@ import torch.nn as nn
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.flatquant import factor_dims, kron_right
+from ...quantization.flatquant import _quantize_activation_rows, factor_dims, kron_right
 from ...quantization.flatquant_codec import (
     SUPPORTED_ACT_BITS,
     SUPPORTED_BITS,
@@ -493,17 +493,8 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
             transformed = kron_right(work * diag, left, right)
             del work
             if self.a_bits < 16:
-                qmax = float((1 << (self.a_bits - 1)) - 1)
-                clip = self.fq_act_clip.to(torch.float32)
-                amin = transformed.amin(dim=-1, keepdim=True).clamp(max=0)
-                amax = transformed.amax(dim=-1, keepdim=True).clamp(min=0)
-                lower = amin * clip[0]
-                upper = amax * clip[1]
-                peak = torch.maximum(lower.abs(), upper.abs())
-                scale = torch.where(peak == 0, torch.ones_like(peak), peak / qmax)
-                codes = torch.round(transformed / scale).clamp(-(qmax + 1), qmax)
-                transformed = codes * scale
-                del amin, amax, lower, upper, peak, scale, codes
+                clip = self.fq_act_clip.float()
+                transformed = _quantize_activation_rows(transformed, self.a_bits, clip[0], clip[1])
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
             bias = getattr(self, "bias", None)
             chunks = []
