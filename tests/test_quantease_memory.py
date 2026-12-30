@@ -21,6 +21,7 @@ from gptqmodel.quantization.quantease import (
     quantease_solve,
 )
 from gptqmodel.quantization.quantizer import _replace_zero_scale
+from tests.memory_measurement import MIB, measure_peak_memory
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -345,12 +346,19 @@ def test_quantease_objective_peak_memory_bounded_cuda():
     x = torch.randn(cols * 2, cols, device="cuda")
     hessian = (x.t() @ x) / x.shape[0]
     del x
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    loss = quantease_objective(weight, quantized, hessian)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    assert torch.isfinite(loss)
-    assert peak < 64 * 1024 * 1024
+
+    def run():
+        return quantease_objective(weight, quantized, hessian)
+
+    def validate(loss):
+        assert torch.isfinite(loss)
+
+    report = measure_peak_memory(
+        run,
+        validate=validate,
+        baseline_matmul_shapes=[((456, 4096), (4096, 4096), torch.float32)],
+        device="cuda",
+    )
+    # The chunked objective keeps one delta plane and one Hessian product;
+    # the backend matmul workspace is measured separately.
+    report.assert_within(24 * MIB, label="QuantEase objective")
