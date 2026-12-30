@@ -8914,6 +8914,166 @@ formulation bit for bit.
 | Runtime contract | Grad-requiring operands keep the differentiable reference path; graph capture and compile paths are unchanged; no environment switch or global registration |
 | Selectability | No new backend or config field; existing rotation/online-Hadamard flags and `backend=` selections are unchanged |
 
+## Dense rotation and folded-Hadamard weight tiles
+
+The preceding Hadamard pass bounded the butterfly, factor and exact-weight
+helpers. Two dense transforms still materialized full working planes:
+
+- `rotation.py`'s `rotate_embeddings`, `rotate_attn_inputs`,
+  `rotate_attn_output`, `rotate_mlp_input`, `rotate_mlp_output` and
+  `rotate_head` converted each whole projection weight to FP64 on the rotation
+  device, multiplied the full matrix by `Q`, and cast the full result back to
+  the stored dtype on the CPU.
+- `fold_online_hadamard_weight` (used by dense export and the Torch fallback's
+  `effective_weight`) converted the whole weight to its work dtype, made a full
+  transposed or permuted contiguous copy, transformed the full plane, and cast
+  a full output plane.
+
+Every output row of `W @ Q` and every output column of `Q.T @ W` is an
+independent dot product over the full input width. Every output column of the
+folded weight is an independent transform over the input width. Both paths now
+stream only that independent axis in tiles; the reduction axis is never split.
+
+### Old and new rotation weight flow
+
+```mermaid
+flowchart LR
+    subgraph OLD_ROT["Before: full FP64 weight planes"]
+        W0["weight W on CPU, stored dtype"] --> C0["to(rotation device, FP64) full plane"]
+        C0 --> M0["full matmul W @ Q or Q.T @ W"]
+        M0 --> O0["to(cpu, stored dtype) full plane"]
+        O0 --> A0["replace module weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_ROT["After: bounded row or column tiles"]
+        W1["weight W on CPU, stored dtype"] --> T1["slice rows or columns into <= 32 MiB FP64 tile"]
+        T1 --> M1["tile matmul with Q on rotation device"]
+        M1 --> C1["cast tile to stored dtype on CPU"]
+        C1 --> O1["copy into output slice"]
+        O1 --> MORE{"more tiles?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> A1["replace module weight"]
+    end
+```
+
+The empty weight returns an empty tensor without touching `Q` or the device.
+The bias transform (`Q.T @ bias`) stays one small vector operation and keeps
+its original dtype and CPU placement.
+
+### Old and new folded-Hadamard weight flow
+
+```mermaid
+flowchart LR
+    subgraph OLD_FOLD["Before: full folded weight planes"]
+        W0["weight W: in x out"] --> D0["to work dtype full plane"]
+        D0 --> P0["full transpose or permute + contiguous copy"]
+        P0 --> H0["full Hadamard transform"]
+        H0 --> C0["cast full result to stored dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_FOLD["After: bounded output-column tiles"]
+        W1["weight W: in x out"] --> T1["slice output columns into <= 8 MiB work plane"]
+        T1 --> P1["tile transpose or group permute"]
+        P1 --> H1["Hadamard transform on tile"]
+        H1 --> C1["cast tile into output slice"]
+        C1 --> MORE{"more columns?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> DONE["return folded weight"]
+    end
+```
+
+Unsupported partial widths still raise before any output tile is written. The
+output tensor has the same shape, dtype and device as the input; no tile or
+transposed copy outlives the call.
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Dense model-wide rotation | Whole projection staged as full FP64 input and full FP64 product | Row or column tiles bounded by 32 MiB for two FP64 planes | `rotation.py` `_rotate_weight_tiles` (`:318`) |
+| Rotation call sites | Six helpers each repeated the full `to(FP64)` / `matmul` / `to(CPU)` sequence | Embedding, attention input/output, MLP input/output and head share the bounded helper | `rotation.py:351`, `:357`, `:366`, `:377`, `:386`, `:410` |
+| Folded online Hadamard | Full work plane, full transpose or permute copy, full transform, full cast | Output-column tiles bounded by 8 MiB work plane; output allocated once in stored dtype | `hadamard_utils.py:542`, `:595` |
+| Partial Hadamard permutation | Full `permute(...).contiguous()` plane | Per-tile permutation inside the output-column loop | `hadamard_utils.py:607` |
+| Retained state | Full work planes only for the call | Same; no new cache, buffer or module attribute | n/a |
+
+### Measured impact
+
+The benchmark is [`scripts/bench_rotation_scratch.py`](../scripts/bench_rotation_scratch.py).
+It runs the removed full-plane formulation and the bounded implementation in
+one process, alternating arm order each round. Peak is the transient above
+pre-existing live tensors: `torch.profiler` CPU memory timeline (`max - start`)
+on CPU and `torch.cuda.max_memory_allocated() - baseline` on CUDA. Latency is
+the median of alternating synchronized rounds.
+
+```bash
+CUDA_VISIBLE_DEVICES=2 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_rotation_scratch.py --device cuda:0 --rounds 5
+OMP_NUM_THREADS=8 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_rotation_scratch.py --device cpu --rounds 3
+```
+
+RTX 5090 (`CUDA_VISIBLE_DEVICES=2`, sm_120), torch `2.15.0+cu132`, FP16
+weights, `Q` in FP64 on the GPU, five rounds. The host is shared, so latency
+varies between runs; memory peaks are deterministic.
+
+| Case | Shape | Before peak MiB | After peak MiB | Before ms | After ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Embedding rotation | 32768 x 4096 | 2056.1 | 40.1 | 1466.1 | 1722.0 |
+| Attention input rotation | 4096 x 4096 | 264.1 | 40.1 | 185.6 | 161.7 |
+| MLP input rotation | 11008 x 4096 | 696.1 | 40.1 | 500.4 | 487.1 |
+| MLP output rotation | 4096 x 11008 | 696.1 | 40.1 | 493.8 | 388.9 |
+| LM head rotation | 32768 x 4096 | 2056.1 | 40.1 | 1460.4 | 2296.8 |
+| Folded online Hadamard | 11008 x 4096 | 696.1 | 134.0 | 2.4 | 2.3 |
+| Folded online Hadamard | 4096 x 11008 | 516.0 | 118.0 | 1.4 | 0.8 |
+
+The fold rows include the full output tensor (about 90 MiB for the first
+shape), which is returned to the caller; the transient working planes are
+bounded by the 8 MiB tile.
+
+CPU (`OMP_NUM_THREADS=8`, shared host, three rounds, FP16):
+
+| Case | Shape | Before peak MiB | After peak MiB | Before ms | After ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Embedding rotation | 8192 x 1024 | 144.0 | 52.0 | 63.2 | 51.1 |
+| LM head rotation | 8192 x 1024 | 144.0 | 52.0 | 69.7 | 58.1 |
+| Attention input rotation | 1024 x 1024 | 18.0 | 20.0 | 6.3 | 6.3 |
+| MLP input rotation | 2048 x 1024 | 36.0 | 40.0 | 13.0 | 13.0 |
+| MLP output rotation | 1024 x 2048 | 36.0 | 40.0 | 12.4 | 14.9 |
+| Folded online Hadamard | 2048 x 1024 | 28.0 | 32.0 | 4.6 | 5.5 |
+
+Shapes whose full FP64 or FP32 work plane already fits inside the tile budget
+keep a single tile; their peak differs only by allocator bookkeeping. The
+large embedding and projection rows are where the previous full planes
+dominated.
+
+### Numerics and scope
+
+`_rotate_weight_tiles` compares against a full FP64 Torch matmul oracle.
+FP16/BF16 results match bit for bit for the tested shapes; FP32/FP64 can differ
+by at most one GEMM accumulation rounding step (`1.2e-7` on values near one for
+FP32), within the quantization `1e-6` tolerance. The folded transform matches
+the removed full-plane formulation bit for bit for FP16/BF16/FP64, and FP32
+matches within `1e-5` (the only observed mismatch was a mixed-width FP32 GEMM
+shape rounding). All four dtypes are covered on CPU and CUDA in
+[`tests/test_rotation_weight_scratch.py`](../tests/test_rotation_weight_scratch.py).
+
+The forward dtype contract is unchanged: weights keep their stored dtype and
+CPU placement, `Q` remains FP64, and no dense weight or work plane is cached.
+The rotation helper is quantization-only; `fold_online_hadamard_weight` serves
+explicit dense export/dequantization and the dense Torch fallback, not the
+quantized inference forward path.
+
+The remaining `random_orthogonal_matrix` staging was audited and left
+unchanged: a square FP64 QR factorization needs its input, Q and R factors and
+the solver workspace at the same time (a 4096 matrix measured 896 MiB extra on
+CUDA). Bounding it would require a different factorization algorithm and would
+change the deterministic random rotation that is baked into checkpoints. The
+Hadamard rotation matrix already builds its final buffer directly.
+
 ## Mixed Hadamard repair scratch
 
 Mixed-width online Hadamard and weight rotation

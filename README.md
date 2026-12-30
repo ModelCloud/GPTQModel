@@ -300,7 +300,7 @@ QQQ's native GEMM reduce scratch is sized to the live batch rows rather than the
 
 GPU linear algebra bounds large feature-axis norm fallbacks by reading FP16/BF16 directly or tiling FP64 columns, chunks CPU exceptional-row norms, keeps one blocked-QR panel scratch, and reuses the output buffer as the blocked Cholesky inverse workspace for orders from 2048; see [GPU linear algebra scratch](docs/kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows), [Cholesky inverse in-place workspace](docs/kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace), and [GPU linear algebra](docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch).
 
-Rotation and Hadamard transforms use bounded butterfly scratch, row-tiled mixed-width factors, and streamed weight and norm-fold tiles; see [rotation and Hadamard scratch](docs/kernel-scratch-lifecycle.md#rotation-and-hadamard-scratch).
+Rotation and Hadamard transforms use bounded butterfly scratch, row-tiled mixed-width factors, streamed norm-fold and dense weight-rotation tiles, and tiled folded-Hadamard exports; see [rotation and Hadamard scratch](docs/kernel-scratch-lifecycle.md#rotation-and-hadamard-scratch) and [dense rotation and folded-Hadamard weight tiles](docs/kernel-scratch-lifecycle.md#dense-rotation-and-folded-hadamard-weight-tiles).
 
 Mixed-width Hadamard repair runs in place on NVIDIA CUDA and tiles the non-native FP64 recovery while releasing the transformed plane early; see [mixed Hadamard repair scratch](docs/kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch).
 
