@@ -999,3 +999,73 @@ def test_remove_retries_operand_cleanup_after_cache_invalidation(monkeypatch):
     assert first.qweight.untyped_storage().data_ptr() != second.qweight.untyped_storage().data_ptr()
     torch.testing.assert_close(first.qweight, first_weight, rtol=0, atol=0)
     torch.testing.assert_close(second.qweight, second_weight, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@torch.no_grad()
+def test_fused_static_lora_projection_slices(dtype, device):
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper(dtype=dtype, device=device)
+    layer = model.model.model.layers[0]
+    projections = (layer.self_attn.q, layer.self_attn.k, layer.self_attn.v, layer.mlp.gate, layer.mlp.up)
+    for rank, module in enumerate(projections, 1):
+        module.adapter = Lora(
+            rank=rank,
+            lora_A=torch.randn(module.in_features, rank, dtype=dtype) / 8,
+            lora_B=torch.randn(rank, module.out_features, dtype=dtype) / 8,
+        )
+        if rank % 2:
+            module.adapter.lora_scale = 0.375
+            module.adapter._lora_scale_folded = False
+    inputs = [torch.randn(2, rows, 64, dtype=dtype, device=device) for rows in (0, 1, 16)]
+    expected = [[module(x) for module in projections] for x in inputs]
+    plan = model.fuse()
+    groups = [g for g in plan.groups if g.parent in (layer.self_attn, layer.mlp)]
+    assert len(groups) == 2
+    for x, reference in zip(inputs, expected):
+        for group in groups:
+            outputs = group.execute(x)
+            assert outputs is not None
+            for module, result in zip(group.modules, outputs, strict=True):
+                torch.testing.assert_close(result, reference[projections.index(module)])
+    groups[1].modules[0].adapter.lora_A.requires_grad_(True)
+    assert groups[1].execute(inputs[-1]) is None
+    # Partial adaptation must retire the published descriptor immediately.
+    group = groups[0]
+    group.modules[0].adapter = None
+    assert group.execute(inputs[-1]) is None
+    assert group.packed is None
+
+
+@torch.no_grad()
+def test_fused_lora_cancels_wide_base_before_output_rounding():
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper()
+    mlp = model.model.model.layers[0].mlp
+    for module in (mlp.gate, mlp.up):
+        module.scales.zero_()
+        module.bias = torch.full((module.out_features,), 80001.0)
+        module.adapter = Lora(
+            rank=1,
+            lora_A=torch.full((module.in_features, 1), 1250.0, dtype=torch.float16),
+            lora_B=torch.full((1, module.out_features), -1.0, dtype=torch.float16),
+        )
+    group = next(group for group in model.fuse().groups if group.parent is mlp)
+    x = torch.ones(1, 64, dtype=torch.float16)
+    # The two terms exceed FP16 individually. Their exact sum is one.
+    for result in group.execute(x):
+        torch.testing.assert_close(result, torch.ones_like(result), rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_request_binding_retires_previously_published_group():
+    model, _ = _wrapper()
+    group = model.fuse().groups[0]
+    x = torch.ones(1, 64, dtype=torch.float16)
+    assert group.execute(x) is not None
+    group.modules[0]._adapter_binding = object()
+    assert group.execute(x) is None
+    assert group.packed is None

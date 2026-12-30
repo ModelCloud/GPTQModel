@@ -262,6 +262,12 @@ def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tens
     checks.append(f"{parent_state}.get('_hf_hook') is None")
     for name, module in zip(names, modules):
         state = bind(vars(module))
+        checks.append(f"'_adapter_binding' not in {state}")
+        if module.adapter is not None:
+            # LoRA can align A/B on first use. Check their current eligibility
+            # without retaining the pre-alignment tensors.
+            adapter_ref = bind(module.adapter)
+            checks.append(f"{bind(_frozen_lora)}({adapter_ref})")
         checks.append(f"{children}.get({name!r}) is {bind(module)}")
         for field in (*fields, "out_features", "adapter", "online_full_had", "online_partial_had", "training", "forward"):
             value = vars(module).get(field)
@@ -352,9 +358,34 @@ def _effective_config(config, path):
     return values
 
 
+def _frozen_lora(adapter):
+    return all(isinstance(t, torch.Tensor) and not t.is_meta and not t.requires_grad
+               for t in (adapter.lora_A, adapter.lora_B))
+
+
+class _ProjectionLora:
+    """Share a wide GPTQ base GEMM while keeping each projection's own LoRA."""
+
+    def __init__(self, modules):
+        self.adapters = tuple(module.adapter for module in modules)
+        self.widths = tuple(module.out_features for module in modules)
+
+    def apply(self, x, out):
+        # TorchLinear asks for a wide accumulator whenever an adapter follows.
+        # Narrow only after applying each update, including unfolded scales.
+        # Never concatenate A or B: ranks can differ and the source owns them.
+        parts = out.split(self.widths, dim=-1)
+        return torch.cat([
+            adapter.apply(x=x, out=part).to(x.dtype)
+            for adapter, part in zip(self.adapters, parts, strict=True)
+        ], dim=-1)
+
+
 def _incompatible(modules):
+    from ..adapter.adapter import Lora
     from ..nn_modules.qlinear.marlin import MarlinLinear
     from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+    from ..nn_modules.qlinear.torch import TorchLinear
     from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 
     first = modules[0]
@@ -382,8 +413,18 @@ def _incompatible(modules):
             return "quantized kernel settings differ"
         if getattr(module.forward, "__func__", None) is not type(module).forward:
             return "projection forward is outside the validated kernel executor"
-        if module.adapter is not None or module.online_full_had or module.online_partial_had:
-            return "adapters and online rotation are not supported by this executor"
+        if module.online_full_had or module.online_partial_had:
+            return "online rotation is not supported by this executor"
+        if "_adapter_binding" in vars(module):
+            return "request-scoped adapters require independent projections"
+        if (module.adapter is None) != (first.adapter is None):
+            return "partial adapter coverage requires independent projections"
+        if module.adapter is not None:
+            adapter = module.adapter
+            if type(module) is not TorchLinear or type(adapter) is not Lora:
+                return "only static Torch GPTQ LoRA projections can share an executor"
+            if not _frozen_lora(adapter):
+                return "LoRA operands must be materialized and frozen"
         if (module._forward_hooks or module._forward_pre_hooks or module._backward_hooks
                 or module._backward_pre_hooks or hasattr(module, "_hf_hook")):
             return "projection has runtime hooks"
@@ -662,6 +703,8 @@ class _FusionGroup:
             # Constructors without registered operands initially create their
             # unpacking shifts on CPU. Large-M fallback decoding uses them too.
             fused.to(device=first.qweight.device)
+            if first.adapter is not None:
+                fused.adapter = _ProjectionLora(self.modules)
         fused.training = False
         self._share_operands(fused)
         return fused
