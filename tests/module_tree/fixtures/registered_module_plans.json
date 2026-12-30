@@ -43,6 +43,7 @@
     "altclip": "AltCLIPQModel",
     "chinese_clip": "ChineseCLIPQModel",
     "clap": "ClapQModel",
+    "visual_bert": "VisualBertQModel",
     "bridgetower": "BridgeTowerQModel",
     "vilt": "ViltQModel",
     "groupvit": "GroupViTQModel",
@@ -2018,6 +2019,17 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "VisualBertQModel/gptq": {
+      "layers": ["visual_bert.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
       ]
     },
     "BridgeTowerQModel/gptq": {

@@ -729,6 +729,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SigLIP Base](docs/supported-models.md#siglip-base) | `siglip` |
 | [AltCLIP](docs/supported-models.md#altclip) | `altclip` |
 | [Chinese CLIP](docs/supported-models.md#chinese-clip) | `chinese_clip` |
+| [VisualBERT VQA](docs/supported-models.md#visualbert-vqa) | `visual_bert` |
 | [BridgeTower retrieval](docs/supported-models.md#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](docs/supported-models.md#vilt-vqa) | `vilt` |
 | [GroupViT scoring and segmentation](docs/supported-models.md#groupvit-image-text-scoring) | `groupvit` |

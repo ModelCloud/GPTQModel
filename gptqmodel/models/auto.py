@@ -436,6 +436,7 @@ from .definitions.xclip import XCLIPQModel  # noqa: E402
 from .definitions.altclip import AltCLIPQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
 from .definitions.clap import ClapQModel  # noqa: E402
+from .definitions.visual_bert import VisualBertQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
@@ -645,6 +646,7 @@ MODEL_MAP = {
     "altclip": AltCLIPQModel,
     "chinese_clip": ChineseCLIPQModel,
     "clap": ClapQModel,
+    "visual_bert": VisualBertQModel,
     "bridgetower": BridgeTowerQModel,
     "vilt": ViltQModel,
     "groupvit": GroupViTQModel,
