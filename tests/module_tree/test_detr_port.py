@@ -239,9 +239,11 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         "hub": HubConfig(offline=True),
     }
     config = method(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
-    model = GPTQModel.load(root, quant=config, **options)
     if panoptic:
+        model = GPTQModel.load(tmp_path, quant=config, **{**options, "hub": HubConfig(offline=True, subfolder="dense")})
         assert isinstance(model, DetrSegmentationQModel)
+    else:
+        model = GPTQModel.load(root, quant=config, **options)
     rows = [model.processor(torch.randint(256, (3, 96, 128), dtype=torch.uint8), do_resize=False) for _ in range(3)]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
@@ -386,7 +388,9 @@ def test_panoptic_reference_masks_on_rectangular_padded_batch():
         backbone="resnet50", use_pretrained_backbone=False, d_model=128, encoder_layers=1, decoder_layers=1,
         encoder_ffn_dim=64, decoder_ffn_dim=64, num_queries=5, num_labels=3, attn_implementation="eager",
     )
-    reference = oracle.DetrForSegmentation(config).eval()
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        reference = oracle.DetrForSegmentation(config).eval()
     native = _model(DetrForSegmentation)
     # Transformers 5.26 stores the mask pyramid differently from the published checkpoint.
     paths = {"backbone.model.": "backbone.", "mask_head.output_conv.": "mask_head.out_lay.",
@@ -404,7 +408,7 @@ def test_panoptic_reference_masks_on_rectangular_padded_batch():
         state[checkpoint_key(key)] = tensor
     state.update({key: tensor for key, tensor in native.state_dict().items() if key.endswith("num_batches_tracked")})
     native.load_state_dict(state, strict=True)
-    pixels = torch.randn(2, 3, 96, 128)
+    pixels = torch.randn(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
     valid = torch.ones(2, 96, 128, dtype=torch.long)
     valid[1, :, 64:] = 0
     actual = native(pixels, pixel_mask=valid)
