@@ -48,6 +48,7 @@ from gptqmodel.quantization.rptq_codec import (
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
+from tests.rptq_oracle import fp64_dynamic_activation_reference
 
 
 def _config(**kwargs):
@@ -314,41 +315,12 @@ def _make_fixture(
     return linear, inputs, result, module
 
 
-def _fp64_dynamic_activation_reference(values, result):
-    permuted = values.to(torch.float64)[:, result.perm.to(values.device).long()]
-    out = permuted.clone()
-    bounds = result.bounds.tolist()
-    bits = result.activation_bits
-    lo = -(1 << (bits - 1))
-    hi = (1 << (bits - 1)) - 1
-    qmax = float(1 << bits)
-    midpoint = float(1 << (bits - 1))
-    for cluster in range(result.clusters):
-        start, stop = bounds[cluster], bounds[cluster + 1]
-        segment = permuted[:, start:stop]
-        low = segment.amin(dim=1, keepdim=True)
-        high = segment.amax(dim=1, keepdim=True)
-        constant = high == low
-        span_scale = (high - low) / qmax
-        midpoint_value = (low + high) * 0.5
-        offset_scale = midpoint_value.abs() / (10000.0 * 0.999)
-        safe_scale = low.abs().clamp(min=1e-4) / midpoint
-        scale = torch.where(
-            constant, safe_scale, torch.maximum(span_scale, offset_scale)
-        ).clamp_min(1e-4)
-        zero = -torch.round(midpoint_value / scale)
-        codes = (torch.round(segment / scale) + zero).clamp(min=lo, max=hi)
-        out[:, start:stop] = scale * (codes - zero)
-    limit = torch.finfo(torch.float32).max
-    return out.clamp(min=-limit, max=limit).to(torch.float32)
-
-
 def _oracle_fake_quant_activation(values, result):
-    permuted = values.float()[:, result.perm.long()]
+    permuted = values.float()[:, result.perm.to(device=values.device, dtype=torch.long)]
     if result.activation_bits == 16:
         return permuted
     if getattr(result, "activation_dynamic", False):
-        return _fp64_dynamic_activation_reference(values, result)
+        return fp64_dynamic_activation_reference(permuted, result.bounds, result.activation_bits)
     out = permuted.clone()
     bounds = result.bounds.tolist()
     lo = -(1 << (result.activation_bits - 1))
@@ -394,26 +366,17 @@ def test_module_forward_matches_independent_oracle(
     )
 
 
-def test_dynamic_activation_oracle_matches_fp64_large_range_reference():
+def test_dynamic_activation_oracle_allows_scale_above_static_limit():
     values = torch.tensor([[-160000.0, 160000.0]], dtype=torch.float32)
     result = SimpleNamespace(
         perm=torch.tensor([0, 1], dtype=torch.int32),
         activation_bits=4,
         activation_dynamic=True,
-        clusters=1,
         bounds=torch.tensor([0, 2], dtype=torch.int32),
-        act_scales=torch.ones(1, dtype=torch.float16),
-        act_zeros=torch.zeros(1, dtype=torch.int16),
     )
     expected = torch.tensor([[-160000.0, 140000.0]], dtype=torch.float32)
     torch.testing.assert_close(
         _oracle_fake_quant_activation(values, result),
-        expected,
-        rtol=0,
-        atol=0,
-    )
-    torch.testing.assert_close(
-        _fp64_dynamic_activation_reference(values, result),
         expected,
         rtol=0,
         atol=0,
@@ -446,7 +409,7 @@ def test_module_forward_dynamic_activations_match_fp64_reference(device):
         ),
     )
     for inputs in inputs_by_case:
-        expected_fake = _fp64_dynamic_activation_reference(inputs, result)
+        expected_fake = _oracle_fake_quant_activation(inputs, result)
         expected = F.linear(
             expected_fake,
             _permuted_weight(result).to(device),
