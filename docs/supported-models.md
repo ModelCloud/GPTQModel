@@ -207,6 +207,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
+| [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -1571,6 +1572,26 @@ prediction errors over those positions. Use dictionaries containing
 `pixel_values` and optional `noise` for calibration. GPTQ and AWQ pack the
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
+
+### CLIPSeg RD64 refined
+
+[CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
+produces one foreground mask per image. Load it with
+`model = GPTQModel.load("CIDAS/clipseg-rd64-refined", device="cpu")`.
+Use `pixels = model.processor(images, return_tensors="pt").pixel_values`
+for the target images and apply the same processor to the prompt images.
+Call `model.model(pixel_values=pixels, conditional_pixel_values=prompts).logits`.
+Each mask contains 352 × 352 logits. Apply sigmoid to get probabilities.
+
+Supply one prompt per target. Text prompts use externally prepared CLIP
+`input_ids` and an optional `attention_mask`. Precomputed prompts use
+`conditional_embeddings` with shape `[batch, 512]`. Pass exactly one prompt
+type. The processor handles images only.
+
+For calibration, supply rows containing `pixel_values` from the image
+processor. GPTQ and plain AWQ pack the six attention and feed-forward
+projections in each of the 12 vision blocks. The text encoder, projection
+heads and mask decoder stay dense. AWQ applies no scale folds.
 
 ### ViT image classification
 

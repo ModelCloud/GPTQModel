@@ -151,6 +151,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "vivit": {"default": _released("vivit/config.json")},
     "timesformer": {"default": _released("timesformer/config.json")},
     "vit_mae": {"default": _released("vit_mae/config.json")},
+    "clipseg": {"default": _released("clipseg/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "pvt": {"default": _released("pvt/config.json")},
     "pvt_v2": {"default": _released("pvt_v2/config.json")},
