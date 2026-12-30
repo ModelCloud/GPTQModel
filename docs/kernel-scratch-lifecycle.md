@@ -213,6 +213,99 @@ same approach.
 | Two streams on one module corrupt each other's counters (deadlock) | Streams cannot alias |
 | Reused for every stream on every device | Allocated on the call's device |
 
+## AllSpark CUDA scratch
+
+`AllSparkLinear.forward` and `AllSparkAwqLinear.forward` reach one native
+`allspark_w8a16_gemm` call.  Two per-call workspaces are allocated there: the
+split-K partial buffer used by the fused MMA kernel, and the dequantized RHS
+used by the unbiased cuBLAS fallback for large batches.  The cuBLAS fallback
+previously allocated the whole `K * N * 2` byte RHS (86 MiB for a 4096 x 11008
+FP16 layer), and the split-K selector asked for a partial buffer even when the
+tile grid already covered five waves of SMs.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-RHS dequant and wave-blind split-K sizing"]
+        X1["A: M x K"] --> K1["allspark_w8a16_gemm"]
+        K1 --> C1{"M > cuBLAS threshold?"}
+        C1 -- Yes --> R1["dequantize full RHS: K x N x 2 bytes<br/>86 MiB at 4096 x 11008"]
+        R1 --> G1["one cuBLAS GEMM"]
+        C1 -- No --> S1["split-K selector: n_slice >= 1"]
+        S1 --> W1["fused C_tmp = padded M x N x 4 bytes<br/>43 MiB at M=1024"]
+        W1 --> M1["MMA launch"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded column tiles and grid-aware split-K"]
+        X2["A: M x K"] --> K2["allspark_w8a16_gemm"]
+        K2 --> C2{"M > cuBLAS threshold?"}
+        C2 -- Yes --> T2["tile_cols from max_scratch_bytes<br/>default 32 MiB, rounded to 32 columns"]
+        T2 --> R2["dequantize one tile: K x tile_cols x 2"]
+        R2 --> G2["cuBLAS GEMM into C columns col0..col0+cols"]
+        G2 -->|"next tile"| R2
+        C2 -- No --> S2{"tiles >= 5 x SM?"}
+        S2 -- Yes --> M2["k_slice = K, grid_z = 1<br/>workspace = 0 bytes"]
+        S2 -- No --> W2["split-K C_tmp only when grid_z > 1"]
+        W2 --> M2
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| cuBLAS RHS scratch, 4096 x 11008 FP16 | full `K * N * 2` = 86 MiB | 32 MiB budget tile = 28.8 MiB (3 x 3680 columns) |
+| cuBLAS GEMM calls | one | one per output-column tile |
+| Split-K at M=1024, 4096 x 11008 (SM89/SM120) | split-K selected, padded `M x N` FP32 `C_tmp` = 43 MiB | `grid_z=1`, 0 bytes |
+| Split-K at M<=64 | unchanged | unchanged |
+| Persistent storage | none; one `torch::empty` workspace per call | same; freed with the call |
+| Public API | `allspark_gemm(...)` | optional `max_scratch_bytes` (default 32 MiB) |
+
+`allspark_cublas_tile_cols` splits `N` into balanced multiples of the 32-column
+dequant block that fit `max_scratch_bytes`; `allspark_cublas_workspace_bytes`
+calls the same function, so the `torch::empty` size and the per-tile launches
+cannot diverge.  `restore_N32_K16_dequantize_rhs_w8a16` now takes the tile's
+starting column block, block count and row stride, so one kernel fills each
+slice.  Output columns are independent, so the tile order does not change the
+per-column arithmetic; for BF16, the cuBLAS call temporarily sets
+`CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION` and restores the previous
+math mode after the tiles, keeping FP32 accumulation identical to the
+single-call path.  A caller can restore the single-call path with
+`max_scratch_bytes=1 << 40`.  The forward dtype contract is unchanged: the
+output keeps the activation dtype, the packed weights and scales are never
+rewritten, and no dequantized weight survives the call.
+
+Measured with `scripts/bench_allspark_native_scratch.py` on a shared host whose
+selected GPUs were idle during each run: RTX 4090 (SM89, CUDA index 3) and RTX
+5090 (SM120, CUDA index 4), torch 2.15.0+cu132, FP16, median of eight
+CUDA-event batches.  The harness pinned each child process to the parent GPU's
+UUID and gave the baseline tree a private JIT build root so a shared extension
+cache could not mix architectures.
+
+| GPU | K x N | M | Group | Scratch before (MiB) | Scratch after (MiB) | Before (ms) | After (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4096 x 11008 | 1024 | -1 | 43.0 | 0.0 | 0.423 | 0.400 |
+| RTX 4090 | 4096 x 11008 | 2048 | -1 | 0.0 | 0.0 | 0.739 | 0.752 |
+| RTX 4090 | 4096 x 11008 | 16385 | -1 | 86.0 | 28.8 | 9.013 | 8.271 |
+| RTX 4090 | 4096 x 4096 | 16385 | -1 | 32.0 | 32.0 | 3.101 | 2.991 |
+| RTX 4090 | 4096 x 11008 | 2048 | 128 | 0.0 | 0.0 | 0.914 | 0.912 |
+| RTX 5090 | 4096 x 11008 | 1024 | -1 | 43.0 | 0.0 | 0.437 | 0.436 |
+| RTX 5090 | 4096 x 11008 | 2048 | -1 | 86.0 | 28.8 | 0.935 | 0.945 |
+| RTX 5090 | 4096 x 11008 | 16385 | -1 | 86.0 | 28.8 | 7.279 | 7.359 |
+| RTX 5090 | 4096 x 4096 | 16385 | -1 | 32.0 | 32.0 | 2.737 | 2.748 |
+| RTX 5090 | 4096 x 11008 | 2048 | 128 | 86.0 | 28.8 | 0.975 | 0.970 |
+
+The RTX 4090 cuBLAS path only runs above M=16384 (its Ada threshold), where
+the tiled kernel is also faster because the smaller RHS stays closer to L2.
+On RTX 5090 the default matrix is within the 3% noise floor; cuBLAS chooses a
+different internal kernel for narrower N, so some non-default shapes (for
+example K=8192/N=4096 or K=14336/N=4096) measure up to 7% slower at
+M=2048..12000.  The `max_scratch_bytes` argument restores the full-RHS path
+when a caller prefers that trade-off.  The regression is
+`tests/test_allspark_scratch_memory.py`; on `origin/main` its two memory nodes
+fail at 86.0 MiB and 43.0 MiB, while the bounded build reports 28.8 MiB and
+0.0 MiB.
+
 ## EXL3 kernel scratch
 
 `LinearEXL3.forward` reaches three writable buffers, and all three are consumed
