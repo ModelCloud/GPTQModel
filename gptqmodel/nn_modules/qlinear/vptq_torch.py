@@ -32,6 +32,7 @@ from ...utils.vptq import (
     vptq_packed_words,
 )
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     bias_narrows_losslessly,
@@ -1185,9 +1186,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     tiles.append(linear_wide_bias(wide_x, weight, tile_bias))
                     del weight
                 out = torch.cat(tiles, dim=-1).to(device=x.device)
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     def extra_repr(self) -> str:
         return (

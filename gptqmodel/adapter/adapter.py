@@ -417,8 +417,8 @@ class Lora(Adapter):
 
         pass
 
-    def apply(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Return the base output plus LoRA without modifying the base tensor."""
+    def apply(self, x: torch.Tensor, out: torch.Tensor, *, coefficient: float = 1.0) -> torch.Tensor:
+        """Add one LoRA update, scaling only the update after PEFT scaling."""
 
         if x.is_meta:
             # Shells can run before the adapter weights are bound. For bound
@@ -460,6 +460,7 @@ class Lora(Adapter):
             if (
                 not x.is_meta
                 and self._lora_scale_folded
+                and coefficient == 1.0
                 and out.dtype == compute_dtype
                 and projection.ndim == wide_b.ndim == 2
                 and out.ndim != 0
@@ -477,6 +478,8 @@ class Lora(Adapter):
                 # Preserve the PEFT order when folding the scale into B would
                 # overflow or flush a value in the stored adapter dtype (#5426).
                 update = update * self.lora_scale
+            if coefficient != 1.0:
+                update = update * coefficient
 
         # Align the flattened adapter update with the base output. TorchLinear
         # flattens the activation but restores the output rank before LoRA, so

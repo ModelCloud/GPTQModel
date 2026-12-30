@@ -15,9 +15,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.feature_norm import delta_rms_norm
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_prefix
+from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm
+from gptqmodel_torch.norm import offset_rms
 
 from ..gigachat_delta import GigaChatGatedDeltaNet
 from ..model_entry import TypedModelBase
@@ -90,12 +92,7 @@ class GigaChat35RMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
-        )
-        return self.weight * values.to(dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class GigaChat35ZeroCenteredRMSNorm(nn.Module):
@@ -105,13 +102,7 @@ class GigaChat35ZeroCenteredRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.to(torch.float32)
-        normalized = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.eps
-        )
-        return (normalized * (1.0 + self.weight.to(torch.float32))).to(
-            hidden_states.dtype
-        )
+        return offset_rms(hidden_states, self.weight, self.eps)
 
 
 class _GatedNormProjection(nn.Linear):
@@ -156,16 +147,10 @@ class GigaChat35ZeroCenteredGatedNorm(GigaChat35ZeroCenteredRMSNorm):
         self.gate_down_projection = _GatedNormProjection(16, hidden_size, bias=False)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        normalized = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.eps
-        )
-        scaled = normalized * (1.0 + self.weight.to(torch.float32))
-        up = self.gate_up_projection(scaled)
-        gate = self.gate_down_projection(F.silu(up))
+        scaled = offset_rms(hidden_states.float(), self.weight, self.eps)
+        gate = self.gate_down_projection(F.silu(self.gate_up_projection(scaled)))
         output = scaled * self.layernorm_gating_weight * torch.sigmoid(gate)
-        return output.to(dtype)
+        return output.to(hidden_states.dtype)
 
 
 def _build_norm(
@@ -217,22 +202,10 @@ class GigaChat35GatedDeltaRMSNorm(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor, gate: torch.Tensor | None = None
     ) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(
-            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
+        return delta_rms_norm(
+            hidden_states, gate, self.weight, self.variance_epsilon,
+            zero_centered=self.zero_centered, activation=self.activation,
         )
-        weight = self.weight.to(torch.float32)
-        if self.zero_centered:
-            weight = 1.0 + weight
-        values = values * weight
-        if gate is not None:
-            gate_values = gate.to(torch.float32)
-            if self.activation == "silu":
-                values = values * F.silu(gate_values)
-            else:
-                values = values * torch.sigmoid(gate_values)
-        return values.to(dtype)
 
 
 class GigaChat35RotaryEmbedding(RotaryEmbedding):

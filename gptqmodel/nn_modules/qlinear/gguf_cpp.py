@@ -26,6 +26,7 @@ from ...utils.backend import BACKEND
 from ...utils.ggml import GGML_VERSION_SYMBOL, ggml_version_at_least
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 from .gguf import _GGUF_TYPE_INFO, GGUFTorchLinear
@@ -2002,10 +2003,7 @@ class GGUFCppKernel(GGUFTorchLinear):
         else:
             output = self._forward_torch_cpu(x_flat, bias=self.bias).to(x_flat.dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 class GGUFCudaKernel(GGUFTorchLinear):
     # `llama-cpp-python` is not installed on this host, so the ggml CUDA bridge
@@ -2253,10 +2251,7 @@ class GGUFCudaKernel(GGUFTorchLinear):
         else:
             output = _finish_ggml_output(self, x_flat, self._forward_native(x_flat))
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
     def _forward_native(self, x_flat: torch.Tensor) -> torch.Tensor:

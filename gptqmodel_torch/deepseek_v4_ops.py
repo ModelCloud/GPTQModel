@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import norm as norm_ops
 from .activations import ACT2FN
 from .attention import repeat_kv
 from .llama_layers import clamped_glu
@@ -17,7 +18,7 @@ class DeepseekV4UnweightedRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, x):
-        scale = (x.float().square().mean(-1, keepdim=True) + self.variance_epsilon).rsqrt()
+        scale = norm_ops.inverse_rms(x.float(), self.variance_epsilon)
         return x * scale.to(x.dtype)
 
 
@@ -27,9 +28,7 @@ class DeepseekV4RMSNorm(DeepseekV4UnweightedRMSNorm):
         self.weight = nn.Parameter(torch.ones(width))
 
     def forward(self, hidden_states):
-        state = hidden_states.float()
-        variance = state.square().mean(-1, keepdim=True)
-        state = state * torch.rsqrt(variance + self.variance_epsilon)
+        state = norm_ops.normalize_rms(hidden_states.float(), self.variance_epsilon)
         return (self.weight * state).to(hidden_states.dtype)
 
 

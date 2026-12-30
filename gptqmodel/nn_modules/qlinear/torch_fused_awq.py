@@ -21,6 +21,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import TORCH_HAS_FUSED_OPS, dynamo_is_compiling
 from . import AWQuantLinear, detach_cpu_operand
+from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
 from ._cpu_int4pack_layout import runtime_int4pack_dense_weight
@@ -692,12 +693,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 # in FP32, add the stored bias there, and round once at output.
                 # The reconstructed weight stays call-local.
                 out = linear_wide_bias(x_flat, weight.t(), self.bias)
-        if self.adapter:
-            out = self.adapter.apply(x=x_flat, out=out)
-
-        if input_dtype == torch.float32:
-            out = out.to(torch.float32)
-
+        out = finish_adapter(x_flat, out, self.adapter, output_dtype=torch.float32 if input_dtype == torch.float32 else None)
         return out.reshape(out_shape)
 
     def assert_supported_dtype(self, dtype: torch.dtype):

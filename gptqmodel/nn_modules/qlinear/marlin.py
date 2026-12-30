@@ -57,6 +57,7 @@ from ...utils.marlin import (
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -782,7 +783,7 @@ class MarlinLinear(GPTQQuantLinear):
 
         if self.__dict__.get("_marlin_scale_fallback", False):
             out = self._forward_checkpoint_scales(x)
-            return self.adapter.apply(x=x, out=out) if self.adapter else out
+            return finish_adapter(x, out, self.adapter)
 
         scales = self.scales
         if scales.dtype != x.dtype:
@@ -827,10 +828,7 @@ class MarlinLinear(GPTQQuantLinear):
                 use_atomics=False,
             )
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 # Precompute permutations for Marlin weight and scale shuffling

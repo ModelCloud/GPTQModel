@@ -33,6 +33,7 @@ from ...quantization.fitq import MAX_ROT_IN, MAX_ROT_OUT
 from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import fitq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
@@ -589,9 +590,7 @@ class FITQLinear(WeightOnlyQuantLinear):
             del sign_out
             if self.bias is not None:
                 y.add_(self.bias.float())
-        if self.adapter is not None:
-            y = self.adapter.apply(x=x, out=y)
-        return y.to(dtype)
+        return finish_adapter(x, y, self.adapter, output_dtype=dtype)
 
     def extra_repr(self) -> str:
         return (

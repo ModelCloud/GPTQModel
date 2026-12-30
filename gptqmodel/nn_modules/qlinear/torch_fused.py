@@ -19,6 +19,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import TORCH_HAS_FUSED_OPS, dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._cpu_int4pack_layout import (
     bounded_checkpoint_gptq_weight,
@@ -936,12 +937,7 @@ class TorchFusedLinear(PackableQuantLinear):
                 dense_weight = self._dense_weight_for_activation(x)
             out = self._dense_matmul(x, dense_weight, self.bias).reshape(out_shape)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        if input_dtype == torch.float32:
-            out = out.to(torch.float32)
-
+        out = finish_adapter(x, out, self.adapter, output_dtype=torch.float32 if input_dtype == torch.float32 else None)
         return out
 
     def _needs_activation_gather(self, device_type: str) -> bool:

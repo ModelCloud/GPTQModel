@@ -2515,6 +2515,12 @@ class BaseQModel(nn.Module):
         invoke_with_effective_tree.__gptqmodel_tree_bound__ = True
         return invoke_with_effective_tree
 
+    def execution_plan(self):
+        """Inspect installed projections, current adapters and fusion decisions."""
+        from .execution_plan import ExecutionPlan
+
+        return ExecutionPlan(self.model, self._fusion_plan)
+
     def module_plan(self) -> ModulePlan:
         """Return the immutable module plan compiled for this model instance."""
 
@@ -6021,6 +6027,7 @@ class BaseQModel(nn.Module):
 
     def continuous_dispatch(
         self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None, kv_cache: PagedKVConfig | None = None,
+        group_adapters: bool = False,
     ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
@@ -6096,10 +6103,18 @@ class BaseQModel(nn.Module):
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv_cache=kv_cache,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
+            adapter_manager=getattr(self, "adapters", None), group_adapters=group_adapters,
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
             page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
             forward_context=model_global_state_lock().reader,
         )
+
+    @functools.cached_property
+    def adapters(self):
+        """Named LoRA bindings for eager generation and paged text requests."""
+        from ..adapter.manager import AdapterManager
+
+        return AdapterManager(self.model)
 
     @_global_state_reader
     def generate(self, inputs=None, **kwargs):
@@ -6122,7 +6137,8 @@ class BaseQModel(nn.Module):
             generate_context = torch.no_grad()
         else:
             generate_context = torch.inference_mode()
-        with generate_context:
+        scope = self.adapters.use(kwargs.pop("adapters")) if "adapters" in kwargs else nullcontext()
+        with generate_context, scope:
             # fix hf generate not applying correct pad token
             pad_token_id = kwargs.get("pad_token_id", None)
             if pad_token_id is None and self.tokenizer:

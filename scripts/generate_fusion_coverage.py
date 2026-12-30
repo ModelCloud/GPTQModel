@@ -73,16 +73,20 @@ def _summary(inventory):
     unqualified = len(inventory) - len(qualified)
     groups = sum(len(row.get("groups", ())) for row in qualified.values())
     cases = groups * 4
+    expert_types = ", ".join(f"`{key}`" for key, row in inventory.items() if "expert_profiles" in row)
     topology = len(qualified)
     total = cases + topology + 1
     return (
         f"The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)\n"
         f"accounts for all **{len(inventory)} registered model types**: **{len(qualified)} qualified** and "
-        f"**{unqualified} not\nqualified for the current executor**. Qualified means the real tiny native\n"
+        f"**{unqualified} not\nqualified for the standard dense executor**. Qualified means the real tiny native\n"
         f"model resolves the declared parents and the planner admits them. It does not\n"
-        f"mean every layer or quantization setting is compatible. In particular, expert\n"
-        f"paths remain excluded, and a model with an attention-only profile has no MoE\n"
-        f"expert fusion.\n\n"
+        f"mean every layer or quantization setting is compatible. The standard matrix\n"
+        f"excludes routed experts. The separate opt-in Torch GPTQ path supports\n"
+        f"{expert_types}. It requires\n"
+        f"routed experts with frozen LoRA on both projections. Enable it with\n"
+        f'`model.fuse(overrides={{"expert_gate_up": True}})`. Each routed expert shares\n'
+        f"one base multiplication across its own gate and up projections.\n\n"
         f"The native numerical matrix covers **{groups} qualified model/parent/family groups**, each\n"
         f"with GPTQ and AWQ, FP16 and BF16: **{cases} cases** using symmetric INT4,\n"
         f"`group_size=128`, `desc_act=False`, and Marlin on NVIDIA CUDA. All use separate\n"

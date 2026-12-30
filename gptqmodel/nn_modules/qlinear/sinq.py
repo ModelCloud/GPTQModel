@@ -29,6 +29,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
@@ -867,7 +868,7 @@ class SinqLinear(TorchLinear):
                 if wide_bias is not None and not defer_bias:
                     output = output + wide_bias
             if adapter is not None:
-                output = adapter.apply(x=x, out=output)
+                output = finish_adapter(x, output, adapter)
                 if defer_bias:
                     output = output + wide_bias
             if output.dtype != x.dtype:

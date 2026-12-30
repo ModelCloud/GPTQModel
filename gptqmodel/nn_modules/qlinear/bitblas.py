@@ -26,6 +26,7 @@ from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 
 
@@ -974,13 +975,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
         out = out_2d.view(*orig_shape, self.out_features)
         del out_2d
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        if input_dtype in self.SUPPORTS_DTYPES and out.dtype != input_dtype:
-            out = out.to(dtype=input_dtype)
-
-        return out
+        return finish_adapter(x, out, self.adapter, output_dtype=input_dtype if input_dtype in self.SUPPORTS_DTYPES else None)
 
     def _invoke_bitblas_matmul(self, args: List[torch.Tensor]) -> torch.Tensor:
         # BitBLAS launches its prebuilt CUDA library through ctypes, so the kernel executes in the

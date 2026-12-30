@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attn
+from gptqmodel_torch.feature_norm import frozen_batch_norm
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
@@ -24,9 +25,7 @@ class FrozenBatchNorm(nn.Module):
         self.running_var = nn.Buffer(torch.ones(channels))
 
     def forward(self, pixels):
-        scale = self.weight * torch.rsqrt(self.running_var + 1e-5)
-        offset = self.bias - self.running_mean * scale
-        return pixels * scale[None, :, None, None] + offset[None, :, None, None]
+        return frozen_batch_norm(pixels, self.weight, self.bias, self.running_mean, self.running_var)
 
 
 class DFineBackbone(nn.Module):

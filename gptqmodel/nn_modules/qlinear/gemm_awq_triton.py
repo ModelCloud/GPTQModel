@@ -30,6 +30,7 @@ from ...utils import has_gil_disabled
 from ...utils.backend import BACKEND
 from ...utils.kernel import get_kernel_config, resolve_kernel_config
 from ...utils.torch import HAS_XPU
+from ._adapter_output import finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 
 
@@ -495,12 +496,7 @@ class AwqGEMMTritonLinear(AWQuantLinear):
                     },
                 )
 
-        if input_dtype != torch.float16:
-            out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
+        out = finish_awq_output(x, out, self.adapter, input_dtype)
         return out.reshape(out_shape)
 
 

@@ -46,6 +46,7 @@ from ...utils.humming import (
 )
 from ...utils.marlin import replace_parameter
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 
 
 _HUMMING_ROCM_UNSUPPORTED = (
@@ -201,9 +202,7 @@ class _HummingKernelMixin:
         del output
         if result.dtype != input_dtype:
             result = result.to(input_dtype)
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-        return result
+        return finish_adapter(x, result, self.adapter)
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:

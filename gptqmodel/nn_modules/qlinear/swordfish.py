@@ -34,6 +34,7 @@ from ...utils.swordfish import (
     swordfish_runtime_error,
 )
 from ._activation import pack_activation
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     fp32_bias_operand,
@@ -583,10 +584,7 @@ class SwordfishLinear(GPTQQuantLinear):
             )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-
-        return result
+        return finish_adapter(x, result, self.adapter)
 
 
 def _unpack_cols_torch(
@@ -957,10 +955,7 @@ class AwqSwordfishLinear(AWQuantLinear):
             )
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
-        if self.adapter is not None:
-            result = self.adapter.apply(x=x, out=result)
-
-        return result
+        return finish_adapter(x, result, self.adapter)
 
 
 __all__ = ["SwordfishLinear", "AwqSwordfishLinear"]

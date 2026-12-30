@@ -6,6 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import norm as norm_ops
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .hybrid_config import lara_mini_config
 from .hybrid_decoder import HybridDecoder
@@ -23,13 +24,8 @@ class _LaraGatedNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states, gate):
-        input_dtype = hidden_states.dtype
-        x = hidden_states.float()
-        variance = x.pow(2).mean(-1, keepdim=True)
-        x = x * torch.rsqrt(variance + self.variance_epsilon)
-        x = self.weight.float() * x
-        x = x * F.silu(gate.float())
-        return x.to(input_dtype)
+        x = norm_ops.normalize_rms(hidden_states.float(), self.variance_epsilon)
+        return (self.weight.float() * x * F.silu(gate.float())).to(hidden_states.dtype)
 
 
 class _LaraDeltaNet(GatedDeltaNet):

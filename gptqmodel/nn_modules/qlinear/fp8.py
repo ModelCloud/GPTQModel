@@ -38,6 +38,7 @@ from ...utils.rocm import IS_ROCM
 from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
 from . import WeightOnlyQuantLinear, empty_linear_output
+from ._adapter_output import finish_adapter, finish_flat_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, fp32_epilogue_context, matmul_fp32_reduce
 
@@ -2349,12 +2350,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                         device=out.device, dtype=out.dtype
                     ).sum()
                     out = out + zero
-            if self.adapter:
-                flat = x.reshape(math.prod(x.shape[:-1]), x.shape[-1])
-                out = self.adapter.apply(
-                    x=flat,
-                    out=out.reshape(flat.shape[0], self.out_features),
-                ).reshape(out.shape)
+            if self.adapter is not None:
+                out = finish_flat_adapter(x, out, self.adapter, math.prod(x.shape[:-1]))
             return out
 
         original_shape = x.shape[:-1] + (self.out_features,)
@@ -2399,10 +2396,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if bias is not None:
             output = (output + bias.to(dtype=output.dtype)).to(x_flat.dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 __all__ = ["TorchFP8Linear"]

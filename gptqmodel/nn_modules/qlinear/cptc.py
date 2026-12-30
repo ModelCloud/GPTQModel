@@ -34,6 +34,7 @@ from ...utils.backend import BACKEND
 from ...utils.cptc import native_ops
 from ...utils.torch import as_torch_device
 from . import COMPILE_LEVEL, WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import CPTC_BIAS_DTYPES, cptc_tensor_rules
 from ._numerics import linear_wide_bias, tensor_device_context
 
@@ -615,9 +616,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     output.add_(self.bias.float().to(x.device))
             del signs
         output = output.to(x.dtype)
-        if self.adapter is not None:
-            output = self.adapter.apply(x=x, out=output)
-        return output
+        return finish_adapter(x, output, self.adapter)
 
     def extra_repr(self):
         return (

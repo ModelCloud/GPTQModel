@@ -17,6 +17,7 @@ from ...quantization.aqlm_codec import decode_aqlm_weight
 from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 
@@ -498,9 +499,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             del pending
         out = out.reshape(*x.shape[:-1], self.out_features)
 
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out.to(dtype=x.dtype)
+        return finish_adapter(x, out, self.adapter, output_dtype=x.dtype)
 
     def extra_repr(self) -> str:
         return (

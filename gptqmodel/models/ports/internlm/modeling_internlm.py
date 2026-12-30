@@ -10,6 +10,8 @@ does not implement that computation.
 import torch
 from torch import nn
 
+from gptqmodel_torch.nn import inverse_rms
+
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen2.modeling_qwen2 import Qwen2MLP as InternLMMLP
@@ -33,8 +35,7 @@ class InternLMRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        variance = hidden_states.float().square().mean(-1, keepdim=True)
-        normalized = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+        normalized = hidden_states * inverse_rms(hidden_states.float(), self.variance_epsilon)
         return self.weight * normalized.to(self.weight.dtype)
 
 

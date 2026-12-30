@@ -458,16 +458,24 @@ Each checkpoint tensor that is selected must resolve to one runtime owner, and
 each target must have a unique source and a compatible shape. Strict mode also
 checks missing and unexpected names against the plan before loading payloads.
 
+For projections replaced by `create_quant_module`, the source constructor
+determines whether each projection owns a bias. Both loading paths check
+converted keys after applying scope, skip and tied-weight rules. In permissive
+mode, a forbidden projection bias still raises. Loading a projection’s
+`qweight` also requires its declared bias unless explicitly skipped. A partial
+load of unrelated tensors can leave that projection untouched.
+
 | Invalid checkpoint | Previous behavior | Current behavior |
 | --- | --- | --- |
 | Two physical spellings target the same slot | Later payload overwrites the first | Reject the ambiguous plan |
+| Projection bias mismatch | Permissive load reports mismatch and continues | Reject before copying |
 | Strict missing owner | Apply available tensors and then reject | Reject before assigning |
 | Incompatible shape | May copy earlier tensors before rejecting | Reject before assigning |
 
 ```mermaid
 flowchart TD
     S["Read selected checkpoint headers"] --> R["Resolve runtime owners"]
-    R --> V["Validate uniqueness, shapes and strict census"]
+    R --> V["Validate uniqueness, shapes, projection bias and strict census"]
     V -->|Valid| P["Map and place planned tensor ranges"]
     V -->|Invalid| E["Report the validation error"]
 ```

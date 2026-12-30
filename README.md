@@ -26,6 +26,7 @@
 <p align="center">
     <a href="https://github.com/ModelCloud/GPTQModel/wiki">Documentation</a> ·
     <a href="https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md">Quantization guide</a> ·
+    <a href="docs/projection-execution.md">Projection execution</a> ·
     <a href="https://github.com/ModelCloud/GPTQModel/blob/main/docs/README.md">Reference index</a> ·
     <a href="https://github.com/ModelCloud/GPTQModel/releases">Releases</a>
 </p>

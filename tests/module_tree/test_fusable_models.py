@@ -156,6 +156,11 @@ def test_registry_has_explicit_fusion_qualification_for_every_alias():
             unsupported = set(row.get("unsupported_profiles", ()))
             actual = {p.name: list(p.roles) for p in profiles if p.name not in unsupported}
             assert actual == row["profiles"], key
+        elif "expert_profiles" in row:
+            assert row["reason"], key
+            assert isinstance(config, FusableConfig)
+            assert {p.name: list(p.roles) for p in config.profiles_for(key)} == row["expert_profiles"]
+            assert all(config.overrides.get(name) is False for name in row["expert_profiles"])
         else:
             assert row["reason"], key
             if row.get("unsupported_profiles"):

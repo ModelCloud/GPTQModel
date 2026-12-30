@@ -17,6 +17,7 @@ from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
 from ...utils.rocm import IS_ROCM
 from . import gguf_bias_cuda
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._runtime_cache import tensor_cache_key
 from .gguf import GGUFTorchLinear, _unpack_q4_k_scale_min_torch, gguf_tensor_qtype
@@ -2630,10 +2631,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
         if self.bias is None and input_dtype != output.dtype:
             output = output.to(dtype=input_dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 __all__ = [
