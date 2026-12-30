@@ -660,3 +660,24 @@ def test_mxfp8_cuda_without_triton(monkeypatch, dtype):
     dense = weight.view(torch.float8_e4m3fn).double() * factors.repeat_interleave(32, dim=1)
     expected = x.double() @ dense.T + bias
     torch.testing.assert_close(actual, expected.to(dtype), atol=0, rtol=0, equal_nan=True)
+
+
+def test_native_wxa16_skips_triton_launch_planning(monkeypatch):
+    from gptqmodel.utils import nvfp4_cuda, nvfp4_triton
+
+    if not torch.cuda.is_available() or not nvfp4_cuda.gemm_supported(torch.device("cuda")):
+        pytest.skip("native MMA requires SM89+")
+
+    def unexpected(*args):
+        pytest.fail("native CUDA should skip Triton launch planning")
+
+    monkeypatch.setattr(nvfp4_triton, "_pick_tiles", unexpected)
+    x = torch.ones((1, 128), device="cuda", dtype=torch.float16)
+    expected = x.new_full((1, 16), 128)
+    for fn, width, code, scale in (
+        (nvfp4_triton.nvfp4_w4a16_linear, 64, 34, 56),
+        (nvfp4_triton.mxfp8_w8a16_linear, 128, 56, 127),
+    ):
+        weights = x.new_full((16, width), code, dtype=torch.uint8)
+        scales = weights.new_full((16, 512 // width), scale)
+        torch.testing.assert_close(fn(x, weights, scales), expected)

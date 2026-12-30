@@ -12,7 +12,6 @@ import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
 from gptqmodel.nn_modules.qlinear.gguf_cpp import GGUFCppKernel, GGUFCudaKernel
-from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel, triton_available as gguf_triton_available
 
 
 @dataclass(frozen=True)
@@ -79,15 +78,7 @@ def _bench(fn: Callable[[], torch.Tensor], *, device: str, warmup: int, trials: 
     return samples, last
 
 
-def _supports_triton(case: BenchCase) -> bool:
-    return gguf_triton_available() and case.bits in {"q4_k_s", "q4_k_m", "q5_k_s", "q5_k_m", "q6_k"}
-
-
-def _build_modules(
-    case: BenchCase,
-    *,
-    dtype: torch.dtype,
-) -> tuple[GGUFTorchLinear, GGUFCppKernel, GGUFCudaKernel, GGUFTritonKernel | None]:
+def _build_modules(case: BenchCase, *, cuda: bool):
     torch.manual_seed(0)
     linear = nn.Linear(case.in_features, case.out_features, bias=case.bias, dtype=torch.float16).cpu().eval()
     with torch.no_grad():
@@ -95,57 +86,24 @@ def _build_modules(
         if linear.bias is not None:
             linear.bias.normal_(mean=0.0, std=0.01)
 
-    torch_kernel = GGUFTorchLinear(
-        bits=case.bits,
-        group_size=-1,
-        sym=True,
-        desc_act=False,
-        in_features=case.in_features,
-        out_features=case.out_features,
-        bias=case.bias,
-        register_buffers=True,
-    ).eval()
+    kwargs = {
+        "bits": case.bits, "group_size": -1, "sym": True, "desc_act": False,
+        "in_features": case.in_features, "out_features": case.out_features,
+        "bias": case.bias, "register_buffers": True,
+    }
+    torch_kernel = GGUFTorchLinear(**kwargs).eval()
     torch_kernel.pack_original(linear, scales=None, zeros=None)
-
-    cpu_kernel = GGUFCppKernel(
-        bits=case.bits,
-        group_size=-1,
-        sym=True,
-        desc_act=False,
-        in_features=case.in_features,
-        out_features=case.out_features,
-        bias=case.bias,
-        register_buffers=True,
-    ).eval()
-    cpu_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
-
-    cuda_kernel = GGUFCudaKernel(
-        bits=case.bits,
-        group_size=-1,
-        sym=True,
-        desc_act=False,
-        in_features=case.in_features,
-        out_features=case.out_features,
-        bias=case.bias,
-        register_buffers=True,
-    ).eval()
-    cuda_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
+    native = (GGUFCudaKernel if cuda else GGUFCppKernel)(**kwargs).eval()
+    native.load_state_dict(torch_kernel.state_dict(), strict=True)
 
     triton_kernel = None
-    if _supports_triton(case):
-        triton_kernel = GGUFTritonKernel(
-            bits=case.bits,
-            group_size=-1,
-            sym=True,
-            desc_act=False,
-            in_features=case.in_features,
-            out_features=case.out_features,
-            bias=case.bias,
-            register_buffers=True,
-        ).eval()
-        triton_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
+    if cuda and case.bits in {"q4_k_s", "q4_k_m", "q5_k_s", "q5_k_m", "q6_k"}:
+        from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel, triton_available
 
-    return torch_kernel, cpu_kernel, cuda_kernel, triton_kernel
+        if triton_available():
+            triton_kernel = GGUFTritonKernel(**kwargs).eval()
+            triton_kernel.load_state_dict(torch_kernel.state_dict(), strict=True)
+    return torch_kernel, native, triton_kernel
 
 
 def _mean(values: list[float]) -> float:
@@ -153,7 +111,7 @@ def _mean(values: list[float]) -> float:
 
 
 def _run_cpu(case: BenchCase, *, dtype: torch.dtype, warmup: int, trials: int) -> tuple[list[list[str]], list[str]]:
-    torch_kernel, cpu_kernel, _, _ = _build_modules(case, dtype=dtype)
+    torch_kernel, cpu_kernel, _ = _build_modules(case, cuda=False)
     x = torch.randn(case.rows, case.in_features, dtype=dtype, device="cpu")
 
     torch_trials, torch_out = _bench(lambda: torch_kernel(x), device="cpu", warmup=warmup, trials=trials)
@@ -184,7 +142,7 @@ def _run_cpu(case: BenchCase, *, dtype: torch.dtype, warmup: int, trials: int) -
 
 
 def _run_cuda(case: BenchCase, *, dtype: torch.dtype, warmup: int, trials: int) -> tuple[list[list[str]], list[str]]:
-    torch_kernel, _, cuda_kernel, triton_kernel = _build_modules(case, dtype=dtype)
+    torch_kernel, cuda_kernel, triton_kernel = _build_modules(case, cuda=True)
     torch_kernel = torch_kernel.to("cuda")
     cuda_kernel = cuda_kernel.to("cuda")
     if triton_kernel is not None:

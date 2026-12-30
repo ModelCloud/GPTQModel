@@ -667,7 +667,6 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
     a persistent BF16 or FP32 weight copy. The reduction is numerically close
     to dense FP32 GEMM but may use a different summation order.
     """
-    _require_triton()
     if not x.is_cuda or x.dtype != torch.float32 or x.ndim < 1:
         raise ValueError("gptqmodel_nfx.nf12.linear_fp32 needs a CUDA FP32 activation")
     if x.shape[-1] != weight.shape[1] or x.device != weight.device:
@@ -701,6 +700,7 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
         return result
     out = torch.empty((*x.shape[:-1], output_n), dtype=torch.float32, device=x.device)
     if m and output_n:
+        _require_triton()
         gate_view = (_get_gate_view(weight) if rows is None and n in (128, 384) and k == 5120
                      and (m == 1 or (m == 6 and _staged_b1)) else None)
         if gate_view is not None:
@@ -741,7 +741,6 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
 def linear_fp32_staged_b1(x: torch.Tensor, weight: NF12Weight,
                           bias: torch.Tensor | None = None) -> torch.Tensor:
     """Fuse FP32 staged rows while retaining each ordinary B1 reduction tree."""
-    _require_triton()
     return linear_fp32(x, weight, bias, _staged_b1=True)
 
 

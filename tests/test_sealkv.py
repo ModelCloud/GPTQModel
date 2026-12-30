@@ -2645,7 +2645,7 @@ def test_sealkv_encode_pointer_cache_does_not_pin_scratch(monkeypatch):
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
-@pytest.mark.parametrize("width,rows", [(32, 4096), (128, 512)])
+@pytest.mark.parametrize("width,rows", [(32, 4096), (64, 2304), (128, 512)])
 @pytest.mark.parametrize("bits", [2, 3, 4])
 def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
     from gptqmodel.utils import sealkv_cuda

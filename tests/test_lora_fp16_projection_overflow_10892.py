@@ -211,12 +211,19 @@ def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows, rank):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
 @pytest.mark.parametrize("tile", [512, 1024, 2048])
-def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
+def test_streamed_lora_prefill_finishes_partial_tile_once(tile, monkeypatch):
     rows, inputs, outputs = 2048, 128, 2112
     module = _torchlinear(1.0, "cuda", inputs=inputs, outputs=outputs)
-    from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
+    from gptqmodel.nn_modules.qlinear import _packed_cuda
+    from gptqmodel.nn_modules.qlinear import torch as backend
 
-    if _fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89"):
+    native = not torch.version.hip and _packed_cuda.driver is not None and torch.cuda.get_device_capability()[0] >= 8
+    if native:
+        # Exercise the Ada policy on available CUDA hardware without Triton.
+        monkeypatch.setattr(backend, "_fused_arch_key", lambda device: "sm_89")
+        monkeypatch.setattr(backend, "triton_dequant", None)
+        module._triton_dequant_enabled = False
+    elif backend._fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89"):
         pytest.skip("Requires a tuned LoRA prefill target")
     module.scales[:, -64:].mul_(0.5)
     module.post_init()
@@ -230,7 +237,7 @@ def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
         lora_B=(factors / 16).expand(16, -1).contiguous(),
     )
     x = torch.full((rows, inputs), 512.0, dtype=torch.float16, device="cuda")
-    if not module._triton_dequant_enabled or not module._can_use_triton_dequant():
+    if not native and not (module._triton_dequant_enabled and module._can_use_triton_dequant()):
         pytest.skip("Requires Triton dequantization")
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
         assert module._should_use_streaming(x)

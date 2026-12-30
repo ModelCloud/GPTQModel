@@ -10,7 +10,6 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.gguf import GGUFTorchLinear
-from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel, triton_available as gguf_triton_triton_available
 
 
 @dataclass(frozen=True)
@@ -94,8 +93,11 @@ def _run_case(
         and device == "cuda"
         and dtype == torch.float16
         and module.gguf_tensor_qtype in {"Q4_K", "Q5_K", "Q6_K"}
-        and gguf_triton_triton_available()
     )
+    if can_bench_triton:
+        from gptqmodel.nn_modules.qlinear.gguf_triton import GGUFTritonKernel, triton_available
+
+        can_bench_triton = triton_available()
     if can_bench_triton:
         triton_module = GGUFTritonKernel(
             bits=case.bits,
