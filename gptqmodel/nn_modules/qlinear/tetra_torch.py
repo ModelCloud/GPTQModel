@@ -24,6 +24,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context
+from ._pack_validation import validate_pack_tensor
 
 
 def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
@@ -263,82 +264,164 @@ class TetraLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def _validate_loaded_state(self) -> None:
-        expected = {
-            self.CODE_BUFFER: (self.out_features, self.nblocks, 6),
-            "row_scales": (self.out_features,),
-            "gain_centroids": (2,),
-            "rotation_signs": (self.in_features,),
-            "rotation_small": (self.rotation_k, self.rotation_k),
-        }
-        if self.tail_len:
-            expected["tail"] = (self.out_features, self.tail_len)
-        for name, shape in expected.items():
-            tensor = getattr(self, name, None)
-            if not isinstance(tensor, torch.Tensor):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: missing buffer `{name}`."
-                )
-            if tuple(tensor.shape) != shape:
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` has shape "
-                    f"{tuple(tensor.shape)}, expected {shape}."
-                )
+        context = f"{type(self).__name__} `{self.name}`"
         if self.rotation_m * self.rotation_k != self.in_features:
             raise ValueError(
-                f"{type(self).__name__} `{self.name}`: rotation factors do not span in_features."
+                f"{context}: rotation factors do not span in_features."
+            )
+        required = [
+            self.CODE_BUFFER,
+            "row_scales",
+            "gain_centroids",
+            "rotation_signs",
+            "rotation_small",
+        ]
+        if self.tail_len:
+            required.append("tail")
+        for name in required:
+            if not isinstance(getattr(self, name, None), torch.Tensor):
+                raise ValueError(f"{context}: missing buffer `{name}`.")
+        tail = getattr(self, "tail", None) if self.tail_len else None
+        self._validate_payload_tensors(
+            context=context,
+            codes=getattr(self, self.CODE_BUFFER, None),
+            row_scales=getattr(self, "row_scales", None),
+            gain_centroids=getattr(self, "gain_centroids", None),
+            rotation_signs=getattr(self, "rotation_signs", None),
+            rotation_small=getattr(self, "rotation_small", None),
+            tail=tail,
+            bias=getattr(self, "bias", None),
+            validate_dtypes=False,
+        )
+
+    def _validate_payload_tensors(
+        self,
+        *,
+        context: str,
+        codes,
+        row_scales,
+        gain_centroids,
+        rotation_signs,
+        rotation_small,
+        tail,
+        bias=None,
+        validate_dtypes: bool = True,
+    ) -> None:
+        code_dtype = torch.uint8 if validate_dtypes else None
+        float_dtype = torch.float32 if validate_dtypes else None
+        validate_pack_tensor(
+            codes,
+            context=context,
+            field=self.CODE_BUFFER,
+            shape=(self.out_features, self.nblocks, 6),
+            dtype=code_dtype,
+        )
+        validate_pack_tensor(
+            row_scales,
+            context=context,
+            field="row_scales",
+            shape=(self.out_features,),
+            dtype=float_dtype,
+        )
+        validate_pack_tensor(
+            gain_centroids,
+            context=context,
+            field="gain_centroids",
+            shape=(2,),
+            dtype=float_dtype,
+        )
+        validate_pack_tensor(
+            rotation_signs,
+            context=context,
+            field="rotation_signs",
+            shape=(self.in_features,),
+            dtype=float_dtype,
+        )
+        validate_pack_tensor(
+            rotation_small,
+            context=context,
+            field="rotation_small",
+            shape=(self.rotation_k, self.rotation_k),
+            dtype=float_dtype,
+        )
+        if tail is not None:
+            validate_pack_tensor(
+                tail,
+                context=context,
+                field="tail",
+                shape=(self.out_features, self.tail_len),
+                dtype=float_dtype,
+            )
+        if bias is not None:
+            validate_pack_tensor(
+                bias,
+                context=context,
+                field="bias",
+                shape=(self.out_features,),
+                dtype=float_dtype,
             )
         for name in ("row_scales", "gain_centroids"):
-            tensor = getattr(self, name)
+            tensor = row_scales if name == "row_scales" else gain_centroids
             if not bool((torch.isfinite(tensor) & (tensor > 0)).all()):
                 raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"{context}: buffer `{name}` must be "
                     "finite and positive."
                 )
-        signs = self.rotation_signs
+        signs = rotation_signs
         magnitude = signs.abs()
         if not bool(((magnitude >= self.MIN_ROTATION_MAGNITUDE) & (magnitude <= 1)).all()):
             raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `rotation_signs` must "
+                f"{context}: buffer `rotation_signs` must "
                 f"have magnitudes in [{self.MIN_ROTATION_MAGNITUDE}, 1]."
             )
-        small = self.rotation_small
+        small = rotation_small
         if not bool((torch.isfinite(small) & (small.abs() <= 1.0 + 1e-5)).all()):
             raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `rotation_small` must be "
+                f"{context}: buffer `rotation_small` must be "
                 "finite with entries in [-1, 1]."
             )
-        if self.tail_len and not bool(torch.isfinite(self.tail).all()):
+        if tail is not None and not bool(torch.isfinite(tail).all()):
             raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `tail` contains non-finite values."
+                f"{context}: buffer `tail` contains non-finite values."
             )
-        bias = getattr(self, "bias", None)
         if bias is not None and bias.device.type != "meta":
             if not bool(torch.isfinite(bias).all()):
                 raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: bias contains non-finite values."
+                    f"{context}: bias contains non-finite values."
                 )
-        self._validate_decoded_range()
+        self._validate_decoded_range(
+            codes=codes,
+            row_scales=row_scales,
+            gain_centroids=gain_centroids,
+        )
 
-    def _validate_decoded_range(self) -> None:
+    def _validate_decoded_range(self, *, codes=None, row_scales=None, gain_centroids=None) -> None:
         """Reject row/gain products whose FP32 decode overflows."""
 
+        codes = self.codes if codes is None else codes
+        row_scales = self.row_scales if row_scales is None else row_scales
+        gain_centroids = self.gain_centroids if gain_centroids is None else gain_centroids
         if (
-            self.row_scales.device.type == "meta"
-            or self.gain_centroids.device.type == "meta"
-            or self.row_scales.numel() == 0
-            or self.gain_centroids.numel() == 0
+            codes.device.type == "meta"
+            or row_scales.device.type == "meta"
+            or gain_centroids.device.type == "meta"
+            or row_scales.numel() == 0
+            or gain_centroids.numel() == 0
         ):
             return
-        row_max = float(self.row_scales.double().amax().item())
-        gain_max = float(self.gain_centroids.double().amax().item())
+        row_max = float(row_scales.double().amax().item())
+        gain_max = float(gain_centroids.double().amax().item())
         safe_limit = float(torch.finfo(torch.float32).max) * (1.0 - 2.0**-20)
         if row_max * gain_max <= safe_limit:
             return
         block = self.nblocks * DIM
         chunk = max(1, (1 << 20) // max(1, block))
+        tables = self.codec_tables(codes.device)
         for start in range(0, self.out_features, chunk):
             end = min(self.out_features, start + chunk)
-            decoded = self._decode_rows(start, end)
+            decoded = self._decode_tensor_rows(
+                codes, row_scales, gain_centroids, tables, start, end
+            )
             if not bool(torch.isfinite(decoded).all()):
                 raise ValueError(
                     f"{type(self).__name__} `{self.name}`: packed weights decode to "
@@ -395,51 +478,80 @@ class TetraLinear(WeightOnlyQuantLinear):
         del kwargs
         if tetra_result is None:
             raise ValueError("TetraLinear.pack requires a `tetra_result` from the Tetra quantizer.")
+        context = f"{type(self).__name__} `{self.name}`"
         bias = None if linear is None else getattr(linear, "bias", None)
-        if not hasattr(self, "codes"):
-            self._allocate_buffers(bias=bias is not None)
-        device = self.codes.device
-        self.codes.data.copy_(
-            tetra_result.codes.to(device=device, dtype=torch.uint8)
-        )
-        self.row_scales.data.copy_(
-            tetra_result.row_scales.to(device=device, dtype=torch.float32)
-        )
-        self.gain_centroids.data.copy_(
-            tetra_result.gain_centroids.to(device=device, dtype=torch.float32)
-        )
-        self.rotation_signs.data.copy_(
-            tetra_result.rotation_signs.to(device=device, dtype=torch.float32)
-        )
-        self.rotation_small.data.copy_(
-            tetra_result.rotation_small.to(device=device, dtype=torch.float32)
-        )
-        if self.tail_len:
-            self.tail.data.copy_(
-                tetra_result.tail.to(device=device, dtype=torch.float32)
+        if (
+            tetra_result.rotation_m != self.rotation_m
+            or tetra_result.rotation_k != self.rotation_k
+        ):
+            raise ValueError(
+                f"{context}: rotation factors ({tetra_result.rotation_m}, "
+                f"{tetra_result.rotation_k}) do not match ({self.rotation_m}, "
+                f"{self.rotation_k})."
             )
+        self._validate_payload_tensors(
+            context=context,
+            codes=tetra_result.codes,
+            row_scales=tetra_result.row_scales,
+            gain_centroids=tetra_result.gain_centroids,
+            rotation_signs=tetra_result.rotation_signs,
+            rotation_small=tetra_result.rotation_small,
+            tail=tetra_result.tail,
+        )
+        stored_bias = None
         if bias is not None:
-            if getattr(self, "bias", None) is None:
+            if hasattr(self, "codes") and getattr(self, "bias", None) is None:
                 raise ValueError(
-                    f"TetraLinear `{self.name}`: received a bias but the module was built without one."
+                    f"{context}: received a bias but the module was built without one."
                 )
-            source = bias.detach().to(device=device)
+            if not isinstance(bias, torch.Tensor):
+                raise ValueError(f"{context}: bias must be a torch.Tensor.")
+            if tuple(bias.shape) != (self.out_features,):
+                raise ValueError(
+                    f"{context}: bias must have shape {(self.out_features,)}, "
+                    f"got {tuple(bias.shape)}."
+                )
+            source = bias.detach()
             stored = source.to(torch.float32)
             if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
                 raise ValueError(
-                    f"TetraLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                    f"{context}: bias values cannot be stored exactly as float32."
                 )
-            self.bias.data.copy_(stored)
+            if not bool(torch.isfinite(stored).all()):
+                raise ValueError(f"{context}: bias must be finite.")
+            stored_bias = stored
+
+        device = self.codes.device if hasattr(self, "codes") else torch.get_default_device()
+        codes = tetra_result.codes.to(device=device)
+        row_scales = tetra_result.row_scales.to(device=device)
+        gain_centroids = tetra_result.gain_centroids.to(device=device)
+        rotation_signs = tetra_result.rotation_signs.to(device=device)
+        rotation_small = tetra_result.rotation_small.to(device=device)
+        tail = tetra_result.tail.to(device=device)
+        if not hasattr(self, "codes"):
+            self._allocate_buffers(bias=bias is not None)
+        self.codes.data.copy_(codes)
+        self.row_scales.data.copy_(row_scales)
+        self.gain_centroids.data.copy_(gain_centroids)
+        self.rotation_signs.data.copy_(rotation_signs)
+        self.rotation_small.data.copy_(rotation_small)
+        if self.tail_len:
+            self.tail.data.copy_(tail)
+        if stored_bias is not None:
+            self.bias.data.copy_(stored_bias.to(device=device))
         self._validate_loaded_state()
         self.clear_weight_cache()
 
-    def _unpack_words(self, codes: Optional[torch.Tensor] = None) -> torch.Tensor:
-        codes = self.codes if codes is None else codes
+    @staticmethod
+    def _unpack_codes(codes: torch.Tensor) -> torch.Tensor:
         codes = codes.to(torch.int64)
         words = torch.zeros(codes.shape[:-1], dtype=torch.int64, device=codes.device)
         for index in range(6):
             words |= codes[..., index] << (8 * index)
         return words.reshape(-1)
+
+    def _unpack_words(self, codes: Optional[torch.Tensor] = None) -> torch.Tensor:
+        return self._unpack_codes(self.codes if codes is None else codes)
 
     def _decode_tile_rows(self) -> int:
         """Rows decoded per GEMM tile; ``out_features`` means one full decode."""
@@ -456,37 +568,55 @@ class TetraLinear(WeightOnlyQuantLinear):
         rows = max(1, budget // block)
         return min(rows, self.out_features)
 
-    def _decode_rows(self, start: int, end: int) -> torch.Tensor:
+    def _decode_tensor_rows(
+        self,
+        codes: torch.Tensor,
+        row_scales: torch.Tensor,
+        gain_centroids: torch.Tensor,
+        tables,
+        start: int,
+        end: int,
+    ) -> torch.Tensor:
         if self.nblocks == 0:
             return torch.empty(
-                (end - start, 0), dtype=torch.float32, device=self.codes.device
+                (end - start, 0), dtype=torch.float32, device=codes.device
             )
-        words = self._unpack_words(self.codes[start:end])
-        row_scales = (
-            self.row_scales[start:end]
+        words = self._unpack_codes(codes[start:end])
+        scales = (
+            row_scales[start:end]
             .unsqueeze(1)
             .expand(end - start, self.nblocks)
             .reshape(-1)
         )
-        if self.codes.device.type == "cpu":
+        if codes.device.type == "cpu":
             # The blockwise decoder is tuned for CPU caches and avoids the
             # int64 point copy on the tiled path.
             weights = self.decode_weights(
                 words,
-                row_scales,
-                self.gain_centroids.float(),
-                self._get_tables(),
+                scales,
+                gain_centroids.float(),
+                tables,
             )
         else:
             # Accelerators run the vectorized gather an order of magnitude
             # faster, and it matches the full-layer decode exactly.
             weights, _ = self.decode_words(
                 words,
-                row_scales,
-                self.gain_centroids.float(),
-                self._get_tables(),
+                scales,
+                gain_centroids.float(),
+                tables,
             )
         return weights.reshape(end - start, self.nblocks * DIM)
+
+    def _decode_rows(self, start: int, end: int) -> torch.Tensor:
+        return self._decode_tensor_rows(
+            self.codes,
+            self.row_scales,
+            self.gain_centroids,
+            self._get_tables(),
+            start,
+            end,
+        )
 
     def _decode_weights(self) -> torch.Tensor:
         """Decode the whole layer; used when tiling would not pay off."""
