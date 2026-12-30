@@ -327,3 +327,31 @@ Introduced in [PR #3999](https://github.com/ModelCloud/GPTQModel/pull/3999) for
 [issue #3982](https://github.com/ModelCloud/GPTQModel/issues/3982). The
 range-safe decode gate was added for
 [issue #5738](https://github.com/ModelCloud/GPTQModel/issues/5738) in PR #5920.
+
+## Native decode and reduction dispatch
+
+| Operation | Previous path | Current selection |
+| --- | --- | --- |
+| TorchLinear continuous INT3 | Triton or Torch | CUDA for eligible evaluation, with the original choices for unsupported layouts and wide FP32 |
+| AWQ and Paro weight expansion | Triton | CUDA for supported inputs. Paro prefers Triton for 16-bit outputs above 16,777,216 elements when available. |
+| MXFP8 W8A16 | Triton decode | CUDA for small batches and weights, or when Triton is absent |
+| NF28 | Triton plane decode and reduction | CUDA for eligible planes and split-K reductions. Flat untagged small prefill keeps its Triton finish. |
+| SealKV scale fitting | Triton or Torch | CUDA or Torch |
+
+```mermaid
+flowchart TD
+    A[TorchLinear.dequantize_weight] --> B{Continuous INT3 eval, one iteration, no scale gradient?}
+    B -->|No| F{Triton enabled and eligible?}
+    B -->|Yes| C{FP32 above 16M elements and Triton enabled?}
+    C -->|Yes| F
+    C -->|No| D["_int3_cuda.decode checks SM80+, layout and dtype"]
+    D -->|Unsupported| F
+    D -->|Supported| E[cutlass_int3_decode]
+    F -->|Yes| G[_dequantize_weight_triton]
+    F -->|No| H[Portable Torch decode]
+    E --> I[Range-checked output]
+    G --> I
+    H --> I
+    E -. Launch failure .-> J[Raise CUDA error]
+    style J fill:#fcc,color:#111
+```
