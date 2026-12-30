@@ -239,7 +239,7 @@ compatible deployment engine.
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
 
-SealKV bounds CUDA trellis backtrace and grouped rotation staging with persistent encoder programs, strided grouped rotation and one dense materialization destination; see [SealKV encode scratch](docs/kernel-scratch-lifecycle.md#sealkv-encode-scratch) and [SealKV cache](docs/turboquant.md#sealkv).
+SealKV bounds CUDA trellis backtrace and grouped rotation staging with persistent encoder programs, strided grouped rotation and one dense materialization destination. Arena growth resizes one field at a time, beam reorder and batch repeat write packed fields directly, and large unpaired prefills stage one FP32 rotated operand at a time; see [SealKV encode scratch](docs/kernel-scratch-lifecycle.md#sealkv-encode-scratch), [SealKV arena growth and batch transforms](docs/kernel-scratch-lifecycle.md#sealkv-arena-growth-and-batch-transforms), and [SealKV cache](docs/turboquant.md#sealkv).
 
 GPTQ's quantization block pass writes quantized columns back into the working FP32 weight and uses bounded block and permutation scratch; its fallback and embedding passes reuse one working FP32 plane with bounded diagnostic, permutation and column-error chunks; see [GPTQ quantization block scratch](docs/kernel-scratch-lifecycle.md#gptq-quantization-block-scratch) and [GPTQ fallback and embedding quantization scratch](docs/kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch).
 

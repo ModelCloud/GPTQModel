@@ -4112,6 +4112,110 @@ the Torch codec oracle. Reproduce the table with
 See [SealKV encode scratch and chunked staging](turboquant.md#sealkv-encode-scratch-and-chunked-staging)
 and [SealKV persistent encode and grouped rotation](turboquant.md#sealkv-persistent-encode-and-grouped-rotation).
 
+## SealKV arena growth and batch transforms
+
+Three residual SealKV scratch peaks survived the bounded encoder work:
+`_stage_arena` allocated a complete replacement arena beside the old one,
+`_transform_packed_batch` merged all compatible packed groups into a full
+staging tensor before reordering or repeating them, and `_seal_block` paired
+both FP32 rotation operands even for large prefill groups that could not use
+the paired encoder (including unequal-width groups).
+
+Growing an existing arena now resizes one field at a time with
+`Tensor.resize_`, preserving the used prefix and replacing only that field's
+storage. The new arena mapping shares the same field tensors, so old
+`_ArenaBlock` views remain valid and a partial resize cannot corrupt earlier
+fields. `reorder_cache` and `batch_repeat_interleave` share one index vector
+and write each compatible packed field directly into its final allocation with
+`torch.index_select(..., out=...)`; no merged staging tensor is created.
+Large `_seal_block` calls outside the paired-encoder limit rotate key and
+value rows one operand at a time and release each FP32 rotation buffer after
+its encode, while small equal-width groups that use `center_encode_pair`
+retain the combined buffer.
+
+[Implementation](../gptqmodel/utils/sealkv.py) ·
+[Tests](../tests/test_sealkv.py)
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full arena replacement"]
+        A0["_stage_arena"] --> B0["allocate every field<br/>at new capacity"]
+        B0 --> C0["copy old prefix"]
+        C0 --> D0["drop complete old arena"]
+    end
+    subgraph NEW["After: per-field resize"]
+        A1["_stage_arena"] --> B1{"Arena exists?"}
+        B1 -- Yes --> C1["resize_ one field<br/>preserve prefix"]
+        C1 --> D1["replace field tensor<br/>old storage freed"]
+        D1 --> B1
+        B1 -- No --> E1["allocate fresh arena"]
+        C1 -. Allocation failure .-> X1["prior fields and prefix stay valid"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: merged staging copy"]
+        A2["reorder_cache / batch_repeat_interleave"] --> B2["torch.cat up to 128 packed groups"]
+        B2 --> C2["transform merged tensor"]
+        C2 --> D2["split transformed blocks"]
+    end
+    subgraph NEW2["After: direct indexed destination"]
+        A3["_index_transform_packed_batch"] --> B3["allocate final field shape"]
+        B3 --> C3["index_select each group slice<br/>out=destination slice"]
+        C3 --> D3["split destination into blocks"]
+        C3 -. Invalid index .-> X3["old cache stays intact"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X3 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD3["Before: paired rotation for every prefill group"]
+        A4["_seal_block grouped rows"] --> B4["rotate_pair_for_sealing_stacked<br/>two FP32 operands live"]
+        B4 --> C4["mean reduction"]
+        C4 --> D4["per-name center_encode"]
+    end
+    subgraph NEW3["After: sequential rotation outside paired encode"]
+        A5["_seal_block grouped rows"] --> B5{"Pair encode eligible?"}
+        B5 -- Yes --> C5["rotate_pair_for_sealing_stacked"]
+        B5 -- No --> D5["rotate one operand"]
+        D5 --> E5["mean and center_encode"]
+        E5 --> F5["release rotation buffer"]
+        F5 --> D5
+    end
+```
+
+Measured on an idle NVIDIA GeForce RTX 4090 (GPU 3, SM89), torch
+2.15.0+cu132, Triton 3.9.0, over two alternating base/candidate rounds. Each
+case is a Qwen3-8B-shaped layer (batch 1, eight KV heads, head width 128,
+K4V2). Peaks are `torch.cuda.max_memory_allocated` deltas; stage and decode
+latencies are medians of nine synchronized calls.
+
+| Measurement | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Initial 8,192-token prefill peak | 30.86 MiB | 26.61 MiB | -4.25 MiB (-13.8%) |
+| 8,192-token chunk after a 384-token prefix, `_stage` peak | 14.63 MiB | 10.38 MiB | -4.25 MiB (-29.0%) |
+| Arena growth on a capacity crossing, peak | 7.40 MiB | 4.38 MiB | -3.02 MiB (-40.8%) |
+| Batch repeat over an 8,192-token packed cache, peak | 22.35 MiB | 15.90 MiB | -6.45 MiB (-28.9%) |
+| 144-step decode loop peak, including arena growth | 9.53 MiB | 4.41 MiB | -5.12 MiB (-53.7%) |
+| Initial prefill stage median | 5.059 ms | 5.120 ms | +0.061 ms (+1.2%) |
+| Chunked prefill stage median | 5.291 ms | 5.306 ms | +0.015 ms (+0.3%) |
+| Decode step median | 0.0379 ms | 0.0368 ms | within run noise |
+| Retained encode scratch | 17.00 MiB | 17.00 MiB | unchanged |
+
+Isolated prefill-stage medians vary by about 1-2% run to run, consistent with
+the extra rotation and mean-reduction launch for the second operand; decode
+latency remains within the measured noise. Packed payloads, means, steps and
+scales remain bitwise identical to the paired and per-name paths, and the
+arena prefix plus appended slot match the pre-growth values bit for bit.
+Reproduce with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 9`.
+See [SealKV arena growth and batch transforms](turboquant.md#sealkv-arena-growth-and-batch-transforms).
+
 ## Humming conversion and wider-activation staging
 
 Humming owns the packed layout, so `post_init()` converts a GPTQ, AWQ, FP8 or
@@ -13372,6 +13476,15 @@ case.
   bumps a generation that invalidates per-layer pointer caches without keeping
   scratch references. Grouped rotation reads strided storage, seal groups cap
   FP32 staging at 8 MiB, and dense materialization fills one destination.
+- A SealKV arena growth resizes one field at a time and preserves the used
+  prefix in the same tensor objects; the mapping identity changes while the
+  pointer caches are cleared.
+- SealKV beam reorder and batch repeat allocate the final packed fields once
+  and write group slices through `index_select(..., out=...)`; no merged
+  staging copy is retained, and a failure leaves the old cache intact.
+- Large unequal-width SealKV prefill groups stage one FP32 rotated operand at
+  a time and release it after encoding; only pair-eligible equal-width groups
+  keep the combined rotation buffer.
 - The Cholesky inverse merge product lives in the inverse upper triangle and is
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by

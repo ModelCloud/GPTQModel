@@ -373,37 +373,23 @@ class SealKVLayer(TurboQuantLayer):
             self.cuda_backend is None or not keys.numel() or keys.shape[-2] != self.block_size
         ):
             raise ValueError("SealKV sealed output buffers require a CUDA block seal")
-        paired = None
-        stacked = None
-        if (
-            self.cuda_backend and keys.numel() and keys.shape == values.shape
+        pair_rows = keys.numel() // self.head_dim if keys.numel() else 0
+        can_pair = (
+            self.cuda_backend is not None and key_bits == value_bits
+            and keys.numel() and keys.shape == values.shape
             and keys.dtype == values.dtype and keys.device == values.device
             and keys.stride() == values.stride()
-        ):
+            and keys.shape[-2] == self.block_size and pair_rows <= 512
+        )
+        if can_pair:
             stacked = self.cuda_backend.rotate_pair_for_sealing_stacked(
                 keys, values, self.signs, pointer_cache=self._encode_ptrs,
             )
-            paired = (stacked[0], stacked[1])
-        rotated = {}
-        for index, (name, rows) in enumerate((("k", keys), ("v", values))):
-            rotated[name] = paired[index] if paired is not None else (
-                self.cuda_backend.rotate_for_sealing(rows, self.signs)
-                if self.cuda_backend and rows.numel()
-                else _unrotate(rows.float(), self.signs)
-            )
-        if stacked is not None:
+            rotated = {"k": stacked[0], "v": stacked[1]}
             # One reduction covers both operands; each slice reduces exactly
             # like the separate call it replaces.
             combined = stacked.mean(-2, keepdim=True)
             means = {"k": combined[0], "v": combined[1]}
-        else:
-            means = {name: tensor.mean(-2, keepdim=True) for name, tensor in rotated.items()}
-        encoded = None
-        if (
-            paired is not None and key_bits == value_bits
-            and rotated["k"].shape[-2] == self.block_size
-            and rotated["k"].numel() // self.head_dim <= 512
-        ):
             pair_out = None
             if out is not None:
                 pair_out = tuple(
@@ -415,25 +401,37 @@ class SealKVLayer(TurboQuantLayer):
                 key_bits, value_bits, self.book, out=pair_out, fit_scale=self.value_scale_fit,
                 internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
             )
-        for index, (name, bits) in enumerate((("k", key_bits), ("v", value_bits))):
-            rows, mean = block[name], means[name]
-            if encoded is not None:
+            for index, name in enumerate(("k", "v")):
                 codes, packed_mean, step, scale = encoded[index]
-            elif self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size:
+                record[name + "_codes"] = codes
+                record[name + "_scale"] = scale
+                record[name + "_mean"] = packed_mean
+                record[name + "_step"] = step
+            return record
+        for name, bits in (("k", key_bits), ("v", value_bits)):
+            rows = block[name]
+            rotated = (
+                self.cuda_backend.rotate_for_sealing(rows, self.signs)
+                if self.cuda_backend and rows.numel()
+                else _unrotate(rows.float(), self.signs)
+            )
+            mean = rotated.mean(-2, keepdim=True)
+            if self.cuda_backend and rows.numel() and rows.shape[-2] == self.block_size:
                 single_out = None
                 if out is not None:
                     single_out = tuple(
                         out[name + suffix] for suffix in ("_codes", "_mean", "_step", "_scale")
                     )
                 codes, packed_mean, step, scale = self.cuda_backend.center_encode(
-                    rotated[name], mean, bits, self.book, out=single_out,
+                    rotated, mean, bits, self.book, out=single_out,
                     fit_scale=self.value_scale_fit and name == "v",
                     internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
                 )
             else:
                 codes, packed_mean, step, scale = seal_rows(
-                    rotated[name], mean, bits, self.book, self.mlx_backend,
+                    rotated, mean, bits, self.book, self.mlx_backend,
                 )
+            del rotated
             record[name + "_codes"] = codes
             record[name + "_scale"] = scale
             record[name + "_mean"] = packed_mean
@@ -789,10 +787,17 @@ class SealKVLayer(TurboQuantLayer):
                     self._attn_ptrs = [None, None, None]
                     self._encode_ptrs = [None, None, None, None, None]
                     return packed
-            grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
-            if used:
-                for n, t in grown.items():
-                    t[:used].copy_(arena[n][:used])
+            if arena is None:
+                grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
+            else:
+                # Grow each field in place. ``resize_`` copies only that field's
+                # prefix before releasing its old storage, so the replacement
+                # arena never overlaps the complete old arena.
+                grown = {}
+                for name in chunks[1]:
+                    tensor = arena[name]
+                    tensor.resize_(capacity, *tensor.shape[1:])
+                    grown[name] = tensor
             arena = grown
             self._attn_ptrs = [None, None, None]
             self._encode_ptrs = [None, None, None, None, None]
@@ -884,17 +889,96 @@ class SealKVLayer(TurboQuantLayer):
         self._chunks = chunks
         self.batch_size = batch_size
 
+    def _index_transform_packed_batch(self, indices, batch_size):
+        """Reorder packed cache state without a merged staging copy."""
+        used = self._arena_used
+        chunks = [
+            {
+                name: torch.index_select(tensor, 0, indices)
+                for name, tensor in self._chunks[0].items()
+            }
+        ]
+        arena = None
+        if self._arena is not None:
+            arena = {
+                name: torch.index_select(tensor[:used], 1, indices)
+                for name, tensor in self._arena.items()
+            }
+            chunks.extend(_ArenaBlock(arena, i) for i in range(used))
+        groups = []
+        for _, records in groupby(self._chunks[1 + used:], key=lambda block: id(getattr(block, "group", None))):
+            records = list(records)
+            groups.append((records, _packed_group_view(records, tuple(records[0]))))
+        i = 0
+        width = indices.numel()
+        while i < len(groups):
+            records, packed = groups[i]
+            if packed is None:
+                chunks.extend(
+                    {
+                        name: torch.index_select(tensor, 0, indices)
+                        for name, tensor in record.items()
+                    }
+                    for record in records
+                )
+                i += 1
+                continue
+            batch = [packed]
+            fields = tuple(packed)
+            signature = {
+                name: (tensor.shape[1:], tensor.dtype, tensor.device)
+                for name, tensor in packed.items()
+            }
+            i += 1
+            while i < len(groups) and len(batch) < 128:
+                _, candidate = groups[i]
+                if candidate is None or tuple(candidate) != fields:
+                    break
+                if any(
+                    (candidate[name].shape[1:], candidate[name].dtype, candidate[name].device)
+                    != signature[name]
+                    for name in fields
+                ):
+                    break
+                batch.append(candidate)
+                i += 1
+            transformed = {}
+            for name in fields:
+                first = batch[0][name]
+                count = sum(item[name].shape[0] for item in batch)
+                destination = first.new_empty((count, width, *first.shape[2:]))
+                offset = 0
+                for item in batch:
+                    source = item[name]
+                    stop = offset + source.shape[0]
+                    torch.index_select(
+                        source, 1, indices, out=destination[offset:stop],
+                    )
+                    offset = stop
+                transformed[name] = destination
+            chunks.extend(_packed_blocks(transformed))
+        if self._mu_k is not None:
+            self._mu_k = torch.index_select(self._mu_k, 0, indices)
+        self._arena = arena
+        self._attn_ptrs = [None, None, None]
+        self._encode_ptrs = [None, None, None, None, None]
+        self._chunks = chunks
+        self.batch_size = batch_size
+
     def reorder_cache(self, beam_idx):
         if not self.cuda_backend or not self._chunks:
             return super().reorder_cache(beam_idx)
-        indices = beam_idx.to(self.device)
-        self._transform_packed_batch(lambda tensor, dim: tensor.index_select(dim, indices), indices.numel())
+        indices = beam_idx.to(device=self.device, dtype=torch.int64).contiguous()
+        self._index_transform_packed_batch(indices, indices.numel())
 
     def batch_repeat_interleave(self, repeats):
         if not self.cuda_backend or not self._chunks:
             return super().batch_repeat_interleave(repeats)
-        self._transform_packed_batch(
-            lambda tensor, dim: tensor.repeat_interleave(repeats, dim=dim), self.batch_size * repeats,
+        indices = torch.arange(
+            self.batch_size, device=self.device, dtype=torch.int64,
+        ).repeat_interleave(repeats)
+        self._index_transform_packed_batch(
+            indices, self.batch_size * repeats,
         )
 
     def storage_bytes(self):
