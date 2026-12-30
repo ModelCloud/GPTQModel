@@ -7530,6 +7530,112 @@ formulation bitwise.
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
 
+## AVX512-BF16 INT4 recovery scratch
+
+The AVX512-BF16 INT4 group-scaled CPU kernel normally reduces BF16
+activations against integer residuals and applies each group's FP32 scale.
+Its rare recovery path (`gemm_int4` in
+`gptqmodel_ext/int4_qzero_group_scaled_cpu/int4_qzero_group_scaled.cpp`) takes
+over when the input contains a BF16 subnormal or the native output contains a
+non-finite value. That path previously materialised two full planes on top of
+the call-local output:
+
+1. `input.to(torch::kDouble)` built the entire `[M, K]` FP64 activation, which
+   grows without bound with batch rows.
+2. For every 128-column weight tile, `repeat_interleave` expanded `zeros` and
+   `absmax` into separate `[128, K]` FP64 planes, and `codes`, `restored` and
+   the intermediate subtract/multiply results each allocated again.
+
+`gemm_int4` now allocates one reusable activation row buffer capped at 64 MiB
+(`input_tile_bytes`), one reusable `[min(128, N), K]` FP64 decoded-weight tile,
+and broadcasts each group's zero point and scale in place over that tile. Row
+chunks only split the `M` dimension, so the `K` reduction and 128-column tile
+order are unchanged and every output stays bitwise equal to the previous
+formulation. No scratch is retained after the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD_RECOVERY["Before: full-width FP64 recovery"]
+        IN0["BF16 activation M x K"] --> W0["FP64 cast M x K"]
+        W0 --> MM0["matmul per 128-column tile"]
+        WT0["packed weight tile"] --> D0["FP64 decoded 128 x K"]
+        Z0["qzeros and scales"] --> E0["repeat_interleave<br/>128 x K planes each"]
+        E0 --> D0
+        D0 --> MM0
+        MM0 --> OUT0["BF16 output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_RECOVERY["After: reusable bounded row and column scratch"]
+        IN1["BF16 activation"] --> R1["copy rows into reusable FP64 buffer<br/>at most 64 MiB"]
+        R1 --> MM1["matmul against 128-column tile"]
+        WT1["packed weight tile"] --> D1["reusable FP64 decoded tile<br/>min(128, N) x K"]
+        Z1["qzeros and scales"] --> B1["in-place group broadcast<br/>no expanded planes"]
+        B1 --> D1
+        D1 --> MM1
+        MM1 --> OUT1["copy BF16 output slice"]
+        MM1 --> MORE1{"more column tiles or rows?"}
+        MORE1 -- "yes" --> WT1
+        MORE1 -- "no" --> DONE1["return"]
+    end
+```
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Activation cast | Full `[M, K]` FP64 copy, growing with `M` | One reusable row buffer capped at 64 MiB, filled per row chunk | `int4_qzero_group_scaled.cpp` |
+| Weight tile | New `[128, K]` FP64 decode per tile | One reusable `[min(128, N), K]` FP64 tile | `int4_qzero_group_scaled.cpp` |
+| Group metadata | `repeat_interleave` expanded zeros and scales to `[128, K]` planes | In-place broadcast `sub_`/`mul_` over the decoded tile | `int4_qzero_group_scaled.cpp` |
+| Arithmetic | `(codes - zeros) * scales` then FP64 matmul | Same `(codes - zeros) * scales` and FP64 matmul per tile, row-chunked | `int4_qzero_group_scaled.cpp` |
+| Retained state | None; scratch freed when the call returns | None; scratch freed when the call returns | n/a |
+
+### Measured impact
+
+Run on the same host (AMD Eng Sample `100-000001458-01`, 640 logical CPUs,
+AVX512-BF16 available), torch `2.15.0+cu132`, `torch.set_num_threads(32)`.
+The host was shared (load average about 16–20) and the GPU devices were idle;
+this benchmark is CPU-only. Peak is the median of three RSS-delta samples per
+call after `malloc_trim(0)`; latency is the median of seven calls after two
+warmups. Each figure is the median of three alternating baseline/candidate
+rounds. Output SHA-256 prefixes matched between the base and candidate runs
+for every row.
+
+```bash
+python scripts/bench_int4_qzero_recovery_memory.py --threads 32 \
+  --warmup 2 --iters 7 --peak-repeats 3
+```
+
+Base commit `0a5626e29` (the kernel, caller and test sources are unchanged in
+this PR's parent `d3a65edb9`):
+
+| Case (shape) | Trigger | Peak MiB before | Peak MiB after | Latency ms before | Latency ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| decode GPTQ `1x4096->4096` | subnormal | 17.82 | 5.85 | 22.13 | 19.43 |
+| decode AWQ `1x4096->4096` | subnormal | 17.82 | 5.85 | 19.63 | 19.08 |
+| prefill GPTQ `512x4096->4096` | subnormal | 42.28 | 25.81 | 51.31 | 46.74 |
+| prefill AWQ `512x4096->4096` | subnormal | 42.28 | 25.82 | 49.84 | 42.27 |
+| prefill GPTQ `2048x4096->4096` | subnormal | 101.79 | 87.82 | 92.60 | 92.31 |
+| prefill AWQ `2048x4096->4096` | subnormal | 103.79 | 87.82 | 91.15 | 92.92 |
+| prefill GPTQ `2048x4096->4096` | overflow | 103.79 | 87.82 | 102.68 | 96.21 |
+| prefill GPTQ `2048x4096->512` | subnormal | 87.79 | 73.82 | 19.24 | 18.10 |
+| prefill GPTQ `4096x4096->512` | subnormal | 153.79 | 75.82 | 36.75 | 28.97 |
+| prefill GPTQ `4096x4096->512` | overflow | 153.79 | 75.82 | 39.27 | 33.67 |
+| normal GPTQ `512x4096->4096` (control) | normal | 4.00 | 4.00 | 2.01 | 1.92 |
+
+The normal AVX512-BF16 path is unchanged. On the recovery path the peak grows
+with `M` in the old implementation (153.79 MiB at `M=4096`) and is bounded by
+the 64 MiB row buffer in the new implementation (75.82 MiB at `M=4096`).
+Run-to-run latency noise on the shared host is about ±10%; no recovery row
+showed a consistent regression.
+
+The regression tests are in
+[`tests/kernels/test_cpu_avx512_recovery_scratch.py`](../tests/kernels/test_cpu_avx512_recovery_scratch.py).
+On the unmodified base commit, the 20 peak-bound nodes fail with the old
+numbers (17.8–153.8 MiB), while the 38 correctness nodes pass; all 58 nodes
+pass after the change, and every output matches an independent FP64 Torch
+oracle or a deterministic expected result bitwise.
+
 ## CDQuant and ReCast quantization scratch
 
 CDQuant and ReCast quantize one projection at a time, so their transient peak

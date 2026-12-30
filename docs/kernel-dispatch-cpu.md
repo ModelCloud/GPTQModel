@@ -607,9 +607,29 @@ reducing BF16 activations against integer residuals. An unscaled sum can
 overflow even when the final output is finite. The shared `gemm_int4()`
 checks BF16 inputs for subnormals before native dispatch, and checks the
 native output for non-finites. Both cases use scale-before-multiply FP64
-arithmetic. The retry decodes at most
-128 weight columns at a time and adds the canonical bias before converting
-to BF16.
+arithmetic. The retry decodes at most 128 weight columns at a time and adds
+the canonical bias before converting to BF16.
+
+The retry no longer materialises a full `[M, K]` FP64 activation or expanded
+`[128, K]` zero and scale planes. It copies activation rows into one reusable
+row buffer capped at 64 MiB and reuses one `[min(128, N), K]` decoded weight
+tile, broadcasting each group's zero point and scale in place. Splitting only
+rows keeps the K reduction and 128-column tiles identical, so the output stays
+bitwise equal to the previous formulation. See
+[AVX512-BF16 INT4 recovery scratch](kernel-scratch-lifecycle.md#avx512-bf16-int4-recovery-scratch).
+
+| Resource | Value |
+| --- | --- |
+| Operation | Scale-before-multiply FP64 group-scaled INT4 GEMM fallback with canonical FP32 bias |
+| Regimes | Any `M`; small-M decode and large-M prefill; GPTQ and AWQ group sizes 16/32/64/128/256/512 |
+| Dispatch domain | `gemm_int4` when the AVX512-BF16 input contains a subnormal, or when its native output contains a non-finite value; otherwise the native AVX512 path runs |
+| Layouts | Unchanged packed `qweight`, `qzeros`, `scales`, optional bias; output `[M, N]` BF16 |
+| Numerics | Bit-exact against the previous FP64 recovery; row-chunked matmul preserves K reduction and 128-column tiles; bias added in FP64 before one BF16 round |
+| Determinism | No atomics; fixed row-chunk and column-tile order; repeated calls are bitwise identical |
+| Arch coverage | x86-64 CPU with AVX512-BF16; verified on AMD Zen 5 (Eng Sample 100-000001458-01) |
+| Resources | One reusable FP64 activation row buffer capped at 64 MiB, one reusable `[min(128, N), K]` decoded tile, and call-local output; no retained scratch |
+| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged (`False`); no host sync or new environment switch |
+| Selectability | Existing `TorchCpuAvx512Linear`/`TorchCpuAvx512AwqLinear` selection; recovery is internal to `gemm_int4` and triggered only by subnormal input or non-finite native output |
 
 ```mermaid
 flowchart LR
