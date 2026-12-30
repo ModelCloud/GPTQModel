@@ -750,3 +750,138 @@ def test_forward_rejects_mismatched_width_before_rotation_or_decode(monkeypatch)
     monkeypatch.setattr(TetraLinear, "_decode_rows", fail)
     with pytest.raises(RuntimeError, match="expected input width"):
         module(torch.ones(1, 384))
+
+
+def _legacy_wht_inplace(x):
+    source = x if x.is_contiguous() else x.contiguous()
+    shape = source.shape
+    n = shape[-1]
+    current = source
+    result = torch.empty_like(source)
+    width = 1
+    while width < n:
+        src = current.view(*shape[:-1], n // (2 * width), 2, width)
+        dst = result.view(*shape[:-1], n // (2 * width), 2, width)
+        torch.add(src[..., 0, :], src[..., 1, :], out=dst[..., 0, :])
+        torch.sub(src[..., 0, :], src[..., 1, :], out=dst[..., 1, :])
+        current = result
+        result, source = source, result
+        width *= 2
+    return current.div_(math.sqrt(n))
+
+
+def _legacy_wht_grad(x):
+    n = x.shape[-1]
+    width = 1
+    while width < n:
+        x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
+        left = x[..., 0, :]
+        right = x[..., 1, :]
+        x = torch.stack((left + right, left - right), dim=-2)
+        x = x.reshape(*x.shape[:-3], n)
+        width *= 2
+    return x / math.sqrt(n)
+
+
+@pytest.mark.parametrize("dim", (2, 16, 64, 128))
+def test_wht_ordinary_rows_keep_legacy_bits(dim):
+    torch.manual_seed(11681)
+    x = torch.randn(2, 3, dim, dtype=torch.float32) * 0.25
+
+    expected = _legacy_wht_inplace(x.clone())
+    actual = _wht(x)
+    assert torch.equal(actual, expected)
+
+    owned = x.clone()
+    actual_owned = _wht(owned, inplace=True)
+    assert torch.equal(actual_owned, expected)
+
+    grad_input = x.clone().requires_grad_(True)
+    actual_grad = _wht(grad_input)
+    assert torch.equal(actual_grad.detach(), _legacy_wht_grad(x))
+
+
+@pytest.mark.parametrize("dim", (64, 128))
+def test_wht_extreme_finite_rows_stay_finite(dim):
+    extreme = torch.full((2, dim), 2.0**123, dtype=torch.float32)
+    ordinary = torch.randn(2, dim, dtype=torch.float32) * 0.5
+    x = torch.cat((extreme, ordinary), dim=0)
+
+    expected_wide = (extreme.double() @ _dense_hadamard(dim).t()) / math.sqrt(dim)
+    assert torch.isfinite(expected_wide).all()
+    expected_ordinary = _legacy_wht_inplace(ordinary.clone())
+
+    actual = _wht(x)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual[:2], expected_wide.float(), rtol=1e-6, atol=0)
+    assert torch.equal(actual[2:], expected_ordinary)
+
+    owned = x.clone()
+    actual_owned = _wht(owned, inplace=True)
+    assert torch.equal(actual_owned, actual)
+
+
+@pytest.mark.parametrize("dim", (64, 128))
+def test_wht_extreme_rows_keep_autograd(dim):
+    extreme = torch.full((2, dim), 2.0**123, dtype=torch.float32)
+    ordinary = torch.randn(2, dim, dtype=torch.float32) * 0.5
+    x = torch.cat((extreme, ordinary), dim=0).requires_grad_(True)
+    y = _wht(x, inplace=True)
+    assert torch.isfinite(y).all()
+
+    weight = torch.randn_like(y)
+    (y * weight).sum().backward()
+    expected = (weight.double() @ _dense_hadamard(dim)) / math.sqrt(dim)
+    torch.testing.assert_close(x.grad.double(), expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("compiled", (False, True), ids=("eager", "compiled"))
+def test_wht_backward_uses_gradient_range(compiled):
+    dim = 64
+    x = torch.stack((torch.ones(dim), torch.full((dim,), 2.0**123))).requires_grad_()
+    upstream = torch.full_like(x, 2.0**123)
+    expected = (upstream.double() @ _dense_hadamard(dim) / math.sqrt(dim)).float()
+    assert expected.isfinite().all()
+
+    rotate = _wht
+    if compiled:
+        rotate = torch.compile(rotate, backend="aot_eager", fullgraph=True)
+    (actual,) = torch.autograd.grad(rotate(x, inplace=True), x, upstream)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+def test_tetra_forward_extreme_finite_activation_stays_finite(dtype):
+    device = _device()
+    torch.manual_seed(11681)
+    module = TetraLinear(
+        bits=2,
+        in_features=192,
+        out_features=8,
+        bias=False,
+        register_buffers=True,
+        backend=BACKEND.TETRA_TORCH,
+        dtype=dtype,
+    )
+    with torch.no_grad():
+        module.codes.random_(0, 256)
+        module.row_scales.fill_(0.05)
+        module.gain_centroids.copy_(torch.tensor([0.5, 1.0]))
+        module.rotation_signs.copy_(torch.where(torch.rand(192) > 0.5, 1.0, -1.0))
+        module.rotation_small.copy_(torch.eye(3))
+    module = module.to(device)
+    signs = module.rotation_signs.detach().float()
+    x = (signs.unsqueeze(0).expand(8, -1).clone() * 2.0**123).to(device=device, dtype=dtype)
+
+    weight = module.dequantize_weight(dtype=torch.float64)
+    expected = x.double() @ weight.double().t()
+    if module.bias is not None:
+        expected = expected + module.bias.double()
+    assert torch.isfinite(expected).all()
+
+    with torch.no_grad():
+        actual = module(x)
+    assert actual.dtype == dtype
+    assert torch.isfinite(actual).all()
+    rel = ((actual.double() - expected).norm() / expected.norm()).item()
+    assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel

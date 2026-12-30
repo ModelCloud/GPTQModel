@@ -20,6 +20,11 @@ from ...quantization.tetra_codec import (
     tetra_tables,
 )
 from ...utils.backend import BACKEND
+from ...utils.hadamard_numerics import (
+    hadamard_autograd,
+    hadamard_functional,
+    row_scales,
+)
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -38,22 +43,23 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     n = x.shape[-1]
     if n == 1:
         return x / math.sqrt(n)
-    # Autograd and Dynamo's tracing rules both need the functional graph.
-    if (torch.is_grad_enabled() and x.requires_grad) or torch.compiler.is_compiling():
-        width = 1
-        while width < n:
-            x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
-            left = x[..., 0, :]
-            right = x[..., 1, :]
-            x = torch.stack((left + right, left - right), dim=-2)
-            x = x.reshape(*x.shape[:-3], n)
-            width *= 2
-        return x / math.sqrt(n)
+    if torch.is_grad_enabled() and x.requires_grad:
+        return hadamard_autograd(x, n, True)
+    if torch.compiler.is_compiling():
+        return hadamard_functional(x, n, True)
     source = x if x.is_contiguous() else x.contiguous()
     shape = source.shape
-    current = source
+    flat = source.reshape(-1, n)
+    pre, post = row_scales(flat, n)
+    pre = pre.reshape(shape[:-1])
+    post = post.reshape(shape[:-1])
+    if inplace:
+        source.mul_(pre.unsqueeze(-1))
+        current = source
+    else:
+        current = source * pre.unsqueeze(-1)
     result = torch.empty_like(source)
-    spare = source if inplace else torch.empty_like(source)
+    spare = current
     width = 1
     while width < n:
         src = current.view(*shape[:-1], n // (2 * width), 2, width)
@@ -63,7 +69,9 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
         current = result
         result, spare = spare, result
         width *= 2
-    return current.div_(math.sqrt(n))
+    current.div_(math.sqrt(n))
+    current.mul_(post.unsqueeze(-1))
+    return current
 
 
 class TetraLinear(WeightOnlyQuantLinear):

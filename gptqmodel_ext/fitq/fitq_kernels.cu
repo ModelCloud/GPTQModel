@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // FITQ inference kernels (CUDA SM80+ and ROCm RDNA4 gfx1200/gfx1201, wave32).
+// See docs/fitq.md#native-kernel-contract.
 //
 // Decoding follows FITQ FORMAT.md v1.0 §6 (https://github.com/Morrowmake/fitq,
 // Copyright 2026 Morrowmake, CC BY 4.0). y = R_out^-1(W~ R_in(x)) + b, §7.2.
@@ -30,6 +31,7 @@
 #endif
 
 #include <cmath>
+#include <cfloat>
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
@@ -65,6 +67,11 @@ struct Code {
 
 __device__ __forceinline__ float shfl_xor(float v, int m) {
   return __shfl_xor_sync(FITQ_FULL_MASK, v, m, kWarp);
+}
+
+__device__ __forceinline__ bool block_any(bool pred) {
+  if (blockDim.x <= kWarp) return __any_sync(FITQ_FULL_MASK, pred) != 0;
+  return __syncthreads_or(pred) != 0;
 }
 
 __device__ __forceinline__ void warp_sync() {
@@ -122,13 +129,8 @@ __device__ __forceinline__ float byte_minus(uint32_t word, int v, float bias) {
 }
 
 
-// In-place orthonormal-free Walsh-Hadamard over `chunk` values (power of two, 16..4096)
-// held 8-per-thread in `v` (thread i owns elements 8i .. 8i+7 of the chunk).
-// Strides 1..4 run in registers, 8..128 through warp shuffles, >= 256 through smem.
-// blockDim.x == max(32, chunk / 8); threads past chunk / 8 carry zeros.
-// Shared stages move two float4s per thread; the final stage folds the smem
-// read-back into the butterfly.
-__device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
+// Strides 1..4 run in registers and 8..128 through warp shuffles.
+__device__ __forceinline__ void fwht8_warp(float* v, int chunk) {
 #pragma unroll
   for (int h = 1; h < 8; h <<= 1) {
 #pragma unroll
@@ -150,7 +152,17 @@ __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
       v[i] = upper ? (o - v[i]) : (v[i] + o);
     }
   }
-  if (chunk <= 8 * kWarp) return;
+}
+
+__device__ __forceinline__ void fwht8_stage(const float* v, float* smem) {
+  float4* smem4 = reinterpret_cast<float4*>(smem);
+  const int t = threadIdx.x;
+  smem4[2 * t] = make_float4(v[0], v[1], v[2], v[3]);
+  smem4[2 * t + 1] = make_float4(v[4], v[5], v[6], v[7]);
+}
+
+// Strides >= 256 consume the staged warp results after the CTA barrier.
+__device__ __forceinline__ void fwht8_shared(float* v, float* smem, int chunk) {
   const int t = threadIdx.x;
   float4* smem4 = reinterpret_cast<float4*>(smem);
   const int H = chunk >> 3;
@@ -158,9 +170,6 @@ __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
   // chunk == 512 has a single shared stage (h = 256); the thread still holds
   // its own values, so it only loads the partner's pair.
   if (chunk <= 16 * kWarp) {
-    smem4[2 * t] = make_float4(v[0], v[1], v[2], v[3]);
-    smem4[2 * t + 1] = make_float4(v[4], v[5], v[6], v[7]);
-    __syncthreads();
     const int pt = t ^ 32;
     const float4 a = smem4[2 * pt];
     const float4 b = smem4[2 * pt + 1];
@@ -173,9 +182,6 @@ __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
     }
     return;
   }
-  smem4[2 * t] = make_float4(v[0], v[1], v[2], v[3]);
-  smem4[2 * t + 1] = make_float4(v[4], v[5], v[6], v[7]);
-  __syncthreads();
   const int p = 4 * t;
   for (int h = 8 * kWarp; h < chunk / 2; h <<= 1) {
     const int mask = h - 1;
@@ -203,6 +209,16 @@ __device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
   }
 }
 
+// The unnormalized transform holds eight values per thread. Spare lanes
+// carry zeros when the chunk occupies less than one warp.
+__device__ __forceinline__ void fwht8(float* v, float* smem, int chunk) {
+  fwht8_warp(v, chunk);
+  if (chunk <= 8 * kWarp) return;
+  fwht8_stage(v, smem);
+  __syncthreads();
+  fwht8_shared(v, smem, chunk);
+}
+
 template <typename T>
 __device__ __forceinline__ float to_f32(T v) {
   return static_cast<float>(v);
@@ -217,7 +233,7 @@ __device__ __forceinline__ float to_f32<at::BFloat16>(at::BFloat16 v) {
 // ---------------------------------------------------------------------------
 template <typename T>
 __global__ void cutlass_rotate_in_kernel(const T* __restrict__ x, const uint32_t* __restrict__ signs, float* __restrict__ xr,
-                                 float* __restrict__ sum_parts, int K, int chunk, int rotate) {
+                                 float* __restrict__ sum_parts, int K, int chunk, int rotate, float pre) {
   extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
@@ -233,15 +249,37 @@ __global__ void cutlass_rotate_in_kernel(const T* __restrict__ x, const uint32_t
     v[i] = a;
   }
   if (rotate) fwht8(v, buf, chunk);
-  const float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
   float local = 0.f;
   if (live) {
-    float4* out = reinterpret_cast<float4*>(xr + static_cast<size_t>(m) * K + base + 8 * t);
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
       v[i] *= scale;
       local += v[i];
     }
+  }
+  if (rotate && block_any(!isfinite(local))) {
+    // The unguarded butterfly overflowed. Re-run this chunk with an exact
+    // power-of-two pre-scale; ordinary chunks never take this path.
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      float a = live ? to_f32(xm[8 * t + i]) : 0.f;
+      if ((sbits >> i) & 1u) a = -a;
+      v[i] = a * pre;
+    }
+    fwht8(v, buf, chunk);
+    scale = rsqrtf(static_cast<float>(chunk)) * static_cast<float>(chunk);
+    local = 0.f;
+    if (live) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        v[i] *= scale;
+        local += v[i];
+      }
+    }
+  }
+  if (live) {
+    float4* out = reinterpret_cast<float4*>(xr + static_cast<size_t>(m) * K + base + 8 * t);
     out[0] = make_float4(v[0], v[1], v[2], v[3]);
     out[1] = make_float4(v[4], v[5], v[6], v[7]);
   }
@@ -628,7 +666,7 @@ __device__ __forceinline__ uint32_t repair_step_word(const RotationRepair& repai
 }
 
 __device__ __noinline__ float recover_rotated_product(
-    const RotationRepair& repair, int m, int n, float unit, float scale) {
+    const RotationRepair& repair, int m, int n, double unit, float scale) {
   const int tiles_k = repair.K / kTile;
   const uint32_t* tile = repair.streams + static_cast<size_t>(n / kTile) * tiles_k * repair.code.W;
   const float* x = repair.xr + static_cast<size_t>(m) * repair.K;
@@ -673,47 +711,91 @@ __device__ __noinline__ double recover_subnormal_terms(const RotationRepair& rep
   return acc;
 }
 
-template <typename T>
+__device__ __forceinline__ float sum_splits(const float* partial, int splits, int M, int N, int m, int n) {
+  float acc = 0.f;
+  for (int s = 0; s < splits; ++s) acc += partial[(static_cast<size_t>(s) * M + m) * N + n];
+  return acc;
+}
+
+__device__ __forceinline__ float finish_raw_value(
+    float acc, float sumx, float centre_frac, double unit, float row_scale,
+    const RotationRepair& repair, uint8_t row_repair, int m, int n) {
+  double product = static_cast<double>(acc) - static_cast<double>(centre_frac) * sumx;
+  if ((row_repair & kRepairSubnormal) && !(row_repair & kRepairNonfinite) && isfinite(acc)) {
+    // The projection sums q - floor(c); sumx already includes the omitted activations.
+    product += recover_subnormal_terms(repair, m, n, repair.centre - centre_frac);
+  }
+  const float value = static_cast<float>(product * (unit * row_scale));
+  if (repair.xr != nullptr && ((row_repair & kRepairNonfinite) || !isfinite(value))) {
+    return recover_rotated_product(repair, m, n, unit, row_scale);
+  }
+  return value;
+}
+
+template <typename T, bool RAW, bool RAW_ROTATED = false>
 __global__ void cutlass_finish_kernel(const float* __restrict__ partial, int splits, int M, const float* __restrict__ sum_parts,
                               int n_sum_parts, const __half* __restrict__ s_row, const uint32_t* __restrict__ signs,
                               const float* __restrict__ bias, T* __restrict__ out, int N, int chunk, int rotate,
-                              int raw, float centre_frac, float unit, RotationRepair repair) {
+                              float centre_frac, float unit, float limit, float pre, RotationRepair repair) {
   extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
   const int t = threadIdx.x;
   const bool live = 8 * t < chunk;
+  const bool rotating = RAW ? RAW_ROTATED : rotate;
   const uint8_t row_repair = repair.repair_rows != nullptr ? repair.repair_rows[m] : 0;
   float sumx = 0.f;
-  if (raw) {
+  if (RAW) {
     for (int i = 0; i < n_sum_parts; ++i) sumx += sum_parts[static_cast<size_t>(m) * n_sum_parts + i];
   }
   float v[8];
+  float local_peak = 0.f;
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
     float a = 0.f;
     if (live) {
       const int n = base + 8 * t + i;
-      for (int s = 0; s < splits; ++s) a += partial[(static_cast<size_t>(s) * M + m) * N + n];
-      if (raw) {
-        double product = static_cast<double>(a) - static_cast<double>(centre_frac) * sumx;
-        if ((row_repair & kRepairSubnormal) && !(row_repair & kRepairNonfinite) && isfinite(a)) {
-          // The projection sums q - floor(c); sumx already includes the omitted activations.
-          product += recover_subnormal_terms(repair, m, n, repair.centre - centre_frac);
-        }
-        a = static_cast<float>(product * (static_cast<double>(unit) * __half2float(s_row[n])));
-      }
-      if (repair.xr != nullptr && ((row_repair & kRepairNonfinite) || !isfinite(a))) {
-        a = recover_rotated_product(repair, m, n, unit, __half2float(s_row[n]));
+      a = sum_splits(partial, splits, M, N, m, n);
+      if (RAW) {
+        a = finish_raw_value(a, sumx, centre_frac, unit, __half2float(s_row[n]), repair, row_repair, m, n);
       }
     }
     v[i] = a;
+    if (rotating) local_peak = fmaxf(local_peak, fabsf(a));
   }
-  if (rotate) fwht8(v, buf, chunk);
+  bool wide = false;
+  if (rotating) {
+    const bool risk = local_peak >= limit;
+    if (chunk <= 8 * kWarp) {
+      wide = block_any(risk);
+      if (!wide) fwht8_warp(v, chunk);
+    } else {
+      // Use the existing shared-memory staging barrier for the range vote.
+      fwht8_warp(v, chunk);
+      fwht8_stage(v, buf);
+      wide = __syncthreads_or(risk) != 0;
+      if (!wide) fwht8_shared(v, buf, chunk);
+    }
+    if (wide) {
+      if (live) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+          const int n = base + 8 * t + i;
+          const float acc = sum_splits(partial, splits, M, N, m, n);
+          // Apply the raw pre-scale before the epilogue rounds to FP32.
+          v[i] = RAW ? finish_raw_value(acc, sumx, centre_frac, static_cast<double>(unit) * pre,
+                                        __half2float(s_row[n]), repair, row_repair, m, n)
+                     : acc * pre;
+        }
+      }
+      fwht8(v, buf, chunk);
+    }
+  }
   if (!live) return;
-  const float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  float scale = rotating ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  if (wide) scale *= static_cast<float>(chunk);
   const int n0 = base + 8 * t;
-  const uint32_t sbits = rotate ? (signs[n0 >> 5] >> (n0 & 31)) : 0u;
+  const uint32_t sbits = rotating ? (signs[n0 >> 5] >> (n0 & 31)) : 0u;
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
     float a = v[i] * scale;
@@ -754,11 +836,12 @@ std::tuple<at::Tensor, at::Tensor> fitq_rotate_in(const at::Tensor& x, const at:
   if (M == 0) return {xr, parts};
   const dim3 grid(static_cast<unsigned>(K / chunk), static_cast<unsigned>(M));
   const int threads = chunk_threads(static_cast<int>(chunk));
+  const float pre = 1.0f / static_cast<float>(chunk);
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, x.scalar_type(), "fitq_rotate_in", [&] {
     cutlass_rotate_in_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
         x.data_ptr<scalar_t>(), reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), xr.data_ptr<float>(),
-        parts.data_ptr<float>(), static_cast<int>(K), static_cast<int>(chunk), rotate ? 1 : 0);
+        parts.data_ptr<float>(), static_cast<int>(K), static_cast<int>(chunk), rotate ? 1 : 0, pre);
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {xr, parts};
@@ -995,14 +1078,27 @@ static at::Tensor fitq_finish_impl(
   if (M == 0) return out;
   const dim3 grid(static_cast<unsigned>(N / chunk), static_cast<unsigned>(M));
   const int threads = chunk_threads(static_cast<int>(chunk));
+  const float limit = FLT_MAX / static_cast<float>(chunk);
+  const float pre = 1.0f / static_cast<float>(chunk);
+  const float unit_arg = static_cast<float>(unit);
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out_dtype, "fitq_finish", [&] {
-    cutlass_finish_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
-        partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
-        static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
-        reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
-        static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, raw ? 1 : 0, static_cast<float>(centre_frac),
-        static_cast<float>(unit), repair);
+    auto launch = [&](auto raw_tag, auto rotated_tag) {
+      cutlass_finish_kernel<scalar_t, decltype(raw_tag)::value, decltype(rotated_tag)::value>
+          <<<grid, threads, chunk * sizeof(float), stream>>>(
+          partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
+          static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
+          reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
+          static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, static_cast<float>(centre_frac),
+          unit_arg, limit, pre, repair);
+    };
+    if (raw && rotate) {
+      launch(std::true_type{}, std::true_type{});
+    } else if (raw) {
+      launch(std::true_type{}, std::false_type{});
+    } else {
+      launch(std::false_type{}, std::false_type{});
+    }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return out;
