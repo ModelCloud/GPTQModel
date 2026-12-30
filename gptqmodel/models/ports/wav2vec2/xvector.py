@@ -8,8 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, merge_with_config_defaults
+from .modeling import Wav2Vec2UtteranceModel
 
 
 @dataclass
@@ -45,10 +45,7 @@ class SpeakerObjective(nn.Module):
         return F.cross_entropy((scores - margin) * 30, target)
 
 
-class XVectorModel(TypedModelBase):
-    main_input_name = "input_values"
-    supports_gradient_checkpointing = True
-
+class XVectorModel(Wav2Vec2UtteranceModel):
     def __init__(self, config):
         super().__init__(config)
         dims, kernels, dilations = config.tdnn_dim, config.tdnn_kernel, config.tdnn_dilation
@@ -57,11 +54,6 @@ class XVectorModel(TypedModelBase):
         width = config.xvector_output_dim
         if min(width, *dims, *kernels, *dilations) < 1:
             raise ValueError("Speaker dimensions and dilations must be positive")
-        setattr(self, self.base_model_prefix, self.acoustic_model_class(config))
-        self.layer_weights = None
-        if config.use_weighted_layer_sum:
-            count = config.layers_hidden + 1
-            self.layer_weights = nn.Parameter(torch.full((count,), 1 / count))
         self.projector = nn.Linear(config.hidden_size, dims[0])
         self.tdnn = nn.ModuleList(
             TimeDelayLayer(dims[max(0, i - 1)], size, kernels[i], dilations[i]) for i, size in enumerate(dims)
@@ -70,9 +62,6 @@ class XVectorModel(TypedModelBase):
         self.classifier = nn.Linear(width, width)
         self.objective = SpeakerObjective(width, config.num_labels)
         self.post_init()
-
-    def get_input_embeddings(self):
-        return None
 
     def _pool(self, frames, attention_mask):
         if attention_mask is None:
@@ -93,13 +82,7 @@ class XVectorModel(TypedModelBase):
     @can_return_tuple
     @merge_with_config_defaults
     def forward(self, input_values, attention_mask=None, labels=None, **kwargs):
-        if self.layer_weights is not None:
-            kwargs["output_hidden_states"] = True
-        output = self.base_model(input_values, attention_mask=attention_mask, **kwargs)
-        state = output.last_hidden_state
-        if self.layer_weights is not None:
-            weights = self.layer_weights.softmax(0)
-            state = (torch.stack(output.hidden_states) * weights[:, None, None, None]).sum(0)
+        state, output = self.encode_utterance(input_values, attention_mask, **kwargs)
         if state.size(1) < 2 + sum(layer.span - 1 for layer in self.tdnn):
             raise ValueError("Speaker statistics require at least two time-delay frames per utterance")
         frames = self.projector(state)
