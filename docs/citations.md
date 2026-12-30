@@ -43,7 +43,7 @@
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
-* **Astro** by Xi Chen, Ming Li, Junxi Li, Changsheng Li, Peisong Wang, Lizhong Ding, Ye Yuan, and Guoren Wang introduced activation-guided group l-infinity regularization for outlier-robust LLM post-training quantization. GPT-QModel implements the solver independently in `gptqmodel/quantization/astro.py`; no author reference code was located. [Paper](https://arxiv.org/abs/2602.07596v1) · [Astro guide](astro.md)
+* **Astro** by Xi Chen, Ming Li, Junxi Li, Changsheng Li, Peisong Wang, Lizhong Ding, Ye Yuan, and Guoren Wang introduced activation-guided group l-infinity regularization for outlier-robust LLM post-training quantization. GPT-QModel implements the solver independently in `gptqmodel/quantization/astro.py` before GPTQ or RTN grid fitting. [Paper](https://arxiv.org/abs/2602.07596v1) · [Astro guide](astro.md)
 * **TesseraQ** by Yuhang Li and Priyadarshini Panda introduced block-level reconstruction with progressive adaptive rounding and learned dequantization scales. GPT-QModel implements the method clean-room from the paper and records the reference behaviour differences in its guide; no reference code was copied. [Paper](https://arxiv.org/abs/2410.19103v1) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ) · [TesseraQ guide](tesseraq.md)
 * **VQRound** by Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li introduced vectorized reparameterization of adaptive rounding for LLM quantization. GPT-QModel independently implements the paper's initialization and hardening stages in `gptqmodel/quantization/vqround.py` and exports standard GPTQ checkpoints. [Paper](https://arxiv.org/abs/2602.02151v1) · [Reference implementation](https://github.com/zhoustan/VQRound) · [VQRound guide](vqround.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
@@ -426,6 +426,17 @@
   year={2024}
 }
 
+# Astro
+@misc{chen2026astro,
+  title={{Astro}: Activation-guided Structured Regularization for Outlier-Robust {LLM} Post-Training Quantization},
+  author={Chen, Xi and Li, Ming and Li, Junxi and Li, Changsheng and Wang, Peisong and Ding, Lizhong and Yuan, Ye and Wang, Guoren},
+  year={2026},
+  eprint={2602.07596},
+  archivePrefix={arXiv},
+  primaryClass={cs.LG},
+  url={https://arxiv.org/abs/2602.07596v1}
+}
+
 # MoEQuant
 @InProceedings{pmlr-v267-chen25aa,
   title     = {{M}o{EQ}uant: Enhancing Quantization for Mixture-of-Experts Large Language Models via Expert-Balanced Sampling and Affinity Guidance},
@@ -576,17 +587,6 @@
   title = {{NF12}: Lossless 12-bit {BF16} weight compression},
   howpublished = {\url{https://github.com/dphnAI/nf12}},
   year = {2026}
-}
-
-# Astro
-@misc{chen2026astro,
-  title={{Astro}: Activation-guided Structured Regularization for Outlier-Robust {LLM} Post-Training Quantization},
-  author={Chen, Xi and Li, Ming and Li, Junxi and Li, Changsheng and Wang, Peisong and Ding, Lizhong and Yuan, Ye and Wang, Guoren},
-  year={2026},
-  eprint={2602.07596},
-  archivePrefix={arXiv},
-  primaryClass={cs.LG},
-  url={https://arxiv.org/abs/2602.07596v1}
 }
 
 # Machete Kernel
