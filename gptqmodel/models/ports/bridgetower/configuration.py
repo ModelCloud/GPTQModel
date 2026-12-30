@@ -13,6 +13,7 @@ class BridgeTowerConfig(ModelingConfig):
     sub_configs_defaults = {"text_config": RobertaConfig, "vision_config": CLIPVisionConfig}
     num_hidden_layers: int = 6
     hidden_size: int = 768
+    layer_norm_eps: float = 1e-5
     link_tower_type: str = "add"
     share_link_tower_layers: bool = False
     share_cross_modal_transformer_layers: bool = True
@@ -29,5 +30,5 @@ class BridgeTowerConfig(ModelingConfig):
             or t.hidden_size != self.hidden_size
             or v.hidden_size % 64
         ):
-            raise ValueError("BridgeTower retrieval requires equal encoder depths and additive links")
+            raise ValueError("BridgeTower requires equal encoder depths and additive links")
         v.intermediate_size = v.hidden_size * 4

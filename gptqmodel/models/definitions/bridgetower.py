@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the visual encoder independently of the text queries."""
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.bridgetower.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -35,3 +37,11 @@ class BridgeTowerQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class BridgeTowerMaskedQModel(BridgeTowerQModel):
+    loader = replace(
+        BridgeTowerQModel.loader,
+        model_class="gptqmodel.models.ports.bridgetower.modeling.BridgeTowerForMaskedLM",
+    )
+    lm_head = "mlm_score.decoder"
