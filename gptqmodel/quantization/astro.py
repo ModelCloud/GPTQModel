@@ -98,6 +98,8 @@ def prox_l_infinity_groups(
 
     The last axis is one group.  ``radii`` is either a scalar or a tensor
     broadcastable to the leading axes with a trailing singleton dimension.
+    For a 3-D input, ambiguous two-axis radii index the leading axes.
+    Use shape [1, groups, 1] to share group radii across equal-sized rows.
     The returned tensor is a new tensor with the same dtype and device as
     ``values``.  Prefix sums are accumulated in FP64 and the descending sort is
     stable so equal magnitudes resolve deterministically.
@@ -116,7 +118,11 @@ def prox_l_infinity_groups(
             and radius64.numel() == values.shape[-2]
         ):
             radius64 = radius64.reshape(*([1] * (values.ndim - 2)), -1, 1)
-        elif radius64.ndim == values.ndim - 1:
+        elif radius64.ndim == values.ndim - 1 and all(
+            size in (1, target) for size, target in zip(radius64.shape, values.shape[:-1])
+        ):
+            # Prefer leading-axis radii when both interpretations fit.
+            # Otherwise [groups, 1] broadcasts directly over the rows.
             radius64 = radius64.unsqueeze(-1)
         if radius64.shape[-1] != 1:
             raise ValueError("Astro: `radii` must be scalar or end with a singleton dimension.")
@@ -274,6 +280,10 @@ def astro_preprocess(
             f"Astro requires a positive largest Hessian eigenvalue; got {float(lambda_max)!r}."
         )
 
+    if not math.isfinite(diagonal_total):
+        # A finite PSD matrix can have a trace larger than FP64. A common
+        # scale cancels in the amplitude ratios and bounds every group sum.
+        diagonal = diagonal / (2 * columns)
     alpha = _group_alpha(diagonal, width)
     if float(alpha.sum()) == 0.0:
         return weight.detach().clone()

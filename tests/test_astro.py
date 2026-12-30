@@ -702,3 +702,20 @@ def test_astro_objective_decreases_over_iterations(group_size):
         )
     for before, after in zip(values, values[1:]):
         assert after <= before + 1e-10 * max(1.0, abs(before))
+
+
+def test_astro_group_energy_sum_above_fp64_range():
+    weight = torch.tensor([[3.0, 1.0, 3.0, 1.0]], dtype=torch.float64)
+    hessian = torch.diag(torch.tensor([1e308, 1e308, 2.5e307, 2.5e307], dtype=torch.float64))
+    result = astro_preprocess(
+        weight, hessian, beta=7.5e307, iterations=1, group_size=2, work_dtype=torch.float64,
+    )
+    # The two group amplitudes have ratio 2:1, giving radii 1 and 0.5.
+    torch.testing.assert_close(result, weight.new_tensor([[2.0, 1.0, 2.5, 1.0]]))
+
+
+def test_prox_broadcasts_group_column_across_rows():
+    values = torch.tensor([3.0, 1.0]).expand(3, 2, 2)
+    radii = torch.tensor([[0.0], [1.0]])
+    expected = torch.tensor([[3.0, 1.0], [2.0, 1.0]]).expand_as(values)
+    torch.testing.assert_close(prox_l_infinity_groups(values, radii), expected)
