@@ -12,6 +12,28 @@ from gptqmodel.utils.turboquant import make_kv_quant_cache
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
+MIB = 1024 * 1024
+
+
+def _unique_tensor_bytes(tensors):
+    storages = {}
+    for tensor in tensors:
+        if isinstance(tensor, torch.Tensor):
+            storage = tensor.untyped_storage()
+            storages[storage.data_ptr()] = storage.nbytes()
+    return sum(storages.values())
+
+
+def _peak_delta(fn):
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = fn()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - baseline) / MIB, result
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda", "two_cuda"])
 def test_sealkv_shares_codec_tables_per_cache_width_and_device(device):
     if device != "cpu" and not torch.cuda.is_available():
@@ -2536,16 +2558,25 @@ def test_sealkv_grouped_seal_rotation_staging_is_bounded(monkeypatch):
     }
     backend = layer.cuda_backend
     original = backend.rotate_pair_for_sealing_stacked
+    original_single = backend.rotate_for_sealing
     staged_bytes = []
+    pair_calls = []
 
     def record(rows_k, rows_v, signs, *args, **kwargs):
         # The pair stages both operands into one FP32 buffer.
+        pair_calls.append(rows_k.shape[0])
         staged_bytes.append(2 * rows_k.numel() * 4)
         return original(rows_k, rows_v, signs, *args, **kwargs)
 
+    def record_single(rows, signs):
+        staged_bytes.append(rows.numel() * 4)
+        return original_single(rows, signs)
+
     monkeypatch.setattr(backend, "rotate_pair_for_sealing_stacked", record)
+    monkeypatch.setattr(backend, "rotate_for_sealing", record_single)
     actual = layer._seal(grouped)
-    assert max(staged_bytes) <= 8 * 1024 * 1024, (
+    assert not pair_calls, "large unequal-width groups must stage one operand at a time"
+    assert max(staged_bytes) <= 4 * 1024 * 1024, (
         f"SealKV staged {max(staged_bytes) / 1024**2:.2f} MiB of FP32 rotation scratch"
     )
     # The bounded chunks must reproduce sealing every block independently.
@@ -2556,6 +2587,136 @@ def test_sealkv_grouped_seal_rotation_staging_is_bounded(monkeypatch):
     for field, tensor in actual.items():
         reference = torch.cat([part[field] for part in expected], dim=0)
         torch.testing.assert_close(tensor, reference, rtol=0, atol=0, msg=field)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_arena_growth_reuses_field_storage():
+    """Growing an arena reallocates one field at a time, not the full arena."""
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(73)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    probe = torch.randn(1, 8, 128, 128, device="cuda", dtype=torch.bfloat16)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe, probe)
+    warm = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.bfloat16)
+    layer._seal({"k": warm, "v": warm})
+
+    tokens = 128 + 16 * 1024 + 256
+    x = torch.randn(1, 8, tokens, 128, device="cuda", dtype=torch.bfloat16)
+    y = torch.randn_like(x)
+    layer.update(x, y)
+    del x, y
+    chunks = layer._chunks
+    arena = layer._stage_arena(chunks)
+    layer._arena = arena
+    layer._arena_used = len(chunks) - 2
+    used = layer._arena_used
+    assert used == 1024
+    old_bytes = _unique_tensor_bytes(arena.values())
+    prefix = {name: tensor[:used].clone() for name, tensor in arena.items()}
+    old_arena = layer._arena
+
+    extra = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.bfloat16)
+    grown_chunks = layer._stage(extra, extra)
+    count = len(grown_chunks) - 2
+    assert count == used + 1
+    appended = {name: grown_chunks[-2][name].clone() for name in old_arena}
+
+    peak_mib, grown = _peak_delta(lambda: layer._stage_arena(grown_chunks))
+    assert grown is not old_arena
+    assert peak_mib < old_bytes / MIB * 0.9, (
+        f"arena growth peaked at {peak_mib:.2f} MiB for {old_bytes / MIB:.2f} MiB of old storage"
+    )
+    for name, tensor in grown.items():
+        assert tensor is old_arena[name]
+        assert torch.equal(tensor[:used], prefix[name]), name
+        assert torch.equal(tensor[used], appended[name]), name
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_batch_repeat_bounds_packed_transform_scratch():
+    """Repeat/reorder write packed groups directly without a merged staging copy."""
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(74)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    probe = torch.randn(1, 8, 128, 128, device="cuda", dtype=torch.bfloat16)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe, probe)
+    warm = torch.randn(1, 8, 16, 128, device="cuda", dtype=torch.bfloat16)
+    layer._seal({"k": warm, "v": warm})
+
+    tokens = 128 + 16 * 1024 + 256
+    x = torch.randn(1, 8, tokens, 128, device="cuda", dtype=torch.bfloat16)
+    y = torch.randn_like(x)
+    layer.update(x, y)
+    del x, y
+    before_repeat = layer._chunks
+    peak_mib, _ = _peak_delta(lambda: layer.batch_repeat_interleave(2))
+    repeated_bytes = _unique_tensor_bytes(
+        tensor for block in layer._chunks for tensor in block.values()
+    )
+    assert peak_mib < repeated_bytes / MIB * 1.15, (
+        f"batch repeat peaked at {peak_mib:.2f} MiB for {repeated_bytes / MIB:.2f} MiB of output"
+    )
+    assert len(layer._chunks) == len(before_repeat)
+    for old, new in zip(before_repeat, layer._chunks, strict=True):
+        for name, tensor in old.items():
+            assert torch.equal(new[name], tensor.repeat_interleave(2, dim=0)), name
+
+    before_reorder = list(layer._chunks)
+    indices = torch.tensor([1, 0], device="cuda")
+    layer.reorder_cache(indices)
+    assert len(layer._chunks) == len(before_reorder)
+    for old, new in zip(before_reorder, layer._chunks, strict=True):
+        for name, tensor in old.items():
+            assert torch.equal(new[name], tensor.index_select(0, indices)), name
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_prefill_rotation_stages_one_operand():
+    """Large unequal-width prefill does not hold both FP32 rotated operands."""
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(75)
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=32, num_key_value_heads=8, num_hidden_layers=1)
+    heads = 8
+    probe = torch.randn(1, heads, 128, 128, dtype=torch.bfloat16, device="cuda")
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe, probe)
+    warm = torch.randn(1, heads, 16, 128, dtype=torch.bfloat16, device="cuda")
+    layer._seal({"k": warm, "v": warm})
+
+    x = torch.randn(1, heads, 8192, 128, dtype=torch.bfloat16, device="cuda")
+    y = torch.randn_like(x)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    layer.update(x, y)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    retained = torch.cuda.memory_allocated() - baseline
+    overhead_mib = (peak - retained) / MIB
+    assert overhead_mib < 5.5, (
+        f"8,192-token prefill staged {overhead_mib:.2f} MiB of transient rotation scratch"
+    )
+    reference = layer._seal({
+        "k": x[..., 128:144, :],
+        "v": y[..., 128:144, :],
+    })
+    for name, tensor in reference.items():
+        assert torch.equal(layer._chunks[1][name], tensor), name
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
