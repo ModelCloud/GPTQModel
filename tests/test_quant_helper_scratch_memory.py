@@ -31,13 +31,26 @@ from gptqmodel.quantization.activation_floatx import (
     FP8_E4M3_MAX,
     NVFP4_E4M3_SEARCH_RADIUS,
     _nvfp4_mse_quantize_blocks,
+    fp8_token_qdq,
     nvfp4_block_qdq,
     nvfp4_global_scale,
+)
+from gptqmodel.quantization.config import (
+    Fallback,
+    FallbackStrategy,
+    SmoothLog,
+    SmoothMAD,
+    SmoothOutlier,
+    SmoothPercentile,
+    SmoothPercentileAsymmetric,
+    SmoothRowCol,
+    SmoothSoftNorm,
 )
 from gptqmodel.quantization.fallback_smooth import (
     _normalize_weights,
     element_saliency_weights,
     mse_optimal_quant,
+    smooth_block,
 )
 from gptqmodel.quantization.feed import iter_feed_chunks
 from gptqmodel.quantization.quantizer import quantize_prepared
@@ -856,3 +869,287 @@ def test_measure_nvfp4_producers_chunks_token_scale_and_noncontiguous_reference(
         f"token-scaled measure_nvfp4_producers peaked at "
         f"{probe.peak / MIB:.2f} MiB, expected below 16 MiB"
     )
+
+
+_SMOOTH_METHODS = (
+    ("percentile", lambda: SmoothPercentile(percentile=99.0)),
+    ("asymmetric", lambda: SmoothPercentileAsymmetric(low=0.5, high=99.5)),
+    ("mad", lambda: SmoothMAD(k=2.75)),
+    ("outlier", lambda: SmoothOutlier(pct=1.0)),
+    ("softnorm", lambda: SmoothSoftNorm(k=3.0)),
+    ("log", lambda: SmoothLog(percentile=99.0, mu=8.0)),
+)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("name,build", _SMOOTH_METHODS)
+def test_smooth_block_chunked_matches_row_slices(name, build, dtype, device):
+    """Wide blocks keep per-row arithmetic bitwise identical to row slices."""
+    del name
+    torch.manual_seed(731)
+    rows, columns = 1025, 2048
+    block = torch.randn((rows, columns), dtype=dtype, device=device) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN, threshold=True, smooth=build()
+    )
+    smoothed, scale_factor = smooth_block(
+        block, fallback, group_size=columns, maxq=15
+    )
+    assert scale_factor is None
+
+    expected = torch.empty_like(block)
+    for start in range(0, rows, 512):
+        stop = min(rows, start + 512)
+        chunk, chunk_factor = smooth_block(
+            block[start:stop], fallback, group_size=columns, maxq=15
+        )
+        assert chunk_factor is None
+        expected[start:stop].copy_(chunk)
+    assert _bitwise_equal(smoothed, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("axis", ["row", "col"])
+def test_smooth_rowcol_chunked_matches_unchunked(axis, dtype, device):
+    torch.manual_seed(732)
+    rows, columns = 1025, 2048
+    block = torch.randn((rows, columns), dtype=dtype, device=device) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN, smooth=SmoothRowCol(axis=axis)
+    )
+    smoothed, scale_factor = smooth_block(
+        block, fallback, group_size=columns
+    )
+
+    if axis == "row":
+        expected_factor = (
+            block.pow(2).mean(dim=1, keepdim=True).sqrt().clamp(min=1e-8)
+        )
+    else:
+        expected_factor = (
+            block.pow(2).mean(dim=0, keepdim=True).sqrt().clamp(min=1e-8)
+            .mean().view(1, 1)
+        )
+    expected = block / expected_factor
+    assert _bitwise_equal(scale_factor, expected_factor)
+    assert _bitwise_equal(smoothed, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32]
+)
+def test_fp8_token_qdq_chunked_matches_row_slices(dtype, device):
+    torch.manual_seed(733)
+    rows, width = 2500, 4096
+    x = torch.randn((rows, width), dtype=dtype, device=device) * 4.0
+    actual = fp8_token_qdq(x)
+
+    expected = torch.empty_like(x)
+    for start in range(0, rows, 512):
+        stop = min(rows, start + 512)
+        chunk = x[start:stop]
+        x32 = chunk.float()
+        amax = x32.abs().amax(dim=-1, keepdim=True)
+        scale = amax / FP8_E4M3_MAX
+        scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+        rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(
+            torch.float8_e4m3fn
+        )
+        expected[start:stop].copy_(
+            (rounded.float() * scale).to(chunk.dtype)
+        )
+    assert _bitwise_equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_fp8_token_qdq_chunked_noncontiguous_matches_reference(device):
+    torch.manual_seed(734)
+    rows, width = 2500, 4096
+    storage = torch.randn((width, rows), dtype=torch.bfloat16, device=device)
+    x = storage.t()
+    assert not x.is_contiguous()
+    actual = fp8_token_qdq(x)
+    x32 = x.float()
+    amax = x32.abs().amax(dim=-1, keepdim=True)
+    scale = amax / FP8_E4M3_MAX
+    scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+    rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(
+        torch.float8_e4m3fn
+    )
+    expected = (rounded.float() * scale).to(x.dtype)
+    assert _bitwise_equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf")])
+def test_fp8_token_qdq_chunked_rejects_nonfinite_rows(bad_value, device):
+    torch.manual_seed(741)
+    rows, width = 2500, 4096
+    x = torch.randn((rows, width), dtype=torch.bfloat16, device=device)
+    x[-1, 0] = bad_value
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        fp8_token_qdq(x)
+
+
+def test_smooth_block_bounds_cpu_scratch_and_matches_slices():
+    torch.manual_seed(735)
+    rows, columns = 2048, 2048
+    block = torch.randn((rows, columns), dtype=torch.float16) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN,
+        threshold=True,
+        smooth=SmoothMAD(k=2.75),
+    )
+    with _LiveBytesProbe([block]) as probe:
+        smoothed, scale_factor = smooth_block(
+            block, fallback, group_size=columns, maxq=15
+        )
+    assert scale_factor is None
+    assert probe.peak < 50 * MIB, (
+        f"CPU SmoothMAD peaked at {probe.peak / MIB:.2f} MiB, expected below 50 MiB"
+    )
+    expected = torch.empty_like(block)
+    for start in range(0, rows, 512):
+        stop = min(rows, start + 512)
+        chunk, _ = smooth_block(
+            block[start:stop], fallback, group_size=columns, maxq=15
+        )
+        expected[start:stop].copy_(chunk)
+    assert _bitwise_equal(smoothed, expected)
+
+
+def test_smooth_rowcol_col_bounds_cpu_scratch():
+    torch.manual_seed(736)
+    rows, columns = 2048, 2048
+    block = torch.randn((rows, columns), dtype=torch.float16) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN, smooth=SmoothRowCol(axis="col")
+    )
+    with _LiveBytesProbe([block]) as probe:
+        smoothed, scale_factor = smooth_block(
+            block, fallback, group_size=columns
+        )
+    assert probe.peak < 12 * MIB, (
+        f"CPU SmoothRowCol col peaked at {probe.peak / MIB:.2f} MiB, "
+        "expected below 12 MiB"
+    )
+    col_rms = (
+        block.pow(2).mean(dim=0, keepdim=True).sqrt().clamp(min=1e-8)
+        .mean().view(1, 1)
+    )
+    assert _bitwise_equal(scale_factor, col_rms)
+    assert _bitwise_equal(smoothed, block / col_rms)
+
+
+def test_fp8_token_qdq_bounds_cpu_scratch_and_matches_oracle():
+    torch.manual_seed(737)
+    rows, width = 4096, 4096
+    x = torch.randn((rows, width), dtype=torch.bfloat16) * 4.0
+    with _LiveBytesProbe([x]) as probe:
+        actual = fp8_token_qdq(x)
+    assert probe.peak < 90 * MIB, (
+        f"CPU fp8_token_qdq peaked at {probe.peak / MIB:.2f} MiB, "
+        "expected below 90 MiB"
+    )
+    x32 = x.float()
+    amax = x32.abs().amax(dim=-1, keepdim=True)
+    scale = amax / FP8_E4M3_MAX
+    scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+    rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(
+        torch.float8_e4m3fn
+    )
+    expected = (rounded.float() * scale).to(x.dtype)
+    assert _bitwise_equal(actual, expected)
+
+
+@pytest.mark.cuda
+def test_smooth_block_bounds_cuda_scratch_and_matches_slices():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("smooth_block scratch peak is measured on NVIDIA CUDA")
+    device = torch.device("cuda")
+    torch.manual_seed(738)
+    rows, columns = 2048, 2048
+    block = torch.randn(
+        (rows, columns), dtype=torch.float16, device=device
+    ) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN,
+        threshold=True,
+        smooth=SmoothMAD(k=2.75),
+    )
+    peak, (smoothed, scale_factor) = _cuda_peak_and_result(
+        lambda: smooth_block(block, fallback, group_size=columns, maxq=15),
+        device,
+    )
+    assert scale_factor is None
+    assert peak < 50 * MIB, (
+        f"CUDA SmoothMAD peaked at {peak / MIB:.2f} MiB, expected below 50 MiB"
+    )
+    expected = torch.empty_like(block)
+    for start in range(0, rows, 512):
+        stop = min(rows, start + 512)
+        chunk, _ = smooth_block(
+            block[start:stop], fallback, group_size=columns, maxq=15
+        )
+        expected[start:stop].copy_(chunk)
+    assert _bitwise_equal(smoothed, expected)
+
+
+@pytest.mark.cuda
+def test_smooth_rowcol_col_bounds_cuda_scratch():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("smooth_block scratch peak is measured on NVIDIA CUDA")
+    device = torch.device("cuda")
+    torch.manual_seed(739)
+    rows, columns = 2048, 2048
+    block = torch.randn(
+        (rows, columns), dtype=torch.float16, device=device
+    ) * 3.0
+    fallback = Fallback(
+        strategy=FallbackStrategy.RTN, smooth=SmoothRowCol(axis="col")
+    )
+    peak, (smoothed, scale_factor) = _cuda_peak_and_result(
+        lambda: smooth_block(block, fallback, group_size=columns),
+        device,
+    )
+    assert peak < 30 * MIB, (
+        f"CUDA SmoothRowCol col peaked at {peak / MIB:.2f} MiB, "
+        "expected below 30 MiB"
+    )
+    col_rms = (
+        block.pow(2).mean(dim=0, keepdim=True).sqrt().clamp(min=1e-8)
+        .mean().view(1, 1)
+    )
+    assert _bitwise_equal(scale_factor, col_rms)
+    assert _bitwise_equal(smoothed, block / col_rms)
+
+
+@pytest.mark.cuda
+def test_fp8_token_qdq_bounds_cuda_scratch_and_matches_oracle():
+    if not torch.cuda.is_available() or torch.version.hip is not None:
+        pytest.skip("fp8_token_qdq scratch peak is measured on NVIDIA CUDA")
+    device = torch.device("cuda")
+    torch.manual_seed(740)
+    rows, width = 4096, 4096
+    x = torch.randn(
+        (rows, width), dtype=torch.bfloat16, device=device
+    ) * 4.0
+    peak, actual = _cuda_peak_and_result(
+        lambda: fp8_token_qdq(x), device
+    )
+    assert peak < 90 * MIB, (
+        f"CUDA fp8_token_qdq peaked at {peak / MIB:.2f} MiB, "
+        "expected below 90 MiB"
+    )
+    x32 = x.float()
+    amax = x32.abs().amax(dim=-1, keepdim=True)
+    scale = amax / FP8_E4M3_MAX
+    scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+    rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(
+        torch.float8_e4m3fn
+    )
+    expected = (rounded.float() * scale).to(x.dtype)
+    assert _bitwise_equal(actual, expected)

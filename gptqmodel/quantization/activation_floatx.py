@@ -26,6 +26,11 @@ NVFP4_E4M3_SEARCH_RADIUS = 8
 # activation tensor; the per-block math is unchanged.
 _NVFP4_SEARCH_CHUNK_ELEMENTS = 4 << 20
 _NVFP4_QDQ_CHUNK_ELEMENTS = 2 << 20
+# FP8 per-token QDQ is independent per leading row.  Bound its FP32 cast and
+# dequantize work plane to this many elements when the activation is wider.
+# Eight million elements keeps the FP32 work plane under 32 MiB while the
+# larger chunk amortizes the per-chunk launch and validation cost.
+_FP8_QDQ_CHUNK_ELEMENTS = 8 << 20
 NVFP4_RECIPES = {
     "nvidia", "nvidia_headroom", "four_six", "least_squares", "least_squares_headroom", "least_squares_grid"
 }
@@ -233,33 +238,17 @@ class NVFP4ActivationHeadroom:
         )
 
 
-def fp8_token_qdq(x: torch.Tensor) -> torch.Tensor:
-    """Round each Linear input row to E4M3 with its own dynamic scale.
-
-    A finite row always produces a finite result.  ``amax / 448`` can underflow
-    to zero while ``amax`` is still a positive FP32 subnormal, and dividing by
-    that zero turns the row's zero elements into ``0 / 0`` NaN.  Every value in
-    such a row is below E4M3's smallest subnormal, so the unscaled fallback
-    still rounds it to zero; the fallback only removes the NaN.
-    """
-    if x.shape[-1] == 0 or x.numel() == 0:
-        return x
+def _fp8_token_qdq_work(
+    x: torch.Tensor, *, validate: bool = True
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the FP32 QDQ work plane and a scalar non-finite flag."""
     x32 = x.float()
-    if torch.is_grad_enabled() and x.requires_grad:
-        # Keep the differentiable out-of-place path when a caller trains
-        # through the replay quantizer.
-        if not bool(torch.isfinite(x32).all()):
-            raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
-        amax = x32.abs().amax(dim=-1, keepdim=True)
-        scale = amax / FP8_E4M3_MAX
-        scale = torch.where(scale > 0, scale, torch.ones_like(scale))
-        rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
-        return (rounded.float() * scale).to(x.dtype)
     # The infinity norm equals `abs().amax()` for every finite, infinite and
     # NaN row while avoiding a full-tensor absolute-value plane.  The same
     # reduction also detects non-finite rows without a separate isfinite pass.
     amax = torch.linalg.vector_norm(x32, ord=float("inf"), dim=-1, keepdim=True)
-    if not bool(torch.isfinite(amax).all()):
+    bad = ~torch.isfinite(amax).all()
+    if validate and bool(bad):
         raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
     scale = amax / FP8_E4M3_MAX
     scale = torch.where(scale > 0, scale, torch.ones_like(scale))
@@ -277,7 +266,63 @@ def fp8_token_qdq(x: torch.Tensor) -> torch.Tensor:
     rounded = work.to(torch.float8_e4m3fn)
     work.copy_(rounded)
     work.mul_(scale)
-    return work.to(x.dtype)
+    return work, bad
+
+
+def fp8_token_qdq(x: torch.Tensor) -> torch.Tensor:
+    """Round each Linear input row to E4M3 with its own dynamic scale.
+
+    A finite row always produces a finite result.  ``amax / 448`` can underflow
+    to zero while ``amax`` is still a positive FP32 subnormal, and dividing by
+    that zero turns the row's zero elements into ``0 / 0`` NaN.  Every value in
+    such a row is below E4M3's smallest subnormal, so the unscaled fallback
+    still rounds it to zero; the fallback only removes the NaN.
+
+    Rows are independent, so a large activation is quantized in bounded
+    leading-axis chunks that write directly into one output plane; each
+    chunk's FP32 work plane never grows with the whole activation.
+    """
+    if x.shape[-1] == 0 or x.numel() == 0:
+        return x
+    if torch.is_grad_enabled() and x.requires_grad:
+        # Keep the differentiable out-of-place path when a caller trains
+        # through the replay quantizer.
+        x32 = x.float()
+        if not bool(torch.isfinite(x32).all()):
+            raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
+        amax = x32.abs().amax(dim=-1, keepdim=True)
+        scale = amax / FP8_E4M3_MAX
+        scale = torch.where(scale > 0, scale, torch.ones_like(scale))
+        rounded = (x32 / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX).to(torch.float8_e4m3fn)
+        return (rounded.float() * scale).to(x.dtype)
+
+    if (
+        x.dtype == torch.float32
+        or x.ndim < 2
+        or x.numel() <= _FP8_QDQ_CHUNK_ELEMENTS
+    ):
+        # An FP32 input already owns an FP32 output plane, so the single-pass
+        # path reuses it for the work plane and is strictly smaller.  A
+        # half-precision input would instead materialize a full FP32 cast
+        # beside the output, so it chunks.
+        return _fp8_token_qdq_work(x)[0].to(x.dtype)
+
+    row_elements = math.prod(x.shape[1:])
+    chunk_rows = max(1, _FP8_QDQ_CHUNK_ELEMENTS // max(1, row_elements))
+    if chunk_rows >= x.shape[0]:
+        return _fp8_token_qdq_work(x)[0].to(x.dtype)
+
+    out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+    bad = None
+    for start in range(0, x.shape[0], chunk_rows):
+        stop = min(x.shape[0], start + chunk_rows)
+        work, chunk_bad = _fp8_token_qdq_work(x[start:stop], validate=False)
+        bad = chunk_bad if bad is None else (bad | chunk_bad)
+        out[start:stop].copy_(work)
+        del work
+    if bool(bad):
+        raise ValueError("W4AFP8 Linear input contains NaN or infinity.")
+    return out
 
 
 def nvfp4_global_scale(amax: torch.Tensor | float, *, grid_dtype: torch.dtype | None = None,

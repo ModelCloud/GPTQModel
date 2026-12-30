@@ -14662,6 +14662,98 @@ Scratch contract:
   carriers and releases each decoded, delta and squared plane before the next
   chunk.  Non-NVFP4 modes retain the full decode.
 
+## Quantization helper smooth and FP8 scratch
+
+`smooth_block` in
+[fallback_smooth.py](../gptqmodel/quantization/fallback_smooth.py) cast an
+entire weight block to FP32 and then materialized several full-size planes for
+its row/column statistics.  A `group_size=-1` weight block therefore held
+multiple full-weight FP32 planes at once, and `SmoothRowCol`'s `_safe_rms`
+built full-size `pow`, `abs`, `div` and `pow` planes on top of the output.  The
+same problem hit `fp8_token_qdq` in
+[activation_floatx.py](../gptqmodel/quantization/activation_floatx.py): a
+half-precision activation was widened to a full FP32 plane beside the FP8 code
+plane and the cast output.
+
+Both helpers are independent per output row (and `SmoothRowCol(axis="col")` is
+independent per input column), so they now evaluate bounded chunks that write
+into one preallocated output plane.  The chunk boundaries never split a row or
+column reduction, so every arithmetic order and tie decision is unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-block and full-activation FP32 planes"]
+        S1["smooth_block"] --> S2["block.float()<br/>full-size FP32 cast"]
+        S2 --> S3["_safe_rms full-size pow, abs and div planes"]
+        S2 --> S4["median, percentile or kthvalue over every row"]
+        S3 --> S5["output plane beside all transient planes"]
+        F1["fp8_token_qdq"] --> F2["x.float() full-size FP32 plane"]
+        F2 --> F3["vector_norm amax and host finiteness check"]
+        F3 --> F4["rounded float8 plane and output cast"]
+        F2 -. "non-finite" .-> X1["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded row and column chunks"]
+        S1["smooth_block"] --> S2{"SmoothRowCol?"}
+        S2 -- "axis row" --> S3["row chunks: _safe_rms(dim=1) into one factor"]
+        S2 -- "axis col" --> S4["column chunks: _safe_rms(dim=0) into one vector"]
+        S2 -- "other smoothers" --> S5{"block.numel() > 2M?"}
+        S5 -- Yes --> S6["row chunks: _smooth_rows into preallocated output"]
+        S5 -- No --> S7["single _smooth_rows pass"]
+        S3 --> S8["output = block / scale_factor"]
+        S4 --> S8
+        F1["fp8_token_qdq"] --> F2{"FP32 input, 1-D, or <= 8M elements?"}
+        F2 -- Yes --> F3["single _fp8_token_qdq_work pass"]
+        F2 -- No --> F4["leading-axis row chunks: _fp8_token_qdq_work"]
+        F4 --> F5["copy each FP32 work plane into one output"]
+        F4 -. "non-finite in any chunk" .-> X1["ValueError"]
+        F3 -. "non-finite" .-> X1
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+`_SMOOTH_CHUNK_ELEMENTS = 2 << 20` bounds the smoother work planes (the
+`SmoothRowCol` column path still copies one column chunk at a time), and
+`_FP8_QDQ_CHUNK_ELEMENTS = 8 << 20` bounds the FP8 FP32 work plane to 32 MiB.
+The FP8 chunk is deliberately larger so its per-chunk launch cost stays below
+the original single pass on large activations.  Grad-requiring FP8 inputs keep
+the differentiable out-of-place path, and FP32 inputs keep the single pass
+because the output plane already doubles as the work plane.
+
+Measured with `scripts/bench_quant_helpers_memory.py` on an idle NVIDIA
+GeForce RTX 4090 (SM89, GPU 3, driver 615.71.10, torch 2.15.0+cu132) and on a
+shared AMD Eng Sample 100-000001458-01 host (four Torch threads, load average
+18-38).  The benchmark shapes were a `2048x4096` FP16 `smooth_block` (and an
+`8192x128` typical group for the unchanged control) and a `4096x4096` BF16
+`fp8_token_qdq`.
+
+| Helper | CPU peak before -> after (MiB) | CPU median before -> after (ms) | CUDA peak before -> after (MiB) | CUDA median before -> after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `smooth_block` `SmoothMAD`, wide | 128.05 -> 48.01 | 103.76 -> 63.63 | 128.05 -> 48.01 | 0.917 -> 0.859 |
+| `smooth_block` `SmoothMAD`, group 128 | 16.19 -> 16.19 | 7.55 -> 8.13 | 16.19 -> 16.19 | 0.131 -> 0.134 |
+| `smooth_block` `SmoothRowCol(axis="col")`, wide | 32.02 -> 16.01 | 24.41 -> 14.15 | 80.03 -> 20.02 | 0.133 -> 0.567 |
+| `fp8_token_qdq`, BF16 | 112.03 -> 72.02 | 47.80 -> 43.96 | 112.03 -> 72.02 | 0.542 -> 0.335 |
+
+The row-independent smoothers and FP8 QDQ are faster as well as smaller.  The
+column-axis `SmoothRowCol` path pays per-chunk `_safe_rms` launches for the
+fivefold CUDA scratch reduction; it runs only at quantization time, and a
+`group_size=-1` weight is one block per layer.  The `8192x128` group is below
+the chunk threshold and its peak is unchanged.
+
+The regressions live in
+[tests/test_quant_helper_scratch_memory.py](../tests/test_quant_helper_scratch_memory.py).
+On the base commit six new scratch-bound cases fail (three CPU and three CUDA
+limits for `SmoothMAD`, `SmoothRowCol(axis="col")` and `fp8_token_qdq`), while
+the 60 parity, non-contiguous, non-finite and unchanged-group controls pass.
+After the change all 111 tests in the file pass, including bitwise equality
+with independent row-slice formulas across FP16, BF16 and FP32.
+
 ## OSTQuant training and fusion scratch
 
 OSTQuant in `gptqmodel/quantization/ost/` trains the orthogonal and scaling
