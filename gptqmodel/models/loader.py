@@ -421,10 +421,11 @@ def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) ->
         qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
 
 
-def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizing: bool = False) -> None:
     """Resolve dynamic module rules against checkpoint-owned runtime weights."""
 
-    if not qcfg.dynamic or qcfg.format not in (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+    formats = (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P)
+    if not qcfg.dynamic or not (quantizing or qcfg.format in formats):
         return
 
     from ..quantization.config import dynamic_matching_pattern
@@ -447,7 +448,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             continue
         source_rule = dynamic_matching_pattern(qcfg.dynamic, source)
         runtime_rule = dynamic_matching_pattern(qcfg.dynamic, runtime)
-        if qcfg.format != FORMAT.CPTC:
+        if quantizing or qcfg.format != FORMAT.CPTC:
             # Preserve GPTQ's first match across the released and runtime
             # names. CPTC retains its existing checkpoint-name precedence.
             if source_rule is None or ranks[source_rule] >= ranks.get(runtime_rule, len(ranks)):
@@ -459,6 +460,14 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint) -> None:
             changes[runtime] = source_rule
 
     if not changes:
+        return
+
+    if quantizing:
+        # Keep the user's rules for modules that are only created later.
+        qcfg.dynamic = {
+            f"{'-' if rule.startswith('-:') else '+'}:^{pcre.escape(runtime)}$": qcfg.dynamic[rule]
+            for runtime, rule in changes.items()
+        } | qcfg.dynamic
         return
 
     # Materialize the effective rule for each concrete owner so the same

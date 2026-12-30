@@ -3645,6 +3645,12 @@ class BaseQModel(nn.Module):
                     "per-module option; use "
                     "`CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`."
                 )
+        if not self.quantized and self.model_local_path:
+            from .loader import _canonicalize_checkpoint_dynamic
+
+            _canonicalize_checkpoint_dynamic(
+                type(self), self.model, self.quantize_config, self.model_local_path, quantizing=True
+            )
         vram_devices = _quantize_vram_devices(self.quantize_config)
         _reset_peak_vram_stats(vram_devices)
 

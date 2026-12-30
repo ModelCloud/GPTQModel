@@ -459,3 +459,18 @@ def test_native_gptq_dynamic_first_match_includes_released_names(tmp_path):
     torch.testing.assert_close(
         query.qweight, packed["model.layers.0.self_attn.q_proj.qweight"], rtol=0, atol=0,
     )
+
+
+def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint):
+    dynamic = {r"-:.*k_proj$": {}, r".*up_proj$": {"bits": 8}}
+    model = GPTQModel.load(
+        str(quantized_checkpoint.parent / "source"),
+        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload_to_disk=False),
+        device="cpu",
+    )
+    dataset = [{"input_ids": torch.arange(32)[None]}] * 4
+    model.quantize(CalibrationConfig(dataset=dataset, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+
+    layer = model.model.model.layers[0]
+    assert not isinstance(layer.self_attn.k, BaseQuantLinear)
+    assert layer.mlp.up.bits == 8
