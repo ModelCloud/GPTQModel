@@ -10,7 +10,7 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.visual_bert import VisualBertQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.visual_bert.configuration import VisualBertConfig
-from gptqmodel.models.ports.visual_bert.modeling import VisualBertForQuestionAnswering
+from gptqmodel.models.ports.visual_bert.modeling import VisualBertForQuestionAnswering, VisualBertForVisualReasoning
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -32,10 +32,12 @@ def test_visual_bert_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_visual_bert_reload(tmp_path, recipe):
+@pytest.mark.parametrize("head", [VisualBertForQuestionAnswering, VisualBertForVisualReasoning])
+def test_visual_bert_reload(tmp_path, recipe, head):
+    labels = 2 if head is VisualBertForVisualReasoning else 7
     config = VisualBertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
-                              num_hidden_layers=2, visual_embedding_dim=32, num_labels=7)
-    native = VisualBertForQuestionAnswering(config).eval()
+                              num_hidden_layers=2, visual_embedding_dim=32, num_labels=labels)
+    native = head(config).eval()
     state = native.state_dict()
     state["visual_bert.encoder.layer.0.attention.self.query.weight"] = state.pop(
         "visual_bert.encoder.layer.0.attention.self.q.weight"
@@ -62,7 +64,8 @@ def test_visual_bert_reload(tmp_path, recipe):
     }
     with torch.inference_mode():
         result = packed.model(**row).logits
-        assert result.shape == (1, 7) and result.isfinite().all()
+        assert isinstance(packed.model, head)
+        assert result.shape == (1, labels) and result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**row).logits, rtol=0, atol=0)
         torch.testing.assert_close(packed.model.cls.weight, native.cls.weight.bfloat16())
 
@@ -75,3 +78,18 @@ def test_question_index_never_wraps_into_region_states(mask):
     with pytest.raises(ValueError, match="right padding"):
         model(input_ids=torch.ones(1, 3, dtype=torch.long), attention_mask=torch.tensor([mask]),
               visual_embeds=torch.ones(1, 2, 8))
+
+
+def test_visual_reasoning_classifies_pooled_first_token():
+    config = VisualBertConfig(vocab_size=16, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+                              num_hidden_layers=1, visual_embedding_dim=8, num_labels=2)
+    model = VisualBertForVisualReasoning(config).eval()
+    inputs = {"input_ids": torch.tensor([[2, 3, 4], [5, 6, 7]]), "visual_embeds": torch.randn(2, 4, 8)}
+    encoded = []
+    model.visual_bert.encoder.register_forward_hook(
+        lambda _model, _inputs, output: encoded.append(output.last_hidden_state)
+    )
+    with torch.inference_mode():
+        logits = model(**inputs).logits
+        expected = model.cls(model.visual_bert.pooler.dense(encoded[0][:, 0]).tanh())
+        torch.testing.assert_close(logits, expected)

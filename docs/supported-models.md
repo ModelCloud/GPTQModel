@@ -212,7 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [VisualBERT VQA](#visualbert-vqa) | `visual_bert` |
+| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1709,6 +1709,19 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+### VisualBERT NLVR2
+
+Load the [VisualBERT NLVR2 safetensors revision](https://huggingface.co/uclanlp/visualbert-nlvr2/tree/3f1de120616e16fba676e16e2ccb9dc4852bd9a3)
+with `model = GPTQModel.load("uclanlp/visualbert-nlvr2", hub=HubConfig(revision="3f1de120616e16fba676e16e2ccb9dc4852bd9a3"))`.
+Supply BERT statement IDs, an attention mask and precomputed 1024-wide
+region features for the image pair. Pass the valid-region mask and the
+region type IDs used by your feature pipeline.
+Use `model.model(input_ids=ids, attention_mask=mask, visual_embeds=regions, visual_attention_mask=valid, visual_token_type_ids=types).logits`
+for two scores from the pooled first token. Calibrate with the same inputs.
+GPTQ and plain AWQ quantize 72 joint encoder projections. Embeddings, region
+projection, pooler and classifier stay dense. AWQ applies no scale folds.
+
+
 ### VisualBERT VQA
 
 Load the [VisualBERT VQA safetensors revision](https://huggingface.co/uclanlp/visualbert-vqa/tree/6ffa1c08c38f4ef95a63570cb3480003b128640d)
