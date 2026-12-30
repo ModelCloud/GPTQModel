@@ -347,7 +347,7 @@ __device__ float4 load_gram_columns(const float* inverse, int n, int k, int col)
 }
 
 template <typename T, Product kind, bool compact_status = false, int depth_tile = 16,
-          int product_tile = 64, int thread_tile = 4, bool vectorized = false>
+          int product_tile = 64, int thread_tile = 4, bool vectorized = false, bool inplace = false>
 __global__ void cutlass_multiply_tiles(
     const T* factor,
     const T* inverse,
@@ -357,7 +357,8 @@ __global__ void cutlass_multiply_tiles(
     int half,
     int row_stride,
     int col_stride,
-    int* info) {
+    int* info,
+    T* diagonal = nullptr) {
     constexpr int threads_per_axis = product_tile / thread_tile;
     constexpr int product_threads = threads_per_axis * threads_per_axis;
     __shared__ T a_tile[depth_tile][product_tile + 1];
@@ -546,8 +547,10 @@ __global__ void cutlass_multiply_tiles(
         if (row_begin > col_begin && row + 3 < n && col + 3 < n) {
             #pragma unroll
             for (int i = 0; i < 4; ++i) {
-                *reinterpret_cast<float4*>(output + (row + i) * n + col) =
-                    make_float4(sum[i][0], sum[i][1], sum[i][2], sum[i][3]);
+                if constexpr (!inplace) {
+                    *reinterpret_cast<float4*>(output + (row + i) * n + col) =
+                        make_float4(sum[i][0], sum[i][1], sum[i][2], sum[i][3]);
+                }
                 *reinterpret_cast<float4*>(output + (col + i) * n + row) =
                     make_float4(sum[0][i], sum[1][i], sum[2][i], sum[3][i]);
             }
@@ -562,7 +565,15 @@ __global__ void cutlass_multiply_tiles(
             const int col = col_begin + local_col + j;
             if (row < rows && col < cols) {
                 if constexpr (kind == Product::gram) {
-                    if (col <= row) {
+                    if constexpr (inplace) {
+                        if (col <= row) {
+                            if (row == col) {
+                                diagonal[row] = sum[i][j];
+                            } else {
+                                output[col * n + row] = sum[i][j];
+                            }
+                        }
+                    } else if (col <= row) {
                         output[row * n + col] = sum[i][j];
                         if (row != col) {
                             output[col * n + row] = sum[i][j];
@@ -584,6 +595,52 @@ __global__ void cutlass_multiply_tiles(
                 pivot = info[tile];
             }
             info[0] = pivot;
+        }
+    }
+}
+
+// The in-place Gram launch writes its results into the still-free upper
+// triangle and keeps the diagonal in a small vector, so it never overwrites
+// the lower-triangular inverse it is still reading.  This second launch
+// mirrors each 32x32 upper tile into its lower counterpart and fills the
+// diagonal, using shared memory so both global reads and writes coalesce.
+template <typename T>
+__global__ void cutlass_mirror_gram(const T* diagonal, T* output, int n) {
+    const int tile_row = static_cast<int>((sqrtf(8.0f * blockIdx.x + 1.0f) - 1.0f) * 0.5f);
+    const int col_tile = blockIdx.x - tile_row * (tile_row + 1) / 2;
+    const int row0 = tile_row * 32;
+    const int col0 = col_tile * 32;
+    if (tile_row == col_tile) {
+        for (int index = threadIdx.x + threadIdx.y * blockDim.x;
+             index < 32 * 32; index += blockDim.x * blockDim.y) {
+            const int row = row0 + index / 32;
+            const int col = col0 + index % 32;
+            if (row < n && col < n) {
+                if (row == col) {
+                    output[row * n + col] = diagonal[row];
+                } else if (row > col) {
+                    output[row * n + col] = output[col * n + row];
+                }
+            }
+        }
+        return;
+    }
+    __shared__ T tile[32][33];
+    const int tx = threadIdx.x;
+    const int ty = threadIdx.y;
+    const int upper_row0 = col0;
+    const int upper_col0 = row0;
+    for (int r = ty; r < 32; r += blockDim.y) {
+        const int gr = upper_row0 + r;
+        const int gc = upper_col0 + tx;
+        tile[r][tx] = (gr < n && gc < n) ? output[gr * n + gc] : T(0);
+    }
+    __syncthreads();
+    for (int c = ty; c < 32; c += blockDim.y) {
+        const int gr = row0 + c;
+        const int gc = col0 + tx;
+        if (gr < n && gc < n) {
+            output[gr * n + gc] = tile[tx][c];
         }
     }
 }
@@ -620,12 +677,46 @@ bool dense_matrix_storage(const at::Tensor& matrix, int64_t& batch_stride) {
 }
 
 template <typename T>
+using MultiplyTilesFn = void (*)(const T*, const T*, const T*, T*, int, int, int, int, int*, T*);
+
+template <typename T, bool Inplace>
+MultiplyTilesFn<T> select_gram(bool compact, bool narrow_tiles, bool deeper_gram, bool float_vector) {
+    if (compact) {
+        return cutlass_multiply_tiles<T, Product::gram, true, 16, 32, 2, false, Inplace>;
+    }
+    if (narrow_tiles) {
+        return cutlass_multiply_tiles<T, Product::gram, false, 16, 32, 2, false, Inplace>;
+    }
+    if constexpr (std::is_same_v<T, float>) {
+        if (float_vector) {
+            return deeper_gram
+                ? cutlass_multiply_tiles<T, Product::gram, false, 32, 64, 4, true, Inplace>
+                : cutlass_multiply_tiles<T, Product::gram, false, 16, 64, 4, true, Inplace>;
+        }
+    }
+    if (deeper_gram) {
+        return cutlass_multiply_tiles<T, Product::gram, false, 32, 64, 4, false, Inplace>;
+    }
+    return cutlass_multiply_tiles<T, Product::gram, false, 16, 64, 4, false, Inplace>;
+}
+
+template <typename T>
 std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
     const at::Tensor& factor, const at::Tensor& product, int n,
     int row_stride, int col_stride, cudaStream_t stream) {
     const auto options = factor.options();
     auto* product_data = product.mutable_data_ptr<T>();
     const auto* source = factor.const_data_ptr<T>();
+    const bool aliases_factor =
+        static_cast<const void*>(product_data) == static_cast<const void*>(source);
+    // The output buffer can also hold the evolving inverse when it is not
+    // aliasing the factor, or when the factor already occupies the same
+    // row-major lower-triangle layout the kernels read and write.  Small
+    // orders keep the separate workspace so the extra Gram mirror pass does
+    // not dominate their short critical path.
+    constexpr int min_inplace_order = 2048;
+    const bool reuse_output = n >= min_inplace_order &&
+        (!aliases_factor || (row_stride == n && col_stride == 1));
 
     const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
     bool compact = n <= 1024;
@@ -635,8 +726,14 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
 #endif
     auto info = compact ? at::empty({tile_count + 1}, options.dtype(at::kInt)) :
         at::zeros({}, options.dtype(at::kInt));
-    auto inverse = at::empty({n, n}, options);
-    auto* inverse_data = inverse.mutable_data_ptr<T>();
+    at::Tensor inverse;
+    T* inverse_data;
+    if (reuse_output) {
+        inverse_data = product_data;
+    } else {
+        inverse = at::empty({n, n}, options);
+        inverse_data = inverse.mutable_data_ptr<T>();
+    }
     const auto invert = compact ? cutlass_invert_diagonal_tiles<false, true, T> : cutlass_invert_diagonal_tiles<false, false, T>;
     invert<<<tile_count, 128, 0, stream>>>(
         source, inverse_data, info.data_ptr<int>(), n, row_stride, col_stride, 0, 0);
@@ -665,29 +762,21 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
         cutlass_multiply_tiles<T, Product::right>;
     auto multiply_left = deeper_merge ? cutlass_multiply_tiles<T, Product::left, false, 32> :
         cutlass_multiply_tiles<T, Product::left>;
-    auto gram = compact ? cutlass_multiply_tiles<T, Product::gram, true> : cutlass_multiply_tiles<T, Product::gram>;
+    const bool float_vector = std::is_same_v<T, float> && n % 4 == 0 &&
+        reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0;
+    auto gram = select_gram<T, false>(compact, narrow_tiles, deeper_gram, float_vector);
+    auto gram_inplace = select_gram<T, true>(compact, narrow_tiles, deeper_gram, float_vector);
     if (narrow_tiles) {
         multiply_right = cutlass_multiply_tiles<T, Product::right, false, 16, 32, 2>;
         multiply_left = cutlass_multiply_tiles<T, Product::left, false, 16, 32, 2>;
-        gram = compact ? cutlass_multiply_tiles<T, Product::gram, true, 16, 32, 2> :
-            cutlass_multiply_tiles<T, Product::gram, false, 16, 32, 2>;
-    } else {
-        if (deeper_gram) {
-            gram = cutlass_multiply_tiles<T, Product::gram, false, 32>;
-        }
-        if constexpr (std::is_same_v<T, float>) {
-            if (n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
-                gram = deeper_gram ? cutlass_multiply_tiles<T, Product::gram, false, 32, 64, 4, true> :
-                    cutlass_multiply_tiles<T, Product::gram, false, 16, 64, 4, true>;
-            }
-            // The left merge reads the row-major inverse along its reduction
-            // axis, so adjacent lanes share a row once the matrix is wide
-            // enough to amortize the wider loads. The packed right product is
-            // contiguous, so both operands use four-element loads.
-            if (n >= 2048 && n % 4 == 0 && reinterpret_cast<uintptr_t>(product_data) % alignof(float4) == 0) {
-                multiply_left = deeper_merge ? cutlass_multiply_tiles<T, Product::left, false, 32, 64, 4, true> :
-                    cutlass_multiply_tiles<T, Product::left, false, 16, 64, 4, true>;
-            }
+    } else if constexpr (std::is_same_v<T, float>) {
+        // The left merge reads the row-major inverse along its reduction
+        // axis, so adjacent lanes share a row once the matrix is wide
+        // enough to amortize the wider loads. The packed right product is
+        // contiguous, so both operands use four-element loads.
+        if (n >= 2048 && float_vector) {
+            multiply_left = deeper_merge ? cutlass_multiply_tiles<T, Product::left, false, 32, 64, 4, true> :
+                cutlass_multiply_tiles<T, Product::left, false, 16, 64, 4, true>;
         }
     }
     if (first_half < n) {
@@ -702,16 +791,25 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
             const int pairs = (n + half - 1) / (2 * half);
             const dim3 grid(column_tiles, tiles, pairs);
             multiply_right<<<grid, product_threads, 0, stream>>>(
-                source, inverse_data, nullptr, inverse_data, n, half, row_stride, col_stride, nullptr);
+                source, inverse_data, nullptr, inverse_data, n, half, row_stride, col_stride, nullptr, nullptr);
             multiply_left<<<grid, product_threads, 0, stream>>>(
-                nullptr, inverse_data, inverse_data, inverse_data, n, half, 0, 0, nullptr);
+                nullptr, inverse_data, inverse_data, inverse_data, n, half, 0, 0, nullptr, nullptr);
         }
     }
     const int tiles = (n + tile - 1) / tile;
-    // The final product may overwrite the original factor. All factor
-    // reads were enqueued on this stream before this launch.
-    gram<<<tiles * (tiles + 1) / 2, product_threads, 0, stream>>>(
-        nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>());
+    if (reuse_output) {
+        auto diagonal = at::empty({n}, options);
+        auto* diagonal_data = diagonal.mutable_data_ptr<T>();
+        gram_inplace<<<tiles * (tiles + 1) / 2, product_threads, 0, stream>>>(
+            nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>(), diagonal_data);
+        const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
+        const int mirror_blocks = tile_count * (tile_count + 1) / 2;
+        cutlass_mirror_gram<T><<<mirror_blocks, dim3(diagonal_tile, 8), 0, stream>>>(
+            diagonal.const_data_ptr<T>(), product_data, n);
+    } else {
+        gram<<<tiles * (tiles + 1) / 2, product_threads, 0, stream>>>(
+            nullptr, inverse_data, nullptr, product_data, n, 0, 0, 0, info.data_ptr<int>(), nullptr);
+    }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return {product, compact ? info.select(0, 0) : info};
 }

@@ -291,6 +291,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
 - [Vendored Mamba and causal-conv1d reference scratch](kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch)
+- [Cholesky inverse in-place workspace](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace)
 - [CUDA and HIP linear algebra](gpu-linalg.md)
 - [ROCm default process environment](rocm-default-environment.md)
 - [ROCm JIT toolkit path resolution](rocm-jit-toolkit-paths.md)

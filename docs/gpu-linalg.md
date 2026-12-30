@@ -2138,6 +2138,45 @@ available for this run.
 PYTHONPATH=. python scripts/bench_gpu_linalg_memory.py --reps 5
 ```
 
+## In-place Cholesky inverse workspace
+
+`invert_blocked_factor` in `cholesky_inverse.cu` no longer allocates a full
+`n × n` inverse workspace for FP32/FP64 orders of 2048 and above when the
+output can hold it.  The merge levels still keep the evolving inverse in the
+lower triangle and stage each right product in the upper triangle, but the
+working matrix is now the caller's output buffer.  The final Gram launch writes
+its symmetric result into the upper triangle and an `n`-element diagonal
+vector so it never overwrites the lower-triangular inverse it is still reading;
+`cutlass_mirror_gram` then mirrors each 32×32 upper tile into the lower triangle
+through shared memory and fills the diagonal.  Orders below 2048 keep the
+separate workspace, and an aliased factor whose valid triangle is not stored
+in a row-major lower layout (for example a contiguous row-major upper factor)
+keeps the workspace with the direct two-sided Gram write.
+
+| Field | State |
+| --- | --- |
+| Operation | Inverse of a lower or upper Cholesky factor: `(L Lᵀ)⁻¹` or `(UᵀU)⁻¹`, plus the first zero-pivot index |
+| Regimes | Unbatched FP32 orders 128–8192 and FP64 orders 1–4096 within the measured bands; batched orders through 64 unchanged. In-place workspace for orders of 2048 and above; smaller blocked orders keep the separate workspace |
+| Dispatch domain | `_gpu_cholesky_inverse.cholesky_inverse_supported`; blocked path `n > 64`; in-place when `n >= 2048` and either `out` does not alias the factor or the aliased factor has `row_stride == n` and `col_stride == 1`; other aliased layouts and orders below 2048 allocate the workspace; Torch outside the envelope |
+| Layouts | Dense factor and output, row-major or transposed-contiguous; blocked path is unbatched; batched orders through 64 keep dense per-matrix storage. The output buffer is read as row-major and the result is symmetric, so a transposed output view observes the same values |
+| Numerics | Same FP32/FP64 FMA accumulation order, merge order and Gram reduction as the base kernel; output is bitwise identical to the fallback path and base for the sampled orders; pivot status unchanged |
+| Determinism | Fixed tile and merge order; no change; pivot status is unchanged |
+| Arch coverage | RTX 4090 (`sm_89`) and RTX 5090 (`sm_120`) run; Radeon AI PRO R9700 (`gfx1201`) not run on this host |
+| Resources | Removes the `n²` inverse workspace for eligible orders; remaining scratch is an `n`-element diagonal vector (`32 KiB` at FP32 order 8192). `cutlass_mirror_gram` uses 32×33 `T` shared memory (`4.2 KiB` FP32, `8.4 KiB` FP64) per block; no retained scratch |
+| Runtime contract | All allocations and launches use the caller's stream; no new host sync. The existing pivot-status copy synchronizes, so graph capture remains unsupported as before |
+| Selectability | Pass `out=` to choose allocated, preallocated or aliased output. A contiguous row-major upper factor aliased with its output forces the workspace fallback; a lower row-major alias or distinct output selects the in-place path. Compare against base commit `bc8670abd53ea266835a7cf32e932b9b6f573fdd` |
+
+The old/new flow diagrams, peak-memory and interleaved latency tables, and
+reproduction command are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace).
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_memory.py --op cholesky_inverse \
+  --orders 512 1024 2048 4096 8192 --out-mode prealloc --reps 5
+PYTHONPATH=. python scripts/bench_gpu_linalg_memory.py --op cholesky_inverse \
+  --orders 2048 4096 8192 --out-mode alias --reps 5
+```
+
 ## Bounded norm fallbacks and blocked QR scratch
 
 ### Feature-axis norm fallback and CPU exceptional rows
