@@ -133,3 +133,65 @@ def test_whisper_quantizes_and_reloads_with_audio(checkpoint, tmp_path, method):
         tokens = loaded.generate(**batch, max_new_tokens=3, min_new_tokens=3, do_sample=False)
     assert torch.isfinite(logits).all()
     assert tokens.shape == (1, 3)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_whisper_classifier_without_tokenizer(tmp_path, recipe):
+    from gptqmodel import DtypeConfig, EagerAttn, HubConfig
+    from gptqmodel.models.ports.native.whisper.modeling_whisper import WhisperForAudioClassification
+    from gptqmodel.weight_loader import safe_open
+
+    config = WhisperConfig(
+        d_model=32, num_mel_bins=16, encoder_layers=2, encoder_attention_heads=4,
+        encoder_ffn_dim=64, max_source_positions=50, classifier_proj_size=32, num_labels=5,
+    )
+    dense = WhisperForAudioClassification(config).eval()
+    state = dense.state_dict()
+    state["encoder.layers.0.fc1.weight"] = state.pop("encoder.layers.0.up.weight")
+    dense.save(tmp_path, state_dict=state)
+    WhisperFeatureExtractor(feature_size=16, chunk_length=1).save(tmp_path)
+    options = {
+        "backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "attn": EagerAttn(),
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
+    }
+    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [dict(wrapped.processor(audio(f), sampling_rate=16000, return_tensors="pt")) for f in (300, 500)]
+    original = GPTQModel.load(tmp_path, device="cpu", **options)
+    with torch.inference_mode():
+        features = rows[0]["input_features"].bfloat16()
+        torch.testing.assert_close(original.model(input_features=features).logits, dense.bfloat16()(features).logits)
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    wrapped.save(dst)
+    with safe_open(dst / "model.safetensors", framework="pt") as file:
+        assert {k for k in file.keys() if k.endswith(".qweight")} == {
+            f"encoder.layers.{i}.{name}.qweight" for i in range(2)
+            for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "up", "down")
+        }
+        torch.testing.assert_close(file.get_tensor("classifier.weight"), dense.classifier.weight.bfloat16())
+    loaded = GPTQModel.load(dst, device="cpu", **options)
+    with torch.inference_mode():
+        x = rows[0]["input_features"].bfloat16()
+        restored = loaded.processor(audio(300), sampling_rate=16000, return_tensors="pt")
+        torch.testing.assert_close(restored["input_features"], rows[0]["input_features"], atol=0, rtol=0)
+        logits = loaded.model(input_features=x).logits
+        assert logits.shape == (1, 5) and logits.isfinite().all()
+        torch.testing.assert_close(logits, wrapped.model(input_features=x).logits, atol=0, rtol=0)
+
+
+def test_whisper_fleurs_classifier_inventory():
+    # sanchit-gandhi/whisper-medium-fleurs-lang-id@2925348db922759c0eb8857c38e6a393b8143110
+    from gptqmodel.models.ports.native.whisper.modeling_whisper import WhisperForAudioClassification
+
+    config = WhisperConfig(
+        d_model=1024, encoder_layers=24, encoder_attention_heads=16, encoder_ffn_dim=4096,
+        classifier_proj_size=256, num_labels=102,
+    )
+    with torch.device("meta"):
+        native = WhisperForAudioClassification(config)
+    owners = {name: list(tensor.shape) for name, tensor in native.state_dict().items()}
+    assert len(owners) == 371
+    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == (
+        "80ddaf8132668cdbcdc62a6fd95c4542e822412f1b6cdc6809abadb353523c91"
+    )
