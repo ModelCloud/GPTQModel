@@ -754,6 +754,9 @@ buffer, scaling, or phase plumbing.
 | --- | --- |
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
+| `extract_layers`, `reduces`, `reduce_dim` | CLIPSeg selects the outputs of zero-based vision blocks in reverse list order. Each linear map projects its selected tokens to the common mask decoder width. |
+| `conditional_embeddings`, `film_mul`, `film_add`, `conditional_layer` | CLIPSeg projects one prompt vector per image to a channel-wise scale and offset. These modulate every token entering the specified zero-based decoder block. |
+| `transposed_convolution` | CLIPSeg maps the decoded patch grid back to a single-channel foreground logit image. |
 | `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
 | `reassembly`, `laterals`, `fusion`, `depth_head`, `predicted_depth` | Depth Anything reassembles selected patch tokens into spatial feature maps, projects them to a shared width, and fuses them from coarse to fine before predicting a relative depth map. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |

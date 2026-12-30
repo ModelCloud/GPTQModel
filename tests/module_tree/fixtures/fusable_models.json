@@ -244,6 +244,10 @@
       "definition": "ViTMAEQModel",
       "reason": "ViTMAE uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "clipseg": {
+      "definition": "CLIPSegQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "vit": {
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."

@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.clipseg import CLIPSegQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key
+from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig
+from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation
+from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
+from gptqmodel.weight_loader import safe_open
+
+
+_PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+_ENCODER = "clip.vision_model.encoder.layers"
+
+
+def _options(refined=True):
+    tower = {"hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2}
+    return {
+        "vision_config": dict(**tower, patch_size=16, image_size=32),
+        "text_config": dict(**tower, vocab_size=64, max_position_embeddings=8, bos_token_id=1, eos_token_id=2),
+        "extract_layers": [0, 1], "reduce_dim": 16, "decoder_intermediate_size": 32, "decoder_num_attention_heads": 2,
+        "conditional_layer": 1, "projection_dim": 16, "use_complex_transposed_convolution": refined, "attn_implementation": "eager",
+    }
+
+
+def test_clipseg_decoder_heads():
+    config = CLIPSegConfig(decoder_attn_heads=2)
+    assert config.decoder_attn_heads == 2
+    assert config.to_dict()["decoder_num_attention_heads"] == 2
+    assert "decoder_attn_heads" not in config.to_dict()
+    with pytest.raises(ValueError, match="Conflicting"):
+        CLIPSegConfig(decoder_attn_heads=2, decoder_num_attention_heads=4)
+
+
+def test_clipseg_released_plan():
+    # CIDAS/clipseg-rd64-refined at 999e0328d9e10b484360c477313983f9afdd7050
+    config = CLIPSegConfig.load(Path(__file__).parents[1] / "fixtures/ports/clipseg")
+    with torch.device("meta"):
+        model = CLIPSegForImageSegmentation(config)
+    plan = ModulePlan.from_tree(CLIPSegQModel.module_tree)
+    state = model.state_dict()
+    assert len(state) == 462
+    for layer in model.clip.vision_model.encoder.layers:
+        owners = {name.rpartition(".")[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert owners - _PROJECTIONS == {"input_layernorm", "post_attn_layernorm"}
+        assert CLIPSegQModel.awq_fold_declarations(None, layer) == []
+    assert plan.find("self_attn.q_extra") is None
+
+    released = {}
+    fields = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "out_proj", "up": "fc1", "down": "fc2"}
+    for name, tensor in state.items():
+        parts = name.split(".")
+        if ".layers." in name:
+            norms = ("post_attn_layernorm", "final_layernorm") if parts[0] == "decoder" else (
+                "input_layernorm", "post_attn_layernorm"
+            )
+            parts[-2] = {**fields, norms[0]: "layer_norm1", norms[1]: "layer_norm2"}[parts[-2]]
+        elif parts[-2] == "final_layernorm":
+            parts[-2] = "post_layernorm" if parts[1] == "vision_model" else "final_layer_norm"
+        key = ".".join(parts)
+        assert checkpoint_key(key) == name
+        released[key] = list(tensor.shape)
+    released["clip.text_model.embeddings.position_ids"] = [1, 77]
+    released["clip.vision_model.embeddings.position_ids"] = [1, 197]
+    assert hashlib.sha256(json.dumps(released, sort_keys=True).encode()).hexdigest() == (
+        "4f4c0b5f00e3ffa537c0fa36587851e8f23d42db23ee05dd5a11f3451139e938"
+    )
+
+
+@pytest.mark.parametrize("refined", [True, False])
+@torch.inference_mode()
+def test_clipseg_matches_reference(refined):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    reference = oracle.CLIPSegForImageSegmentation(oracle.CLIPSegConfig(**_options(refined))).eval()
+    native = CLIPSegForImageSegmentation(CLIPSegConfig(**_options(refined))).eval()
+    native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.linspace(-1, 1, 2 * 3 * 48 * 48).reshape(2, 3, 48, 48)
+    for prompt in (
+        {"input_ids": torch.tensor([[1, 6, 63, 0], [1, 5, 9, 63]]), "attention_mask": torch.tensor([[1, 1, 1, 0], [1] * 4])},
+        {"conditional_pixel_values": pixels.flip(0)},
+        {"conditional_embeddings": torch.linspace(-2, 2, 32).reshape(2, 16)},
+    ):
+        inputs = dict(pixel_values=pixels, output_hidden_states=True, **prompt)
+        actual, expected = native(**inputs), reference(**inputs)
+        for name in ("logits", "pooled_output", "conditional_embeddings"):
+            torch.testing.assert_close(actual[name], expected[name])
+        torch.testing.assert_close(actual.decoder_output.hidden_states, expected.decoder_output.hidden_states)
+    with pytest.raises(ValueError, match="per image"):
+        native(pixel_values=pixels, conditional_embeddings=torch.zeros(1, 16))
+    with pytest.raises(ValueError, match="Supply one"):
+        native(pixel_values=pixels)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_clipseg_packed_reload(tmp_path, recipe):
+    source = tmp_path / "nested/clipseg"
+    dense = CLIPSegForImageSegmentation(CLIPSegConfig(**_options())).eval().bfloat16()
+    state = dense.state_dict()
+    state[f"{_ENCODER}.0.self_attn.q_proj.weight"] = state.pop(f"{_ENCODER}.0.self_attn.q.weight")
+    state["decoder.layers.0.layer_norm1.weight"] = state.pop("decoder.layers.0.post_attn_layernorm.weight")
+    dense.save(source, state_dict=state)
+    (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="nested/clipseg", offline=True), **options)
+    images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
+    rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    paths = {f"{_ENCODER}.{i}.{name}" for i in range(2) for name in _PROJECTIONS}
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in dense.state_dict().items():
+            if key.rpartition(".")[0] not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    packed = GPTQModel.load(target, device="cpu", hub=HubConfig(offline=True), **options)
+    assert packed.tokenizer is None
+    pixels = packed.processor(images[-1], return_tensors="pt").pixel_values
+    assert pixels.shape == (1, 3, 48, 48)
+    selected = NativeConfig.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
+    assert isinstance(selected, CLIPSegConfig)
+    processor = NativeProcessor.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
+    torch.testing.assert_close(processor(images[-1]).pixel_values, pixels, atol=0, rtol=0)
+    with torch.inference_mode():
+        inputs = {"pixel_values": pixels, "input_ids": torch.tensor([[1, 6, 63]])}
+        logits = packed.model(**inputs).logits
+        assert logits.shape == (1, 48, 48) and logits.isfinite().all()
+        torch.testing.assert_close(logits, working.model(**inputs).logits, atol=0, rtol=0)

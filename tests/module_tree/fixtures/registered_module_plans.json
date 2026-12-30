@@ -35,6 +35,7 @@
     "vivit": "VivitQModel",
     "timesformer": "TimesformerQModel",
     "vit_mae": "ViTMAEQModel",
+    "clipseg": "CLIPSegQModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
@@ -1914,6 +1915,17 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["mlp.batch_norm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "CLIPSegQModel/gptq": {
+      "layers": ["clip.vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

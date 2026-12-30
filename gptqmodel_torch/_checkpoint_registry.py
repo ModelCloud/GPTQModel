@@ -109,6 +109,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
+        "clipseg"
+    ],
     "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
         "clover_moe"
     ],

@@ -1038,6 +1038,16 @@
       }
     }
   },
+  "clipseg": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clipseg/config.json"},
+      "layers": {
+        "clip.vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "vit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vit/config.json"},
