@@ -186,8 +186,8 @@ def clone_gptq_config_for_module(
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
-        qcfg_clone.iterative_gptq = _normalize_iterative_gptq(
-            resolved_cfg.get("iterative_gptq", qcfg_clone.iterative_gptq)
+        qcfg_clone.iterative = _normalize_iterative_gptq(
+            resolved_cfg.get("iterative", qcfg_clone.iterative)
         )
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
@@ -510,7 +510,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             tmp = VQRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.TSGO:
             tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
-        elif qcfg_clone.iterative_gptq is not None:
+        elif qcfg_clone.iterative is not None:
             from ..quantization.iterative_gptq import IterativeGPTQ
 
             tmp = IterativeGPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
@@ -1604,7 +1604,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "tsgo"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
-        if qcfg.iterative_gptq is not None:
+        if qcfg.iterative is not None:
             return "iterative_gptq"
         if qcfg.jointq is not None:
             return "jointq"

@@ -381,12 +381,12 @@ def _ranges(ids: Iterable[int]) -> str:
 _MODULE_SETTINGS = frozenset({
     "bits", "group_size", "sym", "desc_act", "act_group_aware", "static_groups",
     "damp_percent", "damp_auto_increment", "mse", "fallback", "hessian", "smoother",
-    "gptaq", "foem", "g2ptq", "iterative_gptq", "jointq", "magr", "astro", "osaq", "qronos", "rescomp", "gsq",
+    "gptaq", "foem", "g2ptq", "iterative", "jointq", "magr", "astro", "osaq", "qronos", "rescomp", "gsq",
     "codebook", "solver", "scale_solver", "out_scales",
     "activation_bits",
 })
 #: Settings that ``dynamic`` can switch off for one module with ``None``.
-_REMOVABLE_SETTINGS = frozenset({"gsq", "iterative_gptq", "jointq", "magr", "astro", "osaq", "qronos"})
+_REMOVABLE_SETTINGS = frozenset({"gsq", "iterative", "jointq", "magr", "astro", "osaq", "qronos"})
 #: Filled in differently for every instance, so never a disagreement.
 _INSTANCE_FIELDS = frozenset({"offload_to_disk_path", "_offload_temp_dir"})
 

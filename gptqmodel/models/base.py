@@ -3808,7 +3808,7 @@ class BaseQModel(nn.Module):
         calibration = _materialized_calibration_config(calibration)
         if (
             isinstance(self.quantize_config, GPTQConfig) and self.quantize_config.method == METHOD.GPTQ
-            and (self.quantize_config.iterative_gptq is not None or self.quantize_config.dynamic)
+            and (self.quantize_config.iterative is not None or self.quantize_config.dynamic)
         ):
             self.quantize_config = self.quantize_config.iterative_gptq_storage_config()
         format_code = resolve_quant_format(self.quantize_config.format, self.quantize_config.method)

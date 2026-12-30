@@ -71,10 +71,16 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint):
     basis = codes.double()
     rhs = (basis * weight_gram.view_as(basis)).sum(-1)
     system = basis.new_empty(rows, groups, groups)
+    # The calibration Gram is symmetric. Project only the remaining
+    # group pairs and mirror each result, reusing the GEMM scratch.
     for index, block in enumerate(gram.split(size)):
-        projected = (basis[:, index] @ block).view_as(basis)
-        system[:, index] = (projected * basis).sum(-1)
-    system = (system + system.mT) * 0.5
+        tail = basis[:, index:]
+        projected = (basis[:, index] @ block[:, index * size:]).view_as(tail)
+        values = projected.mul_(tail).sum(-1)
+        system[:, index, index:] = values
+        system[:, index:, index] = values
+        del projected
+    del basis
     # A zero projected column leaves its step unconstrained.
     dead = system.diagonal(dim1=1, dim2=2) == 0
     system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
@@ -106,7 +112,7 @@ def _export_grid(codes, steps, midpoint):
 
 def _row_loss(weight, gram, codes, scales):
     error = (codes * scales.unsqueeze(-1)).flatten(1).double() - weight
-    return ((error @ gram) * error).sum(1)
+    return (error @ gram).mul_(error).sum(1)
 
 
 def _symmetric_candidate(codes, steps, loss, target, gram, weight_gram, midpoint):
@@ -192,7 +198,7 @@ def _reencode(weight, hessian, steps, config, nsamples, factors):
 
 def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics):
     midpoint = 1 << (config.bits - 1)
-    cap = config.iterative_gptq.max_rounds
+    cap = config.iterative.max_rounds
     # GPTQ recovers integers with the unrounded grid, then stores scales
     # in FP16. Evaluate even the warm start on the actual storage grid.
     codes = (initial.float().reshape(*steps.shape, _GROUP) / steps.unsqueeze(-1)).round().to(torch.int8)
@@ -202,7 +208,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     target = weight.double()
     weight_gram = target @ gram
     current = _row_loss(target, gram, codes, steps)
-    symmetric = config.iterative_gptq.export_mode == "symmetric"
+    symmetric = config.iterative.export_mode == "symmetric"
     if symmetric:
         # Track a second incumbent to keep the signed search independent
         # of export. The warm start is always a legal rollback point.
@@ -210,22 +216,35 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     active = torch.arange(len(weight), device=weight.device)
     attempt = 0
     while active.numel() and (cap is None or attempt < cap):
-        old_codes, old_steps = codes[active], steps[active]
-        proposal = old_codes if attempt == 0 else _reencode(
-            weight[active], hessian, old_steps, config, nsamples, factors
-        )
-        fit = _fit_scales(proposal, old_steps, gram, weight_gram[active], midpoint)
-        loss = _row_loss(target[active], gram, proposal, fit)
-        # Shrinking the active set can change GEMM rounding by an ulp.
-        # An identical stored candidate cannot improve the objective.
-        changed = (fit != old_steps).any(dim=1)
+        tried = active.numel()
         if attempt:
-            changed |= (proposal != old_codes).any(dim=(1, 2))
-        accept = changed & (loss < current[active])
-        selected = active[accept]
-        codes[selected] = proposal[accept]
-        steps[selected] = fit[accept]
-        current[selected] = loss[accept]
+            proposal = _reencode(weight[active], hessian, steps[active], config, nsamples, factors)
+            # Each incumbent has already been fit on these codes. Repeating
+            # that solve cannot improve an unchanged storage grid.
+            changed = (proposal != codes[active]).any(dim=(1, 2)).nonzero().flatten()
+            active = active[changed]
+            proposal = proposal[changed]
+        else:
+            # The warm start covers every row in order. Avoid gathering
+            # full copies of both FP64 matrices and the initial grid.
+            proposal = codes
+        selected = active
+        if active.numel():
+            fit = _fit_scales(
+                proposal, steps[active] if attempt else steps, gram,
+                weight_gram[active] if attempt else weight_gram, midpoint,
+            )
+            loss = _row_loss(target[active] if attempt else target, gram, proposal, fit)
+            improved = loss < current[active]
+            if not attempt:
+                # A one-ulp score fluctuation is not a new storage grid.
+                improved &= (fit != steps).any(dim=1)
+            accept = improved.nonzero().flatten()
+            selected = active[accept]
+            if attempt:
+                codes[selected] = proposal[accept]
+            steps[selected] = fit[accept]
+            current[selected] = loss[accept]
         if symmetric and selected.numel():
             candidate, positive, score = _symmetric_candidate(
                 codes[selected], steps[selected], current[selected], target[selected], gram,
@@ -239,7 +258,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         if attempt == len(diagnostics["tried"]):
             diagnostics["tried"].append(0)
             diagnostics["accepted"].append(0)
-        diagnostics["tried"][attempt] += active.numel()
+        diagnostics["tried"][attempt] += tried
         diagnostics["accepted"][attempt] += selected.numel()
         active = selected
         attempt += 1
@@ -259,8 +278,8 @@ class IterativeGPTQ(GPTQ):
     def __init__(self, module, qcfg, region_timer=None):
         super().__init__(module, qcfg, region_timer=region_timer)
         qcfg.validate_iterative_gptq()
-        if qcfg.iterative_gptq is None:
-            raise ValueError("IterativeGPTQ requires an enabled iterative_gptq configuration.")
+        if qcfg.iterative is None:
+            raise ValueError("IterativeGPTQ requires an enabled iterative configuration.")
         if not qcfg.sym:
             raise ValueError("IterativeGPTQ requires a symmetric solver configuration before export.")
         if not isinstance(self.module, nn.Linear) or self._tp_pad_cols or self.columns % _GROUP:

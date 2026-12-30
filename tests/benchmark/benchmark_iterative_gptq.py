@@ -12,9 +12,10 @@ import time
 
 import torch
 
+from gptqmodel import GPTQConfig, IterativeGPTQConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
-from gptqmodel.quantization.iterative_gptq import _export_grid
+from gptqmodel.quantization.iterative_gptq import IterativeGPTQ, _export_grid
 
 
 def _layer(codes, steps, bits, mirror, device):
@@ -68,8 +69,44 @@ def measure(bits, args):
         print(f"TorchLinear W{bits} M={tokens}, symmetric {a:.4f} ms, mirrored {b:.4f} ms, delta {b/a-1:+.2%}")
 
 
+@torch.no_grad()
+def measure_solver(bits, args):
+    """Time quantization after capture, including GPTQ initialization."""
+    device = torch.device(args.device)
+    n = args.width
+    layer = torch.nn.Linear(n, n, bias=False, device=device)
+    x = torch.randn(2 * n, n, device=device)
+    config = GPTQConfig(
+        bits=bits, group_size=128, offload_to_disk=False,
+        iterative=IterativeGPTQConfig(max_rounds=3, export_mode=args.export_mode),
+    )
+    elapsed, peaks = [], []
+    for trial in range(args.repeats + 1):
+        task = IterativeGPTQ(layer, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(x, layer(x))
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+        start = time.perf_counter()
+        result = task.quantize()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        if trial:
+            elapsed.append((time.perf_counter() - start) * 1000)
+            if device.type == "cuda":
+                peaks.append(torch.cuda.max_memory_allocated(device) / 2**20)
+        loss = result[5]
+        task.release_replay_pack()
+        del result, task
+    peak = f"{max(peaks):.2f} MiB" if peaks else "n/a"
+    print(f"W{bits} {args.export_mode} median {statistics.median(elapsed):.2f} ms, peak {peak}, loss {loss}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solver", action="store_true", help="Benchmark three solver rounds after calibration capture")
+    parser.add_argument("--export-mode", choices=("mirror", "symmetric"), default="mirror")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--repeats", type=int, default=100)
@@ -79,4 +116,4 @@ if __name__ == "__main__":
     torch.set_num_threads(1)
     torch.manual_seed(42)
     for b in (3, 4):
-        measure(b, args)
+        (measure_solver if args.solver else measure)(b, args)

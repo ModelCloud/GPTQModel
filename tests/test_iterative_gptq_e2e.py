@@ -45,7 +45,7 @@ def tiny_model(tmp_path):
 
 def _run(source, ids, dest, bits, fmt, option, dynamic=None):
     config = GPTQConfig(
-        bits=bits, group_size=128, format=fmt, iterative_gptq=option,
+        bits=bits, group_size=128, format=fmt, iterative=option,
         device="cpu", offload_to_disk=False, dynamic=dynamic,
     )
     model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtypes=DtypeConfig(compute=torch.bfloat16))
@@ -67,7 +67,7 @@ def test_iterative_gptq_save_reload(tiny_model, tmp_path, bits, fmt, mode):
     projection = "model.layers.0.self_attn.q"
     dest = tmp_path / "refined"
     opt = IterativeGPTQConfig(max_rounds=3, export_mode=mode)
-    model, packed = _run(source, ids, dest, bits, fmt, opt, {projection: {"iterative_gptq": None}})
+    model, packed = _run(source, ids, dest, bits, fmt, opt, {projection: {"iterative": None}})
     assert base.keys() == packed.keys()
     assert all(t.shape == packed[k].shape and t.dtype == packed[k].dtype for k, t in base.items())
     # Seven projections, including the shared int32 group indices.
@@ -84,10 +84,10 @@ def test_iterative_gptq_save_reload(tiny_model, tmp_path, bits, fmt, mode):
     assert all((v > 0).all() for k, v in packed.items() if k.endswith(".scales"))
     saved = json.loads((dest / "config.json").read_text())["quantization_config"]
     assert saved["sym"] == (mode == "symmetric")
-    assert saved["meta"]["iterative_gptq"] == {"max_rounds": 3, "export_mode": mode}
+    assert saved["meta"]["iterative"] == {"max_rounds": 3, "export_mode": mode}
     assert saved["quant_method"] == "gptq"
     restored = GPTQModel.load(str(dest), backend=BACKEND.TORCH, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
-    assert restored.quantize_config.iterative_gptq == opt
+    assert restored.quantize_config.iterative == opt
     assert restored.quantize_config.sym == (mode == "symmetric")
     for instance in (model, restored):
         instance.model.eval()

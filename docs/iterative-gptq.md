@@ -18,16 +18,16 @@ config = GPTQConfig(
     sym=True,
     act_group_aware=True,
     desc_act=False,
-    iterative_gptq=IterativeGPTQConfig(max_rounds=None, export_mode="mirror"),
+    iterative=IterativeGPTQConfig(),
 )
 ```
 
 Pass this configuration to the usual calibrated GPTQ workflow.
-`iterative_gptq=True` uses the same defaults. Omitting the option or setting
+`iterative=True` uses the same defaults. Omitting the option or setting
 `max_rounds=0` runs plain GPTQ. A cap of 1 only refits the initial scales.
 A larger cap includes the first fit and counts attempted rounds. With
 `None`, rejection ends the search separately for each row. A dynamic rule
-can set `iterative_gptq` to `None` to skip refinement for a projection.
+can set `iterative` to `None` to skip refinement for a projection.
 
 Use W3 or W4, complete contiguous groups of 128, dynamic group fitting,
 group-aware ordering, and a linear layer on a device with FP64 support
@@ -92,7 +92,9 @@ flowchart TD
     K --> C
     H --> C
     C -->|No| G[_reencode via _FixedGrid]
-    G --> F
+    G --> J{Codes changed?}
+    J -->|Yes| F
+    J -->|No| E
     C -->|Yes| E
     E --> R[_export_grid and finalize_replay_pack]
     P --> W[GPTQ replay and packing]
@@ -160,3 +162,12 @@ on one Torch backend, run
 This synthetic benchmark uses exactly representable reflections and reports
 median forward times for one and 128 tokens. It does not benchmark automatic
 kernel selection or end-to-end generation.
+
+To measure quantization separately, run
+`PYTHONPATH=. python tests/benchmark/benchmark_iterative_gptq.py --solver --device cuda --width 2048 --repeats 4`.
+Add `--export-mode symmetric` to measure fixed-midpoint export. The solver
+benchmark excludes calibration capture, warms up once, and reports median
+time, peak allocated CUDA memory and calibration loss for up to three rounds.
+It includes the initial GPTQ pass. Scale fitting computes one triangle of
+the symmetric group system. After the first fit, rows whose codes did not
+change stop before another solve.

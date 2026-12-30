@@ -190,7 +190,7 @@ compatible deployment engine.
 | **[SpQR](docs/spqr.md)** | Calibrated 3-bit weight quantization with two-level affine grids, FP16 sparse outliers, and portable Torch inference. |
 | **[TesseraQ](docs/tesseraq.md)** | Block-level reconstruction with progressive adaptive rounding and learned per-group dequantization scales over an asymmetric GPTQ affine grid. Exports standard GPTQ checkpoints for 2, 3, or 4 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
-| **[Iterative-GPTQ](docs/iterative-gptq.md)** | Alternate GPTQ code updates with joint group-scale fitting. Each output row stops independently. Enable with `GPTQConfig(iterative_gptq=True)` for W3/W4 G128. |
+| **[Iterative-GPTQ](docs/iterative-gptq.md)** | Alternate GPTQ code updates with joint group-scale fitting. Each output row stops independently. Enable with `GPTQConfig(iterative=True)` for W3/W4 G128. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[MagR](docs/magr.md)** | Calibration-Hessian magnitude preprocessing for GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels; opt-in through `GPTQConfig(magr=MagRConfig(...))`. |
 | **[Astro](docs/astro.md)** | Activation-guided group regularization before GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels. Enable with `GPTQConfig(astro=AstroConfig(...))`. |

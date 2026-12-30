@@ -72,7 +72,7 @@ def test_singular_and_box_constrained_fits():
 @pytest.mark.parametrize("bits", [3, 4])
 def test_reencode_reflected_grid_group_order_and_ties(bits):
     z = 1 << (bits - 1)
-    cfg = GPTQConfig(bits=bits, group_size=128, iterative_gptq=True)
+    cfg = GPTQConfig(bits=bits, group_size=128, iterative=True)
     s = torch.tensor([[-0.5, 0.125], [0.25, -0.25]])
     w = torch.linspace(-3, 3, 256).repeat(2, 1)
     midpoint = torch.tensor(0.25)
@@ -100,7 +100,7 @@ def test_rounded_tie_rejected_and_negative_step_accepted(monkeypatch, one_ulp_lo
         return loss
 
     monkeypatch.setattr(iq, "_row_loss", observed)
-    cfg = GPTQConfig(bits=3, group_size=128, iterative_gptq=IterativeGPTQConfig(1))
+    cfg = GPTQConfig(bits=3, group_size=128, iterative=IterativeGPTQConfig(1))
     initial = torch.ones(2, 128)
     initial[0, 0] = -4
     weight = initial * torch.tensor([[-0.5], [1.0001]])
@@ -117,7 +117,7 @@ def test_rounded_tie_rejected_and_negative_step_accepted(monkeypatch, one_ulp_lo
 
 
 def _solve(layer, x, bits, option):
-    cfg = GPTQConfig(bits=bits, group_size=128, iterative_gptq=option, offload_to_disk=False)
+    cfg = GPTQConfig(bits=bits, group_size=128, iterative=option, offload_to_disk=False)
     task = (IterativeGPTQ if option else GPTQ)(layer, cfg)
     task.quantizer.configure(perchannel=True)
     task.add_batch(x, layer(x))
@@ -236,7 +236,7 @@ def test_symmetric_export_exact_refit_and_rollback(bits):
     gram = torch.eye(128, dtype=torch.double)
     results = {}
     for mode in ("mirror", "symmetric"):
-        cfg = GPTQConfig(bits=bits, iterative_gptq=IterativeGPTQConfig(1, export_mode=mode))
+        cfg = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(1, export_mode=mode))
         stats = {"tried": [], "accepted": []}
         q, s, z, loss = _refine_rows(
             target, 2 * gram.float(), gram, initial, torch.ones(3, 1), cfg, 128, {}, stats,
@@ -255,3 +255,25 @@ def test_symmetric_export_exact_refit_and_rollback(bits):
     assert reference[1] < losses[1] < 0.25 ** 2
     assert torch.equal(fixed[2], initial[2])
     assert reference[2] < losses[2]
+
+
+def test_unchanged_reencoding_stops_before_second_fit(monkeypatch):
+    initial = torch.ones(2, 128)
+    gram = torch.eye(128, dtype=torch.double)
+    stats = {"tried": [], "accepted": []}
+    fits = []
+    solve = iq._fit_scales
+
+    def observed(codes, *args):
+        fits.append(len(codes))
+        return solve(codes, *args)
+
+    monkeypatch.setattr(iq, "_fit_scales", observed)
+    monkeypatch.setattr(iq, "_reencode", lambda *args: torch.ones(2, 1, 128, dtype=torch.int8))
+    output, _, _, loss = _refine_rows(
+        initial / 2, 2 * gram.float(), gram, initial, torch.ones(2, 1),
+        GPTQConfig(bits=4, iterative=IterativeGPTQConfig()), 128, {}, stats,
+    )
+    assert fits == [2]
+    assert stats == {"tried": [2, 2], "accepted": [2, 0]}
+    assert torch.equal(output, initial / 2) and loss == 0

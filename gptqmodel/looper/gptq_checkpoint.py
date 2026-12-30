@@ -392,12 +392,12 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
         or _rescomp_active_from_override(getattr(config, "rescomp", None))
-        or getattr(config, "iterative_gptq", None) is not None
+        or getattr(config, "iterative", None) is not None
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping)
             and (
-                _normalize_iterative_gptq(rule.get("iterative_gptq")) is not None
+                _normalize_iterative_gptq(rule.get("iterative")) is not None
                 or rule.get("jointq") not in (None, False)
                 or rule.get("qronos") not in (None, False)
             )

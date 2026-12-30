@@ -6461,7 +6461,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "fallback": _normalize_fallback,
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
-        "iterative_gptq": _normalize_iterative_gptq,
+        "iterative": _normalize_iterative_gptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
@@ -6481,7 +6481,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "iterative_gptq", "jointq", "magr", "astro", "qronos", "drq", "osaq"):
+            if canonical in ("gsq", "iterative", "jointq", "magr", "astro", "qronos", "drq", "osaq"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -6649,7 +6649,7 @@ def _normalize_iterative_gptq(value: Any) -> Optional[IterativeGPTQConfig]:
     elif isinstance(value, dict):
         value = IterativeGPTQConfig(**value)
     elif not isinstance(value, IterativeGPTQConfig):
-        raise ValueError("iterative_gptq must be IterativeGPTQConfig, a dictionary, boolean or None.")
+        raise ValueError("iterative must be IterativeGPTQConfig, a dictionary, boolean or None.")
     return None if value.max_rounds == 0 else value
 
 
@@ -7212,7 +7212,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "gptaq": _normalize_gptaq,
         "foem": _normalize_foem,
         "g2ptq": _normalize_g2ptq,
-        "iterative_gptq": _normalize_iterative_gptq,
+        "iterative": _normalize_iterative_gptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
@@ -7786,7 +7786,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "foem",
     "rescomp",
     "g2ptq",
-    "iterative_gptq",
+    "iterative",
     "jointq",
     "magr",
     "astro",
@@ -9359,9 +9359,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     owner_name = owner.__class__.__name__
     label = f"dynamic['{layer_name}']"
 
-    if layer_dict.get("iterative_gptq") not in (None, False):
+    if layer_dict.get("iterative") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
-            raise ValueError(f"{owner_name}: `{label}.iterative_gptq` requires GPTQ with calibration.")
+            raise ValueError(f"{owner_name}: `{label}.iterative` requires GPTQ with calibration.")
     if layer_dict.get("jointq") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.jointq` requires method `gptq` with calibration.")
@@ -10321,7 +10321,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                         key: value
                         for key, value in layer_dict.items()
                         if value is not None
-                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "iterative_gptq", "jointq", "magr", "astro", "qronos", "drq", "osaq")
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "iterative", "jointq", "magr", "astro", "qronos", "drq", "osaq")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -11255,7 +11255,7 @@ class GPTQConfig(PreProcessorConfig):
     rescomp: Optional[ResCompConfig] = field(default=None)
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
-    iterative_gptq: Optional[IterativeGPTQConfig] = field(default=None, kw_only=True)
+    iterative: Optional[IterativeGPTQConfig] = field(default=None, kw_only=True)
     magr: Optional[MagRConfig] = field(default=None)
     astro: Optional[AstroConfig] = field(default=None)
     osaq: Optional[OSAQConfig] = field(default=None)
@@ -11325,7 +11325,7 @@ class GPTQConfig(PreProcessorConfig):
         self.rescomp = _normalize_rescomp(self.rescomp)
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
-        self.iterative_gptq = _normalize_iterative_gptq(self.iterative_gptq)
+        self.iterative = _normalize_iterative_gptq(self.iterative)
         self.magr = _normalize_magr(self.magr)
         self.astro = _normalize_astro(self.astro)
         self.osaq = _normalize_osaq(self.osaq)
@@ -11376,13 +11376,13 @@ class GPTQConfig(PreProcessorConfig):
         """Account for module overrides before choosing a checkpoint-wide kernel."""
         rules = [rule for key, rule in (self.dynamic or {}).items()
                  if not key.startswith("-") and isinstance(rule, Mapping)]
-        modes = {self.iterative_gptq.export_mode} if self.iterative_gptq is not None else set()
+        modes = {self.iterative.export_mode} if self.iterative is not None else set()
         for rule in rules:
-            option = _normalize_iterative_gptq(rule.get("iterative_gptq"))
+            option = _normalize_iterative_gptq(rule.get("iterative"))
             if option is not None:
                 modes.add(option.export_mode)
         if modes and any("sym" in rule for rule in rules):
-            raise ValueError("iterative_gptq does not support dynamic sym overrides.")
+            raise ValueError("iterative does not support dynamic sym overrides.")
         return modes
 
     def iterative_gptq_storage_config(self):
@@ -11392,7 +11392,7 @@ class GPTQConfig(PreProcessorConfig):
             return self
         if not self.sym:
             if "mirror" not in modes or not self.meta_get("iterative_gptq_symmetric_init"):
-                raise ValueError("iterative_gptq requires symmetric initialization (sym=True).")
+                raise ValueError("iterative requires symmetric initialization (sym=True).")
             return self
         if "mirror" not in modes:
             return self
@@ -11402,28 +11402,28 @@ class GPTQConfig(PreProcessorConfig):
         return storage
 
     def validate_iterative_gptq(self) -> None:
-        if self.iterative_gptq is None:
+        if self.iterative is None:
             return
         if self.method != METHOD.GPTQ or _is_weight_only_lifecycle(self):
-            raise ValueError("iterative_gptq requires GPTQ with calibration.")
+            raise ValueError("iterative requires GPTQ with calibration.")
         if not self.sym and not self.meta_get("iterative_gptq_symmetric_init"):
-            raise ValueError("iterative_gptq requires symmetric initialization (sym=True).")
+            raise ValueError("iterative requires symmetric initialization (sym=True).")
         if self.osaq is not None:
-            raise ValueError("iterative_gptq requires group-aware order and cannot be combined with osaq.")
+            raise ValueError("iterative requires group-aware order and cannot be combined with osaq.")
         if self.bits not in (3, 4) or self.group_size != 128:
-            raise ValueError("iterative_gptq requires 3 or 4 bits and group_size=128.")
+            raise ValueError("iterative requires 3 or 4 bits and group_size=128.")
         if self.desc_act or not self.act_group_aware or self.static_groups:
-            raise ValueError("iterative_gptq requires act_group_aware=True, desc_act=False and static_groups=False.")
+            raise ValueError("iterative requires act_group_aware=True, desc_act=False and static_groups=False.")
         if self.format not in (FORMAT.GPTQ, FORMAT.GPTQ_V2):
-            raise ValueError("iterative_gptq requires GPTQ or GPTQ v2 storage.")
+            raise ValueError("iterative requires GPTQ or GPTQ v2 storage.")
         if self.mock_quantization or (self.gsq and self.gsq.enabled) or (self.gsq_training and self.gsq_training.enabled):
-            raise ValueError("iterative_gptq cannot be combined with mock quantization or GSQ.")
+            raise ValueError("iterative cannot be combined with mock quantization or GSQ.")
         for name in (
             "jointq", "gptaq", "foem", "g2ptq", "rescomp", "qep", "lpcd", "magr", "astro", "qronos", "drq",
             "moequant", "activation",
         ):
             if getattr(self, name) is not None:
-                raise ValueError(f"iterative_gptq cannot be combined with {name}.")
+                raise ValueError(f"iterative cannot be combined with {name}.")
 
     def validate_propagation(self) -> None:
         for rule in (self.dynamic or {}).values():
@@ -11976,10 +11976,10 @@ class GPTQConfig(PreProcessorConfig):
                 "kl_last_block": self.g2ptq.kl_last_block,
                 "seed": self.g2ptq.seed,
             }
-        if self.iterative_gptq is not None:
-            meta_payload["iterative_gptq"] = asdict(self.iterative_gptq)
+        if self.iterative is not None:
+            meta_payload["iterative"] = asdict(self.iterative)
         else:
-            meta_payload.pop("iterative_gptq", None)
+            meta_payload.pop("iterative", None)
         if self.jointq is not None:
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:
