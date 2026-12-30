@@ -281,6 +281,11 @@ def local_model_loader_for_config(payload):
 
         return videomae_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "hubert":
+        from .definitions.hubert import hubert_definition
+
+        return hubert_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "wav2vec2":
         from .definitions.wav2vec2 import wav2vec2_definition
 
