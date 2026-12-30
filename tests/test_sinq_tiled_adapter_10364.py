@@ -147,9 +147,10 @@ def test_tiled_adapter_preserves_bias_cancellation(device, tiling_mode, first_co
 @pytest.mark.parametrize("device", DEVICE_PARAMS)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("bias_requires_grad", [False, True])
-def test_tiled_adapter_preserves_fp32_bias_low_bits(device, dtype, bias_requires_grad):
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_tiled_adapter_preserves_bias_low_bits(device, dtype, bias_requires_grad, bias_dtype):
     layer = _layer(
-        codebook="uniform", tiling_mode="2d", bias=True, device=device, code=2, bias_dtype=torch.float32
+        codebook="uniform", tiling_mode="2d", bias=True, device=device, code=2, bias_dtype=bias_dtype
     )
     layer.scales.fill_(256.0)
     layer.bias.requires_grad_(bias_requires_grad)

@@ -24,6 +24,7 @@ from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
 
+from ...adapter.adapter import Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
@@ -789,8 +790,7 @@ class SinqLinear(TorchLinear):
         bias = self.bias
         epilogue_dtype = compute_dtype
         if adapter is not None and bias is not None and bias.dtype in (torch.float32, torch.float64):
-            # A stored FP32 bias can lose its low bits when it first meets
-            # the base, even if LoRA later cancels that base exactly.
+            # Preserve the wider accumulation for FP32 and FP64 bias.
             epilogue_dtype = torch.float64
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
@@ -807,6 +807,9 @@ class SinqLinear(TorchLinear):
         # this path exists to defer.
         with torch.autocast(device_type=x.device.type, enabled=False):
             wide_bias = None if bias is None else bias.to(device=x.device, dtype=epilogue_dtype)
+            # Even a half-precision bias can disappear against a large base.
+            # LoRA is additive, so let it cancel the base before adding bias.
+            defer_bias = isinstance(adapter, Lora) and wide_bias is not None
             if not track_grad:
                 # Write each rounded tile straight into the visible output
                 # when no adapter follows: the per-column bias and dtype cast
@@ -836,7 +839,7 @@ class SinqLinear(TorchLinear):
                         chunk = x_flat[row_start:row_stop].to(compute_dtype)
                         piece = torch.mm(chunk, weight)
                         del chunk
-                        if wide_bias is not None:
+                        if wide_bias is not None and not defer_bias:
                             if piece.dtype != epilogue_dtype:
                                 piece = piece.to(epilogue_dtype)
                             piece.add_(wide_bias[start:stop])
@@ -860,11 +863,13 @@ class SinqLinear(TorchLinear):
                 # preallocated buffer: an in-place copy from a differentiable
                 # product would not track a gradient with respect to the input.
                 output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
-                output = output.reshape(out_shape)
-                if wide_bias is not None:
-                    output = output.to(epilogue_dtype) + wide_bias
+                output = output.reshape(out_shape).to(epilogue_dtype)
+                if wide_bias is not None and not defer_bias:
+                    output = output + wide_bias
             if adapter is not None:
                 output = adapter.apply(x=x, out=output)
+                if defer_bias:
+                    output = output + wide_bias
             if output.dtype != x.dtype:
                 output = output.to(x.dtype)
             return output
