@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings, DinoV2Encoder, DinoV2ModelBase
-from ..runtime import BaseModelOutputWithPooling, can_return_tuple, capture_outputs
+from ..runtime import BaseModelOutputWithPooling, ImageClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
 from .configuration import Dinov2Config, Dinov2WithRegistersConfig
@@ -66,3 +66,19 @@ class Dinov2WithRegistersModel(Dinov2Model):
         super()._init_weights(module)
         if isinstance(module, Dinov2RegisterEmbeddings):
             init.zeros_(module.register_embedding)
+
+
+class Dinov2ForImageClassification(Dinov2Model):
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(2 * config.hidden_size, config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, **kwargs):
+        features = super().forward(pixel_values, return_dict=True, **kwargs)
+        tokens = features.last_hidden_state
+        pooled = torch.cat((tokens[:, 0], tokens[:, 1:].mean(dim=1)), dim=-1)
+        return ImageClassifierOutput(
+            logits=self.classifier(pooled), hidden_states=features.hidden_states, attentions=features.attentions,
+        )

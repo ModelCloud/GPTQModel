@@ -10,8 +10,12 @@ class Dinov2Config(DepthAnythingDinoV2Config):
     def __post_init__(self, **kwargs):
         self.out_indices = (self.layers_hidden,)
         self.out_features = None
+        classifier = self.model_type == "dinov2" and self.architectures == ["Dinov2ForImageClassification"]
+        if classifier:
+            # The classifier pools normalized tokens even when the backbone advertises spatial maps.
+            self.reshape_hidden_states = False
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures != [self._feature_architecture]:
+        if self.architectures and not classifier and self.architectures != [self._feature_architecture]:
             raise ValueError(f"DINOv2 feature extraction requires a standalone {self._feature_architecture}")
 
 

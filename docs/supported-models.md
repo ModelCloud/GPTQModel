@@ -188,7 +188,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
-| [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [DINOv2 Small features and ImageNet classification](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
@@ -1091,8 +1091,11 @@ adds four dense register tokens after the class token. The default crop yields
 
 For calibration, pass processor batches containing `pixel_values`. GPTQ and plain
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
-scales and normalization weights stay dense. Support covers the GELU feature
-encoder. Classification heads and SwiGLU variants are outside this scope.
+scales and normalization weights stay dense. The [ImageNet-1k classifier](https://huggingface.co/facebook/dinov2-small-imagenet1k-1-layer/tree/03e870f2220b7147526b10290eadbf2341c6c30b)
+uses the same encoder plan. Load `facebook/dinov2-small-imagenet1k-1-layer` and
+read `logits` for 1,000 class scores. The dense linear head receives the class
+token followed by the mean of the patch tokens. This classifier uses the GELU
+encoder without register tokens.
 
 ### SwinV2 Tiny
 
