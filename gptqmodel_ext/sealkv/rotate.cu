@@ -41,11 +41,42 @@ __device__ Output convert(float v) {
 
 // A warp handles one row, first across lanes and then across registers.
 #if REPLAY
+#if VALUE_BITS
+// Pass group addresses by value in CUDA parameter space. Graph replay needs
+// no host pointer table, device allocation or asynchronous table upload.
+struct Record {
+    const unsigned char* codes;
+    const unsigned char* mean;
+    const unsigned short* scale;
+    const unsigned short* step;
+};
+struct ReplayBatch {
+    const float* book;
+    const float* signs;
+    Output* output[2];
+    Index rows, tokens, heads, out_tokens, token_offset, group_tokens;
+    Record groups[16][2];
+};
+extern "C" __global__ void cutlass_sealkv_replay_pair(const __grid_constant__ ReplayBatch batch) {
+    const auto& record = batch.groups[blockIdx.z][blockIdx.y];
+    auto codes = record.codes;
+    auto mean = record.mean;
+    auto scale = record.scale;
+    auto step = record.step;
+    auto book = batch.book;
+    auto signs = batch.signs;
+    auto out = batch.output[blockIdx.y];
+    Index rows = batch.rows, tokens = batch.tokens, heads = batch.heads, out_tokens = batch.out_tokens;
+    Index token_offset = batch.token_offset + blockIdx.z * batch.group_tokens;
+    const int bits = blockIdx.y ? VALUE_BITS : REPLAY;
+#else
 extern "C" __global__ void cutlass_sealkv_replay(
     const unsigned char* codes, const unsigned char* mean,
     const unsigned short* scale, const unsigned short* step,
     const float* book, const float* signs, Output* out,
     Index rows, Index tokens, Index heads, Index out_tokens, Index token_offset) {
+    constexpr int bits = REPLAY;
+#endif
 #else
 extern "C" __global__ void cutlass_sealkv_rotate(
 #if SINGLE
@@ -62,7 +93,7 @@ extern "C" __global__ void cutlass_sealkv_rotate(
     if (row >= rows) return;
     int lane = threadIdx.x % 32;
 #if REPLAY
-    constexpr int bytes = D * REPLAY / 8;
+    const int bytes = D * bits / 8;
     Index head = row / tokens;
     Index offset = heads ? (head % heads) * out_tokens + token_offset
         + (head / heads) * tokens + row % tokens : row;
@@ -84,10 +115,10 @@ extern "C" __global__ void cutlass_sealkv_rotate(
 #if REPLAY
         v[i] = 0.f;
         if (col < D) {
-            int byte = col * REPLAY / 8;
-            int shift = col * REPLAY % 8;
+            int byte = col * bits / 8;
+            int shift = col * bits % 8;
             unsigned window = codes[byte] | (codes[(byte + 1) % bytes] << 8);
-            if (REPLAY == 3 && shift == 7) window |= codes[(byte + 2) % bytes] << 16;
+            if (bits == 3 && shift == 7) window |= codes[(byte + 2) % bytes] << 16;
             int code = (window >> shift) & 1023;
             int level = ((mean[col / 2] >> (4 * (col % 2))) & 15) - 8;
             v[i] = (__fmul_rn(book[code], r) + __fmul_rn(float(level), t)) * signs[col];

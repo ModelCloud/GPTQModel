@@ -1078,7 +1078,7 @@ def test_triton_row_offsets_are_int64_past_2gb():
 
 @pytest.mark.skipif(not TRITON_AVAILABLE, reason="MACaQ Triton kernels are only defined with Triton")
 def test_macaq_row_offsets_widen_to_int64():
-    """All three row-indexed kernels must widen the program id.
+    """All row-indexed Triton kernels must widen the program id.
 
     The runtime regression above covers the activation quantizer; the weight
     dequantizer and fused rotate+quantize use the same row offset and are
@@ -1092,7 +1092,7 @@ def test_macaq_row_offsets_widen_to_int64():
     for kernel in (
         macaq_triton._quant_mxfp4_kernel,
         macaq_triton._rot_scale_quant_kernel,
-        macaq_triton._dequant_w4_to_bf16_kernel,
+        *([macaq_triton._rocm_dequant_w4_kernel] if macaq_triton.IS_ROCM else []),
     ):
         assert "tl.program_id(0).to(tl.int64)" in inspect.getsource(kernel.fn)
 

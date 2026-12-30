@@ -116,7 +116,7 @@ flowchart LR
 | --- | --- | --- |
 | QQQ `cutlass_qqq_quantize` | `X + row * K` | `gptqmodel_ext/qqq/activation.cu` widens the row before multiplication. |
 | W4A `cutlass_w4a_quantize` | `X + row * K` | `gptqmodel_ext/qqq/activation.cu` widens the row before multiplication. |
-| W4A `_grouped_fp8_gemm` | int32 row offsets | `w4a_triton.py` uses a 64-bit row index. |
+| W4A `_grouped_fp8_gemm` | int32 row offsets | `grouped.cu` uses a 64-bit row index. |
 | GGUF bias repair | `row * N` | The repair kernels in `gguf_triton.py` widen both the row and output width to 64 bits before multiplication. |
 | GGUF Q4_K/Q6_K fused matmuls | `offs_m * stride_xm` | `gguf_triton.py:416` and siblings cast `offs_m`. |
 | NVFP4 pack/decode | int32 row and element offsets | `gptqmodel_ext/fp8/nvfp4_pack.cu` and `gptqmodel_ext/fp8/nvfp4.cu` widen row addresses. |
@@ -174,7 +174,7 @@ flowchart TD
 | Kernel | Before | Current |
 | --- | --- | --- |
 | GGUF wide-output restore | `N` and `ELEMENTS` constexpr | runtime ints with `do_not_specialize` (`gguf_triton.py:68`) |
-| W4A `_grouped_fp8_gemm` | `M` constexpr | runtime `M` with `do_not_specialize` (`w4a_triton.py`) |
+| W4A `_grouped_fp8_gemm` | `M` constexpr | runtime row count in `grouped.cu` |
 | NVFP4 pack/decode/accumulate | `M` and `PADDED_M` constexpr | runtime integers in native CUDA pack, decode and accumulation |
 
 ## Contracts for new kernels

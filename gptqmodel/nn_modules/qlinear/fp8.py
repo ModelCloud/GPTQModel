@@ -24,11 +24,10 @@ from ...quantization.dtype import (
     device_supports_native_fp8,
 )
 from ...utils.backend import BACKEND
-from ...utils.fp8_block_cuda import FP8_BLOCK_FORMATS, fp8_block_decode, fp8_block_decode_supported
+from ...utils.fp8_block_cuda import FP8_BLOCK_FORMATS, _repair_bf16, fp8_block_decode, fp8_block_decode_supported
 from ...utils.fp8_block_triton import (
     fp8_block_gemv,
     fp8_block_gemv_payload_supported,
-    triton_fp8_available,
 )
 from ...utils.fp8_lean_cuda import fp8_lean_epilogue, fp8_lean_epilogue_supported
 from ...utils.fp8_prescale import fp8_lean_prescale
@@ -1451,17 +1450,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         # before the GEMM would turn a finite dot into NaN (#5405).
         if not scale.is_floating_point() or not self._decode_dtype_is_range_safe(dtype):
             return (False, False)
-        # BF16 still uses the fused kernel to repair nonfinite GEMM outputs.
-        # FP16 and FP32 can run the single-pass decoder without Triton.
-        decode = (
-            (dtype != torch.bfloat16 or triton_fp8_available(device))
-            and fp8_block_decode_supported(
-                weight,
-                scale.to(dtype=torch.float32) if scale.dtype != torch.float32 else scale,
-                fp8_format=self.fp8_format,
-                block_size=block,
-                dtype=dtype,
-            )
+        decode = fp8_block_decode_supported(
+            weight,
+            scale.to(dtype=torch.float32) if scale.dtype != torch.float32 else scale,
+            fp8_format=self.fp8_format,
+            block_size=block,
+            dtype=dtype,
         )
         fused = fp8_block_gemv_payload_supported(
             weight,
@@ -1592,16 +1586,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # A finite BF16 operand can still overflow an FP32 dot product.
             # Revisit only the nonfinite outputs on-device, without retaining
             # the decoded weight or synchronizing the CPU with the result.
-            del codes
-            return fp8_block_gemv(
-                x_flat,
-                weight,
-                scale,
-                block_size=(int(block_rows), int(block_cols)),
-                inverse=self.weight_scale_semantics != "multiplier",
-                bias=bias,
-                recompute_nonfinite_out=out,
-            )
+            return _repair_bf16(x_flat, codes, out, bias)
         return out
 
     def _forward_block_gemv(
@@ -1914,7 +1899,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return self._forward_quantized_wide_matmul(x_flat, bias)
         # Block scales cannot move into an output epilogue, so a block-scaled
         # payload takes a fused product (no decoded temporary at all) or the
-        # single-pass Triton decode here. Each checks its range before
+        # single-pass CUDA decode here. Each checks its range before
         # narrowing weights. Other payloads use the Torch paths below.
         if self._block_decode_eligible(x_flat, fused=True):
             return self._forward_block_gemv(x_flat, bias=bias)

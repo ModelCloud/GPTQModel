@@ -83,7 +83,6 @@ class TritonV2Linear(TorchLinear):
             register_buffers: bool = True,
             **kwargs,
     ):
-        # log.debug(f"triton register_buffers: {register_buffers}")
         super().__init__(
             bits=bits,
             group_size=group_size,
@@ -98,11 +97,6 @@ class TritonV2Linear(TorchLinear):
             register_buffers=register_buffers,
             **kwargs)
 
-        # if self.group_size != self.in_features:
-        #     self.padded_infeatures = self.in_features + (-self.in_features % self.group_size)
-        # else:
-        #     self.padded_infeatures = self.in_features
-
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
         # Probe the runtime here and report a failure instead of raising. The
@@ -116,7 +110,6 @@ class TritonV2Linear(TorchLinear):
             from triton import __version__ as triton_version
 
             from ..triton_utils.dequant import QuantLinearFunction  # noqa: F401  # dependency check for validate_once
-            from ..triton_utils.mixin import TritonModuleMixin  # noqa: F401
         except Exception as exc:
             return False, exc
 
@@ -140,27 +133,16 @@ class TritonV2Linear(TorchLinear):
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
         device = args.get('device')
 
-        # xpu requires extra runtime checks to see if triton actually works
-        if device == DEVICE.XPU and not triton_xpu_available():
-            return False, ValueError(
-                "Trying to use the triton backend and xpu device, but it could not be imported. Please install triton by [intel-xpu-backend-for-triton](https://github.com/intel/intel-xpu-backend-for-triton)")
-
         ok, error = cls.cached_validate_once()
         if not ok:
             return False, error
 
+        if device == DEVICE.XPU and not triton_xpu_available():
+            return False, RuntimeError("The Triton GPTQ decoder failed its Intel XPU runtime check.")
+
         return cls._validate(**args)
 
     def post_init(self):
-        # if self.padded_infeatures != self.in_features:
-        #     self.qweight.resize_(self.padded_infeatures // self.pack_factor, self.out_features)
-        #     self.qzeros.resize_(
-        #         math.ceil(self.padded_infeatures / self.group_size),
-        #         self.out_features // self.pack_factor
-        #     )
-        #     self.scales.resize_((math.ceil(self.padded_infeatures / self.group_size), self.out_features), )
-        #     self.g_idx = torch.tensor([i // self.group_size for i in range(self.padded_infeatures)], dtype=torch.int32,
-        #                               device=self.g_idx.device)
         super().post_init()
 
         # The Triton dequant kernel indexes the per-group scales/qzeros buffers
@@ -225,47 +207,21 @@ class TritonV2Linear(TorchLinear):
 __all__ = ["TritonV2Linear"]
 
 
-# test triton on XPU to ensure special Intel/Triton is installed as we cannot check based on triton package meta data
-def triton_test_add(x: torch.Tensor, y: torch.Tensor):
-    import triton  # noqa: F401  # ensure Triton language bindings load
-    import triton.language as tl  # noqa: F401  # ensure Triton language bindings load
-
-    from gptqmodel.utils.triton_jit import jit as triton_jit
-
-    # don't put it on top-level to avoid crash if triton was not installed
-    @triton_jit
-    def add_kernel(x_ptr,  # *Pointer* to first input vector.
-                   y_ptr,  # *Pointer* to second input vector.
-                   output_ptr,  # *Pointer* to output vector.
-                   n_elements,  # Size of the vector.
-                   BLOCK_SIZE: tl.constexpr,  # Number of elements each program should process.
-                   ):
-        pid = tl.program_id(axis=0)
-        block_start = pid * BLOCK_SIZE
-        offsets = block_start + tl.arange(0, BLOCK_SIZE)
-        mask = offsets < n_elements
-        x = tl.load(x_ptr + offsets, mask=mask)
-        y = tl.load(y_ptr + offsets, mask=mask)
-        output = x + y  # noqa: F841
-
-    output = torch.empty_like(x)
-    n_elements = output.numel()
-
-    def grid(meta):
-        return (triton.cdiv(n_elements, meta['BLOCK_SIZE']),)
-
-    add_kernel[grid](x, y, output, n_elements, BLOCK_SIZE=1024)
-    return output
+def triton_xpu_available():
+    try:
+        return _probe_decoder(torch.device("xpu", torch.xpu.current_device()))
+    except Exception:
+        return False
 
 
 @lru_cache
-def triton_xpu_available():
-    size = 1024
-    x = torch.rand(size, device='xpu:0')
-    y = torch.rand(size, device='xpu:0')
+def _probe_decoder(device):
+    """Check the actual packed decoder once per device without consuming RNG state."""
+    from ..triton_utils.dequant import dequant
 
-    try:
-        triton_test_add(x, y)
-        return True
-    except Exception:
-        return False
+    weights = torch.full((4, 32), 0x33333333, dtype=torch.int32, device=device)
+    zeros = torch.full((1, 4), 0x11111111, dtype=torch.int32, device=device)
+    scales = torch.full((1, 32), 0.5, dtype=torch.float16, device=device)
+    groups = torch.zeros(32, dtype=torch.int32, device=device)
+    result = dequant(torch.float16, weights, scales, zeros, groups, 4, 32, 15)
+    return torch.equal(result, scales.new_ones((32, 32)))

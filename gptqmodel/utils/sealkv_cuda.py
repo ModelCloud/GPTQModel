@@ -66,9 +66,12 @@ def _capability_major(device):
 
 
 def supported(tensor):
+    return tl is not None and _cuda_rows_supported(tensor)
+
+
+def _cuda_rows_supported(tensor):
     return (
-        tl is not None
-        and torch.version.cuda is not None
+        torch.version.cuda is not None
         and tensor.is_cuda
         and tensor.ndim > 0
         and 8 <= tensor.shape[-1] <= 256
@@ -165,83 +168,6 @@ if tl is not None:
         for row in range(slot, NROWS, tl.num_programs(0)):
             _encode_row(X, BOOK, BACK, OUT, row, row, slot, D, B)
             tl.debug_barrier()
-
-    @jit
-    def _replay_values(
-        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active,
-        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
-    ):
-        nbytes: tl.constexpr = D * B // 8
-        if len(row.shape):
-            rows = row[:, None]
-            columns = col[None, :]
-            valid = active[:, None]
-        else:
-            rows = row
-            columns = col
-            valid = active
-        byte = columns * B // 8
-        shift = columns * B % 8
-        base = CODES + rows.to(tl.int64) * nbytes
-        window = tl.load(base + byte, valid, 0).to(tl.int32)
-        window |= tl.load(base + (byte + 1) % nbytes, valid, 0).to(tl.int32) << 8
-        if B == 3:
-            # A 10-bit window needs a third byte only at a 7-bit offset.
-            extra = tl.load(base + (byte + 2) % nbytes, valid & (shift == 7), 0)
-            window |= extra.to(tl.int32) << 16
-        code = (window >> shift) & 1023
-        head = rows // TOKENS
-        packed_mean = tl.load(MEAN + head * (D // 2) + columns // 2, valid, 0).to(tl.int32)
-        level = ((packed_mean >> ((columns % 2) * 4)) & 15) - 8
-        value = tl.load(BOOK + code) * tl.load(SCALE + rows, valid, 0).to(tl.float32)
-        value += level * tl.load(STEP + head, valid, 0).to(tl.float32)
-        value *= tl.load(SIGNS + columns)
-        return _hadamard_vector(value, col, LOG_D) * (D**-0.5)
-
-    @jit
-    def _replay_output_row(row, out_tokens, token_offset, TOKENS: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr):
-        if HEADS_PER_BLOCK:
-            # Packed storage is block-major. Write directly into the final
-            # head-major token sequence used by dense attention.
-            head = row // TOKENS
-            output_head = (head % HEADS_PER_BLOCK).to(tl.int64)
-            block = head // HEADS_PER_BLOCK
-            return output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
-        return row.to(tl.int64)
-
-    @jit
-    def _select_replay_fields(select, left, right):
-        return (
-            tl.where(select, left[0], right[0]),
-            tl.where(select, left[1], right[1]),
-            tl.where(select, left[2], right[2]),
-            tl.where(select, left[3], right[3]),
-        )
-
-
-    @jit
-    def _replay_pair_kernel(
-        K, V, BOOK, SIGNS, OUT_K, OUT_V, D: tl.constexpr, KB: tl.constexpr, VB: tl.constexpr,
-        TOKENS: tl.constexpr, LOG_D: tl.constexpr, HEADS_PER_BLOCK: tl.constexpr,
-        GROUP_TOKENS: tl.constexpr, out_tokens, token_offset, nrows, ROWS: tl.constexpr,
-    ):
-        row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
-        active = row < nrows
-        col = tl.arange(0, D)
-        key = tl.program_id(1) == 0
-        group = tl.program_id(2)
-        fields = _select_replay_fields(key, K[0], V[0])
-        for i in tl.static_range(1, len(K)):
-            candidate = _select_replay_fields(key, K[i], V[i])
-            fields = _select_replay_fields(group == i, candidate, fields)
-        codes, mean, scale, step = fields
-        if KB == VB or key:
-            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, active, D, KB, TOKENS, LOG_D)
-        else:
-            value = _replay_values(codes, mean, scale, step, BOOK, SIGNS, row, col, active, D, VB, TOKENS, LOG_D)
-        out = tl.where(key, OUT_K, OUT_V)
-        output_row = _replay_output_row(row, out_tokens, token_offset + group * GROUP_TOKENS, TOKENS, HEADS_PER_BLOCK)
-        tl.store(out + (output_row * D)[:, None] + col[None, :], value, active[:, None])
 
 
 def _check_book(book, device):
@@ -812,7 +738,7 @@ def _check_replay_tables(book, signs, dtype):
     width = signs.numel()
     if (
         signs.shape != (width,) or signs.dtype != torch.float32 or not signs.is_contiguous()
-        or not supported(signs) or dtype not in (torch.float16, torch.bfloat16, torch.float32)
+        or not _cuda_rows_supported(signs) or dtype not in (torch.float16, torch.bfloat16, torch.float32)
     ):
         raise ValueError("Invalid SealKV CUDA replay tables or dtype")
     _check_book(book, signs.device)
@@ -829,9 +755,16 @@ def _check_replay_destination(out, codes, width, dtype, token_offset):
         raise ValueError("Invalid SealKV CUDA grouped replay destination")
 
 
+# Mirror ReplayBatch in rotate.cu. All fields are 64-bit pointers or indices.
+_REPLAY_GROUP_LIMIT = 16
+_ReplayBatch = ctypes.c_uint64 * (10 + _REPLAY_GROUP_LIMIT * 8)
+
+
 def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token_offset=0):
     """Replay equally sized packed groups into separate dense key and value tensors."""
     width = _check_replay_tables(book, signs, dtype)
+    if not groups:
+        raise ValueError("SealKV CUDA paired replay requires at least one group")
     keys = tuple(_replay_fields(group, "k", key_bits, width, signs.device, True) for group in groups)
     values = tuple(_replay_fields(group, "v", value_bits, width, signs.device, True) for group in groups)
     out_key, out_value = out
@@ -847,14 +780,26 @@ def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token
         return out
     batch, heads, tokens = shape[-3:]
     nrows = codes.numel() // codes.shape[-1]
-    rows = min(16, 1024 // width)
-    warps = 2 if width >= 128 else 4
-    with torch.cuda.device(signs.device):
-        _replay_pair_kernel[((nrows + rows - 1) // rows, 2, len(groups))](
-            keys, values, book, signs, out_key, out_value, width, key_bits, value_bits, tokens,
-            width.bit_length() - 1, batch * heads, group_tokens, out_key.shape[-2], token_offset, nrows, rows,
-            num_warps=warps, enable_fp_fusion=False,
-        )
+    if driver is None:
+        for i, group in enumerate(groups):
+            for name, bits, dest in (("k", key_bits, out_key), ("v", value_bits, out_value)):
+                replay(group, name, bits, book, signs, dtype, out=dest, token_offset=token_offset + i * group_tokens)
+        return out
+    device = signs.device.index
+    with _device_context(device):
+        _, kernel = _replay_cuda_kernel(device, width, key_bits, dtype, value_bits)
+        stream = _current_stream(device)
+        for start in range(0, len(groups), _REPLAY_GROUP_LIMIT):
+            stop = min(start + _REPLAY_GROUP_LIMIT, len(groups))
+            batch_args = _ReplayBatch(
+                book.data_ptr(), signs.data_ptr(), out_key.data_ptr(), out_value.data_ptr(),
+                nrows, tokens, batch * heads, out_key.shape[-2], token_offset + start * group_tokens, group_tokens,
+                *(field.data_ptr() for i in range(start, stop) for record in (keys[i], values[i]) for field in record),
+            )
+            params = ctypes.c_void_p(ctypes.addressof(batch_args))
+            _check(driver.cuLaunchKernel(
+                kernel, (nrows + 3) // 4, 2, stop - start, 128, 1, 1, 0, stream, ctypes.addressof(params), 0,
+            ))
     return out
 
 
@@ -862,11 +807,12 @@ _REPLAY_TYPES = (ctypes.c_void_p,) * 7 + (ctypes.c_longlong,) * 5
 
 
 @functools.cache
-def _replay_cuda_kernel(device, width, bits, dtype):
+def _replay_cuda_kernel(device, width, bits, dtype, value_bits=0):
     major, minor = torch.cuda.get_device_capability(device)
-    return compile_cuda(_ROTATE_SOURCE, b"cutlass_sealkv_replay", [
+    symbol = b"cutlass_sealkv_replay_pair" if value_bits else b"cutlass_sealkv_replay"
+    return compile_cuda(_ROTATE_SOURCE, symbol, [
         f"-arch=sm_{major}{minor}", "-DTYPE=2", f"-DOUTPUT={_ROTATE_DTYPES.index(dtype)}",
-        f"-DSCALE={width**-0.5}f", f"-DD={width}", f"-DREPLAY={bits}",
+        f"-DSCALE={width**-0.5}f", f"-DD={width}", f"-DREPLAY={bits}", f"-DVALUE_BITS={value_bits}",
     ])
 
 
