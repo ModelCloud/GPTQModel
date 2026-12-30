@@ -77,27 +77,14 @@ class RTDetrV2Config(ModelingConfig):
     depth_mult = 1.0
 
     def __post_init__(self, **kwargs):
-        if self.backbone_config is None:
-            self.backbone_config = RTDetrV2ResNetConfig()
-        elif isinstance(self.backbone_config, dict):
-            self.backbone_config = RTDetrV2ResNetConfig.from_dict(self.backbone_config)
+        self.backbone_config = self._normalize_backbone()
         super().__post_init__(**kwargs)
-        backbone = self.backbone_config
-        if (backbone.model_type != "rt_detr_resnet" or backbone.layer_type != "basic"
-                or self.use_timm_backbone or self.use_pretrained_backbone or backbone.downsample_in_first_stage
-                or not self.freeze_backbone_batch_norms):
-            raise ValueError("RT-DETR requires the native basic ResNet-vd backbone with frozen batch norms")
-        indices = backbone.feature_indices
-        if len(backbone.depths) != len(backbone.hidden_sizes) or any(
-            not 0 <= index < len(backbone.depths) for index in indices
-        ):
-            raise ValueError("RT-DETR has invalid backbone stage indices")
-        widths = tuple(backbone.hidden_sizes[index] for index in indices)
+        widths = self._feature_widths()
         levels = self.feature_levels
         if (widths != tuple(self.encoder_in_channels) or levels != len(widths)
                 or levels != self.decoder_n_levels or levels != len(self.decoder_in_channels)
                 or any(x != self.encoder_hidden_dim for x in self.decoder_in_channels)):
-            raise ValueError("RT-DETRv2 feature levels must match the ResNet, pyramid and decoder widths")
+            raise ValueError("RT-DETRv2 feature levels must match the backbone, pyramid and decoder widths")
         if (len(self.encode_proj_layers) != 1 or not 0 <= self.encode_proj_layers[0] < levels
                 or not self.with_box_refine or not self.use_focal_loss or self.decoder_method != "default"):
             raise ValueError("RT-DETR requires one intra-scale stack and bilinear focal detection")
@@ -108,6 +95,26 @@ class RTDetrV2Config(ModelingConfig):
         if self.eval_size is not None or self.anchor_image_size is not None:
             raise ValueError("RT-DETR uses dynamic feature positions and anchors for the released layout")
         self.decoder_points = (self.decoder_n_points,) * levels
+
+    def _normalize_backbone(self):
+        if self.backbone_config is None:
+            return RTDetrV2ResNetConfig()
+        if isinstance(self.backbone_config, dict):
+            return RTDetrV2ResNetConfig.from_dict(self.backbone_config)
+        return self.backbone_config
+
+    def _feature_widths(self):
+        backbone = self.backbone_config
+        if (backbone.model_type != "rt_detr_resnet" or backbone.layer_type != "basic"
+                or self.use_timm_backbone or self.use_pretrained_backbone or backbone.downsample_in_first_stage
+                or not self.freeze_backbone_batch_norms):
+            raise ValueError("RT-DETR requires the native basic ResNet-vd backbone with frozen batch norms")
+        indices = backbone.feature_indices
+        if len(backbone.depths) != len(backbone.hidden_sizes) or any(
+            not 0 <= index < len(backbone.depths) for index in indices
+        ):
+            raise ValueError("RT-DETR has invalid backbone stage indices")
+        return tuple(backbone.hidden_sizes[index] for index in indices)
 
 
 class RTDetrConfig(RTDetrV2Config):

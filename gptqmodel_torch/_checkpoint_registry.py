@@ -461,6 +461,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrConfig": [
         "rt_detr"
     ],
+    "gptqmodel.models.ports.pp_doclayout_v2.configuration.PPDocLayoutV2Config": [
+        "pp_doclayout_v2"
+    ],
     "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrV2Config": [
         "rt_detr_v2"
     ],

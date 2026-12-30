@@ -1,0 +1,5 @@
+Independent implementation of PP-DocLayoutV2 detection and pairwise reading
+order. Uses GPT-QModel's native HGNetV2, RT-DETR and D-FINE components.
+Compatibility checked against Transformers 5.26.0 and the public
+PaddlePaddle/PP-DocLayoutV2_safetensors checkpoint at revision
+880e8971b88938518611c54fc0f59ad57849c9d4.

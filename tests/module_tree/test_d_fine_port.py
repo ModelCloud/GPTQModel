@@ -11,17 +11,21 @@ import torch
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.d_fine import DFineQModel
 from gptqmodel.models.definitions.deimv2 import Deimv2QModel
+from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
 from gptqmodel.models.ports.deimv2.checkpoint import checkpoint_key as deim_key
 from gptqmodel.models.ports.deimv2.modeling import Deimv2ForObjectDetection
+from gptqmodel.models.ports.pp_doclayout_v2.checkpoint import checkpoint_key as layout_key
+from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObjectDetection
 from gptqmodel.models.ports.runtime.vision import deformable_bilinear_sample
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports"
 DETECTORS = pytest.mark.parametrize("definition, detector, translate", [
+    (PPDocLayoutV2QModel, PPDocLayoutV2ForObjectDetection, layout_key),
     (DFineQModel, DFineForObjectDetection, checkpoint_key),
     (Deimv2QModel, Deimv2ForObjectDetection, deim_key),
 ])
@@ -38,7 +42,10 @@ def test_d_fine_released_tensor_inventory_and_projection_plan(definition, detect
         model = detector(detector.config_class.from_dict(_release_config(detector)))
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if definition is Deimv2QModel:
+    if definition is PPDocLayoutV2QModel:
+        assert len(owners) == 1003
+        assert digest == "95fd582deeee4ef178b55c70984e202c2794c3404c1e2ac9b4a4b548fff04140"
+    elif definition is Deimv2QModel:
         assert len(owners) == 619
         assert digest == "67dea682b57b528092b9e0516db146b1bac9e67051d6d49c7e36f52d349548c7"
     else:
@@ -77,6 +84,8 @@ def test_deformable_sampler_with_unequal_points_and_zero_padding(dtype):
 def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detector, translate):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
     settings = {**_release_config(detector), "num_queries": 12}
+    if definition is PPDocLayoutV2QModel:
+        settings["class_thresholds"] = [0.0] * 25
     with torch.random.fork_rng():
         torch.manual_seed(4)
         reference_cfg = getattr(transformers, detector.config_class.__name__)(**settings)
@@ -85,12 +94,14 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detecto
     native = detector(detector.config_class(**settings, attn_implementation="eager")).eval()
     state = {
         translate(name): weight for name, weight in reference.state_dict().items()
-        if not name.startswith(("class_embed.", "bbox_embed."))
+        if not name.startswith(("class_embed.", "bbox_embed.", "reading_order.encoder.rel_pos_"))
     }
     native.load_state_dict(state, strict=True)
     pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
     expected = reference(pixel_values=pixels)
     actual = native(pixel_values=pixels)
+    if definition is PPDocLayoutV2QModel:
+        torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=2e-4, rtol=1e-4)
     torch.testing.assert_close(actual.logits, expected.logits, atol=2e-4, rtol=1e-4)
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
 
@@ -126,6 +137,10 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
             "model.encoder.aifi.0.layers.0.self_attn.q_proj.weight": "model.encoder.layers.0.self_attn.q.weight",
             "model.decoder.layers.0.mlp.gate_proj.weight": "model.decoder.layers.0.mlp.gate.weight",
         }
+    if definition is PPDocLayoutV2QModel:
+        released_aliases["reading_order.encoder.layer.0.attention.self.query.weight"] = (
+            "reading_order.layers.0.self_attn.q.weight"
+        )
     state = native.state_dict()
     for released, owner in released_aliases.items():
         assert translate(released) == owner
@@ -149,10 +164,40 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
     }
     assert packed.tokenizer is None
     assert packed.processor.image_processor.size == {"height": 192, "width": 224}
-    assert packed.model.model.backbone.stem.layers[0].conv.weight.shape == (16, 3, 3, 3)
+    channels = 32 if definition is PPDocLayoutV2QModel else 16
+    assert packed.model.model.backbone.stem.layers[0].conv.weight.shape == (channels, 3, 3, 3)
     encoded = packed.processor(images[0]).to(torch.bfloat16)
     with torch.inference_mode():
         before, after = working(**encoded), packed(**encoded)
+    if definition is PPDocLayoutV2QModel:
+        torch.testing.assert_close(after.order_logits, before.order_logits, atol=0, rtol=0)
     assert torch.isfinite(after.logits).all()
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+
+
+def test_layout_page_processor_preserves_multilabel_regions_and_reading_order():
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gptqmodel.models.ports.pp_doclayout_v2.processing import PPDocLayoutV2ImageProcessor
+
+    processor = PPDocLayoutV2ImageProcessor.load(FIXTURES / "pp_doclayout_v2")
+    outputs = SimpleNamespace(
+        logits=torch.tensor([[[8.0, 7.0], [-1.0, 6.0], [-2.0, -3.0]]]),
+        pred_boxes=torch.tensor([[[0.5, 0.5, 0.5, 0.5], [0.25, 0.5, 0.5, 1.0], [0.4, 0.5, 0.1, 0.1]]]),
+        order_logits=torch.tensor([[[-10000.0, -10.0, 10.0], [-10000.0, -10000.0, 10.0],
+                                    [-10000.0, -10000.0, -10000.0]]]),
+    )
+    result, = processor.post_process_object_detection(outputs, target_sizes=[(100, 200)])
+    assert result["order_seq"].tolist() == [0, 1, 1]
+    assert result["labels"].tolist() == [1, 0, 1]
+    assert result["boxes"].tolist() == [[0, 0, 100, 100], [50, 25, 150, 75], [50, 25, 150, 75]]
+    with pytest.raises(ValueError, match="per page"):
+        processor.post_process_object_detection(outputs, target_sizes=[(5, 10), (6, 11)])
+    image = Image.new("RGB", (17, 19), "white")
+    image.putpixel((8, 9), (0, 0, 0))
+    pixels = processor(image, return_tensors="pt").pixel_values
+    assert pixels.shape == (1, 3, 800, 800)
+    assert pixels[0, 0, 0, 0] == 1
