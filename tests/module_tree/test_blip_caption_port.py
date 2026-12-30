@@ -212,7 +212,7 @@ def test_caption_selection_keeps_positions_within_each_prompt():
 
 @torch.no_grad()
 def test_caption_cross_attention_retains_all_image_keys_with_causal_decoder():
-    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation="sdpa"))).eval().text_decoder
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval().text_decoder
     tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
     features = torch.randn(2, 8, 48)
     full = decoder(tokens, encoder_hidden_states=features, use_cache=False)
@@ -224,10 +224,9 @@ def test_caption_cross_attention_retains_all_image_keys_with_causal_decoder():
     torch.testing.assert_close(prefix.logits[:, :-1], full.logits[:, :-1])
 
 
-@pytest.mark.parametrize("backend", ["eager", "sdpa"])
 @torch.no_grad()
-def test_caption_cross_padding_shares_one_row_and_ignores_padded_features(backend):
-    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation=backend))).eval().text_decoder
+def test_caption_cross_padding_shares_one_row_and_ignores_padded_features():
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval().text_decoder
     tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
     features = torch.randn(2, 8, 48)
     valid = torch.arange(8)[None] < torch.tensor([[5], [7]])
@@ -326,3 +325,41 @@ def test_vqa_padded_questions():
     for key in ("loss", "image_embeds", "last_hidden_state"):
         torch.testing.assert_close(actual[key], expected[key])
     assert torch.equal(model.generate(**inputs, max_new_tokens=4), reference.generate(**inputs, max_new_tokens=4))
+
+
+def test_blip_defaults_to_eager_and_rejects_sdpa():
+    for model_cls in (BlipForConditionalGeneration, BlipForImageTextRetrieval, BlipForQuestionAnswering):
+        config = vqa_config() if model_cls is BlipForQuestionAnswering else tiny_config()
+        config = {**config, "architectures": [model_cls.__name__]}
+        config.pop("attn_implementation", None)
+        model = model_cls(BlipConfig(**config))
+        assert model.config._attn_implementation == "eager"
+        with pytest.raises(ValueError, match="does not support"):
+            model_cls(BlipConfig(**{**config, "attn_implementation": "sdpa"}))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_blip_half_precision_matches_reference(dtype):
+    transformers = pytest.importorskip("transformers")
+    options = tiny_config()
+    reference = transformers.BlipForConditionalGeneration(transformers.BlipConfig(**options)).eval()
+    model = BlipForConditionalGeneration(BlipConfig(**options)).eval()
+    supported = model.state_dict()
+    model.load_state_dict(
+        {checkpoint_key(k): v for k, v in reference.state_dict().items() if checkpoint_key(k) in supported},
+        strict=True,
+    )
+    reference = reference.to(dtype)
+    model = model.to(dtype)
+    torch.manual_seed(17)
+    pixels = (torch.randn(2, 3, 16, 16) * 4).to(dtype)
+    input_ids = torch.tensor([[2, 7, 8, 9, 3], [2, 10, 3, 0, 0]])
+    inputs = {
+        "pixel_values": pixels, "input_ids": input_ids, "attention_mask": input_ids.ne(0),
+        "output_attentions": True,
+    }
+    expected = reference(**inputs)
+    actual = model(**inputs)
+    for name in ("logits", "image_embeds", "attentions"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=0, rtol=0)
