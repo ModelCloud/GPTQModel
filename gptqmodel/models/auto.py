@@ -441,7 +441,7 @@ from .definitions.layoutlm import LayoutLMQModel, LayoutLMQuestionAnsweringQMode
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
 from .definitions.layoutlmv3 import LayoutLMv3QModel, LayoutLMv3TokenQModel  # noqa: E402
-from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
+from .definitions.bridgetower import BridgeTowerMaskedQModel, BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
@@ -1353,6 +1353,8 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "layoutlm" and getattr(config, "architectures", None) == ["LayoutLMForQuestionAnswering"]:
         return LayoutLMQuestionAnsweringQModel
+    if model_type == "bridgetower" and getattr(config, "architectures", None) == ["BridgeTowerForMaskedLM"]:
+        return BridgeTowerMaskedQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForMultipleChoice"]:
         return VisualBertMultipleChoiceQModel
     if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:

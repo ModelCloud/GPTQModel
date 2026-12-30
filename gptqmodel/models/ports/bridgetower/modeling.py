@@ -64,15 +64,15 @@ class RetrievalOutput(ModelOutput):
     logits: torch.Tensor | None = None
 
 
-class BridgeTowerForImageAndTextRetrieval(TypedModelBase):
+class BridgeTowerEncoder(TypedModelBase):
     config_class = BridgeTowerConfig
     _supports_sdpa = True
 
-    @staticmethod
-    def _normalize_checkpoint_state_dict(state_dict):
+    @classmethod
+    def _normalize_checkpoint_state_dict(cls, state_dict):
         normalized = {}
         for key, tensor in state_dict.items():
-            if key.startswith("mlm_score.") or key.endswith(".position_ids"):
+            if key.startswith(cls.unused_head) or key.endswith(".position_ids"):
                 continue
             owner = checkpoint_key(key)
             if owner in normalized:
@@ -96,13 +96,11 @@ class BridgeTowerForImageAndTextRetrieval(TypedModelBase):
             setattr(self, prefix + "layers", nn.ModuleList(RobertaLayer(c, i) for i in range(depth)))
             setattr(self, prefix + "link_tower", nn.ModuleList(nn.LayerNorm(d) for _ in range(depth - 1)))
             setattr(self, prefix + "pooler", RobertaPooler(c))
-        self.itm_score = nn.Linear(d * 2, 2)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.text_model.embeddings.token_embedding
 
-    def forward(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
+    def encode(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
         depth = len(self.cross_modal_image_layers)
         visual = self.vision_model(pixel_values, depth)
         text = self.text_model.embeddings(input_ids)
@@ -126,5 +124,52 @@ class BridgeTowerForImageAndTextRetrieval(TypedModelBase):
                 b = self.cross_modal_image_layernorm(b)
             lang = self.cross_modal_text_layers[j](a, mask, b)
             image = self.cross_modal_image_layers[j](b, None, a, mask)
+        return lang, image
+
+
+class BridgeTowerForImageAndTextRetrieval(BridgeTowerEncoder):
+    unused_head = "mlm_score."
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.itm_score = nn.Linear(config.hidden_size * 2, 2)
+        self.post_init()
+
+    def forward(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
+        lang, image = self.encode(pixel_values, input_ids, attention_mask, pixel_mask)
         pooled = torch.cat([self.cross_modal_text_pooler(lang), self.cross_modal_image_pooler(image)], -1)
         return RetrievalOutput(logits=self.itm_score(pooled))
+
+
+@dataclass
+class MaskedTokenOutput(ModelOutput):
+    logits: torch.Tensor | None = None
+
+
+class MaskedTokenHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        d = config.hidden_size
+        self.transform = nn.ModuleDict({
+            "dense": nn.Linear(d, d),
+            "LayerNorm": nn.LayerNorm(d, eps=config.layer_norm_eps),
+        })
+        self.decoder = nn.Linear(d, config.text_config.vocab, bias=False)
+        self.bias = nn.Parameter(torch.zeros(config.text_config.vocab))
+
+    def forward(self, text):
+        projected = F.gelu(self.transform.dense(text))
+        return self.decoder(self.transform.LayerNorm(projected)) + self.bias
+
+
+class BridgeTowerForMaskedLM(BridgeTowerEncoder):
+    unused_head = "itm_score."
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.mlm_score = MaskedTokenHead(config)
+        self.post_init()
+
+    def forward(self, pixel_values, input_ids, attention_mask=None, pixel_mask=None):
+        lang, _ = self.encode(pixel_values, input_ids, attention_mask, pixel_mask)
+        return MaskedTokenOutput(logits=self.mlm_score(lang))

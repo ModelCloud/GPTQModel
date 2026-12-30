@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.bridgetower import BridgeTowerQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.bridgetower.configuration import BridgeTowerConfig
-from gptqmodel.models.ports.bridgetower.modeling import BridgeTowerForImageAndTextRetrieval
+from gptqmodel.models.ports.bridgetower.modeling import BridgeTowerForImageAndTextRetrieval, BridgeTowerForMaskedLM
 from gptqmodel.models.ports.bridgetower.processing import BridgeTowerImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -55,15 +55,20 @@ def test_bridgetower_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_bridgetower_reload(tmp_path, recipe):
+@pytest.mark.parametrize("architecture", [BridgeTowerForImageAndTextRetrieval, BridgeTowerForMaskedLM])
+def test_bridgetower_reload(tmp_path, recipe, architecture):
     config = BridgeTowerConfig(
         hidden_size=64,
         num_hidden_layers=2,
         text_config=dict(TINY["text_config"], hidden_size=64, num_hidden_layers=2),
         vision_config=TINY["vision_config"],
     )
-    native = BridgeTowerForImageAndTextRetrieval(config).eval()
+    native = architecture(config).eval()
     state = native.state_dict()
+    if architecture is BridgeTowerForMaskedLM:
+        state["itm_score.fc.weight"] = torch.zeros(2, 128)
+    else:
+        state["mlm_score.bias"] = torch.zeros(config.text_config.vocab)
     state["bridgetower.vision_model.visual.transformer.resblocks.0.attn.in_proj_weight"] = state.pop(
         "vision_model.layers.0.self_attn.fused_qkv.weight"
     )
@@ -91,6 +96,12 @@ def test_bridgetower_reload(tmp_path, recipe):
         args = packed.processor(images, text=["a", "a b", "b"], return_tensors="pt")
         args["pixel_values"] = args["pixel_values"].bfloat16()
         result = packed.model(**args).logits
-        assert result.shape == (3, 2) and result.isfinite().all()
+        assert result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**args).logits, rtol=0, atol=0)
-        torch.testing.assert_close(packed.model.itm_score.weight, native.itm_score.weight.bfloat16())
+        if architecture is BridgeTowerForMaskedLM:
+            assert result.shape == (*args["input_ids"].shape, config.text_config.vocab)
+            assert packed.model.mlm_score.decoder.weight is not packed.model.get_input_embeddings().weight
+            torch.testing.assert_close(packed.model.mlm_score.state_dict(), native.mlm_score.bfloat16().state_dict())
+        else:
+            assert result.shape == (3, 2)
+            torch.testing.assert_close(packed.model.itm_score.weight, native.itm_score.weight.bfloat16())

@@ -217,7 +217,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd) | `layoutlmv3` |
-| [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
+| [BridgeTower retrieval and masked tokens](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
@@ -1978,11 +1978,21 @@ The loader recognizes the paired text and vision architecture names in
 the original config. DataShoal converts the ZIP weights once. Use
 `inputs = model.processor(images=[image], text=["a bird"])` with one caption
 per image. Tokenicer prepares the text. Read the match scores from
-`model.model(**inputs).logits[:, 1]`. This port covers the retrieval head only.
+`model.model(**inputs).logits[:, 1]`.
+
+The same release contains an independent masked language head. To select
+it, copy the original release to a local directory before quantization.
+Set `"model_type": "bridgetower"` and
+`"architectures": ["BridgeTowerForMaskedLM"]` in the copy's `config.json`.
+Load that directory with `convert_bin=True`. Pass the image and text such
+as `"a photo of a <mask>"` to the processor. The model returns
+`logits` shaped `[batch, tokens, vocabulary]`. Use the row at the mask
+position to rank replacements. Each exported checkpoint keeps its selected
+head. Reload the original release to switch tasks.
 
 Calibrate with image rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 48 projections across the 12 vision blocks.
-The text encoder, bridges, fusion layers and matching head stay dense.
+The text encoder, bridges, fusion layers and selected head stay dense.
 AWQ applies no scale folds.
 
 ### GroupViT image-text scoring
