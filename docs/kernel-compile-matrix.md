@@ -75,10 +75,12 @@ python -m tests.kernels.gen_compile_matrix
 
 | Kernel | Module | Level | CPU level | Graph capture | Compiled generation | Policy reason |
 | --- | --- | --- | --- | --- | --- | --- |
+| `AAACLinear` | `aaac` | `EAGER` | `EAGER` | no | no | AAAC decodes adaptive codebook rows per output tile inside forward. |
 | `AQLMLinear` | `aqlm_torch` | `EAGER` | `EAGER` | no | no | - |
 | `AWQBitBLASMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `AWQBitBlasKernel` | `bitblas_awq` | `EAGER` | `EAGER` | no | no | - |
 | `AWQMarlinMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | yes | - |
+| `AffineQuantLinear` | `affinequant` | `EAGER` | `EAGER` | no | no | AffineQuant decodes codes and applies the inverse transform per tile in forward. |
 | `AllSparkAwqLinear` | `allspark_awq` | `EAGER` | `EAGER` | yes | no | - |
 | `AllSparkLinear` | `allspark` | `EAGER` | `EAGER` | yes | no | - |
 | `AwqExllamaV2Linear` | `exllamav2_awq` | `EAGER` | `EAGER` | yes | no | - |
@@ -103,6 +105,7 @@ python -m tests.kernels.gen_compile_matrix
 | `CDQuantLinear` | `cdquant` | `EAGER` | `EAGER` | no | no | CDQuant decodes affine codes per tile inside forward. |
 | `CPTCLinear` | `cptc` | `EAGER` | `EAGER` | no | no | - |
 | `CPTCMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `DuQuantLinear` | `duquant` | `EAGER` | `EAGER` | no | no | DuQuant applies block rotations and per-token activation quantization in forward. |
 | `ExllamaV2Linear` | `exllamav2` | `EAGER` | `EAGER` | yes | no | - |
 | `FITQCpuLinear` | `fitq` | `EAGER` | `EAGER` | no | no | FITQ CPU decode is an opaque torch.ops call. |
 | `FITQCudaLinear` | `fitq` | `EAGER` | `EAGER` | no | no | FITQ native kernels are opaque torch.ops calls. |
@@ -148,7 +151,6 @@ python -m tests.kernels.gen_compile_matrix
 | `QQQTorchLinear` | `qqq` | `CUDAGRAPH` | `INDUCTOR` | no | yes | - |
 | `RPTQLinear` | `rptq` | `EAGER` | `EAGER` | no | no | RPTQ decodes cluster grids per tile inside forward. |
 | `ReCastLinear` | `recast` | `EAGER` | `EAGER` | no | no | ReCast decodes uniform tiles inside forward. |
-| `AffineQuantLinear` | `affinequant` | `EAGER` | `EAGER` | no | no | AffineQuant applies the inverse transform and decodes output tiles inside forward. |
 | `SINQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
 | `SpQRLinear` | `spqr` | `EAGER` | `EAGER` | no | no | SpQR decodes two-level packed tiles and sparse CSR entries inside forward. |

@@ -60,6 +60,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "bitsandbytes": "BitsAndBytesConfig",
     "aaac": "AAACConfig",
     "affinequant": "AffineQuantConfig",
+    "duquant": "DuQuantConfig",
     "cdquant": "CDQuantConfig",
     "cptc": "CPTCConfig",
     "exl3": "EXL3Config",

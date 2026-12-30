@@ -495,6 +495,7 @@ from .quantization import (
     CPTCConfig,
     CPTCodebookConfig,
     DRQConfig,
+    DuQuantConfig,
     DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,

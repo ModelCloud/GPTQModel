@@ -26,6 +26,7 @@ CONFIG_CLASSES = [
     config_module.QQQConfig,
     config_module.ReCastConfig,
     config_module.AffineQuantConfig,
+    config_module.DuQuantConfig,
     config_module.RPTQConfig,
     config_module.AAACConfig,
 ]

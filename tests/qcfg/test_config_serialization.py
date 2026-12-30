@@ -22,6 +22,7 @@ from gptqmodel.quantization.config import (
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
+    DuQuantConfig,
     EXL3Config,
     FP8Config,
     GGUFConfig,
@@ -68,6 +69,7 @@ CONFIG_CLASSES = (
     KronQConfig,
     ReCastConfig,
     AffineQuantConfig,
+    DuQuantConfig,
     RPTQConfig,
     GPTVQConfig,
     AAACConfig,
@@ -281,6 +283,13 @@ _VQROUND_META_TAIL = (
             SpQRConfig,
             {},
             "row_group_size outlier_relative_threshold simplified_outliers layout_version sym",
+        ),
+        (
+            DuQuantConfig,
+            {},
+            "activation_bits block_size max_rotation_steps permutation_rounds alpha "
+            "clip_ratio_activation clip_ratio_weight rotation_seed shared_rotation "
+            "smoothing layout_version sym",
         ),
     ),
 )
