@@ -18,12 +18,28 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import (
     AwqGEMVFastTorchLinear,
     pack_intweight,
 )
+from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model_dequant import _dequantize_awq_gemv_fast
 
 
 MIB = 1024 * 1024
 GROUP_SIZE = 128
+
+
+def _ada_only_reason() -> str | None:
+    if not torch.cuda.is_available():
+        return "CUDA device required"
+    family = tuning_family(torch.device("cuda", torch.cuda.current_device()))
+    if family != "ada":
+        return (
+            "GEMV_FAST forward tiling is enabled on Ada (SM 8.9) only; "
+            f"got tuning family {family!r}"
+        )
+    return None
+
+
+_ADA_ONLY = pytest.mark.skipif(_ada_only_reason() is not None, reason=_ada_only_reason() or "")
 
 
 def _cpu_peak_bytes(fn) -> tuple[int, torch.Tensor]:
@@ -266,6 +282,7 @@ def test_gemv_fast_dequant_peak_is_bounded_and_matches_oracle():
     assert torch.equal(small_actual, small_expected)
 
 
+@_ADA_ONLY
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 def test_gemv_fast_portable_forward_peak_is_bounded():
@@ -309,4 +326,173 @@ def test_gemv_fast_portable_forward_peak_is_bounded():
     expected = expected.to(x.dtype)
     assert actual.dtype == x.dtype and actual.shape == (1, out_features)
     assert torch.equal(actual, expected)
-    assert peak <= 224 * MIB, f"GEMV_FAST forward peaked {peak / MIB:.1f} MiB"
+    assert peak <= 80 * MIB, f"GEMV_FAST forward peaked {peak / MIB:.1f} MiB"
+
+
+@_ADA_ONLY
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_gemv_fast_portable_forward_peak_is_bounded_for_batched_rows():
+    out_features = in_features = 4096
+    rows = 128
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=41
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias.copy_(torch.linspace(-1, 1, out_features, dtype=torch.float16))
+    module = module.cuda()
+    x = torch.randn(rows, in_features, dtype=torch.float16, device="cuda")
+
+    with torch.inference_mode():
+        module(x)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    with torch.inference_mode():
+        actual = module(x)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    expected = _gemv_fast_oracle(
+        x, codes.cuda(), scales[:32].cuda(), qzeros[:32].cuda()
+    ) + module.bias
+    expected = expected.to(x.dtype)
+    assert actual.dtype == x.dtype and actual.shape == (rows, out_features)
+    assert peak <= 96 * MIB, f"GEMV_FAST batched forward peaked {peak / MIB:.1f} MiB"
+    relative = (
+        (actual.double() - expected.double()).norm()
+        / expected.double().norm()
+    ).item()
+    assert relative <= 2e-3, f"GEMV_FAST batched relative error {relative}"
+
+
+@pytest.mark.cpu
+def test_gemv_fast_portable_cpu_forward_peak_is_bounded():
+    out_features = in_features = 4096
+    rows = 4
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=43
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias.copy_(torch.linspace(-1, 1, out_features, dtype=torch.float16))
+    x = torch.randn(rows, in_features, dtype=torch.float16)
+
+    peak, actual = _cpu_peak_bytes(lambda: module(x))
+    expected = _gemv_fast_oracle(x, codes, scales[:32], qzeros[:32]) + module.bias
+    expected = expected.to(x.dtype)
+    assert actual.dtype == x.dtype and actual.shape == (rows, out_features)
+    assert peak <= 96 * MIB, f"GEMV_FAST CPU forward peaked {peak / MIB:.1f} MiB"
+    relative = (
+        (actual.double() - expected.double()).norm()
+        / expected.double().norm()
+    ).item()
+    assert relative <= 2e-3, f"GEMV_FAST CPU relative error {relative}"
+
+
+@pytest.mark.cpu
+def test_gemv_fast_portable_non_tileable_bias_keeps_full_path():
+    in_features = out_features = 128
+    rows = 2
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=47
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    generator = torch.Generator().manual_seed(20261247)
+    bias = torch.randn(
+        (rows, out_features), generator=generator, dtype=torch.float16
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias = bias
+    x = torch.randn(rows, in_features, dtype=torch.float16)
+
+    actual = module(x)
+    expected = _gemv_fast_oracle(
+        x, codes, scales[:1], qzeros[:1]
+    ) + bias.float()
+    expected = expected.to(x.dtype)
+    assert actual.shape == (rows, out_features)
+    assert actual.dtype == x.dtype
+    assert torch.equal(actual, expected)
+
+
+@pytest.mark.cpu
+def test_gemv_fast_portable_rows_above_tile_limit_keep_full_path():
+    in_features, out_features = 256, 128
+    rows = 129  # One row above the portable output-row tiling limit.
+    codes, qweight, qzeros, scales = _gemv_fast_buffers(
+        out_features, in_features, seed=53
+    )
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=GROUP_SIZE,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    with torch.no_grad():
+        module.qweight.copy_(qweight)
+        module.scales.copy_(scales)
+        module.qzeros.copy_(qzeros)
+        module.bias.copy_(
+            torch.linspace(-1, 1, out_features, dtype=torch.float16)
+        )
+    x = torch.randn(rows, in_features, dtype=torch.float16)
+
+    actual = module(x)
+    expected = _gemv_fast_oracle(
+        x, codes, scales[:2], qzeros[:2]
+    ) + module.bias
+    expected = expected.to(x.dtype)
+    assert actual.shape == (rows, out_features)
+    assert actual.dtype == x.dtype
+    relative = (
+        (actual.double() - expected.double()).norm()
+        / expected.double().norm()
+    ).item()
+    assert relative <= 2e-3, f"GEMV_FAST legacy dispatch error {relative}"

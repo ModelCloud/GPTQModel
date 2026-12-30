@@ -13,6 +13,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.utils.packing_utils import source_weight_out_in
+from ...utils.arch import tuning_family
 from ...utils.awq import (
     awq_fast_gemm_forward_prefill,
     awq_fast_gemv_forward_decode,
@@ -25,6 +26,45 @@ from ...utils.model_dequant import _dequantize_awq_gemv_fast
 from ...utils.packing_math import scale_to_storage_dtype, scaled_zero_offset
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
+
+
+# Scratch contract:
+# docs/kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch
+#
+# The portable GEMV_FAST reader reconstructs a bounded output-row tile, then
+# multiplies bounded input-row chunks into a preallocated activation-dtype
+# output. A full 4096x4096 FP32 weight (64 MiB) and full FP32 activation copy
+# otherwise dominate the call.
+_AWQ_GEMV_FAST_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_AWQ_GEMV_FAST_ACTIVATION_TILE_BYTES = 16 * 1024 * 1024
+_AWQ_GEMV_FAST_PRODUCT_TILE_BYTES = 8 * 1024 * 1024
+# Output-row tiling splits one matmul into per-panel GEMMs; above this row
+# count the measured GEMM-shape cost outweighs the scratch saving.
+_AWQ_GEMV_FAST_TILE_MAX_ROWS = 128
+
+
+def _gemv_fast_output_tile_rows(out_features: int, in_features: int) -> int:
+    """Return an output-row tile aligned to the packed four-row blocks."""
+
+    budget_rows = _AWQ_GEMV_FAST_WEIGHT_TILE_BYTES // max(
+        1, in_features * 4
+    )
+    tile_rows = max(4, (budget_rows // 4) * 4)
+    return min(tile_rows, out_features)
+
+
+def _gemv_fast_input_tile_rows(
+    rows: int, in_features: int, tile_rows: int
+) -> int:
+    """Return an input-row tile bounding the FP32 activation and product."""
+
+    activation_rows = _AWQ_GEMV_FAST_ACTIVATION_TILE_BYTES // max(
+        1, in_features * 4
+    )
+    product_rows = _AWQ_GEMV_FAST_PRODUCT_TILE_BYTES // max(
+        1, tile_rows * 4
+    )
+    return max(1, min(rows, activation_rows, product_rows))
 
 
 def pack_intweight(unpacked_qweight, interleave, kstride):
@@ -454,17 +494,26 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
         # stay the checkpoint's, and the move stays inside this call.
         qweight, zeros, scales = self._packed_for(inputs.device)
 
-        # Bounded temporary dequantization: the dense tile lives only for this
-        # matmul and is never cached on the module.
-        weight = _dequantize_awq_gemv_fast(
-            qweight,
-            zeros,
-            scales,
-            bits=self.bits,
-            group_size=self.group_size,
+        bias = (
+            None
+            if self.bias is None
+            else fp32_bias_operand(self.bias, inputs.device)
         )
-        if weight.device != inputs.device:
-            weight = weight.to(device=inputs.device)
+        rows = inputs.shape[0]
+        bias_tiled = bias is None or (
+            bias.ndim == 1 and bias.shape[0] == self.out_features
+        )
+        # Output-row splitting measured 0.76-0.84x on Blackwell, so CUDA
+        # tiles only on Ada; CPU retains the bounded forward tiling.
+        tile_path = (
+            bias_tiled
+            and self.out_features % 4 == 0
+            and rows <= _AWQ_GEMV_FAST_TILE_MAX_ROWS
+            and (
+                inputs.device.type != "cuda"
+                or tuning_family(inputs.device) == "ada"
+            )
+        )
 
         # FP32 accumulation with a single rounding at the end, matching the
         # accelerator GEMV_FAST kernels' accumulator width. An ambient autocast
@@ -472,17 +521,95 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
         # the bias cancels it (#5613), so the epilogue runs outside it and the
         # caller's context is restored afterwards.
         with fp32_epilogue_context(inputs.device.type):
-            output = torch.matmul(inputs.to(torch.float32), weight.t())
-            if self.bias is not None:
-                bias = fp32_bias_operand(self.bias, output.device)
-                if bias.dtype == torch.float64 and output.dtype != torch.float64:
-                    # Keep the FP64 accumulation when the stored bias is wider
-                    # than the FP32 product.  All narrower biases add in place
-                    # without a second full-size output plane.
-                    output = output + bias
-                else:
-                    output.add_(bias)
-            output = output.to(dtype=input_dtype)
+            if not tile_path:
+                # A non-standard broadcast bias keeps the historical full path.
+                weight = _dequantize_awq_gemv_fast(
+                    qweight,
+                    zeros,
+                    scales,
+                    bits=self.bits,
+                    group_size=self.group_size,
+                )
+                if weight.device != inputs.device:
+                    weight = weight.to(device=inputs.device)
+                output = torch.matmul(inputs.to(torch.float32), weight.t())
+                if bias is not None:
+                    if bias.dtype == torch.float64 and output.dtype != torch.float64:
+                        output = output + bias
+                    else:
+                        output.add_(bias)
+                output = output.to(dtype=input_dtype)
+            else:
+                output = torch.empty(
+                    (rows, self.out_features),
+                    dtype=input_dtype,
+                    device=inputs.device,
+                )
+                tile_rows = _gemv_fast_output_tile_rows(
+                    self.out_features, self.in_features
+                )
+                input_tile_rows = _gemv_fast_input_tile_rows(
+                    rows, self.in_features, tile_rows
+                )
+                positions = torch.arange(
+                    64, device=inputs.device, dtype=torch.long
+                )
+                src = (
+                    (positions % 8) * 4
+                    + (positions % 32) // 8
+                    + 32 * (positions // 32)
+                )
+                wide_inputs = (
+                    inputs.to(torch.float32)
+                    if rows <= input_tile_rows
+                    else None
+                )
+                for out_start in range(0, self.out_features, tile_rows):
+                    out_stop = min(out_start + tile_rows, self.out_features)
+                    # qweight stores four output rows per packed block, and
+                    # every declared output width is divisible by four.
+                    block_start = out_start // 4
+                    block_stop = out_stop // 4
+                    weight = _dequantize_awq_gemv_fast(
+                        qweight[block_start:block_stop],
+                        zeros[:, out_start:out_stop],
+                        scales[:, out_start:out_stop],
+                        bits=self.bits,
+                        group_size=self.group_size,
+                        src=src,
+                    )
+                    if weight.device != inputs.device:
+                        weight = weight.to(device=inputs.device)
+                    weight_t = weight.t()
+                    bias_tile = (
+                        None if bias is None else bias[out_start:out_stop]
+                    )
+                    for row_start in range(0, rows, input_tile_rows):
+                        row_stop = min(row_start + input_tile_rows, rows)
+                        x_chunk = (
+                            wide_inputs[row_start:row_stop]
+                            if wide_inputs is not None
+                            else inputs[row_start:row_stop].to(torch.float32)
+                        )
+                        product = torch.matmul(
+                            x_chunk,
+                            weight_t,
+                        )
+                        if bias_tile is not None:
+                            if (
+                                bias_tile.dtype == torch.float64
+                                and product.dtype != torch.float64
+                            ):
+                                # Keep the FP64 accumulation when the stored
+                                # bias is wider than the FP32 product.
+                                product = product + bias_tile
+                            else:
+                                product.add_(bias_tile)
+                        output[row_start:row_stop, out_start:out_stop].copy_(
+                            product
+                        )
+                        del product
+                    del weight, weight_t
 
         if self.adapter:
             output = self.adapter.apply(x=inputs, out=output)

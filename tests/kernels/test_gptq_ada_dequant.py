@@ -101,7 +101,7 @@ def _make_module(in_features, out_features, dtype, group_size=128,
     return module
 
 
-def _oracle_weight(module, dtype):
+def _oracle_weight(module, dtype, *, implicit_zero=False):
     """Independent CPU int-shift decode; never calls the Triton kernel."""
     pack_factor = 32 // module.bits
     maxq = (1 << module.bits) - 1
@@ -112,9 +112,13 @@ def _oracle_weight(module, dtype):
     shifts = torch.arange(pack_factor, dtype=torch.int64) * module.bits
     codes = ((qweight.unsqueeze(1) >> shifts[None, :, None]) & maxq)
     codes = codes.reshape(module.in_features, module.out_features)
-    zeros = ((qzeros.unsqueeze(-1) >> shifts[None, None, :]) & maxq)
-    zeros = zeros.reshape(module.scales.shape[0], module.out_features)
-    weights = (codes.to(torch.float64) - zeros[group_index].to(torch.float64)) * scales[group_index]
+    if implicit_zero:
+        zero_point = float(1 << (module.bits - 1))
+        weights = (codes.to(torch.float64) - zero_point) * scales[group_index]
+    else:
+        zeros = ((qzeros.unsqueeze(-1) >> shifts[None, None, :]) & maxq)
+        zeros = zeros.reshape(module.scales.shape[0], module.out_features)
+        weights = (codes.to(torch.float64) - zeros[group_index].to(torch.float64)) * scales[group_index]
     return weights.to(dtype)
 
 
@@ -203,3 +207,26 @@ def test_int4_column_tiles_keep_parent_strides():
     for columns in [(-8, 64), (7, 64), (8, 8), (8, 63), (8, 1096)]:
         with pytest.raises(ValueError, match="Column tiles"):
             dequant(*operands, columns=columns)
+
+
+@requires_ada
+@pytest.mark.cuda
+@pytest.mark.parametrize("bits", [2, 4, 8])
+@pytest.mark.parametrize("implicit_zero", [False, True])
+def test_dequant_column_tiles_match_oracle_for_bits(bits, implicit_zero):
+    module = _make_module(256, 1024, torch.float16, bits=bits)
+    operands = (
+        torch.float16, module.qweight, module.scales, module.qzeros,
+        module.g_idx, bits, 32, module.maxq,
+    )
+    full = dequant(*operands, implicit_zero=implicit_zero)
+    expected = _oracle_weight(module, torch.float16, implicit_zero=implicit_zero)
+    torch.testing.assert_close(full.cpu(), expected, rtol=TOL, atol=TOL)
+    for start, end in [(0, 512), (512, 1024), (128, 384)]:
+        tile = dequant(
+            *operands, implicit_zero=implicit_zero, columns=(start, end)
+        )
+        assert tile.shape == (256, end - start)
+        torch.testing.assert_close(
+            tile.cpu(), full.cpu()[:, start:end], rtol=0, atol=0
+        )

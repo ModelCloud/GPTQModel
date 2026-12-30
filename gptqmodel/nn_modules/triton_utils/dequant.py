@@ -337,11 +337,10 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
         if not (
             bits in (2, 4, 8) and pack_bits in (8, 16, 32)
             and pack_scale >= 1 and 32 % pack_scale == 0
-            and not implicit_zero
             and 0 <= start < end <= out_features
             and start % pack_scale == end % pack_scale == out_features % pack_scale == 0
             and qweight.shape == (triton.cdiv(in_features, pack_scale), out_features)
-            and qzeros.shape == (num_groups, out_features // pack_scale)
+            and (implicit_zero or qzeros.shape == (num_groups, out_features // pack_scale))
             and scales.shape == (num_groups, out_features)
             and g_idx.ndim == 1 and in_features > 0
             and qweight.device == scales.device == qzeros.device == g_idx.device
@@ -351,7 +350,8 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
         width = end - start
         qweight = qweight[:, start:end]
         scales = scales[:, start:end]
-        qzeros = qzeros[:, start // pack_scale:end // pack_scale]
+        if not implicit_zero:
+            qzeros = qzeros[:, start // pack_scale:end // pack_scale]
 
     out = torch.empty((in_features, width), device=qweight.device, dtype=dtype)
     out_dtype = dtype

@@ -2038,7 +2038,15 @@ def _dequantize_awq_gemv(qweight, qzeros, scales, bits: int, group_size: int) ->
     return (codes - zero) * scale
 
 
-def _dequantize_awq_gemv_fast(qweight, zeros, scales, bits: int, group_size: int) -> torch.Tensor:
+def _dequantize_awq_gemv_fast(
+    qweight,
+    zeros,
+    scales,
+    bits: int,
+    group_size: int,
+    *,
+    src: torch.Tensor | None = None,
+) -> torch.Tensor:
     """Reconstruct a GEMV_FAST / LLM_AWQ weight (``[out/4, in]`` INT16 codes).
 
     ``pack_intweight`` interleaves four output rows per INT16 word and stores
@@ -2066,8 +2074,13 @@ def _dequantize_awq_gemv_fast(qweight, zeros, scales, bits: int, group_size: int
     # position that decodes to natural column ``p`` inside one 64-value block.
     # It is the inverse of ``_awq_gemv_fast_k_order``: the first 32 entries are
     # the inverse permutation and the last 32 entries are that inverse + 32.
-    positions = torch.arange(64, device=device, dtype=torch.long)
-    src = (positions % 8) * 4 + (positions % 32) // 8 + 32 * (positions // 32)
+    if src is None:
+        positions = torch.arange(64, device=device, dtype=torch.long)
+        src = (
+            (positions % 8) * 4
+            + (positions % 32) // 8
+            + 32 * (positions // 32)
+        )
     # Decode one output row per four-row block into the full FP32 weight
     # directly.  The old path materialized full INT32 nibble, code, and
     # scatter-index planes (402 MiB for 4096x4096) before the FP32 weight;
