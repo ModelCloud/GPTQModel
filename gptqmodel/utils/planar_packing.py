@@ -48,7 +48,8 @@ _PLANES = {
 }
 
 _WORD_BITS = 32
-_MASK32 = (1 << 32) - 1
+# Bound transient pack storage to one small tile of int32 input codes.
+_PACK_TILE_BYTES = 8 * 1024 * 1024
 # Bound transient decode storage to one small tile of the int32 result.
 _UNPACK_TILE_BYTES = 8 * 1024 * 1024
 
@@ -60,9 +61,7 @@ def _require_planar_bits(bits: int) -> None:
 
 def _require_int32_words(pack_dtype: torch.dtype) -> None:
     if pack_dtype != torch.int32:
-        raise NotImplementedError(
-            f"planar packing expects 32-bit packed words, got pack_dtype={pack_dtype}."
-        )
+        raise NotImplementedError(f"planar packing expects 32-bit packed words, got pack_dtype={pack_dtype}.")
 
 
 def planar_pack_rows(values: torch.Tensor, bits: int, *, pack_dtype: torch.dtype = torch.int32) -> torch.Tensor:
@@ -74,19 +73,36 @@ def planar_pack_rows(values: torch.Tensor, bits: int, *, pack_dtype: torch.dtype
         raise ValueError(f"planar packing expects rows divisible by 32, got shape {tuple(values.shape)}")
 
     blocks = n // _WORD_BITS
-    x = values.to(torch.int64).reshape(blocks, _WORD_BITS, cols)
-    out = torch.empty((blocks, bits, cols), dtype=torch.int64, device=values.device)
-    row = 0
+    result = torch.empty((blocks * bits, cols), dtype=torch.int32, device=values.device)
+    if result.numel() == 0:
+        return result
+
+    # Pack in int32 row-block tiles.  Each tile writes directly into its
+    # destination rows, so only one bounded tile of the input and plane
+    # intermediates is live at once.  Fields are disjoint, so int32 wrapping
+    # addition preserves every packed bit.
+    bytes_per_block = _WORD_BITS * cols * result.element_size()
+    tile_blocks = max(1, min(blocks, _PACK_TILE_BYTES // bytes_per_block))
+    planes = []
     for width, offset in _PLANES[bits]:
         pack_factor = _WORD_BITS // width
-        plane = (x >> offset) & ((1 << width) - 1)
-        reshaped = plane.reshape(blocks, width, pack_factor, cols)
-        shifts = (
-            torch.arange(pack_factor, dtype=torch.int64, device=values.device).view(1, 1, pack_factor, 1) * width
-        )
-        out[:, row:row + width] = (reshaped << shifts).sum(dim=2, dtype=torch.int64)
-        row += width
-    return ((out & _MASK32).reshape(blocks * bits, cols)).to(pack_dtype)
+        shifts = torch.arange(pack_factor, dtype=torch.int32, device=values.device).view(1, 1, pack_factor, 1) * width
+        planes.append((width, offset, pack_factor, shifts))
+
+    for start in range(0, blocks, tile_blocks):
+        stop = min(start + tile_blocks, blocks)
+        tile = stop - start
+        src = values[start * _WORD_BITS : stop * _WORD_BITS].reshape(tile, _WORD_BITS, cols)
+        if src.dtype != torch.int32:
+            src = src.to(torch.int32)
+        dst = result[start * bits : stop * bits].reshape(tile, bits, cols)
+        row = 0
+        for width, offset, pack_factor, shifts in planes:
+            codes = (src.reshape(tile, width, pack_factor, cols) >> offset) & ((1 << width) - 1)
+            packed = (codes << shifts).sum(dim=2, dtype=torch.int32)
+            dst[:, row : row + width] = packed
+            row += width
+    return result
 
 
 def planar_unpack_rows(packed: torch.Tensor, bits: int) -> torch.Tensor:
@@ -177,8 +193,37 @@ def planar_pack_cols(values: torch.Tensor, bits: int, *, pack_dtype: torch.dtype
     rows, n = values.shape
     if n % _WORD_BITS != 0:
         raise ValueError(f"planar packing expects columns divisible by 32, got shape {tuple(values.shape)}")
-    packed = planar_pack_rows(values.transpose(0, 1).contiguous(), bits, pack_dtype=pack_dtype)
-    return packed.transpose(0, 1).contiguous()
+
+    blocks = n // _WORD_BITS
+    result = torch.empty((rows, blocks * bits), dtype=torch.int32, device=values.device)
+    if result.numel() == 0:
+        return result
+
+    # Pack column groups directly in row tiles.  This avoids the full
+    # transposed input and transposed result copies that the old wrapper built.
+    bytes_per_row = n * result.element_size()
+    tile_rows = max(1, min(rows, _PACK_TILE_BYTES // bytes_per_row))
+    planes = []
+    for width, offset in _PLANES[bits]:
+        pack_factor = _WORD_BITS // width
+        shifts = torch.arange(pack_factor, dtype=torch.int32, device=values.device).view(1, 1, 1, pack_factor) * width
+        planes.append((width, offset, pack_factor, shifts))
+
+    dst_view = result.reshape(rows, blocks, bits)
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = stop - start
+        src = values[start:stop].reshape(tile, blocks, _WORD_BITS)
+        if src.dtype != torch.int32:
+            src = src.to(torch.int32)
+        dst = dst_view[start:stop]
+        row = 0
+        for width, offset, pack_factor, shifts in planes:
+            codes = (src.reshape(tile, blocks, width, pack_factor) >> offset) & ((1 << width) - 1)
+            packed = (codes << shifts).sum(dim=3, dtype=torch.int32)
+            dst[:, :, row : row + width] = packed
+            row += width
+    return result
 
 
 def planar_unpack_cols(packed: torch.Tensor, bits: int) -> torch.Tensor:
