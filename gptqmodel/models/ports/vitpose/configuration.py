@@ -26,7 +26,7 @@ class VitPoseConfig(ModelingConfig):
         routed = experts == 6 and isinstance(part, int) and 0 < part < spec.get("hidden_size", 768)
         if (
             spec.get("model_type") != "vitpose_backbone"
-            or not (shared or (routed and not self.use_simple_decoder))
+            or not (shared if self.use_simple_decoder else routed)
             or self.scale_factor != 4
             or tuple(spec.get("image_size", (256, 192))) != (256, 192)
             or spec.get("patch_size", 16) not in (16, [16, 16])

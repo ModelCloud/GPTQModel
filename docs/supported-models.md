@@ -1753,6 +1753,28 @@ GPTQ and plain AWQ can pack the 72 shared attention and MLP projections.
 The dataset experts stay dense so calibration can cover a subset of IDs.
 The patch convolution and transposed convolution heatmap decoder also stay dense.
 
+| Operation | Base Simple | ViTPose++ Small |
+| --- | --- | --- |
+| Backbone | One shared MLP | Shared MLP plus a dataset-specific projection |
+| Crop routing | No ID required | One integer ID per crop |
+| Decoder | Bilinear interpolation | Two transposed convolutions |
+
+```mermaid
+flowchart TD
+    A[VitPoseForPoseEstimation] --> B{Six experts?}
+    B -->|No| C[Base Simple]
+    B -->|Yes| D{Valid dataset_index?}
+    D -->|No| E[ValueError]
+    D -->|Yes| F[PoseExpertLayer]
+    F --> G["mlp.down"]
+    F --> H["mlp.experts selected by dataset_index"]
+    G --> J[Concatenate and add residual]
+    H --> J
+    J --> K[PoseClassicHead after the last layer]
+    C --> L[Heatmaps]
+    K --> L
+```
+
 ### SAM ViT-B
 
 [Segment Anything](https://huggingface.co/facebook/sam-vit-base) accepts

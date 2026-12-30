@@ -71,7 +71,7 @@ def test_pose_plus_mixed_experts():
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
     torch.testing.assert_close(actual.heatmaps, expected.heatmaps)
     torch.testing.assert_close(actual.heatmaps[0], actual.heatmaps[3])
-    for invalid in (None, indices[:1], indices.float(), indices - 1, indices + 1):
+    for invalid in (None, indices.tolist(), indices[:1], indices.float(), indices - 1, indices + 1):
         with pytest.raises(ValueError, match="dataset_index"):
             model(pixels, dataset_index=invalid)
 

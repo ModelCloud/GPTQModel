@@ -113,7 +113,7 @@ class VitPoseForPoseEstimation(TypedModelBase):
             raise ValueError("ViTPose requires RGB crops of height 256 and width 192")
         if self.experts > 1:
             if (
-                dataset_index is None or dataset_index.shape != (pixel_values.shape[0],)
+                not torch.is_tensor(dataset_index) or dataset_index.shape != (pixel_values.shape[0],)
                 or dataset_index.dtype not in (torch.int32, torch.int64)
                 or ((dataset_index < 0) | (dataset_index >= self.experts)).any()
             ):
