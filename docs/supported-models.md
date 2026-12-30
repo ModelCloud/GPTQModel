@@ -241,6 +241,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
+| [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -2268,6 +2269,34 @@ flowchart LR
     H --> I["Boxes, scores and reading order"]
     E --> J["Query masks"]
     H --> J
+```
+
+### PP-DocLayoutV4
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV4_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors/tree/129c3f7aa406953441d56d443ac6883733d69f24)
+and RGB document pages. Pass one original `(height, width)` pair per page
+to `processor.post_process_object_detection` as `target_sizes`. Each result
+includes `polygon_points` in pixels, enclosing boxes, scores, labels,
+`order_seq` and five `warp_params`. To inspect individual links, read
+`successor_order_logits` and `relative_order_logits` from the model output
+before thresholding.
+
+Calibrate on pages with representative layouts. GPTQ and plain AWQ pack
+the intra-scale encoder's six attention and feed-forward projections.
+The backbone, decoder, warp and order heads remain dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV4ImageProcessor"] --> B["DFineBackbone"]
+    B --> C["RTDetrV2HybridEncoder"]
+    C --> D["PageWarp"]
+    C --> E["PolygonDecoder"]
+    E --> F["Quadrilaterals and class scores"]
+    E --> G["Successor and relative order"]
+    G --> H["OrderFusion"]
+    F --> I["Regions in reading order"]
+    H --> I
 ```
 
 ### RT-DETR R18

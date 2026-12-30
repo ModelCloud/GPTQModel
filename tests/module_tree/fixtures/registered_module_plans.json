@@ -120,6 +120,7 @@
     "rt_detr": "RTDetrQModel",
     "pp_doclayout_v2": "PPDocLayoutV2QModel",
     "pp_doclayout_v3": "PPDocLayoutV3QModel",
+    "pp_doclayout_v4": "PPDocLayoutV4QModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
@@ -1314,6 +1315,18 @@
       ]
     },
     "PPDocLayoutV3QModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PPDocLayoutV4QModel/gptq": {
       "layers": ["model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

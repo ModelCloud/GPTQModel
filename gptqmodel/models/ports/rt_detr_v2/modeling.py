@@ -141,16 +141,22 @@ class RTDetrV2DecoderLayer(nn.Module):
 
 
 class BoxRefinement(nn.Module):
+    coordinates = 4
+
+    @staticmethod
+    def sampling_boxes(boxes):
+        return boxes
+
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
         self.layers = nn.ModuleList(RTDetrV2DecoderLayer(config) for _ in range(config.decoder_layers))
-        self.query_pos_head = RegressionHead(4, 2 * width, width, 2)
+        self.query_pos_head = RegressionHead(self.coordinates, 2 * width, width, 2)
 
     def refine(self, state, boxes, memory, spatial_shapes, regressors):
         for layer, regression in zip(self.layers, regressors, strict=True):
             positions = self.query_pos_head(boxes)
-            state = layer(state, positions, memory, boxes, spatial_shapes)
+            state = layer(state, positions, memory, self.sampling_boxes(boxes), spatial_shapes)
             updated = (regression(state) + inverse_sigmoid(boxes)).sigmoid()
             yield state, updated
             boxes = updated.detach()
@@ -165,7 +171,7 @@ class RTDetrV2Decoder(BoxRefinement):
     def __init__(self, config):
         super().__init__(config)
         width = config.hidden_size
-        self.bbox_embed = nn.ModuleList(RegressionHead(width, width, 4, 3) for _ in self.layers)
+        self.bbox_embed = nn.ModuleList(RegressionHead(width, width, self.coordinates, 3) for _ in self.layers)
         self.class_embed = nn.ModuleList(nn.Linear(width, config.num_labels) for _ in self.layers)
 
     def forward(self, state, boxes, memory, spatial_shapes):
@@ -190,6 +196,7 @@ class RTDetrV2Detector(nn.Module):
     backbone_class = RTDetrV2Backbone
     denoising_padding = 1
     decoder_class = RTDetrV2Decoder
+    anchors = staticmethod(encoder_anchors)
 
     def __init__(self, config):
         super().__init__()
@@ -208,7 +215,7 @@ class RTDetrV2Detector(nn.Module):
         )
         self.enc_output = nn.Sequential(nn.Linear(width, width), nn.LayerNorm(width, eps=config.layer_norm_eps))
         self.enc_score_head = nn.Linear(width, config.num_labels)
-        self.enc_bbox_head = RegressionHead(width, width, 4, 3)
+        self.enc_bbox_head = RegressionHead(width, width, self.decoder_class.coordinates, 3)
         self.decoder = self.decoder_class(config)
         self.denoising_class_embed = (nn.Embedding(config.num_labels + self.denoising_padding, width,
                                                    padding_idx=config.num_labels if self.denoising_padding else None)
@@ -229,7 +236,7 @@ class RTDetrV2Detector(nn.Module):
             encoder_last_hidden_state=tuple(encoded),
         )
 
-    def proposals(self, encoded):
+    def proposals(self, encoded, *, raw_boxes=False):
         multiscale = [projection(source) for projection, source in zip(
             self.decoder_input_proj, encoded, strict=True,
         )]
@@ -237,12 +244,14 @@ class RTDetrV2Detector(nn.Module):
         memory = torch.cat([source.flatten(2).transpose(1, 2) for source in multiscale], dim=1)
         if memory.shape[1] < self.config.queries:
             raise ValueError("RT-DETRv2 image is too small for the configured object query count")
-        anchors, valid = encoder_anchors(spatial_shapes, memory)
+        anchors, valid = self.anchors(spatial_shapes, memory)
         proposals = self.enc_output(memory * valid.to(memory))
         class_scores = self.enc_score_head(proposals)
         coordinates = self.enc_bbox_head(proposals) + anchors
         indices = class_scores.amax(dim=-1).topk(self.config.queries, dim=1).indices.unsqueeze(-1)
-        boxes = coordinates.gather(1, indices.expand(-1, -1, 4)).sigmoid()
+        boxes = coordinates.gather(1, indices.expand(-1, -1, coordinates.shape[-1]))
+        if not raw_boxes:
+            boxes = boxes.sigmoid()
         scores = class_scores.gather(1, indices.expand(-1, -1, class_scores.shape[-1]))
         if self.weight_embedding is None:
             queries = proposals.gather(1, indices.expand(-1, -1, proposals.shape[-1])).detach()

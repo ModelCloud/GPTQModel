@@ -868,6 +868,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_doclayout_v3.configuration.PPDocLayoutV3Config": [
         "pp_doclayout_v3"
     ],
+    "gptqmodel.models.ports.pp_doclayout_v4.configuration.PPDocLayoutV4Config": [
+        "pp_doclayout_v4"
+    ],
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
