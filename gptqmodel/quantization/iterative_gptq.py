@@ -22,6 +22,8 @@ from .quantizer import SCALE_STORAGE_FLOOR, WeightGrid
 
 _GROUP = 128
 _CPU_ROWS = 256
+# Limit each full-width FP64 row buffer to 64 MiB on large projections.
+_CUDA_BATCH_ELEMENTS = 8 * 1024 * 1024
 
 
 def _cuda_workspace_bytes(device):
@@ -65,7 +67,7 @@ def _bounded_solve(matrix, rhs, previous, limit):
     raise ArithmeticError("Iterative-GPTQ scale fit did not converge.")
 
 
-def _fit_scales(codes, previous, gram, weight_gram, midpoint):
+def _fit_scales(codes, previous, gram, weight_gram, midpoint, *, return_system=False):
     """Solve Bᵀ G B s = Bᵀ G w without forming a dense B for each row."""
     rows, groups, size = codes.shape
     dot = None
@@ -116,7 +118,42 @@ def _fit_scales(codes, previous, gram, weight_gram, midpoint):
     # A zero after storage rounding would make the next GPTQ grid invalid.
     sign = torch.where(steps == 0, previous.double(), steps)
     stored = steps.half().float().abs().clamp_min_(SCALE_STORAGE_FLOOR)
-    return torch.copysign(stored, sign.float())
+    fit = torch.copysign(stored, sign.float())
+    if return_system:
+        return fit, system, rhs, dead.any(1)
+    return fit
+
+
+def _score_tolerance(gram):
+    """Use projected comparisons only for symmetric CUDA calibration statistics."""
+    if not gram.is_cuda or torch.version.hip is not None or not torch.equal(gram, gram.T):
+        return None
+    # The maximum absolute row sum bounds ||abs(G)||₂. Allow for rounding
+    # in both GEMMs, the group reductions and the quadratic comparison.
+    return torch.linalg.vector_norm(gram, ord=1, dim=1).amax() * (
+        16 * gram.size(0) * torch.finfo(torch.float64).eps
+    )
+
+
+def _relative_score(system, rhs, steps, midpoint):
+    """Return the quadratic objective less the row constant wᵀGw and a scale bound."""
+    s = steps.double()
+    projected = torch.bmm(system, s.unsqueeze(-1)).squeeze(-1)
+    score = ((projected - 2 * rhs) * s).sum(1)
+    # Bound ||B s||² even when every code is at the negative endpoint.
+    return score, s.square().sum(1) * (_GROUP * midpoint**2)
+
+
+def _compare_grids(weight, gram, codes, steps, proposal, fit, active, score, current, uncertain):
+    """Resolve close calls on the original residuals before committing any rows."""
+    improved = score < current[active]
+    index = uncertain.nonzero().flatten()
+    if index.numel():
+        rows = active[index]
+        old = _row_loss(weight[rows], gram, codes[rows], steps[rows])
+        new = _row_loss(weight[rows], gram, proposal[index], fit[index])
+        improved[index] = new < old
+    return improved
 
 
 def _export_grid(codes, steps, midpoint):
@@ -284,7 +321,7 @@ def _reencode(weight, hessian, steps, config, nsamples, factors, gram=None):
         task.release_replay_pack()
 
 
-def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics):
+def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics, tolerance=None):
     midpoint = 1 << (config.bits - 1)
     cap = config.iterative.max_rounds
     # GPTQ recovers integers with the unrounded grid, then stores scales
@@ -295,13 +332,18 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         raise ValueError("Iterative-GPTQ requires finite positive FP16 initial scales.")
     # Only the matrix product needs a widened weight copy. Row losses
     # subtract the original weights from FP64 reconstructions.
-    weight_gram = pack_rows(
-        (weight.read(widen=True) if isinstance(weight, PackedRows) else weight.double()) @ gram,
-        diagnostics.get("nf57"),
-    )
-    current = _row_loss(weight, gram, codes, steps)
     symmetric = config.iterative.mode == "symmetric"
-    if symmetric:
+    compact = tolerance is not None
+    wide = weight.read(widen=True) if isinstance(weight, PackedRows) else weight.double()
+    if compact:
+        weight_norm = torch.linalg.vector_norm(wide, dim=1).square_()
+    product = wide @ gram
+    del wide
+    weight_gram = pack_rows(product, diagnostics.get("nf57"))
+    del product
+    if not compact:
+        current = _row_loss(weight, gram, codes, steps)
+    if symmetric and not compact:
         # Track a second incumbent to keep the signed search independent
         # of export. The warm start is always a legal rollback point.
         best_codes, best_steps, best_loss = codes.clone(), steps.clone(), current.clone()
@@ -322,12 +364,38 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
             proposal = codes
         selected = active
         if active.numel():
-            fit = _fit_scales(
-                proposal, steps[active] if attempt else steps, gram,
-                weight_gram[active] if attempt else weight_gram, midpoint,
-            )
-            loss = _row_loss(weight[active] if attempt else weight, gram, proposal, fit)
-            improved = loss < current[active]
+            previous = steps[active] if attempt else steps
+            target = weight_gram[active] if attempt else weight_gram
+            if compact:
+                fit, system, rhs, dead = _fit_scales(
+                    proposal, previous, gram, target, midpoint, return_system=True,
+                )
+                # Until a negative step appears, the signed and symmetric
+                # incumbents are identical. Switch both to direct losses
+                # before a reflected endpoint could need clipping and refit.
+                if symmetric and bool((fit < 0).any()):
+                    del system, rhs
+                    compact = False
+                    current = _row_loss(weight, gram, codes, steps)
+                    best_codes, best_steps, best_loss = codes.clone(), steps.clone(), current.clone()
+            else:
+                fit = _fit_scales(proposal, previous, gram, target, midpoint)
+            del target
+            if compact:
+                if not attempt:
+                    current, norm = _relative_score(system, rhs, previous, midpoint)
+                    invalid = dead.clone()
+                loss, bound = _relative_score(system, rhs, fit, midpoint)
+                del system, rhs
+                margin = tolerance * (weight_norm[active] + norm[active] + bound)
+                gap = (loss - current[active]).abs()
+                uncertain = dead | invalid[active] | ~(gap > margin) | ~torch.isfinite(gap)
+                improved = _compare_grids(
+                    weight, gram, codes, steps, proposal, fit, active, loss, current, uncertain,
+                )
+            else:
+                loss = _row_loss(weight[active] if attempt else weight, gram, proposal, fit)
+                improved = loss < current[active]
             if not attempt:
                 # A one-ulp score fluctuation is not a new storage grid.
                 improved &= (fit != steps).any(dim=1)
@@ -335,9 +403,12 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
             selected = active[accept]
             if attempt:
                 codes[selected] = proposal[accept]
+            if compact:
+                norm[selected] = bound[accept]
+                invalid[selected] = dead[accept]
             steps[selected] = fit[accept]
             current[selected] = loss[accept]
-        if symmetric and selected.numel():
+        if symmetric and not compact and selected.numel():
             candidate, positive, score = _symmetric_candidate(
                 codes[selected], steps[selected], current[selected], weight[selected], gram,
                 weight_gram[selected], midpoint,
@@ -355,7 +426,10 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         active = selected
         attempt += 1
 
-    if symmetric:
+    del weight_gram
+    if compact:
+        current = _row_loss(weight, gram, codes, steps)
+    elif symmetric:
         codes, steps, current = best_codes, best_steps, best_loss
     if not bool(((codes >= -midpoint) & (codes < midpoint)).all()):
         raise RuntimeError("Iterative-GPTQ produced an out-of-grid code.")
@@ -449,6 +523,9 @@ class IterativeGPTQ(GPTQ):
         # Approximate live row vectors and FP64 group systems, including solve scratch.
         row_bytes = 64 * self.columns + 32 * (self.columns // _GROUP) ** 2
         batch = _CPU_ROWS if budget is None else max(1, budget // row_bytes)
+        if gram.is_cuda and torch.version.hip is None:
+            batch = min(batch, max(1, _CUDA_BATCH_ELEMENTS // self.columns))
+        tolerance = _score_tolerance(gram)
         start_row = 0
         while start_row < self.rows:
             count = min(batch, self.rows - start_row)
@@ -461,7 +538,7 @@ class IterativeGPTQ(GPTQ):
                 result, refined[rows], exported_zeros[rows], error = _refine_rows(
                     weight[rows], hessian, gram, safe_move_to(initial[rows], device),
                     safe_move_to(scales[rows], device, dtype=torch.float32),
-                    self.qcfg, samples, factors, stats,
+                    self.qcfg, samples, factors, stats, tolerance,
                 )
             except RuntimeError as exc:
                 if budget is None or count == 1 or not _is_memory_allocation_failure(exc):

@@ -109,6 +109,7 @@ def test_native_matches_eager_refinement(ops, monkeypatch, bits, mode):
     monkeypatch.setattr(gptq_cuda, "iterative_residuals_op", lambda: None)
     monkeypatch.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
     monkeypatch.setattr(iterative_gptq, "pack_rows", lambda x, stats: x)
+    monkeypatch.setattr(iterative_gptq, "_score_tolerance", lambda gram: None)
     monkeypatch.setattr(iterative_gptq, "_cached_reencode", lambda *args: None)
     monkeypatch.setattr(IterativeGPTQ, "hessian_inverse", iterative_gptq.GPTQ.hessian_inverse)
     eager = solve()
@@ -202,3 +203,51 @@ def test_nfx_solver_uses_both_codecs_and_reuses_factor(monkeypatch):
     task.quantize()
     task.release_replay_pack()
     assert seen == {torch.float32, torch.float64, "cached"}
+
+
+@pytest.mark.parametrize("mode", ["mirror", "symmetric"])
+def test_projected_loss_matches_direct_on_dead_groups_ties_and_reflections(mode):
+    gram = torch.eye(256, dtype=torch.double, device="cuda")
+    initial = torch.ones(5, 256, device="cuda")
+    initial[0, 0] = -8
+    initial[1, :128] = 0
+    target = initial.clone()
+    target[0] *= -0.25
+    target[0, :2] += torch.tensor([300, 2400], device="cuda")
+    target[1] *= 0.5
+    # The midpoint of two FP16 steps ties exactly. Adjacent FP32 inputs
+    # must choose opposite sides of the storage boundary.
+    target[2:] += 2**-11
+    target[3] -= 2**-23
+    target[4] += 2**-23
+    cfg = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(1, mode=mode))
+    tolerance = iterative_gptq._score_tolerance(gram)
+    assert tolerance is not None
+    results = []
+    for margin in (None, tolerance):
+        stats = {"tried": [], "accepted": []}
+        result = iterative_gptq._refine_rows(
+            target, gram.float() * 2, gram, initial, torch.ones(5, 2, device="cuda"),
+            cfg, 256, {}, stats, margin,
+        )
+        results.append((result, stats))
+    (direct, expected), (projected, actual) = results
+    assert actual == expected
+    assert all(torch.equal(a, b) for a, b in zip(direct, projected, strict=True))
+    assert projected[1][2:, 0].tolist() == [1.0, 1.0, 1.0 + 2**-10]
+    gram[0, 1] = 1
+    assert iterative_gptq._score_tolerance(gram) is None
+
+
+def test_projected_comparison_rescores_ambiguous_rows():
+    gram = torch.eye(128, dtype=torch.float64, device="cuda")
+    codes = torch.ones(3, 1, 128, dtype=torch.int8, device="cuda")
+    steps = torch.ones(3, 1, device="cuda")
+    weight = torch.tensor([0.5, 1.0, 0.75], device="cuda")[:, None].expand(-1, 128)
+    # Equal projected scores can hide a win, a loss, or an exact tie.
+    score = gram.new_zeros(3)
+    improved = iterative_gptq._compare_grids(
+        weight, gram, codes, steps, codes, steps / 2, torch.arange(3, device="cuda"),
+        score, score, torch.ones(3, dtype=torch.bool, device="cuda"),
+    )
+    assert improved.tolist() == [True, False, False]

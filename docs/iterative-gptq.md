@@ -130,11 +130,13 @@ Check the selected backend on the target hardware before comparing latency.
 
 ### Output-row scheduling
 
-The initial GPTQ pass runs once. CUDA tries all output rows of a
-projection together when the estimated workspace fits. Each row still
-stops independently and each scale still covers 128 input columns.
+The initial GPTQ pass runs once. On NVIDIA CUDA, each refinement batch
+covers at most 8,388,608 weight elements, with a minimum of one row.
+This caps each full-width FP64 row buffer at 64 MiB for ordinary layer
+widths. A 4096 × 4096 projection runs in two batches of 2048 rows.
+Each row stops independently and each scale covers 128 input columns.
 
-The solver widens the weight slice to FP64 only for its matrix product.
+The solver widens the weight slice to FP64 for its norm and matrix product.
 On CUDA, it releases the original FP32 Hessian after forming the FP64
 Gram matrix. Re-encoding reuses the warm-start factor and column order
 when possible. If the fixed-grid solver needs a private FP32 Hessian,
@@ -219,6 +221,23 @@ projection with its corresponding 128 signed INT8 codes. Each warp reduces
 four adjacent products per lane in FP64, then combines lanes at offsets
 16, 8, 4, 2 and 1. The result is one FP64 number per row and group. The
 eager multiply and sum remain the reference for other layouts and devices.
+
+### Reusing the scale fit for row comparisons
+
+For a symmetric Gram matrix `G`, the scale fit already computes
+`A = Bᵀ G B` and `b = Bᵀ G w`, where `B` contains the grouped codes.
+NVIDIA CUDA compares the rounded scales using `sᵀ A s − 2 sᵀ b`.
+The omitted term `wᵀ G w` is constant across all proposals for a row,
+including proposals with different codes. This avoids a full-width FP64
+matrix multiplication for each score.
+
+A rounding margin uses the absolute row sums of `G`, the input width,
+and bounds on the weight and reconstruction norms. Close comparisons,
+nonfinite differences and rows with unconstrained groups are checked
+directly on both residuals. Symmetric export switches to direct scoring
+for the rest of the batch if a negative step could require clipping.
+The reported loss always uses the full residual and the undamped Gram.
+CPU and nonsymmetric Gram inputs use direct scoring throughout.
 
 ### Lossless CUDA workspace compression
 
