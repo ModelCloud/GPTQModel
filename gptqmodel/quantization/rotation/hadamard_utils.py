@@ -24,13 +24,30 @@ log = setup_logger()
 _BUTTERFLY_SCRATCH_BYTES = 4 * 1024 * 1024
 _WEIGHT_TILE_BYTES = 32 * 1024 * 1024
 _FOLD_TILE_BYTES = 8 * 1024 * 1024
+# Bound the row tile of row-streamed Hadamard transforms.  Rows are
+# independent in every Walsh butterfly and in the mixed-width factor
+# multiply, so streaming rows changes no arithmetic and keeps one transient
+# plane bounded regardless of the activation batch size.
+_HADAMARD_ROW_TILE_BYTES = 8 * 1024 * 1024
+# Mixed-width factor products only stream once the operand plane is large
+# enough that removing the full transformed plane pays for the extra tile
+# launches.  CUDA batched matmul prefers a larger tile and a higher entry
+# threshold; the CPU path wins latency as well as memory from smaller tiles.
+_MIXED_CPU_ROW_TILE_BYTES_LIMIT = 32 * 1024 * 1024
+_MIXED_GPU_ROW_TILE_BYTES_LIMIT = 64 * 1024 * 1024
+_MIXED_GPU_TILE_BYTES = 16 * 1024 * 1024
+# The portable widened butterfly also streams rows, but a wider tile keeps the
+# input-copy and output-cast launch count close to the full-plane call.
+_PORTABLE_ROW_TILE_BYTES = 32 * 1024 * 1024
 # Bound the transient scratch of the non-native FP64 repair fallback.  The
 # per-row arithmetic order stays intact; only the number of rows processed at
 # once is capped.
 _REPAIR_TILE_ELEMENTS = 2 * 1024 * 1024
 
 
-def _inplace_walsh_butterfly(buf: torch.Tensor, rows: int, width: int, limit: int) -> None:
+def _inplace_walsh_butterfly(
+    buf: torch.Tensor, rows: int, width: int, limit: int, *, scratch: Optional[torch.Tensor] = None
+) -> None:
     """Run the unnormalized Walsh butterfly in place down to ``limit`` columns.
 
     ``buf`` is a contiguous ``(rows, width)`` tensor.  Each stage writes
@@ -43,7 +60,10 @@ def _inplace_walsh_butterfly(buf: torch.Tensor, rows: int, width: int, limit: in
     half = width // 2
     itemsize = buf.element_size()
     chunk_rows = max(1, min(rows, _BUTTERFLY_SCRATCH_BYTES // max(1, half * itemsize)))
-    scratch = torch.empty((chunk_rows, half), dtype=buf.dtype, device=buf.device)
+    if scratch is None:
+        scratch = torch.empty((chunk_rows, half), dtype=buf.dtype, device=buf.device)
+    else:
+        scratch = scratch[:chunk_rows]
     stride = 1
     while stride < width // limit:
         blocks = width // (2 * stride)
@@ -59,6 +79,30 @@ def _inplace_walsh_butterfly(buf: torch.Tensor, rows: int, width: int, limit: in
             left.add_(right)
             torch.sub(saved, right, out=right)
         stride *= 2
+
+
+def _row_tile_rows(rows: int, width: int, itemsize: int, *, budget: Optional[int] = None) -> int:
+    """Return how many rows fit one bounded transient plane."""
+    if rows <= 0:
+        return 0
+    limit = _HADAMARD_ROW_TILE_BYTES if budget is None else budget
+    return max(1, min(rows, limit // max(1, width * itemsize)))
+
+
+def _row_tile_source(x: torch.Tensor, rows: int, width: int):
+    """Return ``(flat_view, backing)`` so row tiles avoid a full contiguous copy.
+
+    A contiguous operand is viewed directly.  A non-contiguous two-dimensional
+    operand is sliced on its row axis and copied per tile.  Higher-rank
+    non-contiguous operands fall back to one contiguous backing copy, matching
+    the previous formulation.
+    """
+    if x.is_contiguous():
+        return x.view(rows, width), None
+    if x.ndim == 2:
+        return None, None
+    backing = x.contiguous()
+    return backing.view(rows, width), backing
 
 
 def get_hadK(n, transpose=False):
@@ -279,15 +323,43 @@ class _TorchHadamardTransform:
                 stride *= 2
             scale = torch.as_tensor(scale, device=x.device, dtype=compute_dtype)
             return (result * scale).to(original_dtype)
-        work = torch.empty(x.shape, dtype=compute_dtype, device=x.device)
-        work.copy_(x)
-        rows = work.numel() // n
-        _inplace_walsh_butterfly(work.view(rows, n), rows, n, 1)
         scale = torch.as_tensor(scale, device=x.device, dtype=compute_dtype)
-        work.mul_(scale)
+        rows = x.numel() // n
         if compute_dtype == original_dtype:
+            # The work plane already has the output dtype; there is no wider
+            # plane to bound, so one allocation remains optimal.
+            work = torch.empty(x.shape, dtype=compute_dtype, device=x.device)
+            work.copy_(x)
+            _inplace_walsh_butterfly(work.view(rows, n), rows, n, 1)
+            work.mul_(scale)
             return work
-        return work.to(original_dtype)
+        # The widened compute plane is twice or four times the output plane.
+        # Stream rows through one bounded work tile and cast each tile straight
+        # into the preallocated output; every row keeps its exact arithmetic.
+        compute_itemsize = torch.finfo(compute_dtype).bits // 8
+        tile_rows = _row_tile_rows(rows, n, compute_itemsize, budget=_PORTABLE_ROW_TILE_BYTES)
+        if rows <= tile_rows:
+            # One tile is the full plane; the original path has the same peak
+            # and one fewer input copy.
+            work = torch.empty(x.shape, dtype=compute_dtype, device=x.device)
+            work.copy_(x)
+            _inplace_walsh_butterfly(work.view(rows, n), rows, n, 1)
+            work.mul_(scale)
+            return work.to(original_dtype)
+        out = torch.empty(x.shape, dtype=original_dtype, device=x.device)
+        out_flat = out.view(rows, n)
+        flat, _backing = _row_tile_source(x, rows, n)
+        work = torch.empty((tile_rows, n), dtype=compute_dtype, device=x.device)
+        scratch_rows = max(1, min(tile_rows, _BUTTERFLY_SCRATCH_BYTES // max(1, (n // 2) * compute_itemsize)))
+        scratch = torch.empty((scratch_rows, n // 2), dtype=compute_dtype, device=x.device)
+        for start in range(0, rows, tile_rows):
+            stop = min(rows, start + tile_rows)
+            tile_work = work[: stop - start]
+            tile_work.copy_(flat[start:stop] if flat is not None else x[start:stop])
+            _inplace_walsh_butterfly(tile_work, stop - start, n, 1, scratch=scratch)
+            tile_work.mul_(scale)
+            out_flat[start:stop].copy_(tile_work)
+        return out
 
 
 class _TritonHadamardTransform:
@@ -477,12 +549,8 @@ def _repair_mixed_fallback(
     return result
 
 
-def matmul_hadU_cuda(X, hadK, K, *, portable=False):
-    n = X.shape[-1]
-    scale = _online_hadamard_scale(n, torch.get_default_dtype())
-    transform = _TorchHadamardTransform.hadamard_transform if portable else _hadamard_with_grad
-    if K == 1:
-        return transform(X.contiguous(), scale)
+def _mixed_hadamard_full_plane(X, hadK, K, n, scale, transform):
+    """Apply the mixed-width transform with full planes (small or grad calls)."""
     original = X.reshape(-1, K, n // K).contiguous()
     transformed = transform(original, scale)
     # The mixed-width factor must preserve the carrier's forward dtype.
@@ -491,7 +559,11 @@ def matmul_hadU_cuda(X, hadK, K, *, portable=False):
         result = factor @ transformed
         del transformed
         if X.dtype in (torch.float16, torch.bfloat16, torch.float32):
-            if X.device.type == "cuda" and torch.version.hip is None and not (torch.is_grad_enabled() and X.requires_grad):
+            if (
+                X.device.type == "cuda"
+                and torch.version.hip is None
+                and not (torch.is_grad_enabled() and X.requires_grad)
+            ):
                 try:
                     from gptqmodel_torch.hadamard_cuda import repair_mixed_output
                 except ImportError:
@@ -503,6 +575,87 @@ def matmul_hadU_cuda(X, hadK, K, *, portable=False):
             if X.device.type in ("cpu", "cuda"):
                 result = _repair_mixed_fallback(original, factor, result, scale)
     return result.reshape(X.shape)
+
+
+def matmul_hadU_cuda(X, hadK, K, *, portable=False):
+    n = X.shape[-1]
+    scale = _online_hadamard_scale(n, torch.get_default_dtype())
+    transform = _TorchHadamardTransform.hadamard_transform if portable else _hadamard_with_grad
+    rows = X.numel() // n
+    element_size = X.element_size()
+    if K == 1:
+        if X.is_contiguous() or rows * n * element_size <= _HADAMARD_ROW_TILE_BYTES:
+            return transform(X if X.is_contiguous() else X.contiguous(), scale)
+        if torch.is_grad_enabled() and X.requires_grad:
+            return transform(X.contiguous(), scale)
+        tile_rows = _row_tile_rows(rows, n, element_size)
+        # Non-contiguous inference operands stream rows so the launcher never
+        # materializes a full contiguous input beside the full output.
+        out = torch.empty(X.shape, dtype=X.dtype, device=X.device)
+        if rows == 0:
+            return out
+        flat, _backing = _row_tile_source(X, rows, n)
+        out_flat = out.view(rows, n)
+        for start in range(0, rows, tile_rows):
+            stop = min(rows, start + tile_rows)
+            source = flat[start:stop] if flat is not None else X[start:stop]
+            out_flat[start:stop].copy_(transform(source.contiguous(), scale))
+        return out
+
+    inner = n // K
+    plane_bytes = rows * n * element_size
+    cpu = X.device.type == "cpu"
+    mixed_min_bytes = _MIXED_CPU_ROW_TILE_BYTES_LIMIT if cpu else _MIXED_GPU_ROW_TILE_BYTES_LIMIT
+    if plane_bytes <= mixed_min_bytes:
+        # Decode-sized and differentiable calls fit one plane; keep the
+        # original full-plane formulation with no extra output preallocation.
+        return _mixed_hadamard_full_plane(X, hadK, K, n, scale, transform)
+    if torch.is_grad_enabled() and X.requires_grad:
+        return _mixed_hadamard_full_plane(X, hadK, K, n, scale, transform)
+    mixed_tile_bytes = _HADAMARD_ROW_TILE_BYTES if cpu else _MIXED_GPU_TILE_BYTES
+    tile_rows = _row_tile_rows(rows, n, element_size, budget=mixed_tile_bytes)
+    if rows <= tile_rows:
+        return _mixed_hadamard_full_plane(X, hadK, K, n, scale, transform)
+
+    result = torch.empty(X.shape, dtype=X.dtype, device=X.device)
+    result_flat = result.view(rows, n)
+    flat, _backing = _row_tile_source(X, rows, n)
+    with torch.autocast(X.device.type, enabled=False):
+        factor = hadK.to(device=X.device, dtype=X.dtype)
+    do_repair = X.dtype in (torch.float16, torch.bfloat16, torch.float32) and X.device.type in ("cpu", "cuda")
+    native_repair = None
+    if do_repair and X.device.type == "cuda" and torch.version.hip is None:
+        try:
+            from gptqmodel_torch.hadamard_cuda import repair_mixed_output as native_repair
+        except ImportError:
+            native_repair = None
+    if do_repair:
+        # Keep the fallback's FP64 recovery batches aligned with the previous
+        # full-plane call so every repaired row sees the same arithmetic.
+        repair_rows = max(1, _REPAIR_TILE_ELEMENTS // max(1, n))
+        if tile_rows >= repair_rows:
+            tile_rows = (tile_rows // repair_rows) * repair_rows
+        else:
+            tile_rows = repair_rows
+    for start in range(0, rows, tile_rows):
+        stop = min(rows, start + tile_rows)
+        count = stop - start
+        original = (flat[start:stop] if flat is not None else X[start:stop].contiguous()).view(count, K, inner)
+        transformed = transform(original, scale)
+        out_tile = result_flat[start:stop].view(count, K, inner)
+        with torch.autocast(X.device.type, enabled=False):
+            torch.matmul(factor, transformed, out=out_tile)
+        del transformed
+        if do_repair:
+            repaired = None
+            if native_repair is not None:
+                repaired = native_repair(original, factor, out_tile, scale)
+                if repaired is None:
+                    native_repair = None
+            if repaired is None:
+                _repair_mixed_fallback(original, factor, out_tile, scale)
+        del original
+    return result
 
 
 def apply_online_hadamard(
@@ -607,7 +760,9 @@ def fold_online_hadamard_weight(
                 .permute(0, 2, 1)
                 .reshape(in_features, stop - start)
             )
-        out[:, start:stop].copy_(folded.to(weight.dtype))
+            del chunks
+        out[:, start:stop].copy_(folded)
+        del block, folded
     return out
 
 
@@ -694,6 +849,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 block = weight[:, start:stop].t().contiguous().float()
                 folded = matmul_hadU_cuda(block, had_K, K).t()
                 out_weight[:, start:stop].copy_(folded)
+                del block, folded
             if bias is not None:
                 b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
         else:
@@ -704,6 +860,7 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                 block = weight[start:stop].float()
                 folded = matmul_hadU_cuda(block, had_K, K)
                 out_weight[start:stop].copy_(folded)
+                del block, folded
     else:
         # Apply Hadamard to the last had_dim chunks of the weights
         if output:
@@ -712,11 +869,13 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
             for start in range(0, out_features, tile_rows):
                 stop = min(out_features, start + tile_rows)
                 block = weight[start:stop].t().contiguous().float()
-                block = _hadamard_with_grad(
+                transformed = _hadamard_with_grad(
                     block.reshape(-1, (stop - start) // had_dim, had_dim),
                     1 / math.sqrt(had_dim),
                 ).reshape(in_features, stop - start)
-                out_weight[start:stop].copy_(block.t())
+                del block
+                out_weight[start:stop].copy_(transformed.t())
+                del transformed
             if bias is not None:
                 b_ = (
                     _hadamard_with_grad(
@@ -732,11 +891,13 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
             for start in range(0, out_features, tile_rows):
                 stop = min(out_features, start + tile_rows)
                 block = weight[start:stop].float()
-                block = _hadamard_with_grad(
+                transformed = _hadamard_with_grad(
                     block.reshape(-1, in_features // had_dim, had_dim),
                     1 / math.sqrt(had_dim),
                 ).reshape(stop - start, in_features)
-                out_weight[start:stop].copy_(block)
+                del block
+                out_weight[start:stop].copy_(transformed)
+                del transformed
     module.weight.data = out_weight.to(device=dev, dtype=dtype)
     if bias is not None:
         bias.data = b_.to(device=dev, dtype=b_dtype)

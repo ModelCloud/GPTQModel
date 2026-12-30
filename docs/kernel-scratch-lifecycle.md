@@ -11298,6 +11298,179 @@ CUDA). Bounding it would require a different factorization algorithm and would
 change the deterministic random rotation that is baked into checkpoints. The
 Hadamard rotation matrix already builds its final buffer directly.
 
+## Row-streamed Hadamard transforms
+
+The portable widened butterfly and the mixed-width online Hadamard transform
+still materialized full planes beside their outputs:
+
+1. `_TorchHadamardTransform.hadamard_transform` computed FP16/BF16 inputs in a
+   full FP32 work plane (twice the output plane) and then allocated the full
+   cast plane while the work plane was still live.  A range-risky CPU FP32
+   input did the same with an FP64 work plane.
+2. `matmul_hadU_cuda` reshaped the operand to `(rows, K, inner)`, materialized
+   a contiguous copy for non-contiguous inputs, allocated the full
+   Walsh-transformed plane, and allocated the full factor product beside it.
+   Mixed-width online prefill therefore held three full planes at once.
+3. `fold_online_hadamard_weight` cast each folded tile into a temporary
+   before copying it into the preallocated output, and
+   `apply_exact_had_to_linear` kept the previous tile's `block` and `folded`
+   tensors alive while the next tile allocated its own.
+
+Every Walsh butterfly and mixed-width factor product is row-independent.  The
+portable widened path now streams rows through a 32 MiB compute tile (with one
+reused butterfly scratch) and writes each tile directly into a preallocated
+output.  The mixed-width path keeps the original full-plane formulation for
+decode-sized operands, differentiable calls, and CUDA planes at or below
+64 MiB (CPU: 32 MiB), and otherwise streams rows through an 8 MiB CPU or
+16 MiB CUDA tile, writing the factor product into the preallocated output
+with `out=`.  Native repair runs per tile; the non-native FP64 repair tiles are
+aligned to the same recovery row boundaries as the full-plane call so every
+recovered row sees the identical batch arithmetic.  The folded weight casts
+directly into its output tile, and both weight helpers release tile locals
+before the next tile allocates.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane widened butterfly"]
+        X0["x"] --> W0["full FP32 work plane"]
+        W0 --> B0["in-place butterfly + scale"]
+        B0 --> C0["full cast output plane"]
+        C0 --> Y0["return"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: row tile and preallocated output"]
+        X1["x"] --> O1["allocate output dtype plane"]
+        O1 --> T1["row tile <= 32 MiB FP32 work"]
+        T1 --> B1["butterfly with reused <= 4 MiB scratch"]
+        B1 --> C1["cast tile into output slice"]
+        C1 --> MORE{"more rows?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> Y1["return output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_MIX["Before: full-plane mixed-width factor"]
+        A0["operand X"] --> P0["reshape + contiguous copy"]
+        P0 --> T0["full Walsh-transformed plane"]
+        T0 --> M0["full factor product plane"]
+        M0 --> R0["full-plane repair"]
+        R0 --> Z0["return"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_MIX["After: row-streamed mixed-width factor"]
+        A1["operand X"] --> G1{"decode, grad, or plane <= limit?"}
+        G1 -- "yes" --> F1["full-plane formulation"]
+        G1 -- "no" --> O1["allocate result plane"]
+        O1 --> T1["row tile: contiguous view or tile copy"]
+        T1 --> H1["transform tile"]
+        H1 --> M1["factor product into result slice"]
+        M1 --> R1["native repair or aligned fallback tile"]
+        R1 --> MORE{"more rows?"}
+        MORE -- "yes" --> T1
+        MORE -- "no" --> Z1["return result"]
+    end
+```
+
+`torch.autocast(..., enabled=False)` wraps the factor product as before.  The
+forward dtype contract is unchanged: the output keeps the input dtype and no
+packed or dense weight is retained.  The tiled path adds no host
+synchronization; the native repair kernel remains in-place per tile, and the
+existing fallback scan is unchanged.
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Portable widened butterfly | Full FP32/FP64 work plane plus full cast plane | Row tile bounded by 32 MiB, reused butterfly scratch, direct cast into preallocated output | `hadamard_utils.py` `_TorchHadamardTransform.hadamard_transform` (`:282`) |
+| Mixed-width online transform | Full transformed plane plus full factor product, and a full contiguous copy for non-contiguous inputs | Rows streamed through an 8 MiB CPU or 16 MiB CUDA tile once the operand plane exceeds 32 MiB CPU / 64 MiB CUDA; decode and grad keep the full-plane path | `hadamard_utils.py` `matmul_hadU_cuda` (`:584`) |
+| Repair alignment | Fallback FP64 recovery tiled across the whole result | Recovery row boundaries aligned with the per-tile transform; native repair runs per tile | `hadamard_utils.py` `matmul_hadU_cuda` (`:642`) |
+| Folded weight | Each tile staged an extra cast plane | Tile casts directly into the preallocated output; tile locals released before the next | `hadamard_utils.py` `fold_online_hadamard_weight` (`:704`) |
+| Exact weight Hadamard | Previous tile's block and folded planes stayed live during the next tile's allocations | Tiles release block and result before the next allocation | `hadamard_utils.py` `apply_exact_had_to_linear` (`:782`) |
+| Retained state | None | None; no new cache or buffer | n/a |
+
+The remaining Hadamard paths were audited and left unchanged: the native
+`gptqmodel_hadamard` launcher and kernel already allocate only their output
+(see [native fast Hadamard launcher staging](#native-fast-hadamard-launcher-staging)),
+`matmul_hadU` already streams its factor multiply by rows, and the
+`_TritonHadamardTransform` fallback was left full-plane because row tiling cut
+its peak from 64 to 49 MiB at 4096 x 4096 but slowed that shape by 11% and
+wider 4096/8192 shapes by 25-27%.
+
+### Measured impact
+
+The benchmark is
+[`scripts/bench_hadamard_row_streaming.py`](../scripts/bench_hadamard_row_streaming.py).
+The baseline arm loads `hadamard_utils.py` from a base checkout in the same
+process, both arms alternate every round through `scripts/bench_ab.py`, and
+every parity column is bitwise equality.  Peak is the transient above
+pre-existing live tensors: a `TorchDispatchMode` live-storage probe on CPU and
+`torch.cuda.max_memory_allocated() - baseline` on CUDA.
+
+```bash
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. OMP_NUM_THREADS=8 /root/venv/bin/python \
+  scripts/bench_hadamard_row_streaming.py \
+  --baseline-root /root/gptqmodel-agents/r11/hadamard_residual_base \
+  --rounds 10 --iters 30 --cpu-rounds 6 --cpu-iters 2
+```
+
+RTX 5090 (`CUDA_VISIBLE_DEVICES=4`, sm_120), torch `2.15.0+cu132`, shared host,
+selected GPU idle, 10 rounds and 30 iterations, FP16/BF16 operands:
+
+| Case | Shape | Before peak MiB | After peak MiB | Before us | After us | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Mixed online decode | 1 x 11008 BF16 | 32.0 | 32.0 | 55.6 | 56.4 | within noise |
+| Mixed online decode | 16 x 11008 BF16 | 32.7 | 32.7 | 53.6 | 54.6 | within noise |
+| Mixed online prefill | 2048 x 11008 BF16 | 118.0 | 118.0 | 365.7 | 366.0 | within noise (below threshold) |
+| Mixed online prefill | 4096 x 11008 BF16 | 204.0 | 134.0 | 733.2 | 739.4 | within noise |
+| Portable widened butterfly | 4096 x 4096 FP16 | 96.0 | 68.0 | 1621.9 | 1631.6 | within noise |
+| Exact weight Hadamard | 11008 -> 4096 FP16 | 246.1 | 214.1 | 1233.1 | 1237.2 | within noise |
+| Folded online weight | 11008 x 4096 FP16 | 158.0 | 150.0 | 1795.2 | 1684.9 | 1.07x faster |
+
+RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, sm_89), same command and settings:
+
+| Case | Shape | Before peak MiB | After peak MiB | Before us | After us | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Mixed online prefill | 4096 x 11008 BF16 | 180.1 | 110.1 | 734.4 | 683.0 | 1.08x faster |
+| Portable widened butterfly | 4096 x 4096 FP16 | 96.0 | 68.0 | 1642.1 | 1597.3 | within noise |
+| Exact weight Hadamard | 11008 -> 4096 FP16 | 222.2 | 190.2 | 1942.9 | 1932.2 | within noise |
+| Folded online weight | 11008 x 4096 FP16 | 134.1 | 126.2 | 2344.3 | 2313.1 | within noise |
+
+CPU (`OMP_NUM_THREADS=8`, shared host; latency noise floor reported per row):
+
+| Case | Shape | Before peak MiB | After peak MiB | Before ms | After ms | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Portable widened butterfly | 4096 x 4096 FP16 | 96.0 | 68.0 | 26.2 | 20.6 | 1.27x faster, noise 3.5% |
+| Mixed online prefill | 2048 x 11008 BF16 | 129.0 | 66.9 | 66.3 | 37.6 | 1.76x faster, noise 14.2% |
+
+The transient assertions and bitwise parity checks live in
+[`tests/test_hadamard_row_streaming.py`](../tests/test_hadamard_row_streaming.py).
+On unmodified base `eefd731c2`, the six peak-bound nodes fail (portable CPU and
+CUDA, mixed CPU and CUDA, and exact weight Hadamard); after the change all
+seventeen nodes pass, with every parity case bitwise equal.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Exact Walsh-Hadamard transforms, online rotation activation transform, folded weight transform, and mixed-width factor multiply/repair |
+| Regimes | Decode `M <= 16` keeps the full-plane path; prefill streams rows when the mixed operand plane exceeds 32 MiB on CPU or 64 MiB on CUDA, and when the portable widened FP16/BF16 work plane exceeds 32 MiB |
+| Dispatch domain | Unchanged backend selection (`gptqmodel_hadamard`, TorchAO Triton fallback, portable Torch). Tiling predicate is device class, operand plane bytes, and tile width; no new config or environment switch |
+| Layouts | Unchanged; operands may be contiguous or row-strided, and non-contiguous 2-D inputs are copied one row tile at a time |
+| Numerics | Bitwise identical to the removed full-plane formulations for FP16/BF16/FP32/FP64 on tested shapes and branches; output dtype follows the input dtype |
+| Determinism | Rows are independent; no cross-row reduction, atomics, or ordering change |
+| Arch coverage | CPU x86-64, NVIDIA RTX 4090 (SM89) and RTX 5090 (SM120) exercised; ROCm and MPS were not run here |
+| Resources | Portable 32 MiB work tile + <= 4 MiB butterfly scratch; mixed 8 MiB CPU / 16 MiB CUDA tile; FP64 recovery aligned to 2M-element tiles; no retained scratch |
+| Runtime contract | Grad-requiring operands and small planes keep the full-plane path; native repair stays in place and device-side; no new host sync; graph capture shape assumptions unchanged |
+| Selectability | No new backend or config field; existing rotation/online-Hadamard flags and backend selections unchanged |
+
 ## Mixed Hadamard repair scratch
 
 Mixed-width online Hadamard and weight rotation
@@ -16513,6 +16686,14 @@ still dominated by `torch.linalg.eigh`.  ROCm and MPS were not executed here.
 - Portable Hadamard transforms and weight norm folds keep the operand's forward
   dtype; grad-requiring Hadamard operands take the differentiable reference
   path instead of the bounded inference path.
+- Row-streamed portable butterflies and mixed-width online Hadamard transforms
+  bound their widened work plane and transformed plane to 32 MiB, 8 MiB CPU or
+  16 MiB CUDA row tiles once the operand plane exceeds the entry threshold;
+  decode, grad and small operands keep the full-plane path, fallback FP64
+  repair batches stay aligned, and every output remains bitwise identical.
+- Folded and exact weight Hadamard transforms cast directly into their
+  preallocated outputs and release each tile's block and result before the
+  next tile allocates; no weight or activation cache is retained.
 - Native fast Hadamard launchers allocate only the output plane; unaligned
   widths reuse the padded output buffer for valid columns and the kernel
   zero-fills the tail, while misaligned strided rows use element-wise
