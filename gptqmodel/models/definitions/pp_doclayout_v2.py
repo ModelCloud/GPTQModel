@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Pack PP-DocLayoutV2 projections using the shared intra-scale encoder plan."""
+
+from ..local import LocalModelLoader
+from ..ports.pp_doclayout_v2.checkpoint import checkpoint_key
+from .d_fine import DFineQModel
+
+
+class PPDocLayoutV2QModel(DFineQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.pp_doclayout_v2.configuration.PPDocLayoutV2Config",
+        model_class="gptqmodel.models.ports.pp_doclayout_v2.modeling.PPDocLayoutV2ForObjectDetection",
+        processor_class="gptqmodel.models.ports.pp_doclayout_v2.processing.PPDocLayoutV2Processor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)

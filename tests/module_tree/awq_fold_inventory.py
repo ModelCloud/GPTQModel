@@ -106,6 +106,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "dab-detr": {"default": _released("dab_detr/config.json")},
     "detr": {"default": _released("detr/config.json")},
     "rt_detr": {"default": _released("rt_detr/r18vd.json")},
+    "pp_doclayout_v2": {"default": _released("pp_doclayout_v2/config.json")},
     "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
     "yolos": {"default": _released("yolos/config.json")},
     "d_fine": {"default": _released("d_fine/config.json")},

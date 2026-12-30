@@ -237,6 +237,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
+| [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -2083,6 +2084,33 @@ For a single unpadded image, resize the logits to the original image size
 using bilinear interpolation and apply sigmoid for mask probabilities.
 For padded batches, remove padding before resizing. The caller selects
 foreground queries and merges overlapping masks into segment IDs.
+
+### PP-DocLayoutV2
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV2_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV2_safetensors/tree/880e8971b88938518611c54fc0f59ad57849c9d4)
+and an RGB page. The processor resizes to 800 × 800 with bicubic interpolation
+and returns page regions in predicted reading order. Each result includes
+`order_seq`, the rank of each retained region before confidence filtering.
+The model detects layout regions without transcribing their contents.
+
+Calibrate with page images. GPTQ and plain AWQ pack six projections in the
+intra-scale encoder. The HGNetV2 backbone, feature pyramid, decoder, detection
+heads and reading-order network stay dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV2ImageProcessor"] --> V{"Valid BCHW page, dimensions divisible by 32?"}
+    V -->|No| X["ValueError"]
+    V -->|Yes| B["DFineBackbone (HGNetV2)"]
+    B --> C["RTDetrV2HybridEncoder"]
+    C --> D["RTDetrV2Decoder"]
+    D --> E["Class scores and region boxes"]
+    E --> F["ReadingOrder"]
+    E --> G["Filter and scale detections"]
+    F --> G
+    G --> H["Page regions in reading order"]
+```
 
 ### RT-DETR R18
 

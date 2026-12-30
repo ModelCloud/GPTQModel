@@ -116,6 +116,7 @@
     "dab-detr": "DabDetrQModel",
     "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
+    "pp_doclayout_v2": "PPDocLayoutV2QModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
@@ -1286,6 +1287,18 @@
       ]
     },
     "RTDetrQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PPDocLayoutV2QModel/gptq": {
       "layers": ["model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
