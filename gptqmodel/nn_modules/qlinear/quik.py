@@ -546,14 +546,19 @@ class QUIKLinear(WeightOnlyQuantLinear):
         low_columns = self.in_features - self.kept_columns
         rows_per_tile = max(1, self.A4_DECODE_TILE_VALUES // max(low_columns, self.kept_columns))
         x_kept = flat.index_select(1, perm[low_columns:]).float()
-        u = m = d32 = None
+        e = origin = d32 = None
         if low_columns:
             x_low = flat.index_select(1, perm[:low_columns]).double()
             minimum, maximum = torch.aminmax(x_low, dim=1)
             span = (maximum - minimum).clamp_min_(15e-6)
-            u = x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
-            u = u.round_().clamp_(0, 15).sub_(8).float()
-            m = minimum.float()
+            x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
+            x_low.round_().clamp_(0, 15)
+            # Center on the grid point nearest zero. Keep the numerator in
+            # FP64 until cancellation is complete, even at the upper endpoint.
+            scaled_min = minimum * 15
+            shift = (scaled_min / span).round_().neg_().clamp_(0, 15)
+            origin = torch.addcmul(scaled_min, shift, span).div_(15).float()
+            e = x_low.sub_(shift.unsqueeze(1)).float()
             d32 = (span / 15).float()
             del x_low
 
@@ -563,14 +568,15 @@ class QUIKLinear(WeightOnlyQuantLinear):
                 low_codes = unpack_validated_codes(
                     self.quik_qweight[start:stop], low_columns, self.bits, torch.float32
                 )
-                dot = u @ low_codes.t()
-                y = dot * (
+                dot = e @ low_codes.t()
+                dscale = (
                     d32.unsqueeze(1)
                     * self.quik_scales[start:stop].to(torch.float32).unsqueeze(0)
                 )
-                y = y + (
-                    m + 8.0 * d32
-                ).unsqueeze(1) * self.quik_rows_sum[start:stop].to(torch.float32).unsqueeze(0)
+                y = dot * dscale
+                y = y + origin.unsqueeze(1) * self.quik_rows_sum[start:stop].to(
+                    torch.float32
+                ).unsqueeze(0)
             if self.kept_columns:
                 kept_weight = self.quik_kept_weight[start:stop].to(torch.float32)
                 y = y + x_kept @ kept_weight.t()

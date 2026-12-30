@@ -295,3 +295,121 @@ def test_inference_forward_does_not_retain_decoded_tiles(activation_bits):
     assert output.grad_fn is None
     assert not output.requires_grad
     torch.testing.assert_close(output, module(x.detach()))
+
+
+_DEVICE_PARAMS = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="accelerator unavailable"
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("device", _DEVICE_PARAMS)
+@pytest.mark.parametrize("shift", [0.0, 1000.0, -1000.0])
+def test_a4_inactive_low_columns_preserve_bias_only_output(shift, device):
+    linear = torch.nn.Linear(32, 1)
+    with torch.no_grad():
+        linear.weight.fill_(1)
+        linear.weight[0, 0] = 0
+        linear.bias.fill_(0.25)
+    task = QUIK(
+        linear,
+        QuikConfig(
+            bits=4,
+            kept_columns=0,
+            activation_bits=4,
+            offload_to_disk=False,
+        ),
+    )
+    task.add_batch(torch.eye(32).unsqueeze(0), None)
+    result, _, _ = task.quantize()
+    module = _module_for(result, linear, torch.float32).to(device)
+
+    x = torch.full((8, 32), shift, dtype=torch.float32)
+    x[:, 0] = torch.tensor(
+        [0.0, 1.0, 63422.0, 1e6, 3e38, -63422.0, -1e6, -3e38], dtype=torch.float32
+    ) + shift
+    x = x.to(device)
+    with torch.inference_mode():
+        output = module(x)
+    expected = _a4_oracle(x.cpu(), result, linear.bias).to(torch.float32)
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=1e-2)
+
+
+@pytest.mark.parametrize("device", _DEVICE_PARAMS)
+@pytest.mark.parametrize("tiled", [False, True])
+def test_a4_arbitrary_minima_and_signed_weights_match_oracle(monkeypatch, tiled, device):
+    linear, result = _quantized_result(torch.float32, activation_bits=4, kept=3)
+    module = _module_for(result, linear, torch.float32).to(device)
+    if tiled:
+        monkeypatch.setattr(
+            module, "A4_DECODE_TILE_VALUES", 2 * result.in_features
+        )
+    torch.manual_seed(29)
+    base = torch.randn(result.in_features)
+    rows = [
+        base,
+        base + 1000.0,
+        base - 1000.0,
+        torch.rand(result.in_features) * 10.0,
+        -torch.rand(result.in_features) * 10.0,
+        torch.linspace(-1000.0, 1000.0, result.in_features),
+        torch.full((result.in_features,), 12345.0),
+        torch.linspace(-60000.0, 60000.0, result.in_features),
+    ]
+    x = torch.stack(rows).to(device)
+    with torch.inference_mode():
+        output = module(x)
+    expected = _a4_oracle(x.cpu(), result, linear.bias).to(torch.float32)
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output.cpu(), expected, rtol=2e-2, atol=2e-2)
+
+
+@pytest.mark.parametrize("device", _DEVICE_PARAMS)
+@pytest.mark.parametrize("tiled", [False, True])
+def test_a4_signed_weights_cancel_with_negative_minimum(
+    monkeypatch, tiled, device
+):
+    in_features = 8
+    out_features = 5
+    step = 1234567.0
+    minimum = -14.0 * step
+    linear = torch.nn.Linear(in_features, out_features)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[:, 0] = 1.0
+        linear.weight[:, 1] = -6.0 / 7.0
+        linear.bias.fill_(0.25)
+    task = QUIK(
+        linear,
+        QuikConfig(
+            bits=4,
+            kept_columns=0,
+            activation_bits=4,
+            offload_to_disk=False,
+        ),
+    )
+    task.add_batch(torch.eye(in_features).unsqueeze(0), None)
+    result, _, _ = task.quantize()
+    module = _module_for(result, linear, torch.float32).to(device)
+    if tiled:
+        monkeypatch.setattr(
+            module, "A4_DECODE_TILE_VALUES", 2 * in_features
+        )
+
+    x = torch.full((4, in_features), minimum + 8.0 * step)
+    x[:, 0] = minimum + 2.0 * step
+    x[:, 1] = minimum
+    x[:, 2] = minimum
+    x[:, 3] = minimum + 15.0 * step
+    x = x.to(device)
+    with torch.inference_mode():
+        output = module(x)
+    expected = _a4_oracle(x.cpu(), result, linear.bias).to(torch.float32)
+    assert torch.isfinite(output).all()
+    torch.testing.assert_close(output.cpu(), expected, rtol=0, atol=1e-2)
