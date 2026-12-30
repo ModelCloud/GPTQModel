@@ -74,6 +74,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "nf12": "NF12Config",
     "nvfp4": "NVFP4Config",
     "owq": "OWQConfig",
+    "quik": "QuikConfig",
     "paro": "ParoConfig",
     "recast": "ReCastConfig",
     "rptq": "RPTQConfig",

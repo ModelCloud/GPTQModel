@@ -537,6 +537,7 @@ from .quantization import (
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    QuikConfig,
     ReCastConfig,
     RecipeMix,
     ResCompConfig,

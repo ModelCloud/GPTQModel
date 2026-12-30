@@ -107,6 +107,8 @@ class BACKEND(str, Enum):
     CDQUANT_TORCH = "cdquant_torch"
     # OWQ mixed-precision decoder with weak-column compensation
     OWQ_TORCH = "owq_torch"
+    # QUIK mixed-precision decoder with full-precision outlier columns
+    QUIK_TORCH = "quik_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
     # SqueezeLLM non-uniform codebook + sparse residual decoder
@@ -243,6 +245,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "owq": {
         BACKEND.TORCH: BACKEND.OWQ_TORCH,
+    },
+    "quik": {
+        BACKEND.TORCH: BACKEND.QUIK_TORCH,
     },
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,

@@ -74,6 +74,7 @@ _UNDECODABLE_METHODS = frozenset(
         "fitq",
         "cdquant",
         "owq",
+        "quik",
         "rptq",
         "kronq",
         "squeezellm",

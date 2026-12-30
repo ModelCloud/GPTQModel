@@ -176,6 +176,12 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "quik_qweight",
+    "quik_scales",
+    "quik_kept_weight",
+    "quik_perm",
+    "quik_inv_perm",
+    "quik_rows_sum",
     "squeezellm_qweight",
     "squeezellm_codebook",
     "squeezellm_rows",
@@ -3047,6 +3053,19 @@ def ModelWriter(cls):
                     if quantize_config.weak_columns is None
                     else str(quantize_config.weak_columns)
                 ),
+            )
+        elif quant_method == METHOD.QUIK:
+            metadata_dict.update(
+                quant_method=METHOD.QUIK.value,
+                checkpoint_format=FORMAT.QUIK.value,
+                layout_version=quantize_config.layout_version,
+                quik_bits=str(quantize_config.bits),
+                quik_kept_columns=(
+                    "auto"
+                    if quantize_config.kept_columns is None
+                    else str(quantize_config.kept_columns)
+                ),
+                quik_activation_bits=str(quantize_config.activation_bits),
             )
         elif quant_method == METHOD.RPTQ:
             metadata_dict.update(
