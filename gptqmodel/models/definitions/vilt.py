@@ -31,3 +31,10 @@ class ViltPairQModel(ViltQModel):
         model_class="gptqmodel.models.ports.vilt.modeling.ViltForImagesAndTextClassification",
         processor_class="gptqmodel.models.ports.vilt.processing.ViltPairProcessor",
     )
+
+
+class ViltRetrievalQModel(ViltQModel):
+    loader = replace(
+        ViltQModel.loader,
+        model_class="gptqmodel.models.ports.vilt.modeling.ViltForImageAndTextRetrieval",
+    )

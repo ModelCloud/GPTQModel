@@ -3,3 +3,4 @@ Reuses the native ViT encoder and BridgeTower resize policy. Tested with
 dandelin/vilt-b32-finetuned-vqa revision d0a1f6ab88522427a7ae76ceb6e1e1e7b68a1d08
 and Transformers 5.26.0 as an external reference.
 Paired-image classification checked against dandelin/vilt-b32-finetuned-nlvr2 revision d72f414aeb17ccbc50114a64346b3ce4bb6954b1.
+Image-text retrieval checked against dandelin/vilt-b32-finetuned-coco revision 2f3f7f3f62a3f4f429c26309256485bbd9b0e40a.

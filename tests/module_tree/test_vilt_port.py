@@ -10,7 +10,11 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.vilt import ViltQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.vilt.configuration import ViltConfig
-from gptqmodel.models.ports.vilt.modeling import ViltForImagesAndTextClassification, ViltForQuestionAnswering
+from gptqmodel.models.ports.vilt.modeling import (
+    ViltForImageAndTextRetrieval,
+    ViltForImagesAndTextClassification,
+    ViltForQuestionAnswering,
+)
 from gptqmodel.models.ports.vilt.processing import ViltImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -30,13 +34,13 @@ def test_vilt_release():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-@pytest.mark.parametrize("paired", [False, True])
-def test_vilt_reload(tmp_path, recipe, paired):
+@pytest.mark.parametrize("cls", [ViltForQuestionAnswering, ViltForImagesAndTextClassification, ViltForImageAndTextRetrieval])
+def test_vilt_reload(tmp_path, recipe, cls):
+    paired = cls is ViltForImagesAndTextClassification
     config = ViltConfig(**TINY["vision_config"], vocab_size=64, num_labels=5)
     if paired:
         config.num_images = 2
         config.modality_type_vocab_size = 3
-    cls = ViltForImagesAndTextClassification if paired else ViltForQuestionAnswering
     native = cls(config).eval()
     state = native.state_dict()
     state["vilt.encoder.layer.0.attention.attention.query.weight"] = state.pop(
@@ -70,9 +74,13 @@ def test_vilt_reload(tmp_path, recipe, paired):
         args = packed.processor(images.flatten(0, 1) if paired else images, text=["a", "a b", "b"], return_tensors="pt")
         args["pixel_values"] = args["pixel_values"].bfloat16()
         result = packed.model(**args).logits
-        assert result.shape == (3, 5) and result.isfinite().all()
+        assert result.shape == (3, 1 if cls is ViltForImageAndTextRetrieval else 5) and result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**args).logits, rtol=0, atol=0)
-        torch.testing.assert_close(packed.model.classifier[3].weight, native.classifier[3].weight.bfloat16())
+        if cls is ViltForImageAndTextRetrieval:
+            for key, value in native.rank_output.state_dict().items():
+                torch.testing.assert_close(packed.model.rank_output.state_dict()[key], value.bfloat16(), atol=0, rtol=0)
+        else:
+            torch.testing.assert_close(packed.model.classifier[3].weight, native.classifier[3].weight.bfloat16())
 
 
 def test_vilt_question_mask_and_image_contract():
@@ -105,3 +113,22 @@ def test_vilt_pair_order_and_batch_isolation():
         torch.testing.assert_close(features[0, :2], features[1, :2])
         embeddings = model.vilt.embedder.token_type_embeddings.weight
         torch.testing.assert_close(features[1, 2] - features[0, 2], embeddings[2] - embeddings[1])
+
+
+def test_vilt_retrieval_matches_reference():
+    reference = pytest.importorskip("transformers")
+    config = dict(**TINY["vision_config"], vocab_size=64, layer_norm_eps=1e-12)
+    oracle = reference.ViltForImageAndTextRetrieval(reference.ViltConfig(**config)).eval()
+    native = ViltForImageAndTextRetrieval(ViltConfig(**config)).eval()
+    state = native._normalize_checkpoint_state_dict(oracle.state_dict())
+    # The release persists this buffer, while the reference constructs it at runtime.
+    state["vilt.embedder.text_embeddings.position_ids"] = torch.arange(40)[None]
+    native.load_state_dict(state, strict=True)
+    pixels = torch.randn(2, 3, 64, 80)
+    ids = torch.tensor([[1, 2, 0], [1, 4, 2]])
+    with torch.inference_mode():
+        inputs = {"input_ids": ids, "pixel_values": pixels, "attention_mask": ids.ne(0).long()}
+        expected = oracle(**inputs).logits
+        torch.testing.assert_close(native(**inputs).logits, expected)
+        with pytest.raises(ValueError, match="one image"):
+            native(ids, pixels[:1])

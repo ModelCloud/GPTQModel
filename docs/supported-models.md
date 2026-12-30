@@ -216,7 +216,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
-| [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2) | `vilt` |
+| [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
@@ -1799,6 +1799,36 @@ pairs in statement order. Pixel tensors have shape `[batch, 2, 3, height, width]
 Use the same paired inputs for calibration. GPTQ and plain AWQ pack the 72
 shared encoder projections once. The two image positions have distinct
 modality embeddings. Their pooled representations feed a dense classifier.
+
+### ViLT retrieval
+
+Load the [ViLT COCO checkpoint](https://huggingface.co/dandelin/vilt-b32-finetuned-coco/tree/2f3f7f3f62a3f4f429c26309256485bbd9b0e40a)
+with `model = GPTQModel.load("dandelin/vilt-b32-finetuned-coco", device="cpu", convert_bin=True)`.
+To rank two captions for one RGB image, use
+`inputs = model.processor([image, image], text=["a cat", "a bus"])`.
+Read one raw score per pair with `scores = model.model(**inputs).logits[:, 0]`.
+Higher scores indicate stronger matches. Supply one image per caption, with
+equal resized dimensions and at most 40 tokens including special tokens.
+
+Use paired rows for calibration. GPTQ and plain AWQ pack all 72 encoder
+projections without scale folding. The embeddings, pooler and scalar
+`rank_output` stay dense.
+
+| Checkpoint | Previous loader | Current loader |
+| --- | --- | --- |
+| ViLT retrieval | VQA with missing classifier weights | COCO ranking head |
+| ViLT NLVR2 and VQA | Task classifier | Unchanged |
+
+```mermaid
+flowchart TD
+    A[ViLT architectures] -->|ViltForImageAndTextRetrieval| B[ViltRetrievalQModel]
+    A -->|ViltForImagesAndTextClassification| C[ViltPairQModel]
+    A -->|Default| D[ViltQModel]
+    B --> E[One image per caption]
+    E -->|Mismatched batch| F[ValueError]
+    E -->|Aligned| G[Joint encoder and pooler]
+    G --> H[rank_output]
+```
 
 ### BridgeTower retrieval
 
