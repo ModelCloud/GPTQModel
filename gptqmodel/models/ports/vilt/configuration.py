@@ -12,3 +12,4 @@ class ViltConfig(ViTConfig):
     max_position_embeddings: int = 40
     type_vocab_size: int = 2
     modality_type_vocab_size: int = 2
+    num_images: int = -1

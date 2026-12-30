@@ -438,7 +438,7 @@ from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
 from .definitions.clap import ClapQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertQModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
-from .definitions.vilt import ViltQModel  # noqa: E402
+from .definitions.vilt import ViltPairQModel, ViltQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
@@ -1352,6 +1352,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
+    if model_type == "vilt" and "ViltForImagesAndTextClassification" in (getattr(config, "architectures", None) or ()):
+        return ViltPairQModel
     if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
         return BlipVQAQModel
     if model_type == "blip" and "BlipForImageTextRetrieval" in (getattr(config, "architectures", None) or ()):
