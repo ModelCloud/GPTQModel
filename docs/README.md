@@ -267,6 +267,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
+- [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)

@@ -48,6 +48,12 @@ after a zero scale is injected into the fitted grid and after repeated refits
 (`tests/test_quantizer_prepared_grid.py`). The ternary path (`maxq < 0`) still
 goes through `quantize()` unchanged.
 
+`quantize_prepared()` also performs its division, rounding, clamp and affine
+reconstruction in one FP32 work plane instead of holding separate rounded and
+scaled planes. The result is bit-identical for tensor or scalar grids and
+tensor code bounds; grad-requiring inputs keep the out-of-place path. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+
 ## Measured
 
 Square layers, 64 calibration rows, 4-bit group 128, median of 3 runs on M5

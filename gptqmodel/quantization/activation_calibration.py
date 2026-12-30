@@ -20,6 +20,92 @@ class _CaptureComplete(Exception):
     pass
 
 
+_MEASURE_CHUNK_ELEMENTS = 1 << 20
+_NVFP4_SCALE_ROWS = 128
+
+
+def _measurement_chunks(reference: torch.Tensor, encoded):
+    """Yield bounded FP32 ``(reference, decoded)`` chunks for one boundary."""
+    if reference.ndim == 0:
+        yield reference.float(), encoded.decode(torch.float32)
+        return
+    width = reference.shape[-1]
+    if width == 0:
+        yield reference.float(), encoded.decode(torch.float32)
+        return
+    rows = reference.numel() // width
+    if (
+        isinstance(encoded, W4AActivation)
+        and encoded.mode == "w4a_nvfp4"
+        and encoded.codes.ndim == 2
+        and encoded.codes.shape[0] == rows
+        and encoded.shape[-1] == width
+        and width % 128 == 0
+        and encoded.scales.ndim == 2
+        and encoded.scales.shape[0] == width // 128
+        and encoded.scales.shape[1]
+        == ((rows + 127) // 128) * _NVFP4_SCALE_ROWS * 8
+        and (
+            encoded.token_scale is None
+            or (
+                encoded.token_scale.ndim == 1
+                and encoded.token_scale.numel() == rows
+            )
+        )
+    ):
+        groups = (rows + _NVFP4_SCALE_ROWS - 1) // _NVFP4_SCALE_ROWS
+        groups_per_chunk = max(
+            1,
+            _MEASURE_CHUNK_ELEMENTS
+            // (_NVFP4_SCALE_ROWS * max(1, width)),
+        )
+        if reference.ndim == 2:
+            reference_rows = reference
+        else:
+            try:
+                reference_rows = reference.view(rows, width)
+            except RuntimeError:
+                # A non-contiguous leading layout cannot be flattened without a
+                # copy; gather each bounded row chunk through its leading
+                # coordinates instead.
+                reference_rows = None
+        for group_start in range(0, groups, groups_per_chunk):
+            group_stop = min(groups, group_start + groups_per_chunk)
+            row_start = group_start * _NVFP4_SCALE_ROWS
+            row_stop = min(rows, group_stop * _NVFP4_SCALE_ROWS)
+            scale_start = group_start * _NVFP4_SCALE_ROWS * 8
+            scale_stop = group_stop * _NVFP4_SCALE_ROWS * 8
+            chunk = replace(
+                encoded,
+                codes=encoded.codes[row_start:row_stop],
+                scales=encoded.scales[:, scale_start:scale_stop],
+                shape=(row_stop - row_start, width),
+                token_scale=(
+                    None
+                    if encoded.token_scale is None
+                    else encoded.token_scale[row_start:row_stop]
+                ),
+            )
+            if reference_rows is not None:
+                reference_chunk = reference_rows[row_start:row_stop].float()
+            else:
+                flat_rows = torch.arange(
+                    row_start, row_stop, device=reference.device
+                )
+                leading_index = torch.unravel_index(
+                    flat_rows, reference.shape[:-1]
+                )
+                reference_chunk = reference[leading_index].reshape(
+                    row_stop - row_start, width
+                ).float()
+            yield (
+                reference_chunk,
+                chunk.decode(torch.float32),
+            )
+        return
+    yield reference.float(), encoded.decode(torch.float32)
+
+
 def _move(value, device):
     if isinstance(value, torch.Tensor):
         return value.detach().to(device)
@@ -241,16 +327,23 @@ def measure_nvfp4_producers(core, samples) -> dict:
     statistics = {}
     handles = []
     def measure(module, args, encoded):
-        reference = args[0].float()
-        decoded = encoded.decode(torch.float32)
-        if not bool(torch.isfinite(decoded).all()):
-            raise ValueError(f"Nonfinite calibrated carrier: {module.key}")
         row = statistics.setdefault(module.key, {"sse": 0.0, "energy": 0.0, "elements": 0,
                                                  "amax": 0.0, "calls": 0})
-        row["sse"] += float((reference - decoded).square().sum())
-        row["energy"] += float(reference.square().sum())
-        row["elements"] += reference.numel()
-        row["amax"] = max(row["amax"], float(reference.abs().amax()))
+        for reference, decoded in _measurement_chunks(args[0], encoded):
+            peak = torch.linalg.vector_norm(decoded, ord=float("inf"))
+            if not bool(torch.isfinite(peak).all()):
+                raise ValueError(f"Nonfinite calibrated carrier: {module.key}")
+            delta = reference - decoded
+            del decoded
+            delta.square_()
+            row["sse"] += float(delta.sum())
+            del delta
+            row["energy"] += float(reference.square().sum())
+            row["elements"] += reference.numel()
+            row["amax"] = max(
+                row["amax"],
+                float(torch.linalg.vector_norm(reference, ord=float("inf"))),
+            )
         row["calls"] += 1
     try:
         for module in core.modules():

@@ -460,6 +460,12 @@ The 16 held-out articles contain 29,733 tokens. Their per-boundary relative
 reconstruction RMSE ranges from 0.01222 to 0.08442; these local diagnostics
 do not establish downstream quality recovery.
 
+Held-out producer measurement (`measure_nvfp4_producers`) now decodes and
+accumulates reconstruction statistics in 1M-element FP32 row chunks instead of
+materializing full reference, decoded, delta and square planes. The statistics
+keep the same FP32 reduction semantics within chunk boundaries. See
+[quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+
 The final guarded checks pass: 16 producer-calibration tests, 41 NVFP4
 kernel/config tests, and 9 tiny lifecycle tests (4 skipped). The calibrated
 full-model consumer audit also passes on an 837-token prompt plus two cached

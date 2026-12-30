@@ -141,4 +141,11 @@ Configuration validation rejects:
 - quantization with `checkpoint=`, because the resume state does not contain
   the staged down-projection rows.
 
+## Scratch behavior
+
+`iter_feed_chunks` casts only the selected `(i, j)` router pair rows to FP32
+and subtracts them in place instead of materializing the entire router weight
+in FP32. Pair order, zero-difference skips and FP32 differences are unchanged.
+See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+
 FEED adds no persistent checkpoint tensors and no inference-time work.

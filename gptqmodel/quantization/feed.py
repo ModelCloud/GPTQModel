@@ -205,11 +205,13 @@ def iter_feed_chunks(
     weight = router_weight(router)
     num_experts = int(weight.shape[0])
     top_k = router_top_k(router, num_experts)
-    weight_fp32 = weight.to(dtype=torch.float32)
     device = weight.device
 
     for pair_i, pair_j in _pair_chunks(num_experts, chunk_rows, device):
-        differences = weight_fp32[pair_i] - weight_fp32[pair_j]
+        # Cast only the selected pair rows and fold the subtraction into the
+        # first chunk plane instead of materializing the full router in FP32.
+        differences = weight[pair_i].to(dtype=torch.float32)
+        differences.sub_(weight[pair_j].to(dtype=torch.float32))
         if not torch.isfinite(differences).all():
             raise ValueError("FEED: router weight differences contain non-finite values.")
         nonzero = differences.ne(0).any(dim=1)
