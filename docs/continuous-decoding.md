@@ -111,11 +111,15 @@ flowchart TD
 
 The direct path supports ordinary grouped-query softmax in the shared
 standalone decoder and integrated Llama and Qwen3 hooks. It folds query
-groups into the query dimension without repeating KV. On unmasked spans it
-uses PyTorch's CPU FlashAttention operator or eligible NVIDIA FlashAttention.
-Other supported spans use page-local Torch math. Per-page results merge in
-FP32 using log-sum-exp. No full-history KV concatenation is needed on that
-path. Page-wise launches can cost more than gathering, particularly on CPU.
+groups into the query dimension without repeating KV. On NVIDIA SM80+ with Triton, unmasked FP16 and BF16 queries with
+head width 64 or 128 can use one fused kernel per request per layer. It
+reads complete 16-token pages and a dense tail. For K4V4 the kernel
+unpacks codes in registers and rotates the query and weighted result once.
+It does not reconstruct full pages in device memory.
+
+Other eligible layouts use per-page PyTorch FlashAttention or Torch math
+with FP32 log-sum-exp merging. Both paths avoid full-history concatenation.
+Dense gathering can still be faster, particularly for short contexts.
 Measure on your workload. Multi-token prefill and custom attention keep their
 model path. Specialized dispatchers may expose different controls.
 

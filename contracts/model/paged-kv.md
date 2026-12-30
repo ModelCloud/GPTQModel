@@ -31,3 +31,14 @@ requests. Compare against independent full-context logits or greedy tokens.
 Assert reused token counts, immutable ownership under eviction and the zero-budget
 control. For lossy storage compare warm to cold under the same quantization policy.
 An unsupported model must fail explicitly or have a tested specialized dispatcher.
+
+### Fused CUDA decode
+
+One Triton program per query head consumes unmasked single-token FP16 or
+BF16 queries on NVIDIA SM80+ with contiguous 16-token pages of width 64
+or 128 and a dense final page. Earlier pages are uniformly dense or SealKV
+K4V4 with shared rotation and codebook. The pointer table belongs to this
+launch. Bound the final page by its valid length. Accumulate softmax and
+rotations in FP32 and return the query dtype. Compare against FP32 attention
+on replayed rows with low-precision rounding tolerance. Other layouts,
+masked queries and prefill retain their existing paths.

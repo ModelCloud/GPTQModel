@@ -458,26 +458,37 @@ class _BatchCache(CompressedCacheMixin):
                                  or mask.size(-1) < max(r.position for r in self.requests) + 1):
             return None
 
-        def spans(row, req):
-            for i, page in enumerate(req.pages):
+        decode = None
+        if (mask is None and self.page_size == 16 and query.is_cuda and torch.version.hip is None
+                and query.dtype in (torch.float16, torch.bfloat16) and query.size(-1) in (64, 128)
+                and torch.cuda.get_device_capability(query.device)[0] >= 8):
+            try:
+                from .paged_kv_triton import decode
+            except ImportError:
+                pass
+
+        def spans(row, pages, position):
+            for i, (keys, values) in enumerate(pages):
                 start = i * self.page_size
-                length = min(self.page_size, req.position + 1 - start)
-                if length <= 0:
-                    break
-                if start <= req.position < start + self.page_size:
-                    for slot, tensor in enumerate((key, value)):
-                        name = layer_idx, slot
-                        if name not in page.layers:
-                            page.layers[name] = tensor.new_empty(tensor.size(1), self.page_size, tensor.size(3))
-                        page.layers[name][:, length - 1].copy_(tensor[row, :, 0])
+                length = min(self.page_size, position + 1 - start)
                 bias = None if mask is None else mask[row % mask.size(0), :, :, start:start + length]
-                yield (read_rows(page.layers[layer_idx, 0])[:, :length],
-                       read_rows(page.layers[layer_idx, 1])[:, :length], bias)
+                yield read_rows(keys)[:, :length], read_rows(values)[:, :length], bias
 
         self.native_calls += 1
         output = torch.empty_like(query)
         for row, request in enumerate(self.requests):
-            output[row] = paged_attn(query[row], spans(row, request), scale)
+            index, offset = divmod(request.position, self.page_size)
+            tail = request.pages[index]
+            for slot, tensor in enumerate((key, value)):
+                name = layer_idx, slot
+                if name not in tail.layers:
+                    tail.layers[name] = tensor.new_empty(tensor.size(1), self.page_size, tensor.size(3))
+                tail.layers[name][:, offset].copy_(tensor[row, :, 0])
+            pages = [(p.layers[layer_idx, 0], p.layers[layer_idx, 1]) for p in request.pages[:index + 1]]
+            result = decode(query[row], pages, offset + 1, scale) if decode and index else None
+            if result is None:
+                result = paged_attn(query[row], spans(row, pages, request.position), scale)
+            output[row] = result
         return output
 
     def update(self, key, value, layer_idx, *args, **kwargs):

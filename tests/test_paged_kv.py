@@ -200,3 +200,45 @@ def test_failed_step_never_publishes_partly_written_page():
     with pytest.raises(RuntimeError, match="failed after cache write"):
         dispatch.step()
     assert dispatch.cache_stats().prefix_pages == dispatch.cache_stats().kv_bytes == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("width", [64, 128])
+@pytest.mark.parametrize("packed", [False, True])
+def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
+    pytest.importorskip("triton")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    torch.manual_seed(11)
+    codec = PageCodec(PagedKVConfig(quantize=True, seed=31), "cuda")
+    q = torch.randn(3, 8, 1, width, device="cuda", dtype=dtype)
+    current = [torch.randn(3, 2, 1, width, device="cuda", dtype=dtype) for _ in range(2)]
+    requests, expected = [], []
+    for row, length in enumerate((17, 48, 513)):
+        pages = []
+        dense = [[], []]
+        for start in range(0, length, 16):
+            page = _Page()
+            for slot in range(2):
+                x = torch.randn(2, 16, width, device="cuda", dtype=dtype)
+                if start + 16 < length:
+                    stored = codec.pack(x, slot) if packed else x
+                    dense[slot].append(stored.read() if packed else x)
+                else:
+                    valid = length - start - 1
+                    x[:, valid:] = torch.nan
+                    stored = x
+                    dense[slot].extend([x[:, :valid], current[slot][row]])
+                page.layers[0, slot] = stored
+            pages.append(page)
+        requests.append(_Request([], 1, frozenset(), pages=pages, position=length - 1))
+        k, v = [torch.cat(parts, 1).float().repeat_interleave(4, 0) for parts in dense]
+        expected.append(((q[row].float() @ k.transpose(-1, -2)) * 0.11).softmax(-1) @ v)
+    cache = _BatchCache(requests, 16, 1)
+    cache.native = True
+    monkeypatch.setattr("gptqmodel_torch.dispatch.paged_attn", lambda *a: pytest.fail("unfused fallback"))
+    monkeypatch.setattr(SealedRows, "read", lambda *a: pytest.fail("materialized page"))
+    result = cache.attend(q, *current, 0, None, 0.11)
+    tol = 0.002 if dtype == torch.float16 else 0.016
+    torch.testing.assert_close(result.float(), torch.stack(expected), atol=tol, rtol=tol)
