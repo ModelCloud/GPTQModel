@@ -96,9 +96,7 @@ class SlimLLMProcessor(GPTQProcessor):
         if target_dtype is not None and weight.dtype != target_dtype:
             weight = weight.to(dtype=target_dtype)
             if not bool(weight.isfinite().all()):
-                raise ValueError(
-                    f"SliM-LLM decoded weights overflow the source dtype {target_dtype}."
-                )
+                raise ValueError(f"SliM-LLM decoded weights overflow the source dtype {target_dtype}.")
         if is_transformers_conv1d(module.module):
             return weight.t().contiguous()
         return weight.contiguous()
@@ -122,11 +120,11 @@ class SlimLLMProcessor(GPTQProcessor):
             task.free()
 
         replay_wq = self._replay_weight(module, result.quantized_weight)
+        # The replay weight now owns the values; release the solver's FP32
+        # working plane before any optional difference plane is built.
+        result.quantized_weight = None
         if self.calculate_w_wq_diff:
-            w_wq_diff = (
-                module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
-            )
+            w_wq_diff = module.weight.data.to(dtype=torch.float32) - replay_wq.to(dtype=torch.float32)
         else:
             w_wq_diff = None
 
@@ -184,9 +182,7 @@ class SlimLLMProcessor(GPTQProcessor):
 
     def finalize(self, model: BaseQModel, **kwargs):
         model.quantized = True
-        model._quantized_no_module = not any(
-            is_packed_module(child) for child in model.model.modules()
-        )
+        model._quantized_no_module = not any(is_packed_module(child) for child in model.model.modules())
         model.quantize_config.method = METHOD.SLIM_LLM
         model.quantize_config.format = FORMAT.SLIM_LLM
         super(GPTQProcessor, self).finalize(model=model, **kwargs)

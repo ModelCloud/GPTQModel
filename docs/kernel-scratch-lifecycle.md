@@ -13518,6 +13518,120 @@ commit at 35.29 MiB (solver 640x640), 96.01 MiB (`add_batch` 1024x4096) and
 28.63/32.62 MiB (linear forward `M=1`/`M=512` at 1024x1024), and pass after the
 change.
 
+## SliM-LLM solver and inference scratch
+
+SliM-LLM's solver builds a FP32 working weight copy, searches SBA and SQC
+candidates, and packs per-group codes; its portable linear decodes bounded
+output-row tiles in FP32 before a GEMM.  Several intermediates were not bounded
+by the existing decode tile: SBA held three full-width quantized planes plus a
+concatenated candidate, encoding retained every group's INT64 codes until the
+end of the loop, SQC evaluated all output rows at once for each tau block, and
+prefill converted the whole activation batch to FP32 and staged a whole FP32
+output before casting.
+
+```mermaid
+flowchart LR
+    subgraph SOLVER_OLD["Old solver scratch"]
+        A0["fit_slim_llm_weight"] --> B0["work FP32 copy"]
+        A0 --> C0["separate quantized_weight FP32 plane"]
+        A0 --> D0["SBA: 3 width planes + concat per p"]
+        A0 --> E0["SQC: whole-row tau candidates"]
+        A0 --> F0["codes list: INT64 for every group"]
+        A0 --> G0["finiteness: full-size mask"]
+    end
+    subgraph FORWARD_OLD["Old forward scratch"]
+        X0["SlimLLMLinear.forward"] --> F0A["whole-batch FP32 activation"]
+        F0A --> O0["whole-batch FP32 output"]
+        O0 --> C0A["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph SOLVER_NEW["New solver scratch"]
+        A1["fit_slim_llm_weight"] --> B1["owned work plane reused as quantized_weight"]
+        A1 --> D1["SBA: one mutable candidate plane"]
+        A1 --> E1["SQC: row chunks capped at 4M FP32 elements"]
+        A1 --> F1["streaming uint8 pack per group"]
+        A1 --> G1["finiteness: 256K-element row chunks"]
+        G1 -. nonfinite .-> X1["ValueError"]
+        A1 --> H1["Hessian: release candidate before inverse"]
+    end
+    subgraph FORWARD_NEW["New forward scratch"]
+        X1A["SlimLLMLinear.forward"] --> Q1{"rows <= 16?"}
+        Q1 -- Yes --> D1A["decode FP32 staging"]
+        Q1 -- No --> P1["prefill: 4M-element activation row chunks"]
+        P1 --> W1["reused weight tile across chunks"]
+        W1 --> O1["activation-dtype output with FP32 bias"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| SBA candidate search | Three full-width quantized planes plus `torch.cat` per candidate | One mutable candidate plane; the two swapped groups are quantized on demand |
+| Quantized weight plane | Separate `torch.empty_like(work)` FP32 plane | `work` is reused as `quantized_weight`; error feedback reads each column before overwriting it |
+| Packed codes | Per-group INT64 tensors retained in a list until the loop ends | Each group is packed into a preallocated `uint8` payload and released |
+| SQC tau search | `tau_chunk x rows x columns` FP32 candidates for all output rows | Output rows are chunked so one candidate block is at most 4M FP32 elements |
+| Finiteness validation | Full-size `isfinite` mask for weight, activation and Hessian | 256K-element first-axis chunks |
+| Hessian factorization | Damped copy, Cholesky factor, inverse and upper factor overlapped; retry cloned while old copy lived | Candidate is released before inversion; retries rebuild from the source Hessian |
+| Prefill forward | Whole-batch FP32 activation and FP32 output, then one cast | Rows chunked at 4M activation elements; prefill weight tiles cap at 2M elements; FP32 bias is added per tile and copied into the activation-dtype output |
+| Decode forward | Full FP32 staging for the tiny batch | Kept for `rows <= 16`; prefill tile selection and row chunks apply above it |
+| Processor replay | Solver FP32 plane held through optional `w_wq_diff` | Released immediately after the replay dtype cast |
+
+Scratch contract:
+
+- The solver keeps no decoded weight cache and returns only packed codes,
+  group bits, FP16 scales/zeros, and the replay weight plane that the processor
+  releases after casting.
+- SBA's in-place candidate contains the same group values, in the same
+  contiguous layout, as the old concatenated candidate; selected bit widths and
+  KL scores are bitwise identical on CPU and CUDA.
+- SQC row chunks are independent per output row, so scale and zero results are
+  bitwise identical to the whole-row search; the finiteness chunks preserve the
+  same ValueError on nonfinite input.
+- Forward writes the activation-dtype output directly.  For `rows <= 16` the
+  original single FP32 cast path is retained; above it, activation and weight
+  tiles are bounded, the decoded weight tile is reused across row chunks, and
+  the FP32 bias is added before the dtype copy.  Chunked and single-chunk
+  outputs are bitwise identical to each other and to the dense FP32 oracle on
+  CPU and CUDA.
+- No environment switch, monkeypatch, regular-expression dependency or
+  persistent dense weight cache is added; the forward dtype contract is
+  unchanged.
+
+Measured with [`scripts/bench_slim_llm_memory.py`](../scripts/bench_slim_llm_memory.py)
+on an otherwise idle NVIDIA GeForce RTX 4090 (CUDA 13.2, torch 2.15.0+cu132,
+CUDA device pinned by UUID to physical GPU 4 on a shared host; other agents ran
+on other GPUs).  Peak is `torch.cuda.max_memory_allocated` delta around one
+call; the solver peak includes the returned replay weight plane, and forward
+scratch excludes the returned output bytes.  Medians are over five to seven
+rounds after two to three warmups; latency on the shared host has several
+percent run-to-run noise.
+
+| Workload | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| Solver `2048 x 4096`, tau 50 | 416.0 MiB | 288.0 MiB | 816.6 ms | 640.1 ms |
+| Solver `4096 x 512`, tau 50 | 162.6 MiB | 76.6 MiB | 68.1 ms | 70.9 ms |
+| Solver `8192 x 512`, tau 50 | 324.2 MiB | 85.5 MiB | 92.6 ms | 82.5 ms |
+| Forward `4096 x 4096` g128, M=1 | 12.1 MiB | 12.1 MiB | 84.955 ms | 78.117 ms |
+| Forward `4096 x 4096` g128, M=16 | 12.5 MiB | 12.5 MiB | 84.979 ms | 78.292 ms |
+| Forward `4096 x 4096` g128, M=512 | 24.6 MiB | 20.6 MiB | 85.031 ms | 79.005 ms |
+| Forward `4096 x 4096` g128, M=2048 | 64.0 MiB | 34.1 MiB | 86.819 ms | 41.327 ms |
+| Forward `4096 x 4096` g128, M=8192 | 256.0 MiB | 34.1 MiB | 91.839 ms | 49.207 ms |
+
+Small-M decode runs the unchanged single-cast path, so its peak is unchanged
+and the latency difference is shared-host noise.  Prefill at M=2048 and M=8192
+keeps one 2M-element weight tile and 4M-element activation chunks live, cutting
+transient scratch by 3.8x to 7.5x while also reducing latency in this run.
+
+The regression tests are in
+[`tests/test_slim_llm_memory.py`](../tests/test_slim_llm_memory.py).  On the base
+commit the four memory tests fail (`fit` full-size planes, SQC row scratch, and
+the CPU/CUDA prefill forward plane checks); the six parity/oracle tests pass
+both before and after, pinning bitwise selection, packing and forward outputs.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -13532,6 +13646,10 @@ change.
 - A ResComp original-weight snapshot uses the module dtype for FP16/BF16
   modules and promotes exactly at the per-column use site; the FP32 module
   path still clones FP32.
+- SliM-LLM solver scratch keeps one FP32 working plane reused for the quantized
+  weight, one SBA candidate plane, row-bounded SQC tau candidates, streaming
+  uint8 packing and chunked finiteness checks; inference prefill chunks FP32
+  activation staging and reuses one decoded weight tile across row chunks.
 - Scratch is never a weight cache.  It is released or reused, never used to
   answer a later forward without recomputation.
 - ADMM-Q solve scratch is quantization-time only: the FP64 Hessian, eigen
