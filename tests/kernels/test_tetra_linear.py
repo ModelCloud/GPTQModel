@@ -10,6 +10,7 @@ set, and the absence of a persistent decoded cache.
 """
 
 import math
+import warnings
 import weakref
 
 import pytest
@@ -664,6 +665,42 @@ def test_tiled_forward_allocates_one_wide_output(device, leading_shape):
     # Holding every tile output and then concatenating into another full
     # output keeps about two output-sized buffers live at once.
     assert tracker.peak <= 1.5 * output_bytes
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_tiled_forward_accepts_a_vector_input(device):
+    device = torch.device(device)
+    linear, result, _ = _quantize(in_features=125, out_features=66)
+    module = _build(linear, result, torch.float32).to(device)
+    module.DECODE_TILE_VALUES = 4 * 120
+    module.DECODE_TILE_VALUES_ACCEL = 4 * 120
+    module.DECODE_TILE_MAX_THREADS = 1 << 30
+
+    x = torch.randn(linear.in_features, device=device, dtype=torch.float32)
+    calls = []
+    original_rows = type(module)._decode_rows
+
+    def tracked_rows(self, start, end):
+        calls.append((start, end))
+        return original_rows(self, start, end)
+
+    module._decode_rows = tracked_rows.__get__(module, type(module))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with torch.no_grad():
+            out = module(x)
+
+    assert out.shape == (linear.out_features,)
+    assert len(calls) > 1
+    assert not [
+        warning for warning in caught if "was resized" in str(warning.message)
+    ]
+    reference = torch.nn.functional.linear(
+        x,
+        result.quantized_weight.float().to(device),
+        linear.bias.float().to(device),
+    )
+    torch.testing.assert_close(out, reference, rtol=2e-3, atol=2e-3)
 
 
 def _input_width(kind, in_features):

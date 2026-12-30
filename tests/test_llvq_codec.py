@@ -92,6 +92,16 @@ def test_llvq_packed_forward_fullgraph():
         torch.testing.assert_close(compiled(x), layer(x), atol=0, rtol=0)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA/ROCm unavailable")
+def test_llvq_tiled_packed_forward_fullgraph():
+    layer = _packed_llvq_layer("cuda")
+    layer.DECODE_TILE_VALUES_ACCEL = 24
+    x = torch.linspace(-1, 1, 64, device="cuda").reshape(2, 32).to(torch.float16)
+    with torch.inference_mode():
+        compiled = torch.compile(layer, backend="eager", fullgraph=True)
+        torch.testing.assert_close(compiled(x), layer(x), atol=0, rtol=0)
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_llvq_decode_fullgraph_rejects_invalid_words(device):
     last_valid_word = (SHAPE_COUNT - 1) | GAIN_BIT
