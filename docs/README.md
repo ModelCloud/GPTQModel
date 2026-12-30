@@ -291,6 +291,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
+- [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
 - [Gated delta and unit-lower solve scratch](kernel-scratch-lifecycle.md#gated-delta-and-unit-lower-solve-scratch)

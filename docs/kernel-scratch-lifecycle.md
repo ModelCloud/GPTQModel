@@ -86,9 +86,9 @@ flowchart LR
 
 `QQQLinear._reduce_scratch()` calls `_allocate_reduce_scratch`, which returns a
 fresh contiguous `(reduce_rows, out_features)` INT32 tensor sized to the rows
-the kernel indexes for that batch.  The native kernel processes at most four
-16-row blocks per CTA slice, so a batch up to 64 rows needs
-`16 * ceil(M / 16)` rows of `C`; a larger batch launches
+the kernel indexes for that batch.  The native kernel predicates every `C`
+access against the live batch row, so a batch up to 64 rows needs exactly
+`M` rows of `C`; a larger batch launches
 `min(max_par, M // 64)` parallel 64-row problems and needs
 `64 * min(max_par, M // 64)` rows.  `qqq_gemm.cu` validates the same bound.
 Each call owns its buffer, so cross-stream aliasing is impossible without a key
@@ -103,7 +103,7 @@ graph constant.
 | --- | --- |
 | Cache key: `(device, stream handle)` | No cache; one allocation per call |
 | Entries kept for the life of the process | Freed when the forward returns |
-| One max-width buffer per stream, 56 MiB on 8B | At most `1024 x N x 4` bytes, live for one call; `16 x N x 4` for a one-row decode |
+| One max-width buffer per stream, 56 MiB on 8B | At most `1024 x N x 4` bytes, live for one call; `M x N x 4` for `M <= 64` (one row for a one-row decode) |
 | Stream exclusivity via the cache key | Exclusivity by construction |
 | Two paths: cache (eager) and `torch.zeros` (compiled) | One path: `torch.empty` for both |
 
@@ -127,6 +127,70 @@ that `C`'s initial contents do not change the output (0, -1 and `INT32_MAX`
 fills give bitwise-equal results), that no module-level cache symbol remains,
 that two calls never share storage, and that eight streams retain less than
 2 MiB after their forwards return.
+
+### QQQ small-batch reduce scratch
+
+The first per-call reduce buffer rounded the batch up to the 16-row tensor-core
+tile pitch.  `global_reduce` already predicates every `C` load and store with
+`8 * (i / 2) + row < prob_m`, so rows above the live batch are never read or
+written.  Rounding `M` up to 16 therefore allocated up to 15 unused rows of
+INT32 scratch per call: on a 4096 x 14336 layer, one-row decode allocated 0.88
+MiB (16 rows) instead of 56 KiB (one row).
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: round C rows to the 16-row tile pitch"]
+        M1["M = 1 decode"] --> R1["16 rows of C<br/>0.88 MiB at N = 14336"]
+        M17["M = 17 decode"] --> R17["32 rows of C<br/>1.75 MiB at N = 14336"]
+        R1 --> K1["global_reduce"]
+        R17 --> K1
+        K1 -.->|"rows 1..15 or 17..31<br/>never touched"| W["unused rows still allocated"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: allocate exactly the live batch rows"]
+        M1["M = 1 decode"] --> R1["1 row of C<br/>56 KiB at N = 14336"]
+        M17["M = 17 decode"] --> R17["17 rows of C<br/>0.93 MiB at N = 14336"]
+        R1 --> K1["qqq_gemm global_reduce<br/>same row predicate"]
+        R17 --> K1
+        K1 --> W["C = M x N int32 for M <= 64"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| C rows for `M <= 64` | `16 * ceil(M / 16)` | `M` |
+| `M = 1`, `N = 14336` | 16 x 14336 INT32 = 0.88 MiB | 1 x 14336 INT32 = 56 KiB |
+| `M = 17`, `N = 14336` | 32 x 14336 INT32 = 1.75 MiB | 17 x 14336 INT32 = 0.93 MiB |
+| C rows for `M > 64` | `64 * min(max_par, M // 64)` | unchanged |
+| Native validator | required rounded rows | required live rows |
+| Kernel access | predicated `global_reduce` | unchanged; same predicate |
+
+Measured with `scripts/bench_qqq_gemm_native_scratch.py` on an idle RTX 4090
+(GPU 3, SM89, torch 2.15.0+cu132), a 4096 x 14336 grouped g128 BF16 layer, and
+`--rounds 6 --iters 20`.  The baseline arm emulates the old row rounding; the
+candidate arm uses the shipped bound.  Both arms run in one process with
+alternating order through `scripts/bench_ab.py`.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one forward; latency is the
+round median.  The measured noise floor was 3.0-4.0%, and every row was
+bitwise equal across arms.
+
+| M | C rows before -> after | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) | Verdict |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 16 -> 1 | 0.920 | 0.100 | 0.820 | 0.0524 | 0.0522 | within noise |
+| 4 | 16 -> 4 | 1.014 | 0.358 | 0.656 | 0.0537 | 0.0537 | within noise |
+| 16 | 16 -> 16 | 1.389 | 1.389 | 0.000 | 0.0534 | 0.0538 | within noise |
+| 512 | 512 -> 512 | 44.016 | 44.016 | 0.000 | 0.2009 | 0.2007 | within noise |
+| 2048 | 1024 -> 1024 | 120.021 | 120.021 | 0.000 | 0.6765 | 0.6751 | within noise |
+
+The larger-batch rows keep their existing `C` row count, so their peak and
+latency are unchanged within the noise floor.  `tests/test_qqq_kernel_memory_4387.py`
+pins the exact row count and fresh per-call allocation,
+`tests/kernels/test_qqq_gemm_shape_safety.py` pins the validator boundary, and
+`tests/kernels/test_qqq_native_bf16.py` compares minimal `C` with the portable
+oracle and with a full-capacity `C` bitwise.
 
 ## QQQ split-K lock array
 
@@ -10877,9 +10941,10 @@ The contract and selectability details for these reference kernels are in
 - OSTQuant optimizer symmetrization, Stiefel projection, update, QR retraction
   and orthogonality checks reuse owned planes; no scratch survives a step.
 - A QQQ reduce buffer is not part of `state_dict()`; it is non-persistent and
-  rebuilt lazily.
-- A QQQ reduce buffer is owned by one `(device, stream)`: calls on that stream
-  reuse it in stream order, and a different stream never sees it.
+  allocated per call.
+- A QQQ reduce buffer is sized to the live rows the kernel indexes: `M` rows
+  for `M <= 64` and `64 * min(max_par, M // 64)` above.  It belongs to one
+  call, so streams never alias it.
 - A GGUF plan owns graph metadata only.  Its backend memory belongs to the
   device arena, and a generation mismatch is a hard rebuild, not a silent reuse.
 - A GGUF CUDA scratch arena is owned by the device's live weights.  The last
