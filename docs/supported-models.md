@@ -225,6 +225,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM HQ ViT-B](#sam-hq-vit-b) | `sam_hq` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
@@ -1906,6 +1907,27 @@ flowchart TD
     C --> L[Heatmaps]
     K --> L
 ```
+
+### SAM HQ ViT-B
+
+[HQ Segment Anything](https://huggingface.co/syscv-community/sam-hq-vit-base/tree/f906a2e3f60fda2f12eb717cef18614f66c43124)
+uses the [SAM ViT-B](#sam-vit-b) image and prompt coordinates. Load
+`syscv-community/sam-hq-vit-base` and prepare calibration images with its
+image processor. GPTQ and plain AWQ quantize 48 encoder projections.
+The prompt encoder, neck and HQ decoder stay dense.
+
+For repeated prompts, cache both outputs of
+`image_embeddings, intermediate_embeddings = model.model.get_image_embeddings(pixel_values)`.
+Pass both by name to `model.model` with the new prompts. The decoder uses
+the first global block and the final image features to refine masks.
+It ranks three proposals by descending IoU. Set `multimask_output=False`
+for one proposal or `hq_token_only=True` for the shared refinement mask.
+The latter preserves the IoU scores of the original proposals.
+
+Check mask overlap on held-out prompts before packing every block. To keep
+the early feature grid dense, start with FP16 compute, group size 16 and
+`dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
+projections across the final two blocks.
 
 ### SAM ViT-B
 

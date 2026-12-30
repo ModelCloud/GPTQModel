@@ -139,6 +139,7 @@ def test_every_vendored_definition_resolves_its_package_model_class():
         for model_type, path in (
             ("granite4_vision", "ports/granite4_vision"),
             ("sam", "ports/sam"),
+            ("sam_hq", "ports/sam_hq"),
             ("sam2_video", "ports/sam2_video"),
             ("step3p7", "cleanroom/step3p7"),
             ("seggpt", "ports/seggpt"),

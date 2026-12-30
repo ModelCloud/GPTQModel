@@ -19,6 +19,7 @@
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "sam": "SamQModel",
+    "sam_hq": "SamHQQModel",
     "sam2_video": "Sam2QModel",
     "seggpt": "SegGptQModel",
     "vitmatte": "VitMatteQModel",
@@ -1651,6 +1652,17 @@
       ]
     },
     "SamQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SamHQQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

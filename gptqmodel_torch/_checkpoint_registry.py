@@ -977,6 +977,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sam.configuration.SamConfig": [
         "sam"
     ],
+    "gptqmodel.models.ports.sam.configuration.SamHQConfig": [
+        "sam_hq"
+    ],
     "gptqmodel.models.ports.sam2.configuration.Sam2Config": [
         "sam2_video"
     ],

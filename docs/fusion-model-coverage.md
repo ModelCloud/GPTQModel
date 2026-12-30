@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **497 registered model types**: **75 qualified** and **422 not
+accounts for all **498 registered model types**: **75 qualified** and **423 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -526,6 +526,7 @@ layout alone does not authorize it.
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
 | `sam` | `SamQModel` | Sam uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `sam2_video` | `Sam2QModel` | Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified. |
+| `sam_hq` | `SamHQQModel` | Sam uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |

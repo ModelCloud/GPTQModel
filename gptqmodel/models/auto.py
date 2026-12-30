@@ -413,7 +413,7 @@ from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
-from .definitions.sam import SamQModel  # noqa: E402
+from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
 from .definitions.sam2 import Sam2QModel  # noqa: E402
 from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
@@ -617,6 +617,7 @@ MODEL_MAP = {
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "sam": SamQModel,
+    "sam_hq": SamHQQModel,
     "sam2_video": Sam2QModel,
     "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
