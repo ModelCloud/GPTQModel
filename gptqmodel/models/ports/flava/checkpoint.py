@@ -9,6 +9,8 @@ def checkpoint_key(name):
     tower, _, field = name.partition(".")
     if tower == "text_model" and field.startswith("embeddings."):
         return name.replace(".word_embeddings.", ".token_embedding.")
-    if tower in ("text_model", "image_model"):
+    if name == "multimodal_model.cls_token":
+        return "multimodal_model.class_embedding"
+    if tower in ("text_model", "image_model", "multimodal_model"):
         return tower + "." + vit_key("vit." + field).removeprefix("vit.")
     return name

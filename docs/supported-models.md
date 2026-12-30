@@ -1691,12 +1691,34 @@ Move inputs to the model device and cast pixels to its compute dtype.
 `model.model(**inputs).logits_per_image` scores each caption using the normalized
 projections of the two encoders' first tokens and the learned temperature.
 
-Image-only calibration selects the six attention and feed-forward projections
-in each of 12 image blocks for GPTQ or plain AWQ. The text tower and both
-projections stay dense. This inference profile excludes multimodal fusion,
-pretraining heads, codebook and unused poolers. Exports contain only the
-paired scoring model.
+To fuse a batch of images with one caption per image, use
+`result = model.model(**inputs, use_multimodal_encoder=True)`.
+Read `result.multimodal_embeddings` for the joint sequence or
+`result.multimodal_output.pooler_output` for one vector per pair.
+The sequence begins with the multimodal class token, followed by the image
+class token, patch tokens and text tokens. The attention mask excludes text
+padding. Scoring without fusion still allows different image and text counts.
 
+Image-only calibration selects the six attention and feed-forward projections
+in each of 12 image blocks for GPTQ or plain AWQ. The text and fusion encoders
+and all cross-tower projections stay dense. The pretraining heads, codebook
+and individual tower poolers remain outside this inference profile.
+
+| Checkpoint | Paired scores | Joint embeddings |
+| --- | --- | --- |
+| Original release or new full export | Default | Request fusion with aligned batches |
+| Earlier paired-only quantized export | Default | Raises `ValueError`. Re-export from the original weights to include fusion. |
+
+```mermaid
+flowchart TD
+    A["FlavaModel.forward"] --> B{"use_multimodal_encoder"}
+    B -->|false| S["Compute paired scores"]
+    B -->|true| C{"Fusion weights and aligned batches"}
+    C -->|no| D["Raise ValueError"]
+    C -->|yes| E["Project image and text states before final norms"]
+    E --> F["FlavaMultimodalEncoder"]
+    F --> G["Return scores, joint tokens and pooled vectors"]
+```
 
 ### AltCLIP
 
