@@ -62,6 +62,14 @@ result = model.tokenizer.decode(tokens)
 print(f"Result: {result}")
 ```
 
+## Memory and scratch
+
+EoRA generation keeps its eigensolve input, scaling-matrix construction and
+weight reconstruction call-local, and the LoRA runtime applies the adapter
+update without a second full-size output plane.  See
+[EoRA and LoRA adapter scratch](../kernel-scratch-lifecycle.md#eora-and-lora-adapter-scratch)
+for the lifetimes, before/after peaks and regression tests.
+
 ## EoRA Kernel
 We are working on improving the numerical stability of our EoRA kernel which can further speedup the EoRA + GPTQ inference up to 2.5x. Stay tuned! 
 
