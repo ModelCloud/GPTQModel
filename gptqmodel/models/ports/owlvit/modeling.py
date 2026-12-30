@@ -28,6 +28,17 @@ class OwlViTObjectDetectionOutput(ModelOutput):
     vision_model_output: ModelOutput | None = None
 
 
+@dataclass
+class OwlViTImageGuidedDetectionOutput(ModelOutput):
+    logits: torch.Tensor | None = None
+    image_embeds: torch.Tensor | None = None
+    query_image_embeds: torch.Tensor | None = None
+    target_pred_boxes: torch.Tensor | None = None
+    query_pred_boxes: torch.Tensor | None = None
+    class_embeds: torch.Tensor | None = None
+    vision_model_output: ModelOutput | None = None
+
+
 class OwlViTBoxHead(RegressionHead):
     activation = staticmethod(F.gelu)
 
@@ -91,23 +102,58 @@ class OwlViTForObjectDetection(TypedModelBase):
     def _make_objectness_head(self, width):
         return None
 
+    def _image_grid(self, pixels, interpolate):
+        vision = self.owlvit.vision_model(pixels, interpolate_pos_encoding=interpolate)
+        tokens = self.owlvit.vision_model.final_layernorm(vision.last_hidden_state)
+        features = self.layer_norm(tokens[:, 1:] * tokens[:, :1])
+        patch = self.config.vision_config.patch_size
+        grid = tuple(size // patch for size in pixels.shape[-2:])
+        return features, grid, vision
+
+    def _boxes(self, features, grid):
+        boxes = self.box_head(features)
+        return (boxes + _box_bias(grid, boxes.device).to(boxes.dtype)).sigmoid()
+
+    @staticmethod
+    def _query_patch(boxes, embeddings):
+        # Among boxes covering most of the exemplar, favor unusual patch content.
+        center, size = boxes.float().chunk(2, dim=-1)
+        start, end = center - size / 2, center + size / 2
+        intersection = (end.clamp(max=1) - start.clamp(min=0)).prod(-1)
+        overlap = intersection / (1 + size.prod(-1) - intersection)
+        candidates = overlap >= 0.8 * overlap.amax(1, keepdim=True)
+        affinity = (embeddings * embeddings.mean(1, keepdim=True)).sum(-1)
+        best = affinity.masked_fill(~candidates, torch.inf).argmin(1)
+        return embeddings[torch.arange(len(best), device=best.device), best].unsqueeze(1)
+
+    @can_return_tuple
+    def image_guided_detection(self, pixel_values, query_pixel_values, interpolate_pos_encoding=False):
+        if not len(pixel_values) or len(pixel_values) != len(query_pixel_values):
+            raise ValueError("Provide one query image per target image")
+        query, query_grid, _ = self._image_grid(query_pixel_values, interpolate_pos_encoding)
+        query_boxes = self._boxes(query, query_grid)
+        prompts = self._query_patch(query_boxes, self.class_head.dense0(query))
+        features, grid, vision = self._image_grid(pixel_values, interpolate_pos_encoding)
+        mask = torch.ones(prompts.shape[:2], dtype=torch.bool, device=prompts.device)
+        logits, classes = self.class_head(features, prompts, mask)
+        return OwlViTImageGuidedDetectionOutput(
+            logits=logits, target_pred_boxes=self._boxes(features, grid), query_pred_boxes=query_boxes,
+            image_embeds=features.unflatten(1, grid), query_image_embeds=query.unflatten(1, query_grid),
+            class_embeds=classes, vision_model_output=vision,
+        )
+
     @can_return_tuple
     def forward(self, input_ids, pixel_values, attention_mask=None, interpolate_pos_encoding=False, use_cache=False):
         batch = pixel_values.size(0)
         if not batch or input_ids.ndim != 2 or not input_ids.numel() or input_ids.size(0) % batch:
             raise ValueError("Provide the same positive number of text queries per image")
-        vision = self.owlvit.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding)
-        tokens = self.owlvit.vision_model.final_layernorm(vision.last_hidden_state)
-        features = self.layer_norm(tokens[:, 1:] * tokens[:, :1])
+        features, grid, vision = self._image_grid(pixel_values, interpolate_pos_encoding)
         text = self.owlvit.text_model(input_ids, attention_mask=attention_mask)
         queries = F.normalize(self.owlvit.text_projection(text.pooler_output), dim=-1).unflatten(0, (batch, -1))
         mask = input_ids[:, 0].gt(0).reshape(batch, -1)
         logits, classes = self.class_head(features, queries, mask)
-        patch = self.config.vision_config.patch_size
-        grid = tuple(size // patch for size in pixel_values.shape[-2:])
-        boxes = self.box_head(features)
         return OwlViTObjectDetectionOutput(
-            logits=logits, pred_boxes=(boxes + _box_bias(grid, boxes.device).to(boxes.dtype)).sigmoid(),
+            logits=logits, pred_boxes=self._boxes(features, grid),
             objectness_logits=None if self.objectness_head is None else self.objectness_head(features.detach()).squeeze(-1),
             text_embeds=queries, class_embeds=classes,
             image_embeds=features.unflatten(1, grid), text_model_output=text, vision_model_output=vision,

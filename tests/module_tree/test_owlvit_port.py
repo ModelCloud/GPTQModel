@@ -157,6 +157,17 @@ def test_owlvit_packed_reload(tmp_path, method, model, aliases):
         assert result["text_labels"] == [queries[i] for i in result["labels"].tolist()]
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+    if model is OwlViTForObjectDetection:
+        guided = packed.processor(images=images[:2], query_images=images[:2].flip(0)).to(torch.bfloat16)
+        with torch.inference_mode():
+            live = loaded.model.image_guided_detection(**guided)
+            saved = packed.model.image_guided_detection(**guided)
+        assert saved.logits.shape == (2, 64, 1) and saved.logits.isfinite().all()
+        torch.testing.assert_close(saved.logits, live.logits, atol=0, rtol=0)
+        torch.testing.assert_close(saved.target_pred_boxes, after.pred_boxes, atol=0, rtol=0)
+        torch.testing.assert_close(saved.query_pred_boxes, after.pred_boxes.flip(0), atol=0, rtol=0)
+        with pytest.raises(ValueError, match="one query"):
+            packed.model.image_guided_detection(guided.pixel_values, guided.query_pixel_values[:1])
     if model is Owlv2ForObjectDetection:
         assert after.objectness_logits.shape == (2, 64)
         torch.testing.assert_close(before.objectness_logits, after.objectness_logits, atol=0, rtol=0)
