@@ -387,16 +387,16 @@ class DenseAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.attn_heads = config.attn_heads
-        self.kv_heads = config.key_value_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.hidden_size // self.attn_heads
-        if self.attn_heads % self.kv_heads or self.head_dim * self.attn_heads != config.hidden_size:
+        if self.attn_heads % self.key_value_heads or self.head_dim * self.attn_heads != config.hidden_size:
             raise ValueError("Invalid dense attention head dimensions")
-        self.num_key_value_groups = self.attn_heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):

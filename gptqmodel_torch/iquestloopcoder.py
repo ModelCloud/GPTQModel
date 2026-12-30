@@ -55,8 +55,8 @@ class _IQuestAttn(nn.Module):
         super().__init__()
         self.config = config
         self.index = index
-        self.heads = heads
-        self.kv_heads = kv_heads
+        self.attn_heads = heads
+        self.key_value_heads = kv_heads
         self.head_dim = head_dim
         self.scaling = head_dim**-0.5
         width = config["hidden_size"]
@@ -240,8 +240,8 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             layers=config["layers_hidden"],
             passes=config["loop_num"],
             window=config["loop_window_size"],
-            heads=attn.heads,
-            kv_heads=attn.kv_heads,
+            attn_heads=attn.attn_heads,
+            key_value_heads=attn.key_value_heads,
             head_dim=attn.head_dim,
         )
         describe_text_model(self)
@@ -330,7 +330,7 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             rotations = self.rotary_embeddings(position_ids, hidden.dtype)
             attention_mask_explicit = is_additive_attn_mask(attention_mask)
             mask = prepare_attn_mask(
-                self.loop_geometry.heads,
+                self.loop_geometry.attn_heads,
                 attention_mask,
                 position_ids,
                 past,

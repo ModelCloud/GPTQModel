@@ -137,7 +137,7 @@ class _InternAttn(_Attn):
         nn.Module.__init__(self)
         self.index = index
         self.head_dim = head_dim
-        self.kv_heads = kv_heads
+        self.key_value_heads = kv_heads
         self.repeats = heads // kv_heads
         self.per_head_qk_norm = False
         self.scale = None
@@ -147,7 +147,7 @@ class _InternAttn(_Attn):
 
     def project_qkv(self, x):
         # Each KV group stores all its query heads followed by its own key and value.
-        fused = self.fused_qkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
+        fused = self.fused_qkv(x).reshape(*x.shape[:2], self.key_value_heads, self.repeats + 2, self.head_dim)
         query, key, value = fused.split((self.repeats, 1, 1), dim=-2)
         return query.flatten(2), key.flatten(2), value.flatten(2)
 

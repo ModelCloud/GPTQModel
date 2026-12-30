@@ -80,11 +80,11 @@ class IQuestLoopCoderAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
-        self.kv_heads = config.key_value_heads
+        self.key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        kv_width = self.kv_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
@@ -419,7 +419,7 @@ class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
         position_embeddings = (cos, sin)
         attention_mask_explicit = is_additive_attn_mask(attention_mask)
         attention_mask = prepare_attn_mask(
-            self.loop_geometry.heads,
+            self.loop_geometry.attn_heads,
             attention_mask,
             position_ids,
             past,
