@@ -30,6 +30,7 @@
 #endif
 
 #include <cmath>
+#include <cfloat>
 #include <cstdint>
 #include <tuple>
 #include <type_traits>
@@ -65,6 +66,11 @@ struct Code {
 
 __device__ __forceinline__ float shfl_xor(float v, int m) {
   return __shfl_xor_sync(FITQ_FULL_MASK, v, m, kWarp);
+}
+
+__device__ __forceinline__ bool block_any(bool pred) {
+  if (blockDim.x <= kWarp) return __any_sync(FITQ_FULL_MASK, pred) != 0;
+  return __syncthreads_or(pred) != 0;
 }
 
 __device__ __forceinline__ void warp_sync() {
@@ -217,7 +223,7 @@ __device__ __forceinline__ float to_f32<at::BFloat16>(at::BFloat16 v) {
 // ---------------------------------------------------------------------------
 template <typename T>
 __global__ void cutlass_rotate_in_kernel(const T* __restrict__ x, const uint32_t* __restrict__ signs, float* __restrict__ xr,
-                                 float* __restrict__ sum_parts, int K, int chunk, int rotate) {
+                                 float* __restrict__ sum_parts, int K, int chunk, int rotate, float pre) {
   extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
@@ -233,15 +239,37 @@ __global__ void cutlass_rotate_in_kernel(const T* __restrict__ x, const uint32_t
     v[i] = a;
   }
   if (rotate) fwht8(v, buf, chunk);
-  const float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
   float local = 0.f;
   if (live) {
-    float4* out = reinterpret_cast<float4*>(xr + static_cast<size_t>(m) * K + base + 8 * t);
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
       v[i] *= scale;
       local += v[i];
     }
+  }
+  if (rotate && block_any(!isfinite(local))) {
+    // The unguarded butterfly overflowed. Re-run this chunk with an exact
+    // power-of-two pre-scale; ordinary chunks never take this path.
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      float a = live ? to_f32(xm[8 * t + i]) : 0.f;
+      if ((sbits >> i) & 1u) a = -a;
+      v[i] = a * pre;
+    }
+    fwht8(v, buf, chunk);
+    scale = rsqrtf(static_cast<float>(chunk)) * static_cast<float>(chunk);
+    local = 0.f;
+    if (live) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        v[i] *= scale;
+        local += v[i];
+      }
+    }
+  }
+  if (live) {
+    float4* out = reinterpret_cast<float4*>(xr + static_cast<size_t>(m) * K + base + 8 * t);
     out[0] = make_float4(v[0], v[1], v[2], v[3]);
     out[1] = make_float4(v[4], v[5], v[6], v[7]);
   }
@@ -673,11 +701,12 @@ __device__ __noinline__ double recover_subnormal_terms(const RotationRepair& rep
   return acc;
 }
 
-template <typename T>
+template <typename T, bool PRESCALED>
 __global__ void cutlass_finish_kernel(const float* __restrict__ partial, int splits, int M, const float* __restrict__ sum_parts,
                               int n_sum_parts, const __half* __restrict__ s_row, const uint32_t* __restrict__ signs,
                               const float* __restrict__ bias, T* __restrict__ out, int N, int chunk, int rotate,
-                              int raw, float centre_frac, float unit, RotationRepair repair) {
+                              int raw, float centre_frac, float unit, float limit, float pre,
+                              RotationRepair repair) {
   extern __shared__ __attribute__((aligned(16))) float buf[];
   const int m = blockIdx.y;
   const int base = blockIdx.x * chunk;
@@ -709,11 +738,28 @@ __global__ void cutlass_finish_kernel(const float* __restrict__ partial, int spl
     }
     v[i] = a;
   }
-  if (rotate) fwht8(v, buf, chunk);
+  const bool do_rotate = PRESCALED || rotate;
+  bool wide = false;
+  if (do_rotate && !PRESCALED) {
+    float local_peak = 0.f;
+    if (live) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        local_peak = fmaxf(local_peak, fabsf(v[i]));
+      }
+    }
+    wide = block_any(local_peak >= limit);
+    if (wide && live) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i) v[i] *= pre;
+    }
+  }
+  if (do_rotate) fwht8(v, buf, chunk);
   if (!live) return;
-  const float scale = rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  float scale = do_rotate ? rsqrtf(static_cast<float>(chunk)) : 1.f;
+  if (PRESCALED || wide) scale *= static_cast<float>(chunk);
   const int n0 = base + 8 * t;
-  const uint32_t sbits = rotate ? (signs[n0 >> 5] >> (n0 & 31)) : 0u;
+  const uint32_t sbits = do_rotate ? (signs[n0 >> 5] >> (n0 & 31)) : 0u;
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
     float a = v[i] * scale;
@@ -754,11 +800,12 @@ std::tuple<at::Tensor, at::Tensor> fitq_rotate_in(const at::Tensor& x, const at:
   if (M == 0) return {xr, parts};
   const dim3 grid(static_cast<unsigned>(K / chunk), static_cast<unsigned>(M));
   const int threads = chunk_threads(static_cast<int>(chunk));
+  const float pre = 1.0f / static_cast<float>(chunk);
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, x.scalar_type(), "fitq_rotate_in", [&] {
     cutlass_rotate_in_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
         x.data_ptr<scalar_t>(), reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), xr.data_ptr<float>(),
-        parts.data_ptr<float>(), static_cast<int>(K), static_cast<int>(chunk), rotate ? 1 : 0);
+        parts.data_ptr<float>(), static_cast<int>(K), static_cast<int>(chunk), rotate ? 1 : 0, pre);
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {xr, parts};
@@ -995,14 +1042,31 @@ static at::Tensor fitq_finish_impl(
   if (M == 0) return out;
   const dim3 grid(static_cast<unsigned>(N / chunk), static_cast<unsigned>(M));
   const int threads = chunk_threads(static_cast<int>(chunk));
+  const float limit = FLT_MAX / static_cast<float>(chunk);
+  const float pre = 1.0f / static_cast<float>(chunk);
+  float unit_arg = static_cast<float>(unit);
+  // Raw output rotations fold the exact 1/chunk pre-scale into unit and
+  // restore it after the butterfly. Normal-range bits are unchanged, and the
+  // hot path needs no per-element range scan.
+  const bool prescaled = rotate && raw;
+  if (prescaled) unit_arg *= pre;
   auto stream = at::cuda::getCurrentCUDAStream();
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out_dtype, "fitq_finish", [&] {
-    cutlass_finish_kernel<scalar_t><<<grid, threads, chunk * sizeof(float), stream>>>(
-        partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
-        static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
-        reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
-        static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, raw ? 1 : 0, static_cast<float>(centre_frac),
-        static_cast<float>(unit), repair);
+    if (prescaled) {
+      cutlass_finish_kernel<scalar_t, true><<<grid, threads, chunk * sizeof(float), stream>>>(
+          partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
+          static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
+          reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
+          static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, raw ? 1 : 0, static_cast<float>(centre_frac),
+          unit_arg, limit, pre, repair);
+    } else {
+      cutlass_finish_kernel<scalar_t, false><<<grid, threads, chunk * sizeof(float), stream>>>(
+          partial.data_ptr<float>(), static_cast<int>(splits), static_cast<int>(M), sum_parts.data_ptr<float>(),
+          static_cast<int>(sum_parts.size(1)), reinterpret_cast<const __half*>(s_row.data_ptr<at::Half>()),
+          reinterpret_cast<const uint32_t*>(signs.data_ptr<int32_t>()), b, out.data_ptr<scalar_t>(),
+          static_cast<int>(N), static_cast<int>(chunk), rotate ? 1 : 0, raw ? 1 : 0, static_cast<float>(centre_frac),
+          unit_arg, limit, pre, repair);
+    }
   });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return out;

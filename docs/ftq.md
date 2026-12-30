@@ -112,6 +112,10 @@ The output dtype and rounding order are unchanged: bias and gated SiLU are still
 evaluated in FP32 before the single cast to the input dtype, and output-side
 rotations still use an FP32 tensor.
 
+The shared `hadamard_blocks` helper also keeps finite extreme rows finite: rows
+whose unnormalized butterfly could overflow use an exact power-of-two pre-scale
+and post-scale, while ordinary rows retain the previous bitwise result.
+
 ```mermaid
 flowchart LR
     subgraph OLD["Old portable forward"]

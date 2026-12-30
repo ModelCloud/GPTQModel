@@ -216,3 +216,33 @@ def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activatio
             torch.testing.assert_close(actual[::2], expected.expand((rows + 1) // 2, -1), rtol=0, atol=0)
             torch.testing.assert_close(actual[1::2], torch.zeros_like(actual[1::2]), rtol=0, atol=0)
     assert module._native_state is not None and "ops" in module._native_state
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize("rows", (8, 9, 65))
+def test_fitq_cuda_extreme_finite_activation_stays_finite(dtype, rows):
+    _ops()
+    n = k = 64
+    result = replace(
+        _result("t3", n, k),
+        # The rotated pre-output peak exceeds the unnormalized butterfly range
+        # even though the final inverse-rotated activation stays finite.
+        s_row=torch.full((n,), 0.05, dtype=torch.float16),
+    )
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=False)
+    module.pack(torch.nn.Linear(k, n, bias=False), fitq_result=result)
+    module.cuda().eval()
+
+    signs = module.signs("in").float()
+    x = (signs.unsqueeze(0).expand(rows, -1).clone() * 2.0**123).to(dtype=dtype).cuda()
+    weight = module.dequantize_weight().to(dtype=torch.float64)
+    expected = x.double() @ weight.t()
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode():
+        actual = module(x)
+    assert actual.dtype == dtype
+    assert torch.isfinite(actual).all()
+    rel = ((actual.double() - expected).norm() / expected.norm()).item()
+    assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel
+    assert module._native_state is not None and "ops" in module._native_state

@@ -1305,3 +1305,35 @@ def test_ftq_checks_cuda_ordinal_before_importing_triton(monkeypatch):
         assert len(attempts) == 1
     finally:
         ftq._is_gb10.cache_clear()
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_ftq_forward_keeps_extreme_finite_activation_finite(device, dtype):
+    layer = _portable_ftq_layer(16, 128, flags=_ROT_IN | _ROT_OUT, device=device)
+    # All-positive rotation signs make the constant row sign-aligned.
+    layer.signs_in.zero_()
+    layer.signs_out.zero_()
+    # Both the input and the rotated pre-output peak exceed the unnormalized
+    # butterfly range while the final inverse-rotated activation stays finite.
+    layer.scales.fill_(0.05)
+    x = torch.full((8, 128), 2.0**123, dtype=dtype, device=device)
+
+    weight = layer.dequantize_weight().to(device=device, dtype=torch.float64)
+    expected = x.double() @ weight.t()
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode():
+        actual = layer(x)
+    assert actual.dtype == dtype
+    assert torch.isfinite(actual).all()
+    rel = ((actual.double() - expected).norm() / expected.norm()).item()
+    assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel

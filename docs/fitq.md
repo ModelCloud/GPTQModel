@@ -310,6 +310,21 @@ by output-column tiling or fewer split-K partials regressed decode and prefill
 latency on RTX 4090, so that path is unchanged. See
 [the native audit note](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial).
 
+### Native kernel contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | Rotate activations by signed block Hadamard, decode FITQ trellis weights in the rotated basis, multiply, apply `unit * s_row`, inverse-rotate outputs, add optional bias and cast to the activation dtype. |
+| Regimes | `M=1..8` GEMV; `M=9..64` FP16/BF16 tensor-core MMA; `M>64` vendor GEMM (exact integer codes for 16-bit activations, FP32 weights for FP32); all `M` for FP32. `N` and `K` are multiples of 16. |
+| Dispatch domain | `FITQCudaLinear` is selected by `AUTO` on CUDA/ROCm when the JIT extension builds; missing extension falls back to `FITQLinear`. Explicit `backend="fitq_torch"` or `"fitq_cpu"` selects the reference decoders. Dtypes are FP16, BF16 and FP32; bits are 2, 2.5, 3, 3.5, 4, 5 and 6. |
+| Layouts | Packed int32 tile streams, FP16 `s_row`, packed int32 signs and optional FP32 bias. No auto padding; input and output widths must be multiples of 16. Input may be non-contiguous and is staged when required; output follows the input leading shape. |
+| Numerics | FP32 GEMV or FP16/BF16 tensor-core operands with FP32 accumulation; FP32 prefill weights and outputs; centre subtraction, scales, inverse rotation, bias and one final cast. Ordinary rows keep the unscaled Hadamard arithmetic in the Torch and non-raw paths. Extreme finite rows or chunks use an exact power-of-two pre-scale and matching post-scale so a finite normalized result stays finite. The raw native output path folds that exact pre-scale into `unit` and restores it after the butterfly, preserving normal-range rounding without a per-element scan. |
+| Determinism | Fixed reduction and split order, no atomics; repeated calls at the same shape are bitwise identical. |
+| Arch coverage | CUDA SM80+ and ROCm gfx1200/gfx1201. Validated on SM89 and gfx1201; other declared targets are compiled but not run here. |
+| Resources | Rotated activation copy plus a bounded partial buffer; the `M>64` prefill paths allocate a transient decoded-weight workspace and release it after the GEMM. Shared memory is `chunk * 4` bytes (up to 16 KiB) plus a small reduction array. |
+| Runtime contract | Eager `torch.ops` call on the current stream; the class declares graph capture and compilation unsupported. |
+| Selectability | `backend="fitq_torch"` forces the portable Torch decoder, `backend="fitq_cpu"` the native CPU decoder, and `backend="fitq_cuda"` the native GPU kernel; `AUTO` selects the native kernel when available. |
+
 ### GB10 (SM 12.1)
 
 GB10 is consumer Blackwell: it has no `tcgen05`, so FITQ keeps the warp-level
@@ -515,6 +530,28 @@ solver.
   unquantized.
 * The A8 activation route (`FORMAT.md` §9.2) is not implemented; inference is
   A16 (fp16/bf16/fp32 activations).
+
+### Finite extreme activations
+
+The unnormalized Walsh-Hadamard butterfly can grow by the block width before
+the final `1 / sqrt(block)` normalization. A finite activation row whose
+normalized projection is representable can therefore exceed the FP32 range
+inside the butterfly. The portable `hadamard_blocks` and
+`_hadamard_blocks_owned` helpers scale only rows whose peak can overflow; the
+native input rotation checks the result and retries overflowing chunks with an
+exact power-of-two pre-scale. The native output rotation folds the same exact
+pre-scale into `unit` on raw paths and restores it after the butterfly; the
+non-raw FP32 path uses a per-block peak guard. Torch rows that do not need
+scaling keep the previous arithmetic bit for bit, the raw native fold
+preserves normal-range rounding, and the Torch autograd path uses the same
+scaled functional butterfly.
+
+| Case | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Ordinary finite row or chunk | Unscaled butterfly | Same unscaled butterfly, bitwise unchanged |
+| Extreme finite row whose normalized projection fits | Intermediate sum overflows to `inf`/`nan` | Scale by the block's exact power-of-two inverse, then restore after normalization |
+| Native input rotation | FP32 butterfly without a range guard | Per-block finite check after the butterfly; overflowing chunks rerun with an exact power-of-two pre-scale |
+| Native output rotation | FP32 butterfly without a range guard | Raw paths fold an exact power-of-two pre-scale into `unit` and restore it after the butterfly; non-raw FP32 uses a per-block peak guard |
 
 ### Activation range before the native output rotation
 

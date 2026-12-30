@@ -23,6 +23,12 @@ from typing import Dict, Optional, Tuple
 import torch
 
 from ..utils.deterministic_order import deterministic_topk
+from ..utils.hadamard_numerics import (
+    butterfly_functional,
+    butterfly_inplace,
+    row_scales,
+    scale_rows,
+)
 
 
 _U32 = 0xFFFFFFFF
@@ -437,31 +443,19 @@ def hadamard_blocks(x: torch.Tensor, block: int) -> torch.Tensor:
         raise ValueError(f"FITQ: Hadamard block {block} must be a power of two dividing {n}")
     shape = x.shape
     y = x.reshape(-1, n // block, block)
+    pre, post = row_scales(y, block)
     if torch.is_grad_enabled() and x.requires_grad:
-        h = 1
-        while h < block:
-            y = y.reshape(y.shape[0], y.shape[1], block // (2 * h), 2, h)
-            a = y[..., 0, :]
-            b = y[..., 1, :]
-            y = torch.stack((a + b, a - b), dim=-2).reshape(y.shape[0], y.shape[1], block)
-            h *= 2
-        return (y * (1.0 / math.sqrt(block))).reshape(shape)
+        y = scale_rows(y, pre)
+        y = butterfly_functional(y, block)
+        return scale_rows(y * (1.0 / math.sqrt(block)), post).reshape(shape)
 
     # One working copy plus a half-size butterfly temp replaces the three
     # full-size intermediates of the out-of-place path.
     work = y.clone()
-    h = 1
-    while h < block:
-        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
-        a = view[..., 0, :]
-        b = view[..., 1, :]
-        old_a = a.clone()
-        a.add_(b)
-        b.neg_()
-        b.add_(old_a)
-        del old_a
-        h *= 2
+    work.mul_(pre.unsqueeze(-1))
+    butterfly_inplace(work, block)
     work.mul_(1.0 / math.sqrt(block))
+    work.mul_(post.unsqueeze(-1))
     return work.reshape(shape)
 
 
@@ -482,18 +476,11 @@ def _hadamard_blocks_owned(x: torch.Tensor, block: int) -> torch.Tensor:
         raise ValueError(f"FITQ: Hadamard block {block} must be a power of two dividing {n}")
     shape = x.shape
     work = x.reshape(-1, n // block, block)
-    h = 1
-    while h < block:
-        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
-        a = view[..., 0, :]
-        b = view[..., 1, :]
-        old_a = a.clone()
-        a.add_(b)
-        b.neg_()
-        b.add_(old_a)
-        del old_a
-        h *= 2
+    pre, post = row_scales(work, block)
+    work.mul_(pre.unsqueeze(-1))
+    butterfly_inplace(work, block)
     work.mul_(1.0 / math.sqrt(block))
+    work.mul_(post.unsqueeze(-1))
     return work.reshape(shape)
 
 
