@@ -228,6 +228,15 @@ def test_prox_l_infinity_groups_accumulates_beyond_fp32_range():
     )
 
 
+def test_prox_l_infinity_groups_preserves_large_fp64_ties():
+    values = torch.tensor([[1e308, -1e308], [3.0, -2.0]], dtype=torch.float64)
+    radii = torch.tensor([1e308, 0.5], dtype=torch.float64)
+    # Both tied magnitudes absorb half the first radius. Only the largest
+    # magnitude in the control row absorbs the second radius.
+    expected = torch.tensor([[5e307, -5e307], [2.5, -2.0]], dtype=torch.float64)
+    torch.testing.assert_close(prox_l_infinity_groups(values, radii), expected, rtol=1e-15, atol=0.0)
+
+
 def test_astro_one_step_raw_and_normalized_units():
     weight = torch.tensor([[3.0, -3.0, 1.0]], dtype=torch.float64)
     before = weight.clone()
@@ -486,6 +495,41 @@ def test_astro_raw_objective_scale_invariance():
         work_dtype=torch.float64,
     )
     torch.testing.assert_close(base, scaled, atol=1e-12, rtol=0.0)
+
+
+@pytest.mark.parametrize("exponent", [0, 127, -137])
+def test_astro_normalizes_hessian_before_narrowing(exponent):
+    weight = torch.tensor([[3.0, -1.0]])
+    # Rank-one Gram matrix: the normalized gradient couples both columns.
+    # At exponent 127 its entries fit FP32 but its largest eigenvalue does not.
+    scale = 2.0 ** exponent
+    hessian = torch.full((2, 2), scale, dtype=torch.float64).float()
+    expected = _oracle_astro(weight.numpy(), np.ones((2, 2)), beta=0.5, iterations=3, group_size=-1)
+    actual = astro_preprocess(weight, hessian, beta=0.5 * scale, iterations=3)
+    torch.testing.assert_close(actual, torch.from_numpy(expected).float(), atol=1e-6, rtol=0.0)
+    assert torch.equal(hessian.double(), torch.full((2, 2), scale, dtype=torch.float64))
+
+
+def test_astro_mps_solver_uses_host_for_fp64_operations():
+    weight = torch.tensor([[3.0, -1.0, 2.0]])
+    hessian = torch.tensor([[2.0, 0.5, 0.0], [0.5, 1.0, 0.25], [0.0, 0.25, 1.5]])
+    expected = _oracle_astro(weight.numpy(), hessian.numpy(), beta=0.6, iterations=3, group_size=2)
+    actual = astro_preprocess(
+        weight, hessian, beta=0.6, iterations=3, group_size=2, device="mps"
+    )
+    assert actual.device == weight.device
+    torch.testing.assert_close(actual, torch.from_numpy(expected).float(), atol=1e-6, rtol=0.0)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires an MPS device")
+def test_astro_mps_auto_returns_preprocessed_weight_to_mps():
+    weight = torch.tensor([[3.0, -1.0, 2.0]])
+    hessian = torch.tensor([[2.0, 0.5, 0.0], [0.5, 1.0, 0.25], [0.0, 0.25, 1.5]])
+    expected = _oracle_astro(weight.numpy(), hessian.numpy(), beta=0.6, iterations=3, group_size=2)
+    actual = astro_preprocess(weight.to("mps"), hessian.to("mps"), beta=0.6, iterations=3, group_size=2)
+    assert actual.device.type == "mps"
+    assert actual.dtype == weight.dtype
+    torch.testing.assert_close(actual.cpu(), torch.from_numpy(expected).float(), atol=1e-6, rtol=0.0)
 
 
 def test_astro_fp32_is_independent_of_cpu_autocast():

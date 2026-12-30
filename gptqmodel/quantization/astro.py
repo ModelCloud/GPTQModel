@@ -29,6 +29,7 @@ import torch
 
 from ..utils.linalg_warmup import torch_linalg_eigvalsh
 from ..utils.p2p import safe_move_to
+from ..utils.torch import as_torch_device
 
 
 # Bound the solver work plane and projection scratch per call.  The paper's
@@ -126,6 +127,14 @@ def prox_l_infinity_groups(
     magnitudes = values.abs()
     sorted_abs = torch.sort(magnitudes, dim=-1, descending=True, stable=True).values
     sorted64 = sorted_abs.to(torch.float64)
+    if values.dtype == torch.float64:
+        # Leave room for both the largest prefix sum and the active-set product.
+        # Each group scales independently, so ordinary and tiny groups keep
+        # their original precision even beside groups near FP64 overflow.
+        limit = torch.finfo(torch.float64).max / (2 * values.shape[-1])
+        scale = sorted64[..., :1].clamp_min(limit).div_(limit)
+        sorted64.div_(scale)
+        radius64 = radius64 / scale
     positions = torch.arange(
         1, values.shape[-1] + 1, dtype=torch.float64, device=values.device
     )
@@ -135,6 +144,8 @@ def prox_l_infinity_groups(
     index = (rho - 1.0).long().unsqueeze(-1)
     boundary_mass = prefix.gather(-1, index)
     theta = ((boundary_mass - radius64) / rho.unsqueeze(-1)).clamp_min_(0.0)
+    if values.dtype == torch.float64:
+        theta.mul_(scale)
     theta_work = theta.to(values.dtype)
     clipped = torch.maximum(torch.minimum(values, theta_work), -theta_work)
     keep = (radius64 <= 0.0).expand_as(values)
@@ -203,6 +214,7 @@ def astro_preprocess(
         hessian_scale: Multiplier converting ``hessian`` to the paper's ``H``.
         work_dtype: ``float32`` or ``float64`` for the iteration arithmetic.
         device: Optional solver device; ``None`` follows the Hessian device.
+            MPS requests use CPU for the solver's FP64 operations.
 
     The returned tensor has the source ``weight``'s dtype and device.  A zero
     Hessian, non-positive ``beta`` or zero iterations leave the weights
@@ -242,7 +254,9 @@ def astro_preprocess(
     if iterations == 0 or beta == 0.0 or weight.numel() == 0:
         return weight.detach().clone()
 
-    compute_device = hessian.device if device is None or device == "auto" else device
+    compute_device = hessian.device if device is None or device == "auto" else as_torch_device(device)
+    if compute_device.type == "mps":
+        compute_device = torch.device("cpu")
     hessian64 = safe_move_to(hessian, compute_device, dtype=torch.float64)
     diagonal = torch.diagonal(hessian64)
     diagonal_total = float(diagonal.sum())
@@ -266,13 +280,15 @@ def astro_preprocess(
     radii = ((beta / hessian_scale) / float(lambda_max)) * alpha
     if not bool(torch.isfinite(radii).all()):
         raise ValueError("Astro produced non-finite regularization radii.")
-    del eigenvalues, diagonal, hessian64
+    del eigenvalues, diagonal
 
-    h = safe_move_to(hessian, compute_device, dtype=work_dtype)
-    if h is not hessian:
-        if not _all_finite(h):
-            raise ValueError("Astro received non-finite values after Hessian dtype conversion.")
-    h = h / lambda_max if h is hessian else h.div_(lambda_max)
+    # The spectrum can exceed the iteration dtype even when every entry fits.
+    # Normalize before narrowing to preserve the Hessian feedback in that case.
+    hessian64 = (
+        hessian64 / lambda_max if hessian64 is hessian else hessian64.div_(lambda_max)
+    )
+    h = hessian64.to(dtype=work_dtype)
+    del hessian64
     if not _all_finite(h):
         raise ValueError("Astro produced non-finite normalized Hessian values.")
 

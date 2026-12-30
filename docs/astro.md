@@ -52,8 +52,8 @@ without it.
 | `beta` | `3e-5` | Coefficient of the activation-guided regularizer in the paper's original objective units (`H = X^T X`). `0` disables preprocessing. |
 | `iterations` | `200` | Number of proximal-gradient iterations. |
 | `solver` | `"gptq"` | Downstream weight solver: `"gptq"` or `"rtn"`. Both reuse the GPTQ checkpoint layout and kernels. |
-| `dtype` | `"float32"` | Iteration precision: `"float32"` or `"float64"`. Spectral eigenvalues and projection prefix sums are computed in FP64. |
-| `device` | `"auto"` | Solver device. `"auto"` follows the Hessian device; `"cpu"` can be used as a memory escape hatch. |
+| `dtype` | `"float32"` | Iteration precision: `"float32"` or `"float64"`. The spectral step and projection prefix sums use FP64. |
+| `device` | `"auto"` | Solver device. `"auto"` follows the Hessian device. MPS uses the CPU solver for the required FP64 arithmetic. |
 
 ## Algorithm
 
@@ -97,11 +97,12 @@ entries, eigenvalues, radii or results, as well as a nonzero Hessian whose
 largest eigenvalue is non-positive. The live module weight stays in its source
 dtype throughout.
 
-The solver evaluates `(U - W0) * (H / L)` in the configured iteration dtype
-under ambient autocast. Spectral eigenvalues and the projection prefix sums
-are always accumulated in FP64. An explicit solver device uses GPT-QModel's
-device transfer policy for inputs and returns the preprocessed copy to the
-weight's device.
+The solver computes the spectrum and normalizes `H / L` in FP64 before
+converting the normalized Hessian to the iteration dtype. The in-place
+matrix product preserves the iteration dtype under ambient autocast. Projection
+prefix sums use FP64, with rescaling for groups near the FP64 limit.
+The solver uses GPT-QModel's device transfer policy and returns the
+preprocessed copy to the weight's device.
 
 Group size `-1` (and any group size at least as wide as the input row) means
 one group per output row. A smaller positive group size splits each row into
@@ -145,13 +146,13 @@ bounded, and projection batches are sized so the input, sorted copy and FP64
 prefix-sum temporaries stay within the projection scratch budget. The full
 FP64 Hessian used for the eigenvalue solve and the normalized Hessian remain
 full-size because every row consumes them; for large Hessians that workspace
-is the memory floor. No persistent inference state or config field is added.
+is the memory floor. Astro adds no persistent inference state.
 
 ## Serialization and compatibility
 
 Astro serializes to `meta.astro` in `config.json`, reloads through both config
 factories, and is re-validated after every per-module override. It adds no
-`METHOD`, `FORMAT`, checkpoint field or inference kernel, and it does not
+`METHOD`, `FORMAT`, checkpoint tensor or inference kernel, and it does not
 change any packed tensor layout.
 
 Astro cannot be combined with another solver refinement (`gptaq`, `foem`,
