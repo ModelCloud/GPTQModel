@@ -12130,6 +12130,92 @@ the wide-block nodes fail with the 1024-column limit, the dispatch nodes see
 the Torch fallback or a second final-block call, and the fallback probe
 reports 12.0 MiB of rank-one scratch growth against the 10.0 MiB bound.
 
+## VPTQ CUDA dense decode scratch
+
+VPTQ's native dense path reconstructs weight rows from packed codebook indices
+before a GEMM. Two transients previously escaped the decode tiling:
+FP32 activations over an FP16 codebook decoded to a full FP16 weight and then
+staged a second full FP32 copy for the GEMM, and the wide FP16-overflow path
+materialized a full FP32 weight for every batch size. Both now stay bounded
+for decode-sized batches.
+
+### Old flow
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full weight and second activation-dtype copy"]
+        A0["VPTQCudaLinear.forward"] --> B0{"needs_wide?"}
+        B0 -->|yes| C0["_dequantize_cuda full FP32 weight"]
+        B0 -->|no| D0["_dequantize_cuda(out_dtype=rounding_dtype)"]
+        D0 --> E0["weight.to(dtype=x.dtype) second full copy"]
+        C0 --> F0["linear_wide_bias"]
+        E0 --> G0["linear_fp32_reduce"]
+    end
+```
+
+The FP16-overflow path also kept one full FP32 weight for decode-sized
+batches, and the widened-activation path staged both an FP16 and an FP32
+weight even when the layer exceeded the tile threshold.
+
+### New flow
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: single-pass widened decode and bounded FP32 tiles"]
+        A1["VPTQCudaLinear.forward"] --> B1{"needs_wide?"}
+        B1 -->|yes| C1{"rows <= 64 and weight > 80 MiB?"}
+        C1 -->|yes| D1["_dequantize_cuda(preserve_half_range=True, index range)"]
+        C1 -->|no| E1["_dequantize_cuda full FP32 weight"]
+        D1 --> F1["linear_wide_bias per tile; concatenate"]
+        E1 --> G1["linear_wide_bias"]
+        B1 -->|no| H1{"rows <= 64 and weight > 80 MiB?"}
+        H1 -->|yes| I1["_dequantize_cuda(out_dtype=x.dtype,<br/>preserve_half_range=rounding != x.dtype, index range)"]
+        H1 -->|no| J1["single-pass _dequantize_cuda(out_dtype=x.dtype,<br/>preserve_half_range=rounding != x.dtype)"]
+        I1 --> K1["linear_fp32_reduce per tile; concatenate"]
+        J1 --> L1["linear_fp32_reduce"]
+        G1 --> M1["adapter.apply once"]
+        F1 --> M1
+        K1 --> M1
+        L1 --> M1
+    end
+```
+
+`preserve_half_range=True` with an explicit `out_dtype` rounds each
+reconstructed codebook sum to the codebook storage dtype inside the kernel and
+writes the activation dtype directly, keeping finite FP16 overflow values
+wide. The FP32 tiles reserve 8 bytes per element in the 96 MiB tile budget
+(twice the 4-byte output, covering reduction staging), so 14336x4096 decode
+tiles stay near 56 MiB instead of 104 MiB or 233 MiB. Layers below the 80 MiB
+weight threshold and batches above 64 rows keep one full-width GEMM so small
+layers and large prefills do not pay extra launches.
+
+### Measurements
+
+Measured with `scripts/bench_vptq_cuda_scratch.py` on an NVIDIA GeForce RTX
+4090 (SM 8.9), torch 2.15.0+cu132, `CUDA_VISIBLE_DEVICES=3`, 20 iterations,
+shared host with other jobs on other GPUs and GPU 3 idle at 0% utilization.
+Peak is `torch.cuda.max_memory_allocated` above the module's packed weights;
+latency is the median CUDA-event time. Shape: `in_features=14336`,
+`out_features=4096`, `vector_len=8`, `num_centroids=16`, FP16 codebook.
+
+| Case | Rows | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| FP32 activation, no residual | 8 | 104.04 MiB | 55.92 MiB | 0.846 ms | 0.583 ms |
+| FP32 activation, no residual | 64 | 104.79 MiB | 56.66 MiB | 0.934 ms | 0.658 ms |
+| FP32 activation, no residual (prefill) | 512 | 352.12 MiB | 240.12 MiB | 2.153 ms | 1.800 ms |
+| Wide FP16 overflow, 4 residual centroids | 8 | 232.69 MiB | 56.32 MiB | 0.739 ms | 0.631 ms |
+| Wide FP16 overflow, 4 residual centroids | 64 | 236.62 MiB | 59.84 MiB | 0.750 ms | 0.708 ms |
+| Wide FP16 overflow, 4 residual centroids (prefill) | 512 | 268.12 MiB | 268.12 MiB | 1.739 ms | 1.740 ms |
+| FP16 activation, no residual (control) | 8 | 40.13 MiB | 40.13 MiB | 0.485 ms | 0.487 ms |
+
+The 4096x4096 FP32-activation decode is below the tile threshold and keeps one
+GEMM, but the single-pass kernel still cuts its peak from 104.25 MiB to
+72.25 MiB and latency from 0.270 ms to 0.182 ms. Tiled wide-path graph capture
+and replay are covered by
+`tests/kernels/test_vptq_cuda_wide_scratch.py`; the four tiled-decode and
+single-pass nodes fail on the pre-change tree and pass after the change. The full kernel
+contract and numerics are in [VPTQ CUDA dense decode tiling](vptq.md#cuda-dense-decode-tiling).
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -12266,6 +12352,11 @@ reports 12.0 MiB of rank-one scratch growth against the 10.0 MiB bound.
 - VPTQ portable packing widens one column block at a time, index unpacking
   reuses one extraction buffer, and residual decoding adds bounded index-row
   chunks; see [portable packing and decode scratch](vptq.md#portable-packing-and-decode-scratch).
+- VPTQ CUDA dense decode tiles FP32 weights for decode-sized batches in both
+  the codebook-rounding and wide FP16-overflow paths, and the widened
+  activation path rounds the codebook sum inside the kernel instead of staging
+  a second full weight; prefill-sized batches and layers below 80 MiB keep one
+  full-width GEMM; see [VPTQ CUDA dense decode scratch](#vptq-cuda-dense-decode-scratch).
 - Marlin and AWQ-Marlin zero-point preparation folds the column permutation
   into bounded row chunks and releases each padding/permutation staging tensor
   before allocating the next; only the final packed weights, scales and zero
