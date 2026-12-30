@@ -20,13 +20,13 @@ class DinoV2Embeddings(nn.Module):
     antialias = False
     interpolation_mode = "bicubic"
 
-    def __init__(self, config):
+    def __init__(self, config, *, patch_channels=None, position_grid=None):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.position_grid = config.image_size // config.patch_size
+        self.position_grid = position_grid if position_grid is not None else config.image_size // config.patch_size
         self.patch_embedding = nn.Conv2d(
-            config.channels, width, config.patch_size, stride=config.patch_size,
+            config.channels if patch_channels is None else patch_channels, width, config.patch_size, stride=config.patch_size,
         )
         self.class_embedding = nn.Parameter(torch.empty(1, 1, width))
         self.position_embedding = nn.Parameter(torch.empty(1, 1 + self.position_grid ** 2, width))

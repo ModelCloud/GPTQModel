@@ -224,6 +224,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0) | `segformer` |
@@ -1980,6 +1981,20 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### ViT Hybrid
+
+[Google ViT Hybrid Base BiT 384](https://huggingface.co/google/vit-hybrid-base-bit-384/tree/e8cc9d5fe904240b3b0035837daeabff06202bf2)
+uses a three-stage BiT backbone to produce a 24 × 24 feature grid. Load it
+with `model = GPTQModel.load("google/vit-hybrid-base-bit-384", device="cpu")`.
+For a PIL image, `model(**model.processor(image)).logits` returns ImageNet
+class scores. The processor resizes the shorter side to 384 pixels and
+takes a square center crop.
+
+For calibration, provide a list of `dict(model.processor(image))` samples.
+GPTQ and plain AWQ pack the six linear projections in each of 12 ViT
+blocks. The convolutional backbone, patch projection, embeddings, norms
+and classifier remain dense. AWQ does not fold scales.
 
 ### PVT Tiny
 

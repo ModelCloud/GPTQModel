@@ -448,6 +448,7 @@ from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
@@ -662,6 +663,7 @@ MODEL_MAP = {
     "siglip": SiglipQModel,
     "siglip2": Siglip2QModel,
     "vit": ViTQModel,
+    "vit-hybrid": ViTHybridQModel,
     "ijepa": IJepaQModel,
     "vit_msn": ViTMSNQModel,
     "vjepa2": VJEPA2QModel,

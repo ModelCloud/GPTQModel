@@ -320,6 +320,10 @@
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "vit-hybrid": {
+      "definition": "ViTHybridQModel",
+      "reason": "ViT Hybrid uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "dpt": {
       "definition": "DPTQModel",
       "reason": "DPT uses bidirectional ViT attention. Projection fusion remains unqualified."
