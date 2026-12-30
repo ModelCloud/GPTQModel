@@ -27,9 +27,10 @@ two different checkpoints (#6817: GAR local permutation; FITQ beam survivors).
 - **O3. Top-k is deterministic.** Use
   [`deterministic_topk`](../../gptqmodel/utils/deterministic_order.py), which
   returns the first `k` entries of a stable sort on every device for float
-  inputs of 32 bits or fewer. Do not hand-roll unique keys or
-  epsilon offsets: index-scaled epsilons fail on zero ties and change order
-  between nearly equal values.
+  inputs of 32 bits or fewer. Float64 inputs use a stable sort directly because
+  their order cannot be packed into the int64 key with an index tie-break. Do
+  not hand-roll unique keys or epsilon offsets: index-scaled epsilons fail on
+  zero ties and change order between nearly equal values.
 - **O4. Same inputs, same order.** The contract covers bit-identical inputs.
   It does not promise that CPU and CUDA *compute* the same Hessian; it promises
   that equal keys never decide by device.

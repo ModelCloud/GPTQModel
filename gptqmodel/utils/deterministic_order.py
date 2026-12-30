@@ -83,6 +83,9 @@ def deterministic_topk(
     unique-key path to avoid the host-sized ``nonzero()``. This is useful in a
     hot loop over small candidate sets. The float probe is cheaper for many
     wide or tie-free selections and remains the default.
+
+    Float64 inputs use a stable sort directly: their order does not fit the
+    int64 key packing that carries the index tie-break.
     """
 
     if values.dim() == 0:
@@ -93,6 +96,10 @@ def deterministic_topk(
         raise ValueError(f"deterministic_topk supports at most 2**31 entries along dim, got {size}")
     if k == 0 or size == 0:
         return torch.topk(values, k, dim=dim, largest=largest, sorted=True)
+
+    if values.is_floating_point() and values.element_size() > 4:
+        sorted_values, sorted_indices = torch.sort(values, dim=dim, descending=largest, stable=True)
+        return sorted_values.narrow(dim, 0, k), sorted_indices.narrow(dim, 0, k)
 
     moved = values.movedim(dim, -1)
     lead = moved.shape[:-1]

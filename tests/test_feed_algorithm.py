@@ -159,6 +159,22 @@ def test_feed_router_boundary_ties_match_cpu():
     assert torch.equal(route("cuda"), expected)
 
 
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_feed_fp64_router_weights_keep_tie_order(device):
+    weight = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=torch.float64, device=device)
+    router = _LinearRouter(weight, top_k=1)
+    norm = _RMSNorm(torch.ones(2), eps=1e-6).to(device)
+
+    chunks = list(iter_feed_chunks(router, norm, torch.float64, chunk_rows=8))
+    targets = torch.cat([chunk.targets for chunk in chunks])
+    selected = torch.cat([chunk.selected for chunk in chunks])
+    hit = torch.cat([chunk.hit for chunk in chunks])
+
+    assert targets.tolist() == [0, 1, 2, 2]
+    assert selected.flatten().tolist() == [0, 0, 2, 2]
+    assert hit.tolist() == [True, False, True, True]
+
+
 @pytest.mark.cpu
 def test_feed_top_k_two_matches_stable_sort_oracle():
     weight = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.8, 0.1], [0.1, 0.8]])

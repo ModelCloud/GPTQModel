@@ -113,6 +113,20 @@ def test_lower_precision_inputs_keep_their_order(dtype, device, prefer_direct):
     assert indices.tolist() == [5, 0, 3, 6, 1]
 
 
+@pytest.mark.parametrize("device,prefer_direct", ORDERING_PATHS)
+@pytest.mark.parametrize("kind", ["few_levels", "signed_zeros", "inf_mask", "nan"])
+@pytest.mark.parametrize("largest", [True, False])
+def test_float64_topk_matches_a_stable_sort(device, prefer_direct, kind, largest):
+    generator = torch.Generator().manual_seed(11692)
+    values = _inputs(kind, (7, 64), generator).double()
+
+    picked, indices = deterministic_topk(values.to(device), 5, dim=-1, largest=largest, prefer_direct=prefer_direct)
+    ref_values, ref_indices = _stable_reference(values, 5, -1, largest)
+
+    assert torch.equal(indices.cpu(), ref_indices)
+    torch.testing.assert_close(picked.cpu(), ref_values, rtol=0, atol=0, equal_nan=True)
+
+
 def test_float_keys_follow_float_order_and_merge_signed_zeros():
     values = torch.tensor([float("-inf"), -2.0, -1e-30, -0.0, 0.0, 1e-30, 3.0, float("inf"), float("nan")])
 
