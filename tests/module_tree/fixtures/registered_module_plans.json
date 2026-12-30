@@ -36,6 +36,7 @@
     "timesformer": "TimesformerQModel",
     "vit_mae": "ViTMAEQModel",
     "clip": "CLIPQModel",
+    "siglip": "SiglipQModel",
     "clipseg": "CLIPSegQModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
@@ -1921,6 +1922,17 @@
       ]
     },
     "CLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SiglipQModel/gptq": {
       "layers": ["vision_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

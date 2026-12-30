@@ -787,6 +787,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetTDTConfig": [
         "parakeet_tdt"
     ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig": [
+        "siglip"
+    ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
     ],

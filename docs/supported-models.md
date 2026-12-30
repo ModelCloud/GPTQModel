@@ -208,6 +208,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [SigLIP Base](#siglip-base) | `siglip` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
@@ -1591,6 +1592,22 @@ Calibrate with image-only rows such as `dict(model.processor(image))`.
 GPTQ and plain AWQ pack the four attention and two MLP projections in each
 of 12 vision blocks. The text tower, embedding layers, norms, both output
 projections and logit scale stay dense. No AWQ scales are folded.
+
+### SigLIP Base
+
+[Google SigLIP Base patch 16](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed)
+pairs a 224 by 224 image with text prompts. Load the paired checkpoint with
+`model = GPTQModel.load("google/siglip-base-patch16-224", device="cpu")`.
+For a PIL image, prepare `inputs = model.processor(images=image, text=["a photo of a dog", "a photo of a cat"], padding="max_length", return_tensors="pt")`.
+The text encoder pools the final position, so keep the released 64-token
+padding length. Use `model.model(**inputs).logits_per_image.sigmoid()`
+for independent scores per prompt. Tokenicer handles the text.
+
+Use image-only rows such as `dict(model.processor(images=image, return_tensors="pt"))`
+for calibration. Four-bit GPTQ and plain AWQ with group size 32 pack six
+projections in each of the 12 vision blocks. The pooling attention, text tower,
+patch and position embeddings, norms, and similarity parameters remain dense.
+This entry covers the paired SiglipModel checkpoint.
 
 ### CLIPSeg RD64 refined
 
