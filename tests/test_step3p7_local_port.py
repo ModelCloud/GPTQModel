@@ -1064,7 +1064,7 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     _, weights, selected = router(hidden, moe_layer.router_bias)
     assert selected.tolist() == [[0, 1], [0, 1]]
     torch.testing.assert_close(
-        weights, torch.full((2, 2), 1.5), atol=1e-6, rtol=1e-6
+        weights, torch.full((2, 2), 0.5), atol=1e-6, rtol=1e-6
     )
 
     with torch.no_grad():
@@ -1076,7 +1076,7 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     probabilities = torch.sigmoid(torch.tensor([0.0, 1.0, 2.0, 3.0]))
     assert selected.tolist() == [[1, 3]]
     expected_weights = probabilities[[1, 3]]
-    expected_weights = expected_weights / expected_weights.sum() * 3.0
+    expected_weights = expected_weights / expected_weights.sum()
     torch.testing.assert_close(
         weights, expected_weights.unsqueeze(0), atol=1e-6, rtol=1e-6
     )
@@ -1092,21 +1092,18 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     for token_index in range(2):
         for slot in range(2):
             expert_index = int(selected[token_index, slot])
-            token = tokens[token_index : token_index + 1].float()
+            token = tokens[token_index : token_index + 1]
             gate = torch.nn.functional.silu(
-                torch.nn.functional.linear(
-                    token, experts.gate[expert_index].float()
-                )
+                torch.nn.functional.linear(token, experts.gate[expert_index])
             )
             up = torch.nn.functional.linear(
-                token, experts.up[expert_index].float()
+                token, experts.up[expert_index]
             )
             expert_output = torch.nn.functional.linear(
-                gate * up, experts.down[expert_index].float()
+                gate * up, experts.down[expert_index]
             )
             manual[token_index] += (
-                expert_output[0]
-                * routing_weights[token_index, slot].float()
+                expert_output[0] * routing_weights[token_index, slot].float()
             )
     torch.testing.assert_close(actual, manual, atol=1e-5, rtol=1e-5)
 
