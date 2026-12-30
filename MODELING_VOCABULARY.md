@@ -571,7 +571,7 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attn_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. |
+| `attn_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
 | `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |

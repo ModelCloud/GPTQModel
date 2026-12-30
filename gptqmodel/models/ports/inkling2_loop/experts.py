@@ -35,13 +35,6 @@ from torch import nn
 
 from gptqmodel_torch.inkling2_layers import Inkling2LoopSoftcap, Inkling2LoopSoftcappedSwiGLU
 
-from ....utils.nvfp4_triton import (
-    dequant_mxfp8,
-    dequant_nvfp4,
-    mxfp8_w8a16_linear,
-    nvfp4_w4a16_linear,
-    scaled_wxa16_available,
-)
 from ....utils.refusion import RefusionContractError, assert_refusable
 from ..runtime import use_experts_implementation
 
@@ -214,6 +207,8 @@ class Inkling2LoopPackedExpertLinear(nn.Linear):
     def dequantize_weight(self) -> torch.Tensor:
         """Decode the packed payload into the dense bf16 quantization source."""
 
+        from ....utils.nvfp4_triton import dequant_mxfp8, dequant_nvfp4
+
         if self.fmt == "nvfp4":
             dense = dequant_nvfp4(
                 self.packed_weight, self.packed_scales, self.packed_global_scale
@@ -237,6 +232,8 @@ class Inkling2LoopPackedExpertLinear(nn.Linear):
         return self._materialize_dense_weight()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available
+
         if scaled_wxa16_available(x.device):
             if self.fmt == "nvfp4":
                 return nvfp4_w4a16_linear(
@@ -360,11 +357,15 @@ class Inkling2LoopPackedExperts(nn.Module):
         return amax[expert_idx].float() / outer.float().reshape(())
 
     def _matmul(self, x: torch.Tensor, weight, scales, global_scale=None) -> torch.Tensor:
+        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available
+
         if scaled_wxa16_available(x.device):
             if self.fmt == "nvfp4":
                 return nvfp4_w4a16_linear(x, weight, scales, global_scale)
             return mxfp8_w8a16_linear(x, weight, scales)
         # Reference decode for CPU / pre-Ampere: same math, dense tile.
+        from ....utils.nvfp4_triton import dequant_mxfp8, dequant_nvfp4
+
         if self.fmt == "nvfp4":
             dense = dequant_nvfp4(weight, scales, global_scale)
         else:
@@ -604,6 +605,8 @@ class Inkling2LoopPackedExperts(nn.Module):
     @torch.no_grad()
     def dequantize(self) -> "Inkling2LoopExperts":
         """Materialize a dense container (used for export and as a numerical oracle)."""
+
+        from ....utils.nvfp4_triton import dequant_mxfp8, dequant_nvfp4
 
         gate_up, down = [], []
         for expert_idx in range(self.num_experts):

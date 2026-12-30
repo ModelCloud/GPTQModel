@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 
-def _legacy_head_member(node):
+def _legacy_head_member(node, *, modeling=False):
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         value = node.value
@@ -28,6 +28,8 @@ def _legacy_head_member(node):
         name = node.args[1].value
     else:
         return None
+    if modeling and name in {"num_key_value_heads", "num_kv_heads"}:
+        return name
     if name in {"head_size", "attention_head_size", "attn_head_size"}:
         return name
     return None
@@ -50,11 +52,23 @@ def attention_head_size(self):
     ]
 
 
+def test_computed_kv_count_uses_canonical_member():
+    tree = ast.parse("""
+self.key_value_heads = config.num_key_value_heads
+self.num_key_value_heads = self.attn_heads // groups
+setattr(self, "num_kv_heads", 1)
+""")
+    assert sorted(name for node in ast.walk(tree) if (name := _legacy_head_member(node, modeling=True))) == [
+        "num_key_value_heads", "num_kv_heads",
+    ]
+
+
 def test_attention_module_vocabulary():
     root = Path(__file__).resolve().parents[1]
     models = root / "gptqmodel" / "models"
     definitions = models / "definitions"
     legacy_names = (
+        "kv_heads",
         "attention_heads",
         "attention_heads_per_layer",
         "num_attention_heads_per_partition",
@@ -92,7 +106,8 @@ def test_attention_module_vocabulary():
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            if "head_size" not in source and "self.width" not in source and not any(name in source for name in legacy_names):
+            modeling = path.name.startswith("modeling")
+            if not any(token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")):
                 continue
             tree = ast.parse(source)
             external = set()
@@ -101,8 +116,14 @@ def test_attention_module_vocabulary():
                     if isinstance(func, ast.FunctionDef) and func.name == "resolve_post_attn_layernorm":
                         external.update(ast.walk(func))
             for node in ast.walk(tree):
-                if name := _legacy_head_member(node):
+                if name := _legacy_head_member(node, modeling=modeling):
                     violations.append((str(path.relative_to(root)), node.lineno, name))
+                if isinstance(node, ast.ClassDef):
+                    for field in node.body:
+                        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name) and field.target.id == "kv_heads":
+                            violations.append((str(path.relative_to(root)), field.lineno, field.target.id))
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "kv_heads":
+                    violations.append((str(path.relative_to(root)), node.lineno, node.name))
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2:

@@ -279,10 +279,10 @@ class Step3p7Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
-        self.heads = (
+        self.attn_heads = (
             config.sliding_attn_heads if sliding else config.attn_heads
         )
-        self.kv_heads = (
+        self.key_value_heads = (
             config.sliding_attn_key_value_heads
             if sliding
             else config.key_value_heads
@@ -290,9 +290,9 @@ class Step3p7Attn(nn.Module):
         self.head_dim = (
             config.sliding_attn_head_dim if sliding else config.head_dim
         )
-        if self.heads % self.kv_heads:
+        if self.attn_heads % self.key_value_heads:
             raise ValueError("Attention heads must be divisible by key-value heads")
-        self.num_key_value_groups = self.heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         pre_attn_scalar = getattr(config, "query_pre_attn_scalar", None)
         self.scaling = (self.head_dim if pre_attn_scalar is None else pre_attn_scalar) ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -300,8 +300,8 @@ class Step3p7Attn(nn.Module):
         self.sliding_window = config.sliding_window if sliding else None
         self.use_rope = config.use_rope_layers[layer_idx]
 
-        q_width = self.heads * self.head_dim
-        kv_width = self.kv_heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
+        kv_width = self.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=False)
@@ -313,7 +313,7 @@ class Step3p7Attn(nn.Module):
             self.q_norm = None
             self.k_norm = None
         if config.use_head_wise_attn_gate:
-            self.gate = nn.Linear(config.hidden_size, self.heads, bias=False)
+            self.gate = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         else:
             self.gate = None
 
@@ -328,17 +328,17 @@ class Step3p7Attn(nn.Module):
         batch, length, _ = hidden_states.shape
         query = (
             self.q(hidden_states)
-            .view(batch, length, self.heads, self.head_dim)
+            .view(batch, length, self.attn_heads, self.head_dim)
             .transpose(1, 2)
         )
         key = (
             self.k(hidden_states)
-            .view(batch, length, self.kv_heads, self.head_dim)
+            .view(batch, length, self.key_value_heads, self.head_dim)
             .transpose(1, 2)
         )
         value = (
             self.v(hidden_states)
-            .view(batch, length, self.kv_heads, self.head_dim)
+            .view(batch, length, self.key_value_heads, self.head_dim)
             .transpose(1, 2)
         )
 

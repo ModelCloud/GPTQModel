@@ -1028,10 +1028,16 @@ def test_fused_center_encode_preserves_exact_sealed_payload(key_bits, value_bits
     for name, bits in (("k", key_bits), ("v", value_bits)):
         rotated = layer.cuda_backend.rotate_for_sealing(block[name], layer.signs)
         mean = rotated.mean(-2, keepdim=True)
-        _, residual, packed_mean, step, _, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
-        normalized, scale = layer.cuda_backend.normalize_residual(
-            residual, residual.std(-1, correction=0, keepdim=True),
-        )
+        # Build the unfused reference in Torch, independently of the CUDA
+        # encoder's centering, nibble packing and normalization kernels.
+        step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
+        levels = (mean / step.float()).round().clamp(-8, 7)
+        codes = (levels + 8).byte()
+        packed_mean = codes[..., ::2] | (codes[..., 1::2] << 4)
+        residual = rotated - levels * step.float()
+        rho = residual.std(-1, correction=0, keepdim=True)
+        normalized = (2 * residual) / torch.where(rho == 0, 1.0, rho)
+        scale = (rho * 0.5).bfloat16()
         expected = {
             name + "_codes": layer.cuda_backend.encode(normalized, bits, layer.book),
             name + "_mean": packed_mean,
@@ -1091,10 +1097,27 @@ def test_cuda_paired_rotation_prefix_matches_sliced_rows():
         pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.lazy_initialization(rows[:, :, :1], values[:, :, :1])
     expected = sealkv_cuda.rotate_pair_for_sealing_stacked(
-        rows[..., :16, :], values[..., :16, :], layer.signs,
+        rows[..., :16, :].contiguous(), values[..., :16, :].contiguous(), layer.signs,
     )
     actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows, values, layer.signs, tokens=16)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_cuda_paired_rotation_matches_torch(width, dtype):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _hadamard
+
+    if sealkv_cuda.driver is None:
+        pytest.skip("requires CUDA Python bindings")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        rows = torch.randn(2, 1, 3, 5, width, device="cuda", dtype=dtype)
+        signs = torch.randn(width, device="cuda").sign()
+        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows[0], rows[1], signs)
+        expected = _hadamard(rows) * (width**-0.5) * signs
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

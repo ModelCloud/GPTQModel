@@ -17,8 +17,8 @@ class IQuestLoopGeometry:
     layers: int
     passes: int
     window: int
-    heads: int
-    kv_heads: int
+    attn_heads: int
+    key_value_heads: int
     head_dim: int
 
 
@@ -82,8 +82,8 @@ class IQuestLoopState:
         self.layer_count = geometry.layers
         self.passes = geometry.passes
         self.window = geometry.window
-        self.heads = geometry.heads
-        self.kv_heads = geometry.kv_heads
+        self.attn_heads = geometry.attn_heads
+        self.key_value_heads = geometry.key_value_heads
         self.head_dim = geometry.head_dim
         self.expose_empty_local = expose_empty_local
         self.layer_states = [_LayerState() for _ in range(self.layer_count)]
@@ -113,9 +113,9 @@ class IQuestLoopState:
             raise ValueError(
                 f"{label} key and value shapes differ: {tuple(key.shape)} != {tuple(value.shape)}"
             )
-        if key.shape[1] != self.kv_heads or key.shape[-1] != self.head_dim:
+        if key.shape[1] != self.key_value_heads or key.shape[-1] != self.head_dim:
             raise ValueError(
-                f"{label} shape {tuple(key.shape)} does not match {self.kv_heads} KV heads of width "
+                f"{label} shape {tuple(key.shape)} does not match {self.key_value_heads} KV heads of width "
                 f"{self.head_dim}"
             )
         if not key.is_floating_point() or not value.is_floating_point():
@@ -685,8 +685,8 @@ class LoopCache:
             layers=self._state.layer_count,
             passes=self._state.passes,
             window=self._state.window,
-            heads=self._state.heads,
-            kv_heads=self._state.kv_heads,
+            attn_heads=self._state.attn_heads,
+            key_value_heads=self._state.key_value_heads,
             head_dim=self._state.head_dim,
         )
         if geometry != actual:

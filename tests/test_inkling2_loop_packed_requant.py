@@ -389,13 +389,15 @@ def test_packed_expert_linear_forwards_on_kernel_and_defers_dense_weight(monkeyp
     )
 
     calls = []
-    monkeypatch.setattr(E, "scaled_wxa16_available", lambda device=None: True)
+    from gptqmodel.utils import nvfp4_triton
+
+    monkeypatch.setattr(nvfp4_triton, "scaled_wxa16_available", lambda device=None: True)
 
     def fake_kernel(x, w_packed, w_scales, global_scale=1.0, **kwargs):
         calls.append((tuple(x.shape), tuple(w_packed.shape)))
         return torch.zeros(x.shape[:-1] + (w_packed.shape[0],), dtype=x.dtype)
 
-    monkeypatch.setattr(E, "nvfp4_w4a16_linear", fake_kernel)
+    monkeypatch.setattr(nvfp4_triton, "nvfp4_w4a16_linear", fake_kernel)
 
     out = leaf(torch.randn(3, 32, dtype=torch.bfloat16))
     assert calls == [((3, 32), (16, 16))]
@@ -417,7 +419,9 @@ def test_packed_expert_linear_falls_back_to_dense_bf16_without_kernel(monkeypatc
         weight=torch.zeros(16, 32, dtype=torch.float8_e4m3fn),
         scales=torch.full((16, 1), 127, dtype=torch.uint8),
     )
-    monkeypatch.setattr(E, "scaled_wxa16_available", lambda device=None: False)
+    from gptqmodel.utils import nvfp4_triton
+
+    monkeypatch.setattr(nvfp4_triton, "scaled_wxa16_available", lambda device=None: False)
 
     x = torch.randn(2, 32, dtype=torch.bfloat16)
     torch.testing.assert_close(

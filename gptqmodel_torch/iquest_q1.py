@@ -284,8 +284,8 @@ class _IQuestQ1Attn(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.index = index
-        self.heads = heads
-        self.kv_heads = kv_heads
+        self.attn_heads = heads
+        self.key_value_heads = kv_heads
         self.head_dim = head_dim
         self.repeats = heads // kv_heads
         self.layer_type = config["layer_types"][index]
@@ -313,9 +313,9 @@ class _IQuestQ1Attn(nn.Module):
 
     def forward(self, hidden, rotations, mask, cache, positions):
         batch, length, _ = hidden.shape
-        q = self.q(hidden).view(batch, length, self.heads, self.head_dim)
-        k = self.k(hidden).view(batch, length, self.kv_heads, self.head_dim)
-        v = self.v(hidden).view(batch, length, self.kv_heads, self.head_dim)
+        q = self.q(hidden).view(batch, length, self.attn_heads, self.head_dim)
+        k = self.k(hidden).view(batch, length, self.key_value_heads, self.head_dim)
+        v = self.v(hidden).view(batch, length, self.key_value_heads, self.head_dim)
         q = self.q_norm(q)
         k = self.k_norm(k)
         if rotations is not None:
@@ -333,7 +333,7 @@ class _IQuestQ1Attn(nn.Module):
             q, k, v, positions, key_positions, mask,
             window=self.window, scale=self.scale, sink_key=self.sink_key,
         )
-        context = context.transpose(1, 2).reshape(batch, length, self.heads * self.head_dim)
+        context = context.transpose(1, 2).reshape(batch, length, self.attn_heads * self.head_dim)
         return self.out(context)
 
 

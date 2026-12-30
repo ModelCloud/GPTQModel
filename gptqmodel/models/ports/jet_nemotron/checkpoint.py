@@ -27,6 +27,7 @@ def release_names(config):
     mlp_proj = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}
     for index, layer_type in enumerate(config.layer_types):
         layer = f"model.layers.{index}."
+        names[layer + "post_attn_layernorm.weight"] = layer + "post_attention_layernorm.weight"
         for projection, source in mlp_proj.items():
             names[layer + f"mlp.{projection}.weight"] = layer + f"mlp.{source}.weight"
         if layer_type == "linear_attention":

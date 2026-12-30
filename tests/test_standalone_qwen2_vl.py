@@ -773,8 +773,8 @@ def test_calibrated_qwen_vl_media_and_interleaved_decode(tmp_path, family, devic
 
 
 @pytest.mark.parametrize("family, counts, digest", [
-    ("glm4v", (744, 280), "5390cee5d309eba47ef8831e05293dcb8d6b6e22cd877845c378f47d5d7ad281"),
-    ("glm4v_moe", (18106, 17602), "81de05c8fa10e448eebe9f3222676d2419d5489776ee56355c52d459f9f0ac1b"),
+    ("glm4v", (744, 280), "1d235f02773e46d3d7ece7bed77a60e34ec1609b5ad2da69b74a37c93a813e61"),
+    ("glm4v_moe", (18106, 17602), "6f2796dac0b50fbb2ab4668da824a2ed72b1181871ef3b4118569c655d0ae9cc"),
 ])
 def test_glm4v_released_projection_inventory(family, counts, digest):
     from gptqmodel_torch.checkpoint import _source_shapes

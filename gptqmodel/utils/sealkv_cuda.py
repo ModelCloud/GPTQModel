@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """CUDA kernels for SealKV trellis encoding, replay and packed single-query attention."""
 
+import ctypes
+import functools
 import operator
 import threading
 from contextlib import nullcontext
+from pathlib import Path
 
 import torch
 
@@ -82,24 +85,6 @@ if tl is not None:
         safe_rho = tl.where(rho == 0.0, 1.0, rho)
         normalized = tl.div_rn(2.0 * conditioned, tl.expand_dims(safe_rho, AXIS))
         return normalized, rho
-
-    @jit
-    def _normalize_residual_rows(RESIDUAL, RHO, NORMALIZED, SCALE, D: tl.constexpr):
-        row = tl.program_id(0).to(tl.int64)
-        columns = tl.arange(0, D)
-        residual = tl.load(RESIDUAL + row * D + columns)
-        rho = tl.load(RHO + row)
-        gain = _residual_gain(tl.max(tl.abs(residual), 0))
-        if gain == 1.0:
-            # Match Torch's existing FP32 arithmetic on ordinary rows.
-            safe_rho = tl.where(rho == 0.0, 1.0, rho)
-            normalized = tl.div_rn(2.0 * residual, safe_rho)
-            scale = rho * 0.5
-        else:
-            normalized, conditioned_rho = _normalized_residual(residual, gain, D, 0)
-            scale = tl.div_rn(conditioned_rho * 0.5, gain)
-        tl.store(NORMALIZED + row * D + columns, normalized)
-        tl.store(SCALE + row, scale)
 
     @jit
     def _trellis_predecessors(errors, BRANCHES: tl.constexpr, STATES: tl.constexpr):
@@ -276,19 +261,6 @@ if tl is not None:
 def _check_book(book, device):
     if book.device != device or book.dtype != torch.float32 or book.shape != (1024,) or not book.is_contiguous():
         raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
-
-
-def normalize_residual(residual, rho):
-    """Return FP32 trellis operands and finite BF16 scales for CUDA rows."""
-    width = residual.shape[-1]
-    normalized = residual.new_empty(residual.shape)
-    scale = rho.new_empty(rho.shape, dtype=torch.bfloat16)
-    with torch.cuda.device(residual.device):
-        _normalize_residual_rows[(rho.numel(),)](
-            residual.contiguous(), rho.contiguous(), normalized, scale, width,
-            enable_fp_fusion=False,
-        )
-    return normalized, scale
 
 
 def encode(rows, bits, book):
@@ -935,46 +907,6 @@ if tl is not None:
     def _maximum_propagating_nan(a, b):
         return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
 
-    @jit
-    def _center_block(
-        X, MEAN, RESIDUAL, NORMALIZED, PACKED_MEAN, STEP, SCALE, RHO,
-        D: tl.constexpr, T: tl.constexpr,
-    ):
-        head = tl.program_id(0).to(tl.int64)
-        col = tl.arange(0, D)
-        mean = tl.load(MEAN + head * D + col)
-        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
-        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
-        step = tl.where(
-            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
-            9.183549615799121e-41,
-            step.to(tl.float32),
-        ).to(tl.bfloat16)
-        step_float = step.to(tl.float32)
-        denominator = tl.where(step_float == 0.0, 1.0, step_float)
-        level = tl.where(
-            step_float == 0.0,
-            0.0,
-            tl.clamp(
-                libdevice.nearbyint(tl.div_rn(mean, denominator)),
-                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
-            ),
-        )
-        # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
-        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
-        lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
-        tl.store(PACKED_MEAN + head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
-        tl.store(STEP + head, step)
-        offset = (head * T + tl.arange(0, T))[:, None] * D + col[None, :]
-        residual = tl.load(X + offset) - (level * step_float)[None, :]
-        tl.store(RESIDUAL + offset, residual)
-        gain = _residual_gain(tl.max(tl.abs(residual), 1))
-        normalized, rho = _normalized_residual(residual, gain, D, 1)
-        scale = tl.div_rn(rho * 0.5, gain)
-        tl.store(RHO + head * T + tl.arange(0, T), tl.div_rn(rho, gain))
-        tl.store(NORMALIZED + offset, normalized)
-        tl.store(SCALE + head * T + tl.arange(0, T), scale)
-
     @jit(do_not_specialize=["ROW_BASE"])
     def _fit_scale_block(
         NORMALIZED, CODES, BOOK, SCALE, ROW_BASE,
@@ -1169,42 +1101,6 @@ if tl is not None:
         signs = tl.load(SIGNS + col)
         values = _rotate_vector(values, signs, col, LOG_D, INVERSE)
         tl.store(OUT + offset, values)
-
-    @jit
-    def _rotate_pair_rows(
-        XK, XV, SIGNS, OK, OV, D: tl.constexpr, LOG_D: tl.constexpr,
-        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
-        BATCHES: tl.constexpr = 0,
-    ):
-        row = tl.program_id(0)
-        which = tl.program_id(1)
-        col = tl.arange(0, D)
-        offset = row.to(tl.int64) * D + col
-        if BATCHES:
-            span = BATCHES * HEADS * TOKENS
-            group = row.to(tl.int64) // span
-            rem = row.to(tl.int64) % span
-            batch = rem // (HEADS * TOKENS)
-            head = (rem // TOKENS) % HEADS
-            token = rem % TOKENS
-            source = (
-                group * strides[0] + batch * strides[1] + head * strides[2]
-                + token * strides[3] + col * strides[4]
-            )
-        elif HEADS:
-            batch = row.to(tl.int64) // (HEADS * TOKENS)
-            head = row // TOKENS % HEADS
-            token = row % TOKENS
-            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
-        else:
-            source = offset
-        signs = tl.load(SIGNS + col)
-        if which == 0:
-            values = _rotate_vector(tl.load(XK + source), signs, col, LOG_D, False)
-            tl.store(OK + offset, values)
-        else:
-            values = _rotate_vector(tl.load(XV + source), signs, col, LOG_D, False)
-            tl.store(OV + offset, values)
 
     @jit
     def _unseal_tile(
@@ -1844,22 +1740,6 @@ if tl is not None:
         tl.store(OUT + qrow.to(tl.int64) * D + col, out)
 
 
-def center_for_sealing(rotated, mean):
-    tokens, width = rotated.shape[-2:]
-    residual = torch.empty_like(rotated)
-    normalized = torch.empty_like(rotated)
-    packed_mean = mean.new_empty((*mean.shape[:-1], width // 2), dtype=torch.uint8)
-    step = mean.new_empty((*mean.shape[:-1], 1), dtype=torch.bfloat16)
-    rho = rotated.new_empty((*rotated.shape[:-1], 1))
-    scale = rotated.new_empty((*rotated.shape[:-1], 1), dtype=torch.bfloat16)
-    with torch.cuda.device(rotated.device):
-        _center_block[(mean.numel() // width,)](
-            rotated, mean, residual, normalized, packed_mean, step, scale, rho,
-            width, tokens, enable_fp_fusion=False,
-        )
-    return normalized, residual, packed_mean, step, scale, rho
-
-
 def _rotation_input(rows, tokens=None):
     layout = ()
     if rows.ndim == 5 and not rows.is_contiguous():
@@ -1905,6 +1785,26 @@ def rotate_for_sealing(rows, signs):
     return out
 
 
+try:
+    from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
+except ImportError:
+    driver = None
+
+
+_PAIR_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/rotate.cu"
+_PAIR_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 9
+_PAIR_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
+
+
+@functools.cache
+def _pair_kernel(device, dtype, width, strided):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_PAIR_SOURCE, b"cutlass_sealkv_rotate_pair", [
+        f"-arch=sm_{major}{minor}", f"-DTYPE={_PAIR_DTYPES.index(dtype)}",
+        f"-DSCALE={width**-0.5}f", f"-DD={width}", f"-DSTRIDED={int(strided)}",
+    ])
+
+
 def rotate_pair_for_sealing(rows_k, rows_v, signs):
     """Rotate equal-shaped key and value rows in one paired launch."""
     out = rotate_pair_for_sealing_stacked(rows_k, rows_v, signs)
@@ -1926,60 +1826,33 @@ def rotate_pair_for_sealing_stacked(
     rows_v, layout_v = _rotation_input(rows_v, tokens)
     if layout_k != layout_v:
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
-    strides, batches, heads, token_count = layout_k if layout_k else ((), 0, 0, 0)
+    if not out.numel():
+        return out
+    if not rows_k.is_cuda or torch.version.hip is not None or width not in (8, 16, 32, 64, 128, 256):
+        raise ValueError("SealKV paired rotation requires CUDA rows of power-of-two width 8 through 256")
+    if signs.device != rows_k.device or signs.numel() != width or not signs.is_contiguous():
+        raise ValueError("SealKV rotation needs one contiguous sign per column on the input device")
+    if driver is None or rows_k.dtype not in _PAIR_DTYPES or signs.dtype != torch.float32:
+        # The single-row path also handles installations without CUDA bindings.
+        for dest, src in zip(out, (rows_k, rows_v), strict=True):
+            dest.copy_(rotate_for_sealing(src if tokens is None else src[..., :tokens, :], signs))
+        return out
+    strides, batches, heads, token_count = layout_k or ((0,) * 5, 0, 0, 0)
+    if len(strides) == 4:
+        batches = rows_k.shape[0]
+        strides = (0, *strides)
     device = rows_k.device.index
-    log_dim = width.bit_length() - 1
-    signature = (
-        (
-            (rows_k.dtype, True),
-            (rows_v.dtype, True),
-            (signs.dtype, True),
-            (torch.float32, True),
-            (torch.float32, True),
-        )
-        if internal_aligned
-        else (
-            _tensor_sig(rows_k),
-            _tensor_sig(rows_v),
-            _tensor_sig(signs),
-            (torch.float32, True),
-            (torch.float32, True),
-        )
+    nrows = out.numel() // (2 * width)
+    pointers = (
+        _cached_pointers(pointer_cache, 4, (rows_k, rows_v, signs))
+        if pointer_cache is not None else (rows_k.data_ptr(), rows_v.data_ptr(), signs.data_ptr())
     )
-    if pointer_cache is not None:
-        rk_ptr, rv_ptr, signs_ptr = _cached_pointers(
-            pointer_cache, 4, (rows_k, rows_v, signs),
-        )
-        out_ptr = out.data_ptr()
-        out1_ptr = out_ptr + out[0].numel() * 4
-        direct_args = (
-            rk_ptr, rv_ptr, signs_ptr, out_ptr, out1_ptr,
-            width, log_dim, strides, heads, token_count, batches,
-        )
-    else:
-        direct_args = None
+    args = (*pointers, out.data_ptr(), nrows, batches or 1, heads, token_count, *strides)
     with _device_context(device):
-        _launch(
-            _rotate_pair_rows,
-            (out.numel() // (2 * width), 2),
-            (
-                rows_k, rows_v, signs, out[0], out[1],
-                width, log_dim, strides, heads, token_count, batches,
-            ),
-            (
-                "rotate_pair",
-                signature,
-                width,
-                log_dim,
-                strides,
-                heads,
-                token_count,
-                batches,
-            ),
-            _current_stream(device),
-            device,
-            direct_args=direct_args,
-        )
+        _, kernel = _pair_kernel(device, rows_k.dtype, width, bool(layout_k))
+        _check(driver.cuLaunchKernel(
+            kernel, (nrows + 3) // 4, 2, 1, 128, 1, 1, 0, _current_stream(device), (args, _PAIR_TYPES), 0,
+        ))
     return out
 
 
