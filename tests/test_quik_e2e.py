@@ -138,12 +138,21 @@ def test_quik_tiny_model_quantize_save_reload_resave(tmp_path):
 
 
 @pytest.mark.parametrize("activation_bits", [4, 16])
-def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits):
+@pytest.mark.parametrize("placement", ["zero", "half_step", "override"])
+def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits, placement):
     source_dir = tmp_path / f"source-{activation_bits}"
     _tiny_qwen2(source_dir, seed=activation_bits)
+    options = {
+        "zero": {"kept_columns": 0},
+        "half_step": {"keep_ratio": 5 / 64},
+        "override": {
+            "kept_columns": 4,
+            "dynamic": {r"+:^model\.layers\.0\.self_attn\.q$": {"keep_ratio": 5 / 64}},
+        },
+    }[placement]
     qcfg = QuikConfig(
         bits=4,
-        kept_columns=3,
+        **options,
         activation_bits=activation_bits,
         offload_to_disk=False,
         device="cpu",
@@ -169,3 +178,6 @@ def test_quik_a4_and_a16_round_trip(tmp_path, activation_bits):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
+    q_proj = reloaded.model.get_submodule("model.layers.0.self_attn.q")
+    assert isinstance(q_proj, QUIKLinear)
+    assert q_proj.kept_columns == (0 if placement == "zero" else 3)

@@ -11,7 +11,6 @@ bits and corrected with a static per-output row sum.
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
@@ -19,13 +18,16 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 
 from ..utils.fallback import should_use_fallback
+from ..utils.p2p import safe_move_to
 from .config import QuikConfig
-from .gptq import GPTQ
+from .device_order import ordered_partial_devices
+from .gptq import GPTQ, conv_patch_matrix
 from .quik_codec import (
     LAYOUT_ID,
     compute_row_scales,
     payload_bytes,
     quantize_codes,
+    resolve_quik_kept_columns,
     stored_bpw,
 )
 
@@ -57,29 +59,7 @@ class QUIKQuantResult:
 def resolve_kept_columns(qcfg: QuikConfig, in_features: int) -> int:
     """Resolve the number of full-precision columns for one projection."""
 
-    if isinstance(in_features, bool) or not isinstance(in_features, int) or in_features <= 0:
-        raise ValueError(f"QUIK in_features must be positive, got {in_features!r}.")
-    explicit = getattr(qcfg, "kept_columns", None)
-    if explicit is not None:
-        if isinstance(explicit, bool) or not isinstance(explicit, int):
-            raise ValueError("QUIK kept_columns must be an integer or None.")
-        if explicit < 0 or explicit > in_features:
-            raise ValueError(
-                f"QUIK kept_columns={explicit} must lie in [0, {in_features}]."
-            )
-        return explicit
-    ratio = getattr(qcfg, "keep_ratio", 0.0)
-    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
-        raise ValueError("QUIK keep_ratio must be a finite number in [0, 1].")
-    ratio = float(ratio)
-    if not math.isfinite(ratio) or ratio < 0.0 or ratio > 1.0:
-        raise ValueError("QUIK keep_ratio must be a finite number in [0, 1].")
-    if ratio == 0.0:
-        return 0
-    if ratio == 1.0:
-        return in_features
-    count = int(math.floor(ratio * in_features + 0.5))
-    return max(0, min(in_features, count))
+    return resolve_quik_kept_columns(in_features, qcfg.kept_columns, qcfg.keep_ratio)
 
 
 def quik_permutation(act_scales: torch.Tensor, kept_columns: int) -> torch.Tensor:
@@ -161,7 +141,7 @@ class QUIK(GPTQ):
 
     def __init__(self, module, qcfg=None, region_timer=None):
         super().__init__(module=module, qcfg=qcfg, region_timer=region_timer)
-        self._quik_act_scales: Optional[torch.Tensor] = None
+        self._quik_activation_partials = {}
 
     def process_batch(self, inp, batch_index=None, out=None, row_weights=None):
         result = super().process_batch(
@@ -170,25 +150,48 @@ class QUIK(GPTQ):
             out=out,
             row_weights=row_weights,
         )
-        if (
-            not isinstance(self.module, torch.nn.Embedding)
-            and torch.is_tensor(inp)
-            and inp.numel() > 0
-        ):
-            columns = int(self.columns)
-            flat = inp.reshape(-1, inp.shape[-1])
-            if flat.shape[-1] == columns:
-                col_max = flat.detach().abs().amax(dim=0).to(torch.float32)
-                if self._quik_act_scales is None:
-                    # Keep the capture tensor on the activation device.  The
-                    # module weight may still be a meta placeholder while
-                    # calibration inputs are being captured.
-                    self._quik_act_scales = col_max
-                else:
-                    if self._quik_act_scales.device != col_max.device:
-                        self._quik_act_scales = self._quik_act_scales.to(col_max.device)
-                    torch.maximum(self._quik_act_scales, col_max, out=self._quik_act_scales)
+        if result[0] and not isinstance(self.module, torch.nn.Embedding):
+            if isinstance(self.module, torch.nn.modules.conv._ConvNd):
+                flat = conv_patch_matrix(self.module, inp)
+            else:
+                flat = inp.reshape(-1, inp.shape[-1])
+            col_max = flat.detach().abs().amax(dim=0).float()
+            if self._tp_pad_cols:
+                col_max = torch.nn.functional.pad(col_max, (0, self._tp_pad_cols))
+            device = col_max.device
+            with self.lock:
+                partial = self._quik_activation_partials.get(device)
+                if partial is not None:
+                    previous, ready = partial
+                    if ready is not None:
+                        stream = torch.cuda.current_stream(device)
+                        stream.wait_event(ready)
+                        previous.record_stream(stream)
+                    col_max = torch.maximum(previous, col_max)
+                ready = self._cuda_event_for(device)
+                if ready is not None:
+                    ready.record(torch.cuda.current_stream(device))
+                self._quik_activation_partials[device] = (col_max, ready)
         return result
+
+    def _activation_scales(self, weight: torch.Tensor) -> torch.Tensor:
+        device = weight.device
+        scales = None
+        for source in ordered_partial_devices(self._quik_activation_partials):
+            partial, ready = self._quik_activation_partials[source]
+            if ready is not None:
+                stream = torch.cuda.current_stream(source)
+                stream.wait_event(ready)
+                partial.record_stream(stream)
+            partial = safe_move_to(partial, device)
+            scales = partial if scales is None else torch.maximum(scales, partial)
+        if scales is None:
+            return weight.abs().amax(dim=0)
+        return scales
+
+    def free(self):
+        self._quik_activation_partials.clear()
+        super().free()
 
     def quantize(self, blocksize: int = _BLOCK_SIZE):
         del blocksize
@@ -291,7 +294,7 @@ class QUIK(GPTQ):
             stats=stats,
         )
         self.H = None
-        self._quik_act_scales = None
+        self._quik_activation_partials.clear()
         self._quik_used_damp = None
         self._device_hessian_partials.clear()
         self._device_hessian_partial_ready.clear()
@@ -326,11 +329,7 @@ class QUIK(GPTQ):
         weight: torch.Tensor,
         activation_bits: int,
     ):
-        rows_sum = (
-            (codes.to(torch.float32) * scales.to(torch.float32).unsqueeze(1))
-            .sum(dim=1)
-            .to(source_dtype)
-        )
+        rows_sum = codes.sum(dim=1, dtype=torch.int64).float() * scales.float()
         if not bool(torch.isfinite(rows_sum).all()):
             raise ValueError("QUIK row sums overflow the storage dtype.")
         quantized, avg_loss = self._quantized_weight_and_loss(
@@ -402,14 +401,7 @@ class QUIK(GPTQ):
         activation_bits: int,
     ):
         target_device = weight.device
-        if (
-            self._quik_act_scales is not None
-            and self._quik_act_scales.numel() == self.columns
-        ):
-            act_scales = self._quik_act_scales.to(weight.device)
-        else:
-            act_scales = weight.to(torch.float32).abs().amax(dim=0)
-        perm = quik_permutation(act_scales, kept_columns).to(target_device)
+        perm = quik_permutation(self._activation_scales(weight), kept_columns)
         inv_perm = self._inverse_permutation(perm, target_device)
         perm_long = perm.to(torch.long)
         low_columns = self.columns - kept_columns

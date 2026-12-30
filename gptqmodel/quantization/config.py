@@ -60,7 +60,12 @@ from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
 from .owq_codec import OWQ_BITS, OWQ_LAYOUT_VERSION
-from .quik_codec import QUIK_ACTIVATION_BITS, QUIK_BITS, QUIK_LAYOUT_VERSION
+from .quik_codec import (
+    QUIK_ACTIVATION_BITS,
+    QUIK_BITS,
+    QUIK_LAYOUT_VERSION,
+    resolve_quik_column_options,
+)
 from .recast_codec import (
     RECAST_LAYOUT_VERSION,
     recast_mode_for,
@@ -6362,7 +6367,11 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         config.weak_columns = resolved_cfg.get("weak_columns")
         if hasattr(config, "target_bpw"):
             config.target_bpw = None
-    if hasattr(config, "kept_columns"):
+    if isinstance(config, QuikConfig):
+        config.kept_columns, config.keep_ratio = resolve_quik_column_options(
+            config.kept_columns, config.keep_ratio, resolved_cfg.overrides
+        )
+    elif hasattr(config, "kept_columns"):
         kept_columns = resolved_cfg.get("kept_columns", None)
         if kept_columns is not None:
             config.kept_columns = kept_columns
@@ -15872,10 +15881,8 @@ class QuikConfig(GPTQConfig):
             "layout_version": self.layout_version,
             "activation_bits": self.activation_bits,
         }
-        if self.kept_columns is not None:
-            kwargs["kept_columns"] = self.kept_columns
-        else:
-            kwargs["keep_ratio"] = self.keep_ratio
+        kwargs["kept_columns"] = self.kept_columns
+        kwargs["keep_ratio"] = self.keep_ratio
         return kwargs
 
 

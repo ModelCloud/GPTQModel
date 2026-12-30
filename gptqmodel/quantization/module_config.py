@@ -32,6 +32,7 @@ from .config import (
     quant_bits_width,
     resolve_quant_format,
 )
+from .quik_codec import resolve_quik_column_options
 
 
 _PACK_DTYPES = frozenset({torch.int8, torch.int16, torch.int32, torch.int64})
@@ -252,10 +253,9 @@ def resolve_module_constructor_config(
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
         elif format == FORMAT.QUIK:
-            if "kept_columns" in overrides and overrides["kept_columns"] is not None:
-                options["kept_columns"] = int(overrides["kept_columns"])
-            if "keep_ratio" in overrides and overrides["keep_ratio"] is not None:
-                options["keep_ratio"] = float(overrides["keep_ratio"])
+            options["kept_columns"], options["keep_ratio"] = resolve_quik_column_options(
+                options.get("kept_columns"), options.get("keep_ratio", 0.0), overrides
+            )
             if "activation_bits" in overrides:
                 options["activation_bits"] = int(overrides["activation_bits"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):

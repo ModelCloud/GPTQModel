@@ -44,12 +44,40 @@ def _validate_nonnegative_int(value, name: str) -> int:
     return value
 
 
+def resolve_quik_column_options(kept_columns, keep_ratio, overrides):
+    """Resolve count and ratio overrides for both quantization and reload."""
+
+    if "kept_columns" in overrides:
+        kept_columns = overrides["kept_columns"]
+    elif "keep_ratio" in overrides:
+        kept_columns = None
+    return kept_columns, overrides.get("keep_ratio", keep_ratio)
+
+
+def resolve_quik_kept_columns(in_features: int, kept_columns: Optional[int], keep_ratio: float) -> int:
+    """Resolve one projection's tail width, rounding half up."""
+
+    in_features = _validate_positive_int(in_features, "in_features")
+    if kept_columns is None:
+        if (
+            isinstance(keep_ratio, bool)
+            or not isinstance(keep_ratio, (int, float))
+            or not 0.0 <= keep_ratio <= 1.0
+        ):
+            raise ValueError("QUIK keep_ratio must be a finite number in [0, 1].")
+        return math.floor(keep_ratio * in_features + 0.5)
+    kept_columns = _validate_nonnegative_int(kept_columns, "kept_columns")
+    if kept_columns > in_features:
+        raise ValueError(f"QUIK kept_columns must lie in [0, {in_features}].")
+    return kept_columns
+
+
 def packed_words(columns: int, bits: int) -> int:
     """Number of int32 words per output row for ``columns`` codes."""
 
     columns = _validate_nonnegative_int(columns, "columns")
     bits = _validate_bits(bits)
-    return math.ceil(columns * bits / 32)
+    return (columns * bits + 31) // 32
 
 
 def packed_bytes(columns: int, bits: int) -> int:
@@ -121,17 +149,19 @@ def unpack_codes(qweight: torch.Tensor, rows: int, columns: int, bits: int) -> t
             if bool(((qweight[:, -1].to(torch.int64) & 0xFFFFFFFF & tail_mask) != 0).any()):
                 raise ValueError("QUIK packed codes have non-zero padding bits.")
 
-    per_word = 32 // bits
-    mask = (1 << bits) - 1
-    sign_bit = 1 << (bits - 1)
-    full = 1 << bits
-    words = qweight.to(torch.int64) & 0xFFFFFFFF
-    shifts = torch.arange(per_word, dtype=torch.int64, device=qweight.device) * bits
-    fields = (words.unsqueeze(2) >> shifts.unsqueeze(0).unsqueeze(0)) & mask
-    value = fields.reshape(rows, words.shape[1] * per_word)[:, :columns]
-    value = torch.where(value >= sign_bit, value - full, value)
-    out = value.to(torch.int8).contiguous()
-    return out
+    return unpack_validated_codes(qweight, columns, bits, torch.int8)
+
+
+def unpack_validated_codes(
+    qweight: torch.Tensor, columns: int, bits: int, dtype: torch.dtype
+) -> torch.Tensor:
+    """Sign-extend the fields of an already validated int32 payload."""
+
+    shifts = torch.arange(32 - bits, -1, -bits, dtype=torch.int32, device=qweight.device)
+    # Moving each field's sign bit to bit 31 makes the arithmetic right shift
+    # restore its signed value without first widening the packed words.
+    fields = (qweight.unsqueeze(2) << shifts) >> (32 - bits)
+    return fields.flatten(1)[:, :columns].to(dtype=dtype, memory_format=torch.contiguous_format)
 
 
 def compute_row_scales(weights: torch.Tensor, bits: int, storage_dtype: torch.dtype) -> torch.Tensor:
@@ -215,14 +245,14 @@ def payload_bytes(
     kept_columns = _validate_nonnegative_int(kept_columns, "kept_columns")
     if kept_columns > in_features:
         raise ValueError("QUIk kept columns cannot exceed in_features.")
-    if storage_bytes not in (2, 4, 8):
-        raise ValueError("QUIK storage_bytes must be 2, 4, or 8.")
+    if storage_bytes not in (2, 4):
+        raise ValueError("QUIK storage_bytes must be 2 or 4.")
     if activation_bits not in QUIK_ACTIVATION_BITS:
         raise ValueError(f"QUIK activation bits must be one of {QUIK_ACTIVATION_BITS}.")
     low_columns = in_features - kept_columns
-    body = out_features * math.ceil(bits * low_columns / 8)
+    body = out_features * packed_bytes(low_columns, bits)
     kept = out_features * kept_columns * storage_bytes
-    scales_and_rows = 2 * out_features * storage_bytes
+    scales_and_rows = out_features * (storage_bytes + 4)
     indices = 2 * in_features * index_bytes
     return int(body + kept + scales_and_rows + indices + bias_bytes)
 
@@ -265,7 +295,7 @@ def _validate_permutation(perm: torch.Tensor, inv_perm: torch.Tensor, in_feature
         raise ValueError("QUIM permutation tensors must be integer indices.")
     p = perm.to(torch.int64)
     inv = inv_perm.to(torch.int64)
-    if not torch.equal(torch.sort(p).values, torch.arange(in_features, device=p.device)):
+    if not torch.equal(torch.sort(p, stable=True).values, torch.arange(in_features, device=p.device)):
         raise ValueError("QUIK perm must be a permutation of [0, in_features).")
     if not torch.equal(inv[p], torch.arange(in_features, device=p.device)):
         raise ValueError("QUIK inv_perm is not the inverse of perm.")

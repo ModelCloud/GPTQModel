@@ -10,10 +10,27 @@ columns absorb the residual error from the low-bit body.
 
 | Stage | QUIK path |
 | --- | --- |
-| Capture | `QuikProcessor` inherits GPTQ activation capture and Hessian accumulation, and records the per-input maximum activation magnitude. |
+| Capture | `QuikProcessor` inherits GPTQ Hessian accumulation. `QUIK` records a per-input activation maximum on each capture device and merges the maxima on the solve device. |
 | Solve | `QUIK` sorts activation scales with a stable ascending order, moves the largest columns to the full-precision tail, fits symmetric row scales on the low-bit columns, and runs GPTQ feedback into the tail. |
 | Save and load | `QUIKLinear` declares the `quik-v1` payload and restores it through the method/format registry. |
 | Inference | `QUIKLinear` decodes packed low-bit rows in tiles. With 16-bit activations it performs a direct FP32 matmul; with 4-bit activations it quantizes each token, uses an integer-style dot product with the stored row scales, and applies the stored static row sum and full-precision tail. |
+
+The quantizer and loader resolve the same tail width from the run config and
+the matching dynamic rule. An explicit `kept_columns` wins over `keep_ratio`
+in the same rule. A ratio in a dynamic rule overrides the run-level count.
+Set `kept_columns` to zero to disable the tail, or to `None` to use the ratio.
+The ratio times the input width is rounded half up.
+
+```mermaid
+flowchart LR
+    A["QuikConfig and dynamic rule"] --> B["resolve_quik_kept_columns"]
+    B --> C["QUIK solve and QuikProcessor packing"]
+    C --> D["quik-v1 checkpoint"]
+    B --> E["QUIKLinear construction"]
+    D --> F["quik_tensor_rules"]
+    E --> F
+    F --> G["QUIKLinear forward"]
+```
 
 ## Method
 
@@ -31,11 +48,26 @@ An all-zero row uses `1 / (2**(bits-1) - 1)` as its scale. Supported weight
 widths are 4 and 8 bits. Supported activation widths are 4 and 16 bits; 16
 means weight-only inference.
 
-The per-token 4-bit activation path uses
-`m = min(x_low)`, `d = max((max(x_low) - m) / 15, 1e-6)`, and
-`u = clamp(round((x_low - m) / d), 0, 15) - 8`. The output is corrected with
-`(m + 8 d) * sum_i(s_i * code_i)`, which is stored once per output row as
-`quik_rows_sum`.
+For each token, the 4-bit activation path computes `m = min(x_low)` and
+`r = max(max(x_low) - m, 15e-6)` in FP64. The signed code is
+`round(15 * (x_low - m) / r) - 8`, with rounding to nearest-even and clamping
+to the signed 4-bit range. The FP32 accumulation uses `d = r / 15`. Its
+offset correction is `(m + 8 d) * quik_rows_sum`, where `quik_rows_sum` is
+the static sum of decoded low-bit weights for each output row.
+
+This Torch implementation uses max-absolute weight scales, while the QUIK
+paper describes a weight-clipping search. It supports both A4 and weight-only
+A16 and uses Torch matmul in FP32 for the low-bit dot product. The published
+INT4 kernels, their performance results, and their weight format are specific
+to the paper's implementation. [QUIK paper](https://arxiv.org/html/2310.09259v2#S3)
+
+| Runtime property | QUIK Torch |
+| --- | --- |
+| Selection | AUTO for the QUIK method and format, or explicit `BACKEND.QUIK_TORCH` |
+| Inputs | FP16, BF16 or FP32 on CPU, CUDA and ROCm, for decode and prefill. W4 or W8, with A4 or A16. Projection widths need no alignment. |
+| Reduction | FP32 dot product and canonical bias, rounded to the activation dtype on output. |
+| Scratch | Decoded weight or code tiles are released each forward. The A16 and A4 tile budgets are 2²⁰ and 2²² values respectively, with a minimum of one output row. |
+| Execution | Eager Torch using the current stream. Graph capture is unsupported. |
 
 ## Checkpoint layout
 
@@ -52,12 +84,13 @@ The persisted layout is `quik-v1`:
 * `quik_perm`: `int32`, shape `[in_features]`, stable ascending activation
   order.
 * `quik_inv_perm`: `int32`, shape `[in_features]`, inverse permutation.
-* `quik_rows_sum`: model storage dtype, shape `[out_features]`, static sum of
-  decoded low-bit weights.
+* `quik_rows_sum`: FP32, shape `[out_features]`, static sum of decoded
+  low-bit weights. The loader also accepts FP16 and BF16 row sums.
 * `bias`: optional canonical linear bias, preserved at its source dtype.
 
 For `N = out_features`, `K = in_features`, `F = kept_columns`, and storage
 width `S` bytes, the payload is
-`N * ceil(B * (K - F) / 8) + 2 N F + 2 N S + 8 K` bytes (plus optional bias),
-excluding container headers. For `N = K = 4096`, `F = 256`, `B = 4`, and
-`S = 2`, this is 10,010,624 bytes, or 4.7734375 bits per original weight.
+`4 N ceil(B * (K - F) / 32) + N F S + N S + 4 N + 8 K` bytes, plus optional
+bias and excluding container headers. For `N = K = 4096`, `F = 256`,
+`B = 4`, and `S = 2`, this is 10,018,816 bytes, or 4.77734375 bits per
+original weight.

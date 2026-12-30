@@ -1170,7 +1170,7 @@ details are available in the [citation reference](docs/citations.md).
 | [RPTQ](docs/rptq.md) | Zhihang Yuan, Lin Niu, Jiawei Liu, Wenyu Liu, Xinggang Wang, Yuzhang Shang, Guangyu Sun, Qiang Wu, Jiaxiang Wu, and Bingzhe Wu | [Paper](https://arxiv.org/abs/2304.01089v4) · [Code](https://github.com/hahnyuan/RPTQ4LLM) |
 | [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) |
 | [OWQ](docs/owq.md) | Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park | [Paper](https://arxiv.org/abs/2306.02272v4) · [Code](https://github.com/xvyaward/owq) |
-| [QUIK](docs/quik.md) | Elias Frantar, Roberto L. Castro, Jiale Chen, Torsten Hoefler, and Dan Alistarh | [Paper](https://arxiv.org/abs/2310.09259v2) · [Code](https://github.com/IST-DASLab/QUIK) |
+| [QUIK](docs/quik.md) | Saleh Ashkboos, Ilia Markov, Elias Frantar, Tingxuan Zhong, Xingchen Wang, Jie Ren, Torsten Hoefler, and Dan Alistarh | [Paper](https://arxiv.org/abs/2310.09259v2) · [Code](https://github.com/IST-DASLab/QUIK) |
 | [ReCast](docs/recast.md) | Zi Yang, Naigang Wang, and Penghang Yin | [Paper](https://arxiv.org/abs/2612.19368) |
 | [AAAC](docs/aaac.md) | Beshr IslamBouli and David Jin | [Paper](https://arxiv.org/abs/2605.08692v2) |
 | [AffineQuant](docs/affinequant.md) | Yuexiao Ma, Huixia Li, Xiawu Zheng, Feng Ling, Xuefeng Xiao, Rui Wang, Shilei Wen, Fei Chao, and Rongrong Ji | [Paper](https://arxiv.org/abs/2403.12544v1) · [Code](https://github.com/bytedance/AffineQuant) |

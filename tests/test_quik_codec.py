@@ -91,8 +91,8 @@ def test_symmetric_grid_scale_zero_row_and_rne_clamp(bits):
 
 
 def test_payload_bytes_match_paper_budget():
-    # N=K=4096, F=256, B=4, FP16 scales/kept weights/row sums and two int32
-    # index tables: 10,010,624 bytes, 4.7734375 stored BPW.
+    # N=K=4096, F=256, B=4, FP16 scales and tail, FP32 row sums and two
+    # int32 index tables: 10,018,816 bytes, 4.77734375 stored BPW.
     total = payload_bytes(
         4096,
         4096,
@@ -101,7 +101,7 @@ def test_payload_bytes_match_paper_budget():
         storage_bytes=2,
         activation_bits=16,
     )
-    assert total == 10_010_624
+    assert total == 10_018_816
     assert stored_bpw(
         4096,
         4096,
@@ -109,7 +109,7 @@ def test_payload_bytes_match_paper_budget():
         kept_columns=256,
         storage_bytes=2,
         activation_bits=16,
-    ) == pytest.approx(4.7734375)
+    ) == pytest.approx(4.77734375)
     assert packed_bytes(33, 4) == 20
 
 
@@ -219,3 +219,14 @@ def test_decode_rows_scatter_and_validation():
             bits=bits,
             kept_columns=kept,
         )
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_payload_bytes_includes_packed_row_padding(bits):
+    codes = torch.zeros((3, 9), dtype=torch.int8)
+    packed = pack_codes(codes, bits)
+    scales, sums = torch.ones(3), torch.zeros(3)
+    kept = torch.zeros((3, 2))
+    perm = torch.arange(11, dtype=torch.int32)
+    expected = sum(t.nbytes for t in (packed, scales, sums, kept, perm, perm))
+    assert payload_bytes(11, 3, bits, 2, 4) == expected

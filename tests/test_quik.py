@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 import torch
 
@@ -126,6 +128,8 @@ def test_kernel_processor_and_checkpoint_registration():
     assert rules["quik_qweight"].accepts((5, 4), torch.int32)
     assert rules["quik_scales"].accepts((5,), torch.bfloat16)
     assert rules["quik_kept_weight"].accepts((5, 2), torch.bfloat16)
+    assert not rules["quik_kept_weight"].accepts((5, 1), torch.bfloat16)
+    assert not rules["quik_qweight"].accepts((5, 3), torch.int32)
     assert rules["quik_rows_sum"].accepts((5,), torch.float16)
     assert rules["quik_perm"].accepts((32,), torch.int32)
     assert rules["quik_inv_perm"].accepts((32,), torch.int32)
@@ -326,9 +330,9 @@ def test_activation_scales_are_not_captured_on_meta_weight_device():
         dtype=torch.float32,
     )
     task.add_batch(x, None)
-    assert task._quik_act_scales is not None
-    assert task._quik_act_scales.device.type == "cpu"
-    assert torch.equal(task._quik_act_scales, x.abs().amax(dim=0))
+    captured, _ = task._quik_activation_partials[torch.device("cpu")]
+    assert captured.device.type == "cpu"
+    assert torch.equal(captured, x.abs().amax(dim=0))
 
     # Once the weight is materialized, the captured scales drive the
     # permutation instead of falling back to a weight-magnitude proxy.
@@ -336,3 +340,30 @@ def test_activation_scales_are_not_captured_on_meta_weight_device():
     linear.target_device = torch.device("cpu")
     result, _, _ = task.quantize()
     assert result.perm[-2:].tolist() == [6, 7]
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two accelerator devices")
+@pytest.mark.parametrize("target", ["cpu", "cuda:0"])
+def test_quik_merges_activation_maxima_from_worker_streams(target):
+    linear = torch.nn.Linear(8, 4, bias=False)
+    linear.target_device = torch.device(target)
+    config = QuikConfig(kept_columns=2, offload_to_disk=False)
+    task = QUIK(linear, config)
+    batches = [
+        torch.tensor([[1., 2., 3., 30., 3., 2., 1., 0.]]),
+        torch.tensor([[1., 2., 3., 1., 3., 25., 1., 0.]]),
+        torch.tensor([[1., 4., 3., 1., 3., 2., 1., 0.]]),
+        torch.tensor([[1., 2., 3., 1., 3., 2., 7., 0.]]),
+    ]
+
+    def capture(index, batch):
+        device = torch.device("cuda", index % 2)
+        with torch.cuda.device(device), torch.cuda.stream(torch.cuda.Stream(device)):
+            task.add_batch(batch.to(device), None)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(capture, range(len(batches)), batches))
+
+    result, _, _ = task.quantize()
+    assert not result.stats["fallback"]
+    assert result.perm.tolist() == [7, 0, 2, 4, 1, 6, 5, 3]

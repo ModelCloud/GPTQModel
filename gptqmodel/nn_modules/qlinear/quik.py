@@ -24,7 +24,8 @@ from ...quantization.quik_codec import (
     decode_quik_weight,
     pack_codes,
     packed_words,
-    unpack_codes,
+    resolve_quik_kept_columns,
+    unpack_validated_codes,
     validate_quik_tensors,
 )
 from ...utils.backend import BACKEND
@@ -57,7 +58,6 @@ class QUIKLinear(WeightOnlyQuantLinear):
         "quik_inv_perm",
         "quik_rows_sum",
     )
-    VARIABLE_SHAPE_BUFFERS = ("quik_qweight", "quik_kept_weight")
 
     SUPPORTS_BACKENDS = [BACKEND.QUIK_TORCH]
     SUPPORTS_METHODS = [METHOD.QUIK]
@@ -87,8 +87,10 @@ class QUIKLinear(WeightOnlyQuantLinear):
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
     MODEL_DTYPE_BUFFERS = ()
 
-    # At most 2^20 FP32 values of decoded weight per tile.
+    # A16 stages FP64 reconstruction intermediates. A4 only expands each
+    # tile to int32 fields and FP32 operands.
     DECODE_TILE_VALUES = 1 << 20
+    A4_DECODE_TILE_VALUES = 1 << 22
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -191,8 +193,8 @@ class QUIKLinear(WeightOnlyQuantLinear):
         sym: bool = False,
         format: FORMAT = FORMAT.QUIK,
         pack_dtype: torch.dtype = torch.int32,
-        kept_columns: int = 0,
-        keep_ratio: Optional[float] = None,
+        kept_columns: Optional[int] = None,
+        keep_ratio: float = 0.0,
         activation_bits: int = 16,
         layout_version: str = LAYOUT_ID,
         adapter=None,
@@ -233,24 +235,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
         )
         if err is not None:
             raise err
-        if isinstance(kept_columns, bool) or not isinstance(kept_columns, int):
-            raise TypeError(
-                f"QUIKLinear: `kept_columns` must be an integer, got {kept_columns!r}."
-            )
-        if keep_ratio is not None:
-            if (
-                isinstance(keep_ratio, bool)
-                or not isinstance(keep_ratio, (int, float))
-                or not 0.0 <= float(keep_ratio) <= 1.0
-            ):
-                raise ValueError("QUIKLinear: `keep_ratio` must lie in [0, 1].")
-            if kept_columns == 0:
-                kept_columns = int(round(float(keep_ratio) * self.in_features))
-        if kept_columns < 0 or kept_columns > self.in_features:
-            raise ValueError(
-                f"QUIKLinear: `kept_columns` must lie in [0, {self.in_features}], "
-                f"got {kept_columns}."
-            )
+        kept_columns = resolve_quik_kept_columns(self.in_features, kept_columns, keep_ratio)
         if (
             isinstance(activation_bits, bool)
             or activation_bits not in QUIK_ACTIVATION_BITS
@@ -328,7 +313,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
             )
             self.register_buffer(
                 "quik_rows_sum",
-                torch.zeros((n,), dtype=storage_dtype, device=device),
+                torch.zeros((n,), dtype=torch.float32, device=device),
             )
             if bias:
                 bias_width = bias_dtype if bias_dtype in _STORAGE_DTYPES else torch.float16
@@ -366,7 +351,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
                 f"result {quik_result.out_features}."
             )
         has_buffers = hasattr(self, "quik_qweight")
-        if has_buffers and int(quik_result.kept_columns) != self.kept_columns:
+        if int(quik_result.kept_columns) != self.kept_columns:
             raise ValueError(
                 f"QUIK: kept_columns {self.kept_columns} != result "
                 f"{quik_result.kept_columns}."
@@ -519,11 +504,8 @@ class QUIKLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features)
-        rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        perm = self.quik_perm.to(torch.long)
-        low_columns = self.in_features - self.kept_columns
-
         if self.activation_bits == 16:
+            rows_per_tile = max(1, self.DECODE_TILE_VALUES // self.in_features)
             flat32 = flat.to(torch.float32)
 
             def tile_output(start: int, stop: int) -> torch.Tensor:
@@ -548,32 +530,29 @@ class QUIKLinear(WeightOnlyQuantLinear):
                     del y
             return out.reshape(*x.shape[:-1], self.out_features)
 
-        # W4A4 path: quantize the low-bit activations per token and correct
-        # their offset with the stored static row sum.
-        low_indices = perm[:low_columns].to(flat.device)
-        kept_indices = perm[low_columns:].to(flat.device)
-        x_low = flat.to(torch.float16).index_select(1, low_indices)
-        x_kept = flat.to(torch.float32).index_select(1, kept_indices)
+        # Widen before subtraction, and derive codes from the unrounded range.
+        # Dividing by a rounded scale can move an exact half step across a tie.
+        perm = self.quik_perm.to(torch.long)
+        low_columns = self.in_features - self.kept_columns
+        rows_per_tile = max(1, self.A4_DECODE_TILE_VALUES // max(low_columns, self.kept_columns))
+        x_kept = flat.index_select(1, perm[low_columns:]).float()
         u = m = d32 = None
         if low_columns:
-            min_v = x_low.amin(dim=1)
-            max_v = x_low.amax(dim=1)
-            d = ((max_v - min_v) / 15.0).clamp_min(1e-6).to(torch.float16)
-            u = torch.round((x_low - min_v.unsqueeze(1)) / d.unsqueeze(1)).clamp(0, 15) - 8
-            u = u.to(torch.float32)
-            m = min_v.to(torch.float32)
-            d32 = d.to(torch.float32)
-        rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.out_features))
+            x_low = flat.index_select(1, perm[:low_columns]).double()
+            minimum, maximum = torch.aminmax(x_low, dim=1)
+            span = (maximum - minimum).clamp_min_(15e-6)
+            u = x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
+            u = u.round_().clamp_(0, 15).sub_(8).float()
+            m = minimum.float()
+            d32 = (span / 15).float()
+            del x_low
 
         def tile_output_a4(start: int, stop: int) -> torch.Tensor:
             y = torch.zeros((rows, stop - start), dtype=torch.float32, device=x.device)
             if low_columns:
-                low_codes = unpack_codes(
-                    self.quik_qweight[start:stop],
-                    stop - start,
-                    low_columns,
-                    self.bits,
-                ).to(torch.float32)
+                low_codes = unpack_validated_codes(
+                    self.quik_qweight[start:stop], low_columns, self.bits, torch.float32
+                )
                 dot = u @ low_codes.t()
                 y = dot * (
                     d32.unsqueeze(1)

@@ -142,16 +142,12 @@ class QuikProcessor(GPTQProcessor):
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
         backend = getattr(kernel, "SUPPORTS_BACKENDS", [BACKEND.QUIK_TORCH])[0]
-        init_kwargs = dict(self.qcfg.quant_linear_init_kwargs())
-        init_kwargs["kept_columns"] = int(result.kept_columns)
-        init_kwargs["activation_bits"] = int(result.activation_bits)
-        init_kwargs["layout_version"] = result.layout_version
         qmodule = self.build_quant_module(
             module,
             model,
             kernel,
             backend=backend,
-            init_kwargs=init_kwargs,
+            init_kwargs=self.qcfg.quant_linear_init_kwargs(),
             dtype=module.module_dtype,
         )
         if qmodule is None:

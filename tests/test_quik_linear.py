@@ -19,6 +19,7 @@ def _quantized_result(dtype, out_features=5, in_features=36, bits=4, kept=4, act
         bits=bits,
         kept_columns=kept,
         activation_bits=activation_bits,
+        offload_to_disk=False,
     )
     task = QUIK(linear, config)
     x = torch.randn(3, in_features, dtype=dtype)
@@ -47,21 +48,14 @@ def _a4_oracle(x, result, bias):
     perm = result.perm.to(torch.long)
     low_indices = perm[: cols]
     kept_indices = perm[cols:]
-    x_low = x.to(torch.float16)[:, low_indices]
+    x_low = x.to(torch.float64)[:, low_indices]
     x_kept = x.to(torch.float64)[:, kept_indices]
-    m = x_low.amin(dim=1).to(torch.float16)
-    maxv = x_low.amax(dim=1).to(torch.float16)
-    d = torch.clamp((maxv - m) / 15.0, min=1e-6).to(torch.float16)
-    u = torch.round((x_low - m.unsqueeze(1)) / d.unsqueeze(1)).clamp(0, 15) - 8
-    u = u.to(torch.float64)
-    codes = result.codes.to(torch.float64)
-    scales = result.scales.to(torch.float64)
-    dot = u @ codes.t()
-    y = dot * (d.to(torch.float64).unsqueeze(1) * scales.unsqueeze(0))
-    y = y + (m.to(torch.float64) + 8 * d.to(torch.float64)).unsqueeze(1) * result.rows_sum.to(
-        torch.float64
-    ).unsqueeze(0)
-    y = y + x_kept @ result.kept_weight.to(torch.float64).t()
+    m = x_low.amin(dim=1, keepdim=True)
+    span = (x_low.amax(dim=1, keepdim=True) - m).clamp_min(15e-6)
+    unsigned_codes = (15 * (x_low - m) / span).round().clamp(0, 15)
+    decoded_x = m + unsigned_codes * (span / 15)
+    weight = result.codes.double() * result.scales.double().unsqueeze(1)
+    y = decoded_x @ weight.t() + x_kept @ result.kept_weight.double().t()
     if bias is not None:
         y = y + bias.to(torch.float64)
     return y
@@ -194,12 +188,16 @@ def test_pack_preserves_canonical_bias_dtype():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
 @pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("activation_bits", [4, 16])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-def test_forward_on_accelerator(bits, dtype, monkeypatch):
-    linear, result = _quantized_result(torch.float32, bits=bits, kept=3)
+def test_forward_on_accelerator(bits, activation_bits, dtype, monkeypatch):
+    linear, result = _quantized_result(
+        torch.float32, bits=bits, kept=3, activation_bits=activation_bits
+    )
     module = _module_for(result, linear, torch.float32).to("cuda").eval()
     # Force a final partial tile on the tiny fixture.
-    monkeypatch.setattr(module, "DECODE_TILE_VALUES", 2 * result.in_features)
+    tile_budget = "A4_DECODE_TILE_VALUES" if activation_bits == 4 else "DECODE_TILE_VALUES"
+    monkeypatch.setattr(module, tile_budget, 2 * result.in_features)
     expected_weight = result.quantized_weight.to("cuda", dtype=torch.float64)
     expected_bias = linear.bias.to(device="cuda", dtype=torch.float64)
     torch.manual_seed(23)
@@ -207,6 +205,24 @@ def test_forward_on_accelerator(bits, dtype, monkeypatch):
         x = torch.randn(result.in_features, rows, dtype=dtype, device="cuda").t()
         with torch.inference_mode():
             output = module(x)
-            expected = torch.nn.functional.linear(x.double(), expected_weight, expected_bias).to(dtype)
+            if activation_bits == 4:
+                expected = _a4_oracle(x.cpu(), result, linear.bias).to(device=x.device, dtype=dtype)
+            else:
+                expected = torch.nn.functional.linear(x.double(), expected_weight, expected_bias).to(dtype)
         assert output.dtype == dtype and output.device.type == "cuda"
         torch.testing.assert_close(output, expected, rtol=2e-2, atol=2e-2)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_a4_finite_activations_across_wide_range(dtype):
+    linear, result = _quantized_result(dtype, activation_bits=4, kept=3)
+    module = _module_for(result, linear, dtype)
+    low = result.perm[:2].long()
+    x = torch.zeros((2, result.in_features), dtype=dtype)
+    extent = 60000 if dtype == torch.float16 else 80000
+    x[0, low] = torch.tensor([-extent, extent], dtype=dtype)
+    x[1, low] = torch.tensor([-3.0, 5.0], dtype=dtype)
+    with torch.inference_mode():
+        output = module(x)
+        expected = _a4_oracle(x, result, linear.bias).to(dtype)
+    torch.testing.assert_close(output, expected, rtol=0.006, atol=0.012)
