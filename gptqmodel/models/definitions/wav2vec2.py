@@ -49,7 +49,7 @@ class Wav2Vec2ClassificationQModel(Wav2Vec2CTCQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config",
         model_class="gptqmodel.models.ports.wav2vec2.modeling.Wav2Vec2ForSequenceClassification",
-        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2FeatureExtractor",
+        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2AudioProcessor",
         checkpoint_key_for_load=checkpoint_key,
     )
     require_load_tokenizer = False

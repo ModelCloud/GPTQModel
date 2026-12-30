@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from ..moonshine.processing import MoonshineProcessor
+from ..audio_processing import AudioFeatureProcessor
 from ..runtime import BatchFeature, SequenceFeatureExtractor
 from ..runtime.audio_utils import load_audio, make_list_of_audio_chat_template
 from .configuration import Wav2Vec2Config
@@ -67,3 +68,8 @@ class Wav2Vec2Processor(MoonshineProcessor):
     model_input_names = Wav2Vec2FeatureExtractor.model_input_names
     config_class = Wav2Vec2Config
     feature_extractor_class = Wav2Vec2FeatureExtractor
+
+
+class Wav2Vec2AudioProcessor(AudioFeatureProcessor):
+    feature_extractor_class = Wav2Vec2FeatureExtractor
+    model_input_names = Wav2Vec2FeatureExtractor.model_input_names
