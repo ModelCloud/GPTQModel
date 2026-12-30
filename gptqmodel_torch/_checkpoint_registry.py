@@ -548,6 +548,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.lw_detr.configuration.LwDetrConfig": [
         "lw_detr"
     ],
+    "gptqmodel.models.ports.lxmert.configuration.LxmertConfig": [
+        "lxmert"
+    ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
     ],

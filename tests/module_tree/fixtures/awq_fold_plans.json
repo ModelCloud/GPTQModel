@@ -1128,6 +1128,16 @@
       }
     }
   },
+  "lxmert": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/lxmert/config.json"},
+      "layers": {
+        "lxmert.encoder.layer": [
+        {"layers": "0-8", "groups": []}
+        ]
+      }
+    }
+  },
   "visual_bert": {
     "default": {
       "spec": {"fixture": "fixtures/ports/visual_bert/config.json"},

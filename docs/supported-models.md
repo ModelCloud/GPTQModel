@@ -212,6 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2) | `vilt` |
@@ -1721,6 +1722,21 @@ for two scores from the pooled first token. Calibrate with the same inputs.
 GPTQ and plain AWQ quantize 72 joint encoder projections. Embeddings, region
 projection, pooler and classifier stay dense. AWQ applies no scale folds.
 
+
+### LXMERT VQA
+
+Load [LXMERT VQA](https://huggingface.co/unc-nlp/lxmert-vqa-uncased/tree/945e6172c6c93befbe8d64683f22d34cb567e8ab)
+with `GPTQModel.load("unc-nlp/lxmert-vqa-uncased", convert_bin=True, device="cpu")`.
+Supply question token IDs, detector features `visual_feats` shaped
+`[batch, regions, 2048]` and normalized boxes `visual_pos` shaped
+`[batch, regions, 4]` in xyxy order. Pass `attention_mask` and
+`visual_attention_mask` for padded inputs. Read the 3,129 answer scores
+from `model.model(**inputs).question_answering_score`. The detector and
+answer vocabulary are external.
+
+Use the same inputs for calibration. GPTQ and plain AWQ pack 54 projections
+in the nine language blocks. Region projections, region and cross-modal
+layers, pooling and the answer head stay dense.
 
 ### VisualBERT VQA
 
