@@ -424,7 +424,7 @@ from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
-from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
@@ -1299,6 +1299,9 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type in ("dinov2", "dinov2_with_registers"):
         return dinov2_definition(model_type, getattr(config, "architectures", None))
+
+    if model_type == "videomae":
+        return videomae_definition(getattr(config, "architectures", None))
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))

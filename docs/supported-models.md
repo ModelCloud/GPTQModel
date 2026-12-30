@@ -203,7 +203,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
-| [VideoMAE Base](#videomae-video-classification) | `videomae` |
+| [VideoMAE Base](#videomae-video-classification), [VideoMAE reconstruction](#videomae-reconstruction) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
@@ -1422,6 +1422,23 @@ For GPTQ or plain AWQ, calibrate with one processor output per image. Use
 group size 64 for the 192-wide encoder. Both methods pack 72 attention and
 MLP projections. The embeddings, norms and both classifiers stay dense.
 Support covers the two-head `DeiTForImageClassificationWithTeacher` layout.
+
+### VideoMAE reconstruction
+
+[VideoMAE Base](https://huggingface.co/MCG-NJU/videomae-base/tree/dc740ceda42fce44faed2ea03c6d447db72f6af9)
+uses the checkpoint architecture `VideoMAEForPreTraining` to reconstruct
+hidden video patches. Supply 16 RGB frames per clip. The processor returns
+`pixel_values` with shape `[batch, 16, 3, 224, 224]`. Add `bool_masked_pos`
+to each calibration and inference batch. Its shape is `[batch, 1568]` for
+eight temporal slices of 14 by 14 patches. Mark hidden patches true in
+temporal, row, column order. Hide the same number in each clip and keep at
+least one patch visible and one hidden.
+
+The logits contain 1,536 values per hidden patch, in original patch order.
+Each vector covers two frames of 16 by 16 RGB pixels. The released model
+uses channel-wise normalized reconstruction targets. GPTQ and plain AWQ
+pack the 72 encoder projections. The tubelet embedder, final layer norm,
+mask embedding and four-layer decoder stay dense.
 
 ### VideoMAE video classification
 

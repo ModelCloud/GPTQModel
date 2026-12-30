@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Tubelet projection and mean-pooled action classification."""
+"""Tubelet projection, masked reconstruction and action classification."""
 
 import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
 from ..runtime import SequenceClassifierOutput, can_return_tuple, capture_outputs
+from ..vit.configuration import ViTConfig
 from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VideoMAEConfig
@@ -21,11 +22,15 @@ class VideoMAEEmbeddings(nn.Module):
     def forward(self, pixels):
         video = pixels.transpose(1, 2).to(self.patch_embedding.weight.dtype)
         tokens = self.patch_embedding(video).flatten(2).transpose(1, 2)
-        _, length, width = tokens.shape
-        channels = torch.arange(0, width, 2, device=tokens.device, dtype=torch.float64)
-        angles = torch.outer(torch.arange(length, device=tokens.device), 10000.0 ** (-channels / width))
-        position = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)
-        return tokens + position[:, :width].to(tokens.dtype)
+        return tokens + _positions(tokens)
+
+
+def _positions(tokens):
+    _, length, width = tokens.shape
+    channels = torch.arange(0, width, 2, device=tokens.device, dtype=torch.float64)
+    angles = torch.outer(torch.arange(length, device=tokens.device), 10000.0 ** (-channels / width))
+    position = torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(1)
+    return position[:, :width].to(tokens.dtype)
 
 
 class VideoMAEBackbone(nn.Module):
@@ -40,7 +45,7 @@ class VideoMAEBackbone(nn.Module):
         return self.encoder(self.embedder(pixels)).last_hidden_state
 
 
-class VideoMAEForVideoClassification(TypedModelBase):
+class VideoMAEBase(TypedModelBase):
     config_class = VideoMAEConfig
     base_model_prefix = "videomae"
     main_input_name = "pixel_values"
@@ -51,15 +56,17 @@ class VideoMAEForVideoClassification(TypedModelBase):
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
+    def get_input_embeddings(self):
+        return None
+
+
+class VideoMAEForVideoClassification(VideoMAEBase):
     def __init__(self, config):
         super().__init__(config)
         self.videomae = VideoMAEBackbone(config)
         self.fc_norm = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
-
-    def get_input_embeddings(self):
-        return None
 
     @can_return_tuple
     @capture_outputs
@@ -71,3 +78,75 @@ class VideoMAEForVideoClassification(TypedModelBase):
             raise ValueError("VideoMAE expects a batch of clips with the configured frame count and dimensions")
         pooled = self.videomae(pixel_values).mean(dim=1)
         return SequenceClassifierOutput(logits=self.classifier(self.fc_norm(pooled)))
+
+
+class VideoMAEDecoder(ViTEncoder):
+    def __init__(self, config):
+        width = config.decoder_hidden_size
+        super().__init__(ViTConfig(
+            hidden_size=width, intermediate_size=config.decoder_intermediate_size,
+            num_attention_heads=config.decoder_num_attention_heads, num_hidden_layers=config.decoder_num_hidden_layers,
+            hidden_act=config.hidden_act, qkv_bias=config.qkv_bias, layer_norm_eps=config.layer_norm_eps,
+            attention_dropout=config.attention_dropout, attn_implementation=config._attn_implementation,
+        ))
+        for layer in self.layers:
+            layer.self_attn.k.register_parameter("bias", None)
+        self.mask_embedding = nn.Parameter(torch.zeros(1, 1, width))
+        self.input_projection = nn.Linear(config.hidden_size, width, bias=False)
+        self.final_layernorm = nn.LayerNorm(width)
+        self.prediction = nn.Linear(width, config.tubelet_size * config.channels * config.patch_size**2)
+
+    def forward(self, encoded, mask):
+        visible = self.input_projection(encoded)
+        batch, kept, width = visible.shape
+        missing = mask.size(1) - kept
+        tokens = torch.cat((visible, self.mask_embedding.expand(batch, missing, width)), dim=1)
+        positions = _positions(tokens).expand_as(tokens)
+        order = mask.to(torch.long).argsort(dim=1, stable=True)
+        hidden = super().forward(tokens + positions.gather(1, order.unsqueeze(-1).expand_as(tokens))).last_hidden_state
+        return self.prediction(self.final_layernorm(hidden[:, kept:]))
+
+
+class VideoMAEForPreTraining(VideoMAEBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.videomae = VideoMAEBackbone(config)
+        if not config.use_mean_pooling:
+            self.videomae.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.decoder = VideoMAEDecoder(config)
+        self.post_init()
+
+    def _targets(self, pixels):
+        config = self.config
+        t, p = config.tubelet_size, config.patch_size
+        b, frames, channels, height, width = pixels.shape
+        if channels == 3:
+            pixels = pixels * pixels.new_tensor([0.229, 0.224, 0.225])[:, None, None] + pixels.new_tensor(
+                [0.485, 0.456, 0.406])[:, None, None]
+        cubes = pixels.reshape(b, frames // t, t, channels, height // p, p, width // p, p)
+        patches = cubes.permute(0, 1, 4, 6, 2, 5, 7, 3).reshape(b, -1, t * p * p, channels)
+        if config.norm_pix_loss:
+            patches = (patches - patches.mean(2, keepdim=True)) / (patches.std(2, keepdim=True) + 1e-6)
+        return patches.flatten(2)
+
+    @can_return_tuple
+    def forward(self, pixel_values, bool_masked_pos, **kwargs):
+        config = self.config
+        if pixel_values.shape[1:] != (config.num_frames, config.channels, config.image_size, config.image_size):
+            raise ValueError("VideoMAE requires the configured frame count and dimensions")
+        tokens = self.videomae.embedder(pixel_values)
+        batch, count, width = tokens.shape
+        mask = bool_masked_pos
+        if mask.dtype != torch.bool or mask.shape != (batch, count):
+            raise ValueError("Provide one boolean per tubelet")
+        mask = mask.to(tokens.device)
+        counts = mask.sum(dim=1)
+        if not (counts == counts[0]).all() or not 0 < counts[0] < count:
+            raise ValueError("Mask the same positive number of tubelets per clip and leave visible tokens")
+        visible = tokens[~mask].reshape(batch, -1, width)
+        encoded = self.videomae.encoder(visible).last_hidden_state
+        if not config.use_mean_pooling:
+            encoded = self.videomae.final_layernorm(encoded)
+        logits = self.decoder(encoded, mask)
+        target = self._targets(pixel_values.to(mask.device))[mask].reshape_as(logits)
+        return SequenceClassifierOutput(logits=logits, loss=(logits - target).square().mean())
