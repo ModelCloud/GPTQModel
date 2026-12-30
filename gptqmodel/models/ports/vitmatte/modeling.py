@@ -102,18 +102,21 @@ class DetailResidual(nn.Module):
 
 
 class MatteLayer(nn.Module):
-    def __init__(self, d, spec, index):
+    def __init__(self, d, spec, index, *, grid_shape=None):
         super().__init__()
         self.window = spec["window_size"] if index in spec["window_block_indices"] else 0
         self.input_layernorm = nn.LayerNorm(d, eps=1e-6)
+        height, width = grid_shape or (spec["image_size"] // 16,) * 2
         self.self_attn = SpatialAttn(
             d,
             spec["num_attention_heads"],
-            self.window or spec["image_size"] // 16,
+            self.window or height,
             attn_implementation=spec.get("_attn_implementation", "eager"),
             dropout=spec.get("attention_dropout", 0.0),
             fp32_softmax=spec.get("_fp32_softmax", False),
         )
+        if not self.window and width != height:
+            self.self_attn.rel_pos_w = nn.Parameter(torch.zeros(2 * width - 1, d // self.self_attn.attn_heads))
         self.post_attn_layernorm = nn.LayerNorm(d, eps=1e-6)
         self.mlp = nn.Module()
         self.mlp.up = nn.Linear(d, 4 * d)

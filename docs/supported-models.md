@@ -225,6 +225,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
+| [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -1911,6 +1912,25 @@ the original size before thresholding at zero.
 Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
 projections across the final two Hiera blocks. The first ten blocks,
 transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
+
+### SegGPT ViT Large
+
+[BAAI SegGPT ViT Large](https://huggingface.co/BAAI/seggpt-vit-large/tree/77b179b5a1b50a48bd04ef3138804cfacc2ced73)
+predicts an RGB mask for a query image given one example image and its
+mask. Load it with `model = GPTQModel.load("BAAI/seggpt-vit-large", device="cpu")`.
+For PIL RGB images and a black and white prompt mask (0 and 255), call
+`inputs = model.processor(query, prompt_images=example, prompt_masks=mask)`.
+The processor resizes all three inputs to 448 × 448. Pass the inputs to
+`model.model(**inputs)` in the model's dtype. The lower 448 rows of
+`pred_masks` contain the normalized query mask. The default embedding type
+is instance. Semantic prompts use `embedding_type="semantic"` on the model.
+Custom patch masks, feature ensembles and training are unsupported.
+
+Use one such tensor dictionary per calibration example. GPTQ and plain
+AWQ quantize the fused QKV, attention output and two MLP projections in
+each of 24 encoder layers. The two streams merge after layer three.
+Relative position tables, embeddings, norms and the mask decoder stay
+dense. The port performs no AWQ scale folding.
 
 ### ViTMatte Small
 

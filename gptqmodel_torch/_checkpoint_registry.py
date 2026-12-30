@@ -989,6 +989,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.segformer.configuration.SegformerConfig": [
         "segformer"
     ],
+    "gptqmodel.models.ports.seggpt.configuration.SegGptConfig": [
+        "seggpt"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],

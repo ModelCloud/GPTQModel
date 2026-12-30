@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.seggpt import SegGptQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.seggpt.checkpoint import checkpoint_key, normalize_checkpoint_state
+from gptqmodel.models.ports.seggpt.configuration import SegGptConfig
+from gptqmodel.models.ports.seggpt.modeling import SegGptForImageSegmentation
+from gptqmodel.weight_loader import safe_open
+
+
+_PORT = Path(__file__).parents[1] / "fixtures" / "ports" / "seggpt"
+_TINY = json.loads((_PORT / "config.json").read_text())
+_TINY.update(
+    hidden_size=32,
+    num_attention_heads=2,
+    mlp_dim=128,
+    decoder_hidden_size=8,
+    num_hidden_layers=3,
+    merge_index=1,
+    intermediate_hidden_state_indices=[1, 2],
+    image_size=[64, 32],
+)
+_PROJECTIONS = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_seggpt_released_projection_plan():
+    config = SegGptConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "seggpt")
+    with torch.device("meta"):
+        model = SegGptForImageSegmentation(config)
+    assert len(model.state_dict()) == 354
+    assert model.embeddings.position_embeddings.shape == (1, 197, 1024)
+    plan = ModulePlan.from_tree(SegGptQModel.module_tree)
+    for idx, layer in enumerate(model.encoder.layers):
+        owners = {name for name, module in layer.named_modules() if isinstance(module, torch.nn.Linear)}
+        assert {name for name in owners if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
+
+    with pytest.raises(ValueError, match="Multiple"):
+        normalize_checkpoint_state(
+            {"model.encoder.layers.0.attention.qkv.weight": None, "encoder.layers.0.self_attn.fused_qkv.weight": None}
+        )
+
+
+def test_prompt_merge():
+    m = SegGptForImageSegmentation(SegGptConfig(**_TINY)).eval()
+    seen = []
+    for layer in m.encoder.layers:
+        layer.register_forward_pre_hook(lambda mod, args: seen.append(args[0].shape[0]))
+    x = torch.randn(2, 3, 32, 32)
+    y = m(x, x, x).pred_masks
+    assert y.shape == (2, 3, 64, 32) and seen == [4, 4, 2]
+    with pytest.raises(ValueError, match="matching"):
+        m(x, x, x[:1])
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+    source = tmp_path / "variants/base"
+    dense = SegGptForImageSegmentation(SegGptConfig(**_TINY)).eval().bfloat16()
+    state = dense.state_dict()
+    for name in ("model.encoder.layers.0.attention.qkv.weight", "model.embeddings.mask_token"):
+        state[name] = state.pop(checkpoint_key(name))
+    dense.save(source, state_dict=state)
+
+    prep = json.loads((_PORT / "preprocessor_config.json").read_text())
+    prep["size"] = {"height": 32, "width": 32}
+    (source / "preprocessor_config.json").write_text(json.dumps(prep))
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    working = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="variants/base", offline=True), **options)
+    rng = torch.Generator().manual_seed(61)
+    images = torch.randint(0, 256, (5, 3, 61, 59), generator=rng, dtype=torch.uint8)
+    rows = [dict(working.processor(im, prompt_images=im, prompt_masks=im, return_tensors="pt")) for im in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dest = tmp_path / "packed"
+    working.save(dest)
+    paths = {f"encoder.layers.{idx}.{name}" for idx in range(3) for name in _PROJECTIONS}
+    with safe_open(dest / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in dense.state_dict().items():
+            if key.removesuffix(".weight") not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    packed = GPTQModel.load(dest, device="cpu", hub=HubConfig(offline=True), **options)
+    assert packed.tokenizer is None
+
+    inputs = packed.processor(images[-1], prompt_images=images[0], prompt_masks=images[1])
+    assert inputs.pixel_values.shape == (1, 3, 32, 32)
+    with torch.inference_mode():
+        args = {k: v.bfloat16() for k, v in inputs.items()}
+        torch.testing.assert_close(packed(**args).pred_masks, working(**args).pred_masks, atol=0, rtol=0)
+
+
+def test_merge_pairs_the_same_example_across_streams():
+    from gptqmodel.models.ports.seggpt.modeling import PromptLayer
+
+    layer = PromptLayer(SegGptConfig(**_TINY), 1)
+    with torch.no_grad():
+        for parameter in layer.parameters():
+            parameter.zero_()
+        streams = torch.tensor([1.0, 3.0, 9.0, 17.0])[:, None, None, None].expand(-1, 4, 2, 32)
+        merged = layer(streams)
+        torch.testing.assert_close(merged[:, 0, 0, 0], torch.tensor([5.0, 10.0]))
