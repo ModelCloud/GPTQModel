@@ -251,6 +251,8 @@ def resolve_module_constructor_config(
         elif format == FORMAT.OWQ:
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
+        elif format == FORMAT.MIXLLM:
+            options["group_size"] = int(getattr(overrides.get("group_size"), "value", overrides.get("group_size", 128)))
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
             for key in (
                 "had_block", "activation_precision", "pre_mode", "pre_alpha",
@@ -360,6 +362,11 @@ def module_constructor_config(
         options = {
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
+    elif quant_type == "mixllm":
+        options = {
+            "group_size": int(getattr(module, "group_size", 128)),
+            "layout_version": getattr(module, "layout_version", "mixllm-v1"),
         }
     elif quant_type == "rptq":
         options = {

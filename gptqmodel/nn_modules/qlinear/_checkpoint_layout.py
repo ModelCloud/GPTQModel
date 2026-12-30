@@ -799,6 +799,42 @@ def aaac_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+
+def mixllm_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the MixLLM output-channel mixed-precision module."""
+
+    from ...quantization.mixllm_codec import group_count, packed_w4_bytes
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = int((module_config.get("options") or {}).get("group_size", 128))
+    groups = group_count(in_features, group_size)
+    rows = DimensionRule.bounded(0, out_features)
+    rules = {
+        "mixllm_w4_codes": TensorRule(
+            (rows, DimensionRule.exact(packed_w4_bytes(in_features))), frozenset((torch.uint8,))
+        ),
+        "mixllm_w4_scales": TensorRule(
+            (rows, DimensionRule.exact(groups)), frozenset((torch.float16,))
+        ),
+        "mixllm_w4_zeros": TensorRule(
+            (rows, DimensionRule.exact(groups)), frozenset((torch.uint8,))
+        ),
+        "mixllm_w8_codes": TensorRule(
+            (rows, DimensionRule.exact(in_features)), frozenset((torch.int8,))
+        ),
+        "mixllm_w8_scales": TensorRule(
+            (rows, DimensionRule.exact(groups)), frozenset((torch.float16,))
+        ),
+        "mixllm_w4_indices": TensorRule((rows,), frozenset((torch.int32,))),
+        "mixllm_w8_indices": TensorRule((rows,), frozenset((torch.int32,))),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed(
+            (out_features,), (torch.float16, torch.bfloat16, torch.float32)
+        )
+    return rules
+
 __all__ = [
     "CPTC_BIAS_DTYPES",
     "aaac_tensor_rules",
@@ -813,6 +849,7 @@ __all__ = [
     "gptq_tensor_rules",
     "gptvq_tensor_rules",
     "macaq_tensor_rules",
+    "mixllm_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
     "owq_tensor_rules",

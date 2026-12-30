@@ -176,6 +176,13 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "mixllm_w4_codes",
+    "mixllm_w4_scales",
+    "mixllm_w4_zeros",
+    "mixllm_w8_codes",
+    "mixllm_w8_scales",
+    "mixllm_w4_indices",
+    "mixllm_w8_indices",
     "squeezellm_qweight",
     "squeezellm_codebook",
     "squeezellm_rows",
@@ -3031,6 +3038,16 @@ def ModelWriter(cls):
                 layout_version=quantize_config.layout_version,
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
+            )
+        elif quant_method == METHOD.MIXLLM:
+            metadata_dict.update(
+                quant_method=METHOD.MIXLLM.value,
+                checkpoint_format=FORMAT.MIXLLM.value,
+                layout_version=quantize_config.layout_version,
+                mixllm_bits=str(quantize_config.bits),
+                mixllm_high_bits=str(quantize_config.high_bits),
+                mixllm_high_percent=str(quantize_config.high_percent),
+                mixllm_group_size=str(quantize_config.group_size),
             )
         elif quant_method == METHOD.OWQ:
             metadata_dict.update(

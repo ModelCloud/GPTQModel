@@ -270,6 +270,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.RPTQ,
     ProcessorStep.KRONQ,
     ProcessorStep.OWQ,
+    ProcessorStep.MIXLLM,
     ProcessorStep.SQUEEZELLM,
     ProcessorStep.RECAST,
     ProcessorStep.AFFINEQUANT,
@@ -1332,6 +1333,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.RPTQ: BACKEND.RPTQ_TORCH,
     METHOD.KRONQ: BACKEND.KRONQ_TORCH,
     METHOD.OWQ: BACKEND.OWQ_TORCH,
+    METHOD.MIXLLM: BACKEND.MIXLLM_TORCH,
     METHOD.SQUEEZELLM: BACKEND.SQUEEZELLM_TORCH,
     METHOD.RECAST: BACKEND.RECAST_TORCH,
     METHOD.AFFINEQUANT: BACKEND.AFFINEQUANT_TORCH,
@@ -5000,6 +5002,87 @@ class BaseQModel(nn.Module):
                 prepared_dataset,
                 exclude_token_ids=tuple(exclude_token_ids) or None,
             )
+        mixllm_high_rows = None
+        if self.quantize_config.method == METHOD.MIXLLM:
+            from ..quantization.mixllm import low_bit_delta
+            from ..quantization.mixllm_selection import (
+                collect_mixllm_scores,
+                select_high_rows,
+            )
+            from ..utils.model import (
+                get_layers_with_prefixes,
+                has_cpu_offload_hooks,
+            )
+            from ..utils.offload import materialize_remaining_meta_modules
+
+            if has_cpu_offload_hooks(self.model):
+                raise ValueError(
+                    "MixLLM salience calibration does not support CPU-offload dispatch hooks; "
+                    "load the model with its weights materialized."
+                )
+            subsets = self.simple_layer_modules(self.model.config, self.quantize_config)
+            layers, paths = get_layers_with_prefixes(self.model, self.extract_layers_node())
+            projections = {}
+            for index, (path, layer) in enumerate(zip(paths, layers, strict=True)):
+                if not self.should_quantize_layer(layer, path, index, self.quantize_config):
+                    continue
+                for subset in subsets:
+                    for relative in subset:
+                        name = f"{path}.{relative}"
+                        if self.quantize_config.dynamic_get(layer_name=name) is False:
+                            continue
+                        try:
+                            projection = layer.get_submodule(relative)
+                        except AttributeError:
+                            continue
+                        if not self.should_quantize_module(self.model, name, projection, self.quantize_config):
+                            continue
+                        if not isinstance(projection, torch.nn.Linear):
+                            raise ValueError(
+                                f"MixLLM requires a torch.nn.Linear projection at `{name}`."
+                            )
+                        projections[name] = projection
+            if (
+                self.quantize_config.lm_head
+                and self.quantize_config.dynamic_get(layer_name=self.lm_head) is not False
+            ):
+                lm_head = self.model.get_submodule(self.lm_head)
+                if not isinstance(lm_head, torch.nn.Linear):
+                    raise ValueError(
+                        f"MixLLM requires a torch.nn.Linear projection at `{self.lm_head}`."
+                    )
+                projections[self.lm_head] = lm_head
+            if not projections:
+                raise ValueError("MixLLM salience calibration found no projections to quantize.")
+            exclude_token_ids = []
+            for policy in calibration.attention_sink:
+                if not policy.exclude:
+                    continue
+                token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                if token_id is not None and token_id not in exclude_token_ids:
+                    exclude_token_ids.append(token_id)
+            device = as_torch_device(self.quantize_config.device or CPU)
+            materialize_remaining_meta_modules(self)
+            original_device = self.model.device
+            try:
+                self.model.to(device)
+                scores = collect_mixllm_scores(
+                    self.model,
+                    projections,
+                    prepared_dataset,
+                    device=device,
+                    low_delta_fn=lambda weight: low_bit_delta(
+                        weight,
+                        bits=self.quantize_config.bits,
+                        group_size=self.quantize_config.group_size,
+                    ),
+                    exclude_token_ids=tuple(exclude_token_ids) or None,
+                )
+            finally:
+                self.model.to(original_device)
+            total_rows = sum(int(score.numel()) for score in scores.values())
+            count = int(total_rows * float(self.quantize_config.high_percent) / 100.0)
+            mixllm_high_rows = select_high_rows(scores, count)
         if self.quantize_config.method == METHOD.SQUEEZELLM:
             from ..quantization.squeezellm_grad import collect_model_squeezellm_fishers
 
@@ -5093,6 +5176,11 @@ class BaseQModel(nn.Module):
                         factory(**args, squeezellm_fishers=squeezellm_fishers)
                     )
                     squeezellm_fishers = None
+                elif step is ProcessorStep.MIXLLM:
+                    processors.append(
+                        factory(**args, mixllm_high_rows=mixllm_high_rows)
+                    )
+                    mixllm_high_rows = None
                 elif step is ProcessorStep.QESC:
                     processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
                 elif step in (
@@ -10402,6 +10490,7 @@ class BaseQModel(nn.Module):
             METHOD.RPTQ,
             METHOD.KRONQ,
             METHOD.OWQ,
+            METHOD.MIXLLM,
             METHOD.SQUEEZELLM,
             METHOD.RECAST,
             METHOD.AFFINEQUANT,
@@ -10417,7 +10506,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/RPTQ/KRONQ/OWQ/SQUEEZELLM/RECAST/AFFINEQUANT/GPTVQ/AAAC/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/RPTQ/KRONQ/OWQ/MIXLLM/SQUEEZELLM/RECAST/AFFINEQUANT/GPTVQ/AAAC/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

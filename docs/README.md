@@ -129,6 +129,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [RPTQ channel-cluster affine quantization](rptq.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
 - [OWQ outlier-aware weak-column quantization](owq.md)
+- [MixLLM output-channel mixed precision](mixllm.md)
 - [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
