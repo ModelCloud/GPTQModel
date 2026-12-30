@@ -829,6 +829,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Next_Config": [
         "ovis2_6_next"
     ],
+    "gptqmodel.models.ports.owlv2.configuration.Owlv2Config": [
+        "owlv2"
+    ],
     "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
         "owlvit"
     ],

@@ -124,6 +124,7 @@
     "pp_doclayout_v4": "PPDocLayoutV4QModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "owlvit": "OwlViTQModel",
+    "owlv2": "Owlv2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
     "deimv2": "Deimv2QModel",
@@ -1746,6 +1747,17 @@
       ]
     },
     "OwlViTQModel/gptq": {
+      "layers": ["owlvit.vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Owlv2QModel/gptq": {
       "layers": ["owlvit.vision_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

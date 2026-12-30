@@ -3737,6 +3737,10 @@
       "definition": "OwlViTQModel",
       "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
     },
+    "owlv2": {
+      "definition": "Owlv2QModel",
+      "reason": "OWLv2 vision encoder projection fusion awaits qualification."
+    },
     "yolos": {
       "definition": "YolosQModel",
       "reason": "YOLOS encoder projection fusion awaits qualification."

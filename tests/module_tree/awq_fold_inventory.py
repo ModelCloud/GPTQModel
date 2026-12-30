@@ -111,6 +111,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "pp_doclayout_v4": {"default": _released("pp_doclayout_v4/config.json")},
     "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
     "owlvit": {"default": _released("owlvit/config.json")},
+    "owlv2": {"default": _released("owlv2/config.json")},
     "yolos": {"default": _released("yolos/config.json")},
     "d_fine": {"default": _released("d_fine/config.json")},
     "deimv2": {"default": _released("deimv2/config.json")},

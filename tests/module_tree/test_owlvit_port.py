@@ -9,10 +9,13 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.owlv2 import Owlv2QModel
 from gptqmodel.models.definitions.owlvit import OwlViTQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.owlvit.checkpoint import checkpoint_key, normalize_checkpoint_state
-from gptqmodel.models.ports.owlvit.configuration import OwlViTConfig
+from gptqmodel.models.ports.owlv2.checkpoint import checkpoint_key as owlv2_key
+from gptqmodel.models.ports.owlv2.configuration import Owlv2Config
+from gptqmodel.models.ports.owlv2.modeling import Owlv2ForObjectDetection
+from gptqmodel.models.ports.owlvit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.owlvit.modeling import OwlViTForObjectDetection
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -27,21 +30,32 @@ _RELEASED = {
 }
 
 
-def test_owlvit_checkpoint_and_visual_encoder_plan():
-    source = Path(__file__).resolve().parents[1] / "fixtures/ports/owlvit"
+_V2_RELEASED = {key.replace("owlvit.", "owlv2."): owner for key, owner in _RELEASED.items()}
+_V2_RELEASED["objectness_head.dense2.weight"] = "objectness_head.layers.2.weight"
+
+
+@pytest.mark.parametrize("model_cls, wrapper_cls, translate, aliases, count, digest", [
+    (OwlViTForObjectDetection, OwlViTQModel, checkpoint_key, _RELEASED, 412,
+     "92d7be77253f582f226d5195e2360ee8ffe6ecd922de9c92a502bd0fc9260b43"),
+    (Owlv2ForObjectDetection, Owlv2QModel, owlv2_key, _V2_RELEASED, 418,
+     "dd8915b8de3210729ac3001a8956c106de89bd3129823ec5fce0074953a8c8ee"),
+])
+def test_owlvit_checkpoint_and_visual_encoder_plan(model_cls, wrapper_cls, translate, aliases, count, digest):
+    source = Path(__file__).resolve().parents[1] / "fixtures/ports" / model_cls.config_class.model_type
     with torch.device("meta"):
-        model = OwlViTForObjectDetection(OwlViTConfig.load(source))
-    # Released safetensors shapes after boundary translation and removal of two derived position buffers.
+        model = model_cls(model_cls.config_class.load(source))
+    # Release shapes after boundary translation. OWL-ViT also drops two derived position buffers.
     owners = {name: list(t.shape) for name, t in model.state_dict().items()}
-    assert len(owners) == 412
-    digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "92d7be77253f582f226d5195e2360ee8ffe6ecd922de9c92a502bd0fc9260b43"
-    assert all(checkpoint_key(k) == k for k in owners)
-    assert all(checkpoint_key(k) == v for k, v in _RELEASED.items())
+    assert len(owners) == count
+    assert digest == hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert all(translate(k) == k for k in owners)
+    assert all(translate(k) == v for k, v in aliases.items())
+    released, owner = next(iter(aliases.items()))
     with pytest.raises(ValueError, match="Multiple OWL"):
-        normalize_checkpoint_state({"box_head.dense1.weight": 0, "box_head.layers.1.weight": 1})
-    plan = ModulePlan.from_tree(OwlViTQModel.module_tree)
-    wrapper = object.__new__(OwlViTQModel)
+        model._normalize_checkpoint_state_dict({released: 0, owner: 1})
+    plan = ModulePlan.from_tree(wrapper_cls.module_tree)
+    wrapper = object.__new__(wrapper_cls)
+    assert plan.find("self_attn.query_hint") is None
     for layer in model.owlvit.vision_model.encoder.layers:
         paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert all(plan.find(path) is not None for path in paths)
@@ -49,23 +63,35 @@ def test_owlvit_checkpoint_and_visual_encoder_plan():
         assert wrapper.awq_fold_declarations(layer) == []
 
 
+@pytest.mark.parametrize("detector", [OwlViTForObjectDetection, Owlv2ForObjectDetection])
 @torch.inference_mode()
-def test_owlvit_detector_matches_reference():
+def test_owlvit_detector_matches_reference(detector):
     reference = pytest.importorskip("transformers", minversion="5.26.0")
     pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
     from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
 
     config = dict(**TINY, attn_implementation="eager")
-    oracle = reference.OwlViTForObjectDetection(reference.OwlViTConfig(**config)).eval()
-    model = OwlViTForObjectDetection(OwlViTConfig(**config)).eval()
-    replacement = torch.nn.Embedding(64, 32)
+    size = {"height": 64, "width": 64}
+    if detector is Owlv2ForObjectDetection:
+        config["text_config"] = dict(TINY["text_config"], bos_token_id=62, eos_token_id=63, pad_token_id=0)
+        processor = Owlv2ImageProcessor(size=size)
+        expected_processor = reference.Owlv2ImageProcessor(size=size)
+        reference_model = reference.Owlv2ForObjectDetection
+    else:
+        processor = OwlViTImageProcessor(size=size)
+        expected_processor = reference.OwlViTImageProcessor(size=size)
+        reference_model = reference.OwlViTForObjectDetection
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(34)
+        oracle = reference_model(reference_model.config_class(**config)).eval()
+        model = detector(detector.config_class(**config)).eval()
+        replacement = torch.nn.Embedding(64, 32)
     model.set_input_embeddings(replacement)
     assert model.get_input_embeddings() is replacement
-    model.load_state_dict(normalize_checkpoint_state(oracle.state_dict()), strict=True)
-    images = [torch.arange(3 * h * w).view(3, h, w).byte() for h, w in ((81, 62), (38, 69))]
-    size = {"height": 64, "width": 64}
-    processor = OwlViTImageProcessor(size=size)
-    expected_processor = reference.OwlViTImageProcessor(size=size)
+    model.load_state_dict(model._normalize_checkpoint_state_dict(oracle.state_dict()), strict=True)
+    sizes = [(129, 84), (35, 46)]
+    images = [torch.arange(3 * h * w).view(3, h, w).byte() for h, w in sizes]
     batch = processor(images, return_tensors="pt")
     expected_batch = expected_processor(images, return_tensors="pt")
     torch.testing.assert_close(batch.pixel_values, expected_batch.pixel_values)
@@ -74,7 +100,9 @@ def test_owlvit_detector_matches_reference():
     expected = oracle(input_ids=ids, attention_mask=ids.ne(0).long(), **expected_batch)
     for key in ("logits", "pred_boxes", "text_embeds", "image_embeds", "class_embeds"):
         torch.testing.assert_close(actual[key], expected[key])
-    options = {"threshold": 0.0, "target_sizes": [(81, 62), (38, 69)]}
+    if detector is Owlv2ForObjectDetection:
+        torch.testing.assert_close(actual.objectness_logits, expected.objectness_logits)
+    options = {"threshold": 0.0, "target_sizes": sizes}
     torch.testing.assert_close(processor.post_process_object_detection(actual, **options),
                                expected_processor.post_process_object_detection(expected, **options))
     with pytest.raises(ValueError, match="queries per image"):
@@ -82,19 +110,22 @@ def test_owlvit_detector_matches_reference():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_owlvit_packed_reload(tmp_path, method):
+@pytest.mark.parametrize("model, aliases", [(OwlViTForObjectDetection, _RELEASED), (Owlv2ForObjectDetection, _V2_RELEASED)])
+def test_owlvit_packed_reload(tmp_path, method, model, aliases):
     pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
     from gptqmodel.models.ports.owlvit.processing import OwlViTImageProcessor
 
+    processor = Owlv2ImageProcessor if model is Owlv2ForObjectDetection else OwlViTImageProcessor
     source = tmp_path / "nested"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(18)
-        native = OwlViTForObjectDetection(OwlViTConfig(**TINY)).eval()
+        native = model(model.config_class(**TINY)).eval()
     state = native.state_dict()
-    for released, owner in _RELEASED.items():
+    for released, owner in aliases.items():
         state[released] = state.pop(owner)
     native.save(source, state_dict=state)
-    OwlViTImageProcessor(size={"height": 64, "width": 64}).save(source)
+    processor(size={"height": 64, "width": 64}).save(source)
     write_clip_tokenizer(source)
     options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH}
     quant = method(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=method is GPTQConfig)
@@ -126,3 +157,44 @@ def test_owlvit_packed_reload(tmp_path, method):
         assert result["text_labels"] == [queries[i] for i in result["labels"].tolist()]
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+    if model is Owlv2ForObjectDetection:
+        assert after.objectness_logits.shape == (2, 64)
+        torch.testing.assert_close(before.objectness_logits, after.objectness_logits, atol=0, rtol=0)
+        torch.testing.assert_close(packed.model.objectness_head.layers[2].weight,
+                                   native.objectness_head.layers[2].weight.bfloat16(), atol=0, rtol=0)
+
+
+def test_owlv2_objectness_gradient_boundary():
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(9)
+        model = Owlv2ForObjectDetection(Owlv2Config(**TINY)).eval()
+        output = model(input_ids=torch.tensor([[62, 3, 63]]), pixel_values=torch.randn(1, 3, 64, 64))
+    output.objectness_logits.sum().backward()
+    assert model.objectness_head.layers[-1].bias.grad.item() == 64
+    assert model.layer_norm.weight.grad is None
+
+
+def test_owlv2_square_padding_and_query_scores():
+    pytest.importorskip("torchvision")
+    from gptqmodel.models.ports.owlv2.processing import Owlv2ImageProcessor
+    from gptqmodel.models.ports.owlvit.modeling import OwlViTObjectDetectionOutput
+
+    processor = Owlv2ImageProcessor(size={"height": 4, "width": 4})
+    image = torch.full((3, 2, 4), 255, dtype=torch.uint8)
+    pixels = processor([image, image.transpose(-1, -2)], do_normalize=False, return_tensors="pt").pixel_values
+    expected = torch.zeros(3, 4, 4)
+    expected[:, :2] = 1
+    torch.testing.assert_close(pixels, torch.stack([expected, expected.transpose(-1, -2)]))
+    with pytest.raises(ValueError, match="square padding"):
+        processor(image, do_pad=False)
+
+    # The independent objectness logit does not suppress a matching text query.
+    output = OwlViTObjectDetectionOutput(
+        logits=torch.tensor([[[-2., 2.]], [[2., -2.]]]),
+        objectness_logits=torch.full((2, 1), -100.),
+        pred_boxes=torch.tensor([[[0.5, 0.25, 1., 0.5]], [[0.25, 0.5, 0.5, 1.]]]),
+    )
+    results = processor.post_process_object_detection(output, threshold=0.5, target_sizes=[(2, 4), (4, 2)])
+    assert [row["labels"].item() for row in results] == [1, 0]
+    torch.testing.assert_close(results[0]["boxes"], torch.tensor([[0., 0., 4., 2.]]))
+    torch.testing.assert_close(results[1]["boxes"], torch.tensor([[0., 0., 2., 4.]]))

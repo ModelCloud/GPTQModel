@@ -231,6 +231,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -1957,6 +1958,21 @@ Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
 plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
 normalization, CLIP output projections and detection heads stay dense.
 Image-guided queries and AWQ scale folding are outside this profile.
+
+### OWLv2 Base Patch16 Ensemble
+
+Load [google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble/tree/cfd3195ba4ea9592eec887ded089f4c08eff231d)
+with `GPTQModel.load("google/owlv2-base-patch16-ensemble", device="cpu")`.
+Use the [OWL-ViT text query workflow](#owl-vit-base-patch32). Tokenicer handles
+CLIP prompts. The image processor pads the bottom or right edge to a square
+and resizes to 960 × 960. Provide the original height and width when decoding
+boxes. The decoder uses the longer edge to scale both axes. Each of the 3,600
+patches also receives a query-independent score in `outputs.objectness_logits`.
+
+Use image-only calibration rows. GPTQ and plain AWQ quantize the 72 linear
+projections in the vision encoder. The text encoder, embeddings, normalization,
+CLIP output projections, box head, class head and objectness head remain dense.
+This profile covers text-guided detection with square padding.
 
 ### YOLOS Tiny
 

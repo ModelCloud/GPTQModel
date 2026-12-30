@@ -781,6 +781,7 @@ buffer, scaling, or phase plumbing.
 | `additional_vocab`, `additional_embedding`, `additional_output` | IDEFICS stores text and added token weights separately. The added vocabulary counts the extra embedding and output rows appended after the base vocabulary. |
 | `image_embeds_position_mask` | A per-token keep mask marking the Kosmos-2 prompt slots whose ordinary token embeddings are replaced by image latents. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
+| `objectness_head`, `objectness_logits` | OWLv2 scores each patch independently of text queries. The output axes are image and flattened patch index. |
 | `video_tower` | A separate vision encoder for the video frames, as in Video-LLaVA. The image tower uses the `vision_tower` module path. |
 | `encoder_feature_layers` | Granite Speech Plus's zero-based block indices. Concatenate those block inputs in execution order before the final encoder output along the feature axis. |
 | `head_dim_padding` | Zero channels appended to each Moonshine attention head for the attention operation. Scaling and the output projection use the unpadded width. |
