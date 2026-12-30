@@ -183,43 +183,60 @@ def awq_gemmv2_forward(
     group_size,
     split_k_iters,
     fp32_output: bool = False,
+    bias=None,
 ):
     """Split-K GEMV-format GEMM whose split-K partials stay in float32.
 
     ``fp32_output`` keeps the reduced result in float32 so a caller can add a
-    stored bias to the complete reduction and round exactly once. Without it
-    the kernel still accumulates every split in float32 and rounds the final
-    sum once, instead of rounding each partial before the reduction.
+    stored bias to the complete reduction and round exactly once. A contiguous
+    1-D FP16/FP32 ``bias`` can instead be fused into the FP32 split-K reduction
+    so the final result is rounded once without an FP32 output plane.
     """
 
     return _awq_op("gemmv2_forward")(
-        input, qweight, scales, qzeros, group_size, split_k_iters, fp32_output
+        input, qweight, scales, qzeros, group_size, split_k_iters, fp32_output, bias
     )
 
 
-def awq_gemv_forward(input, qweight, scales, qzeros, group_size, fp32_output: bool = False):
+def awq_gemv_forward(
+    input, qweight, scales, qzeros, group_size, fp32_output: bool = False, bias=None
+):
     """FP16 GEMV whose output stays float32 when ``fp32_output`` is set.
 
     A biased layer requests the wide result so the bias joins the complete
-    FP32 reduction before the single cast to the activation dtype.
+    FP32 reduction before the single cast to the activation dtype, or passes
+    a contiguous 1-D FP16/FP32 ``bias`` for the kernel to fuse into that
+    reduction without an FP32 output plane.
     """
 
-    return _awq_op("gemv_forward")(input, qweight, scales, qzeros, group_size, fp32_output)
+    return _awq_op("gemv_forward")(
+        input, qweight, scales, qzeros, group_size, fp32_output, bias
+    )
 
 
-def awq_fast_gemm_forward_prefill(input, qweight, scales, qzeros, fp32_output: bool = False):
-    """GEMV_FAST prefill GEMM with an optional float32 (bias-ready) output."""
+def awq_fast_gemm_forward_prefill(
+    input, qweight, scales, qzeros, fp32_output: bool = False, bias=None
+):
+    """GEMV_FAST prefill GEMM with an optional fused bias.
 
-    return _awq_op("gemm_fast_forward_prefill")(input, qweight, scales, qzeros, fp32_output)
+    ``bias`` is an optional contiguous 1-D FP16/FP32 tensor added to the
+    complete FP32 reduction before the single output rounding. Passing it
+    avoids materializing an FP32 output plane plus a host bias add.
+    """
+
+    return _awq_op("gemm_fast_forward_prefill")(
+        input, qweight, scales, qzeros, fp32_output, bias
+    )
 
 
 def awq_fast_gemv_forward_decode(
-    input, qweight, scales, qzeros, m, n, k, group_size, fp32_output: bool = False
+    input, qweight, scales, qzeros, m, n, k, group_size, fp32_output: bool = False,
+    bias=None,
 ):
-    """GEMV_FAST decode GEMV with an optional float32 (bias-ready) output."""
+    """GEMV_FAST decode GEMV with an optional fused bias."""
 
     return _awq_op("gemv_fast_forward_decode")(
-        input, qweight, scales, qzeros, m, n, k, group_size, fp32_output
+        input, qweight, scales, qzeros, m, n, k, group_size, fp32_output, bias
     )
 
 

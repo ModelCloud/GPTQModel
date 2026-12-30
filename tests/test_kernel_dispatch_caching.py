@@ -479,7 +479,7 @@ def test_bitsandbytes_quant_state_signature_reads_registered_buffers(monkeypatch
 # AWQ bias epilogue
 # ---------------------------------------------------------------------------
 
-def test_awq_gemv_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch):
+def test_awq_gemv_bias_epilogue_fuses_bias_for_fp16_input(monkeypatch):
     module = gemv_awq.AwqGEMVLinear(
         bits=4,
         group_size=64,
@@ -490,11 +490,12 @@ def test_awq_gemv_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch):
         bias=True,
         register_buffers=True,
     )
-    kernel_out = torch.randn(1, 64, dtype=torch.float32)
+    kernel_out = torch.randn(1, 64, dtype=torch.float16)
     seen = {}
 
-    def fake_gemv(inputs, qweight, scales, qzeros, group_size, fp32_output=False):
+    def fake_gemv(inputs, qweight, scales, qzeros, group_size, fp32_output=False, bias=None):
         seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
         return kernel_out
 
     monkeypatch.setattr(gemv_awq, "awq_gemv_forward", fake_gemv)
@@ -502,8 +503,44 @@ def test_awq_gemv_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch):
 
     out = module(torch.randn(1, 64, dtype=torch.float16))
 
-    oracle = (kernel_out + module.bias.float()).to(torch.float16)
+    # The bias is handed to the kernel's FP32 reduction instead of asking for
+    # an FP32 output plane that the host adds to and casts.
+    assert seen["fp32_output"] is False
+    assert seen["bias"] is module.bias
+    assert out.dtype == torch.float16
+    assert torch.equal(out, kernel_out)
+
+
+def test_awq_gemv_bias_epilogue_keeps_wide_path_for_wide_bias(monkeypatch):
+    module = gemv_awq.AwqGEMVLinear(
+        bits=4,
+        group_size=64,
+        sym=True,
+        desc_act=False,
+        in_features=64,
+        out_features=64,
+        bias=True,
+        register_buffers=True,
+    )
+    module.bias = module.bias.to(torch.float64)
+    kernel_out = torch.randn(1, 64, dtype=torch.float32)
+    seen = {}
+
+    def fake_gemv(inputs, qweight, scales, qzeros, group_size, fp32_output=False, bias=None):
+        seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
+        return kernel_out
+
+    monkeypatch.setattr(gemv_awq, "awq_gemv_forward", fake_gemv)
+    monkeypatch.setattr(gemv_awq, "awq_gemmv2_forward", fake_gemv)
+
+    out = module(torch.randn(1, 64, dtype=torch.float16))
+
+    # ``out.add_(bias)`` computes the sum in the promoted width and rounds the
+    # FP32 result back, then the epilogue casts to FP16.
+    oracle = (kernel_out.double() + module.bias).float().to(torch.float16)
     assert seen["fp32_output"] is True
+    assert seen["bias"] is None
     assert out.dtype == torch.float16
     assert torch.equal(out, oracle)
 
@@ -522,8 +559,9 @@ def test_awq_gemv_bias_epilogue_keeps_wide_path_for_bf16(monkeypatch):
     kernel_out = torch.randn(1, 64, dtype=torch.float32)
     seen = {}
 
-    def fake_gemv(inputs, qweight, scales, qzeros, group_size, fp32_output=False):
+    def fake_gemv(inputs, qweight, scales, qzeros, group_size, fp32_output=False, bias=None):
         seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
         return kernel_out
 
     monkeypatch.setattr(gemv_awq, "awq_gemv_forward", fake_gemv)
@@ -533,11 +571,12 @@ def test_awq_gemv_bias_epilogue_keeps_wide_path_for_bf16(monkeypatch):
 
     oracle = (kernel_out + module.bias.float()).to(torch.bfloat16)
     assert seen["fp32_output"] is True
+    assert seen["bias"] is None
     assert out.dtype == torch.bfloat16
     assert torch.equal(out, oracle)
 
 
-def test_awq_gemv_fast_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch):
+def test_awq_gemv_fast_bias_epilogue_fuses_bias_for_fp16_input(monkeypatch):
     module = gemv_fast_awq.AwqGEMVFastLinear(
         bits=4,
         group_size=128,
@@ -548,11 +587,12 @@ def test_awq_gemv_fast_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch
         bias=True,
         register_buffers=True,
     )
-    kernel_out = torch.randn(1, 128, dtype=torch.float32)
+    kernel_out = torch.randn(1, 128, dtype=torch.float16)
     seen = {}
 
-    def fake_prefill(inputs, qweight, scales, zeros, fp32_output=False):
+    def fake_prefill(inputs, qweight, scales, zeros, fp32_output=False, bias=None):
         seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
         return kernel_out
 
     monkeypatch.setattr(gemv_fast_awq, "awq_runtime_available", lambda: True)
@@ -561,8 +601,43 @@ def test_awq_gemv_fast_bias_epilogue_adds_bias_to_fp32_kernel_output(monkeypatch
 
     out = module(torch.randn(1, 128, dtype=torch.float16))
 
-    oracle = (kernel_out + module.bias.float()).to(torch.float16)
+    # The bias is handed to the kernel's FP32 accumulator instead of asking
+    # for an FP32 output plane that the host adds to and casts.
+    assert seen["fp32_output"] is False
+    assert seen["bias"] is module.bias
+    assert out.dtype == torch.float16
+    assert torch.equal(out, kernel_out)
+
+
+def test_awq_gemv_fast_bias_epilogue_keeps_wide_path_for_wide_bias(monkeypatch):
+    module = gemv_fast_awq.AwqGEMVFastLinear(
+        bits=4,
+        group_size=128,
+        sym=True,
+        desc_act=False,
+        in_features=128,
+        out_features=128,
+        bias=True,
+        register_buffers=True,
+    )
+    module.bias = module.bias.to(torch.float64)
+    kernel_out = torch.randn(1, 128, dtype=torch.float32)
+    seen = {}
+
+    def fake_prefill(inputs, qweight, scales, zeros, fp32_output=False, bias=None):
+        seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
+        return kernel_out
+
+    monkeypatch.setattr(gemv_fast_awq, "awq_runtime_available", lambda: True)
+    monkeypatch.setattr(gemv_fast_awq, "awq_fast_gemv_forward_decode", lambda *args, **kwargs: kernel_out)
+    monkeypatch.setattr(gemv_fast_awq, "awq_fast_gemm_forward_prefill", fake_prefill)
+
+    out = module(torch.randn(1, 128, dtype=torch.float16))
+
+    oracle = (kernel_out.double() + module.bias).float().to(torch.float16)
     assert seen["fp32_output"] is True
+    assert seen["bias"] is None
     assert out.dtype == torch.float16
     assert torch.equal(out, oracle)
 
@@ -581,8 +656,9 @@ def test_awq_gemv_fast_bias_epilogue_keeps_wide_path_for_bf16_input(monkeypatch)
     kernel_out = torch.randn(1, 128, dtype=torch.float32)
     seen = {}
 
-    def fake_prefill(inputs, qweight, scales, zeros, fp32_output=False):
+    def fake_prefill(inputs, qweight, scales, zeros, fp32_output=False, bias=None):
         seen["fp32_output"] = fp32_output
+        seen["bias"] = bias
         return kernel_out
 
     monkeypatch.setattr(gemv_fast_awq, "awq_runtime_available", lambda: True)
@@ -593,6 +669,7 @@ def test_awq_gemv_fast_bias_epilogue_keeps_wide_path_for_bf16_input(monkeypatch)
 
     oracle = (kernel_out + module.bias.float()).to(torch.bfloat16)
     assert seen["fp32_output"] is True
+    assert seen["bias"] is None
     assert out.dtype == torch.bfloat16
     assert torch.equal(out, oracle)
 
