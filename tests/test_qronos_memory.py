@@ -15,6 +15,7 @@ from gptqmodel.quantization.qronos import (
     qronos_first_column,
     qronos_solve,
 )
+from tests.memory_measurement import measure_peak_memory
 
 
 _MIB = 1 << 20
@@ -120,28 +121,55 @@ def test_prepare_inputs_validation_scratch_is_bounded(device):
 @pytest.mark.parametrize("device", _DEVICES)
 def test_qronos_first_column_scratch_is_bounded(device):
     weight, hessian, delta, factory = _make_inputs(4096, 1024, device)
-    peak, (q_col, tail) = _peak(
-        device,
-        lambda: qronos_first_column(weight, hessian, delta, 0.0, factory, _round_grid),
-    )
-    assert q_col.shape == (4096,)
-    assert tail.shape == (4096, 1023)
-    # The required 16 MiB tail plus one 16 MiB GEMM scratch plane; CUDA adds
-    # an 8 MiB matmul workspace.
-    assert peak <= 44 * _MIB, f"first-column scratch {peak / _MIB:.1f} MiB exceeded 44 MiB"
+
+    def run():
+        return qronos_first_column(weight, hessian, delta, 0.0, factory, _round_grid)
+
+    def validate(result):
+        q_col, tail = result
+        assert q_col.shape == (4096,)
+        assert tail.shape == (4096, 1023)
+
+    if device == "cuda":
+        report = measure_peak_memory(
+            run,
+            validate=validate,
+            baseline_matmul_shapes=[((4096, 1024), (1024, 1024), torch.float32)],
+            device=device,
+        )
+        # The required 16 MiB tail plus one 16 MiB GEMM scratch plane; the
+        # backend matmul workspace is measured separately.
+        report.assert_within(20 * _MIB, label="Qronos first column")
+    else:
+        peak, result = _peak(device, run)
+        validate(result)
+        assert peak <= 44 * _MIB, f"first-column scratch {peak / _MIB:.1f} MiB exceeded 44 MiB"
 
 
 @pytest.mark.parametrize("device", _DEVICES)
 def test_qronos_solve_scratch_is_bounded(device):
     weight, hessian, delta_factor, factory = _make_inputs(16384, 128, device)
-    peak, quantized = _peak(
-        device,
-        lambda: qronos_solve(weight, hessian, delta_factor, 0.0, factory, _round_grid),
-    )
-    assert quantized.shape == weight.shape
-    # Private weight (8 MiB) plus the 16 MiB full-M tail solve; the output is
-    # allocated only after the tail scratch is released.
-    assert peak <= 38 * _MIB, f"solve scratch {peak / _MIB:.1f} MiB exceeded 38 MiB"
+
+    def run():
+        return qronos_solve(weight, hessian, delta_factor, 0.0, factory, _round_grid)
+
+    def validate(quantized):
+        assert quantized.shape == weight.shape
+
+    if device == "cuda":
+        report = measure_peak_memory(
+            run,
+            validate=validate,
+            baseline_matmul_shapes=[((16384, 128), (128, 128), torch.float32)],
+            device=device,
+        )
+        # Private weight (8 MiB) plus the 16 MiB full-M tail solve; the output
+        # is allocated only after the tail scratch is released.
+        report.assert_within(30 * _MIB, label="Qronos solve", include_returned=False)
+    else:
+        peak, quantized = _peak(device, run)
+        validate(quantized)
+        assert peak <= 38 * _MIB, f"solve scratch {peak / _MIB:.1f} MiB exceeded 38 MiB"
 
 
 def test_qronos_tiled_results_match_full_reference(monkeypatch):

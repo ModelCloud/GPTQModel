@@ -16,6 +16,7 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.quantization import jointq as jointq_mod
 from gptqmodel.quantization.config import GPTQConfig, JointQConfig
 from gptqmodel.quantization.jointq import JointQ
+from tests.memory_measurement import measure_peak_memory
 
 
 _MIB = 1 << 20
@@ -173,9 +174,8 @@ def test_joint_scale_solve_scratch_is_bounded(device):
     codes = torch.randint(0, 16, (rows, cols), dtype=torch.int64, device=device)
     scales = torch.rand(rows, cols // group_size, dtype=torch.float64, device=device) + 0.05
 
-    peak, (out_scales, out_phi) = _peak(
-        device,
-        lambda: jointq_mod._joint_scale_solve(
+    def run():
+        return jointq_mod._joint_scale_solve(
             weight,
             codes,
             scales,
@@ -185,11 +185,24 @@ def test_joint_scale_solve_scratch_is_bounded(device):
             tolerance=1e-12,
             nsamples=16,
             scale_bound=8190.0,
-        ),
-    )
+        )
 
-    assert out_scales.shape == scales.shape and out_phi.shape == (rows,)
-    assert peak <= 32 * _MIB, f"joint scale solve scratch {peak / _MIB:.1f} MiB exceeded 32 MiB"
+    def validate(result):
+        out_scales, out_phi = result
+        assert out_scales.shape == scales.shape and out_phi.shape == (rows,)
+
+    if device == "cuda":
+        report = measure_peak_memory(
+            run,
+            validate=validate,
+            baseline_matmul_shapes=[((512, 1024), (1024, 1024), torch.float64)],
+            device=device,
+        )
+        report.assert_within(20 * _MIB, label="JointQ scale solve")
+    else:
+        peak, result = _peak(device, run)
+        validate(result)
+        assert peak <= 32 * _MIB, f"joint scale solve scratch {peak / _MIB:.1f} MiB exceeded 32 MiB"
 
 
 @pytest.mark.parametrize("device", _DEVICES)
@@ -205,33 +218,48 @@ def test_local_search_scratch_is_bounded(device):
     codes = torch.randint(0, 16, (rows, cols), dtype=torch.int64, device=device)
     scales = torch.rand(rows, cols // group_size, dtype=torch.float64) + 0.05
     scales = scales.to(device)
-    codes_in = codes.clone()
-    scales_in = scales.clone()
 
-    peak, result = _peak(
-        device,
-        lambda: jointq_mod._local_search(
-            weight,
-            hessian,
-            codes_in,
-            scales_in,
-            plan,
-            8.0,
-            15,
-            tolerance=1e-12,
-            stall_fraction=0.1,
-            active_fraction=0.1,
-            re_solve_low=0.2,
-            re_solve_high=0.6,
-            iteration_cap=1,
-            max_passes=1,
-            nsamples=16,
-            scale_bound=8190.0,
-        ),
-    )
+    def validate(result):
+        assert result[0].shape == codes.shape and result[1].shape == scales.shape
 
-    assert result[0].shape == codes.shape and result[1].shape == scales.shape
-    assert peak <= 60 * _MIB, f"local search scratch {peak / _MIB:.1f} MiB exceeded 60 MiB"
+    def setup_local():
+        codes_in = codes.clone()
+        scales_in = scales.clone()
+
+        def run():
+            return jointq_mod._local_search(
+                weight,
+                hessian,
+                codes_in,
+                scales_in,
+                plan,
+                8.0,
+                15,
+                tolerance=1e-12,
+                stall_fraction=0.1,
+                active_fraction=0.1,
+                re_solve_low=0.2,
+                re_solve_high=0.6,
+                iteration_cap=1,
+                max_passes=1,
+                nsamples=16,
+                scale_bound=8190.0,
+            )
+
+        return run
+
+    if device == "cuda":
+        report = measure_peak_memory(
+            setup=setup_local,
+            validate=validate,
+            baseline_matmul_shapes=[((1024, 1024), (1024, 64), torch.float64)],
+            device=device,
+        )
+        report.assert_within(38 * _MIB, label="JointQ local search")
+    else:
+        peak, result = _peak(device, setup_local())
+        validate(result)
+        assert peak <= 60 * _MIB, f"local search scratch {peak / _MIB:.1f} MiB exceeded 60 MiB"
 
 
 @pytest.mark.parametrize("device", _DEVICES)

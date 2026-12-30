@@ -13,6 +13,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import qesc
 from gptqmodel.quantization.qep import QEP, corrected_weight
+from tests.memory_measurement import measure_peak_memory
 
 
 MIB = 1024 * 1024
@@ -218,18 +219,43 @@ def test_qep_prepare_target_peak_bounded_cpu():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
 def test_qep_prepare_target_peak_bounded_cuda():
     in_features, out_features = 2048, 4096
-    obj, _ = _fake_qep_target(
-        in_features, out_features, dtype=torch.float32, device="cuda", seed=5
+
+    def setup_target():
+        obj, _ = _fake_qep_target(
+            in_features, out_features, dtype=torch.float32, device="cuda", seed=5
+        )
+
+        def run():
+            QEP._prepare_target(obj)
+            return obj
+
+        return run
+
+    def validate(obj):
+        assert torch.isfinite(obj.module_copy).all()
+
+    def baseline_setup():
+        a = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
+        b = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
+        out = torch.empty((in_features, in_features), dtype=torch.float32, device="cuda")
+        gram = torch.randn((in_features, in_features), dtype=torch.float32, device="cuda")
+        gram = gram @ gram.T + torch.eye(in_features, dtype=torch.float32, device="cuda")
+        factor = torch.linalg.cholesky(gram)
+        rhs = torch.randn((in_features, 2048), dtype=torch.float32, device="cuda")
+
+        def baseline():
+            torch.mm(a, b, out=out)
+            torch.cholesky_solve(rhs, factor)
+
+        return baseline
+
+    report = measure_peak_memory(
+        setup=setup_target,
+        validate=validate,
+        baseline_setup=baseline_setup,
+        device="cuda",
     )
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    QEP._prepare_target(obj)
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    assert peak < 128 * MIB
-    assert torch.isfinite(obj.module_copy).all()
+    report.assert_within(72 * MIB, label="QEP prepare_target")
 
 
 def _qesc_autograd_oracle(
@@ -450,22 +476,24 @@ def test_qesc_calibrate_router_peak_bounded_cuda(variant, limit_mib):
     teacher_inputs = (
         torch.randn(rows, hidden, generator=generator).cuda() if variant == "shared_w" else None
     )
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    qesc.qesc_calibrate_router(
-        logits,
-        student,
-        weight,
-        top_k=top_k,
-        steps=steps,
-        variant=variant,
-        teacher_inputs=teacher_inputs,
+    def run():
+        return qesc.qesc_calibrate_router(
+            logits,
+            student,
+            weight,
+            top_k=top_k,
+            steps=steps,
+            variant=variant,
+            teacher_inputs=teacher_inputs,
+        )
+
+    report = measure_peak_memory(
+        run,
+        baseline_matmul_shapes=[((2048, 4096), (4096, 64), torch.float32)],
+        device="cuda",
     )
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    assert peak < limit_mib * MIB
+    allowance = 32 * MIB if variant == "frozen_teacher" else 64 * MIB
+    report.assert_within(allowance, label=f"QESC calibrate {variant}")
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

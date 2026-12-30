@@ -20,6 +20,7 @@ from gptqmodel.quantization.signround import (
     signround_qdq,
     signround_train,
 )
+from tests.memory_measurement import MIB, measure_peak_memory
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -453,17 +454,24 @@ def test_signround_train_peak_memory_bounded_cuda():
     torch.manual_seed(0)
     weight = torch.randn(2048, 2048, dtype=torch.float16, device="cuda")
     activations = torch.randn(128, 2048, dtype=torch.float32, device="cuda")
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    result = signround_train(
-        weight, activations, bits=4, group_size=128, iters=2, batch_size=8, seed=42
+
+    def run():
+        return signround_train(
+            weight, activations, bits=4, group_size=128, iters=2, batch_size=8, seed=42
+        )
+
+    def validate(result):
+        assert torch.isfinite(result.quantized_weight).all()
+
+    report = measure_peak_memory(
+        run,
+        validate=validate,
+        baseline_matmul_shapes=[((128, 2048), (2048, 1024), torch.float32)],
+        device="cuda",
     )
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    assert torch.isfinite(result.quantized_weight).all()
-    # Full-plane base commit peaks at ~154 MiB; bounded chunks stay under 140 MiB.
-    assert peak < 140 * 1024 * 1024
+    # Full-plane base commit peaks at ~154 MiB on CUDA; bounded chunks stay
+    # within the measured matmul workspace plus 128 MiB of algorithm scratch.
+    report.assert_within(128 * MIB, label="SignRound train")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
