@@ -176,6 +176,7 @@ def _matrix_rows():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         kernel = cells[0].strip("`")
         rows[kernel] = {
+            "module": cells[1].strip("`"),
             "level": cells[2].strip("`"),
             "level_cpu": cells[3].strip("`"),
             "graph_capture": cells[4].lower() == "yes",
@@ -197,6 +198,12 @@ def test_docs_matrix_matches_the_declarations():
     )
     for name, row in rows.items():
         want = declared[name]
+        assert row["module"] == want["module"].replace(
+            "gptqmodel.nn_modules.qlinear.", ""
+        ), (
+            f"{name}: docs module is {row['module']}, kernel lives in "
+            f"{want['module']}"
+        )
         assert row["level"] == want["compile_level"], (
             f"{name}: docs say {row['level']}, kernel declares {want['compile_level']}"
         )

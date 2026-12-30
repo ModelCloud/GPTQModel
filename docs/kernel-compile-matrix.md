@@ -116,7 +116,7 @@ python -m tests.kernels.gen_compile_matrix
 | `GGUFTritonKernel` | `gguf_triton` | `EAGER` | `EAGER` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `GPTQBitBLASMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `GPTQMarlinMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
-| `GPTVQLinear` | `gptvq_torch` | `EAGER` | `EAGER` | no | no | GPTVQ decodes codebook tiles inside forward. |
+| `GPTVQLinear` | `gptvq` | `EAGER` | `EAGER` | no | no | GPTVQ decodes codebook tiles inside forward. |
 | `HummingFP8Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingLinear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingMXFP4Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
@@ -139,6 +139,7 @@ python -m tests.kernels.gen_compile_matrix
 | `NF12MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `NVFP4Linear` | `nvfp4` | `EAGER` | `EAGER` | no | no | - |
 | `NVFP4MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `OWQLinear` | `owq` | `EAGER` | `EAGER` | no | no | OWQ decodes packed codes per tile inside forward. |
 | `ParoLinear` | `paro` | `EAGER` | `INDUCTOR` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `ParoMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `ParoTritonLinear` | `paro_triton` | `CUDAGRAPH` | `CUDAGRAPH` | yes | no | single-layer trace is clean, but static-cache generate recompiles per step and is 1.3-8x slower than eager (#4984) |
