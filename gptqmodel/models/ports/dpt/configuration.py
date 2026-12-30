@@ -16,6 +16,8 @@ class DPTConfig(ViTConfig):
     is_hybrid: bool = False
     use_batch_norm_in_fusion_residual: bool = False
     backbone_config: dict | None = None
+    use_auxiliary_head: bool = True
+    semantic_classifier_dropout: float = 0.1
     head_hidden_size = 32
     max_depth = 1.0
 
@@ -25,10 +27,10 @@ class DPTConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.architectures and self.architectures != ["DPTForDepthEstimation"]:
-            raise ValueError("DPT requires a depth estimation checkpoint")
-        if self.is_hybrid or self.backbone_config or self.readout_type != "project" or self.use_batch_norm_in_fusion_residual:
-            raise ValueError("DPT requires the native ViT backbone with projected readouts and plain fusion")
+        if self.architectures and self.architectures not in (["DPTForDepthEstimation"], ["DPTForSemanticSegmentation"]):
+            raise ValueError("DPT requires a depth estimation or semantic segmentation checkpoint")
+        if self.is_hybrid or self.backbone_config or self.readout_type != "project":
+            raise ValueError("DPT requires the native ViT backbone with projected readouts")
         indices = tuple(self.backbone_out_indices)
         if (len(indices) != 4 or tuple(sorted(set(indices))) != indices or not 0 <= indices[0] <= indices[-1] < self.layers_hidden
                 or len(self.neck_hidden_sizes) != 4 or tuple(self.reassemble_factors) != (4, 2, 1, 0.5)

@@ -1,2 +1,6 @@
 Native DPT depth estimation.
 Checkpoint: https://huggingface.co/Intel/dpt-large/tree/bc15f29aa3a80d532f2ed650b5e16ac48d8958f9
+
+Native DPT semantic segmentation.
+Checkpoint: https://huggingface.co/Intel/dpt-large-ade/tree/5ca59e2439c8340340eafccba2377816903f444a
+Behavioral reference: Transformers 5.26.0 DPTForSemanticSegmentation and DPTImageProcessor.

@@ -18,10 +18,20 @@ def checkpoint_key(name):
     return depth_key(name)
 
 
-def normalize_checkpoint_state(state):
+def segmentation_key(name):
+    if name.startswith(("head.head.", "auxiliary_head.head.")):
+        branch, _, path = name.partition(".head.")
+        index, _, leaf = path.partition(".")
+        target = {"0": "features.conv", "1": "features.batch_norm", "4": "classifier"}[index]
+        owner = "decode_head" if branch == "head" else "auxiliary_head"
+        return f"{owner}.{target}.{leaf}"
+    return checkpoint_key(name)
+
+
+def normalize_checkpoint_state(state, *, translate=checkpoint_key):
     result = {}
     for name, value in state.items():
-        owner = checkpoint_key(name)
+        owner = translate(name)
         if owner in result:
             raise ValueError(f"Multiple DPT checkpoint tensors resolve to {owner!r}")
         result[owner] = value

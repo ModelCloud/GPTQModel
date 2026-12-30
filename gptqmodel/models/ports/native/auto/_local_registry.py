@@ -526,6 +526,7 @@ CTC = _entries({
 DECISION = _entries(dict.fromkeys(("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text"), "jev.JevForDecision"))
 SEMANTIC_SEGMENTATION = _entries({
     "beit": "beit.segmentation.BeitForSemanticSegmentation",
+    "dpt": "dpt.modeling.DPTForSemanticSegmentation",
     "segformer": "segformer.modeling.SegformerForSemanticSegmentation",
     "upernet": "upernet.modeling.UperNetForSemanticSegmentation",
 })
@@ -608,7 +609,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "segformer": "segformer.processing.SegformerProcessor",
     "upernet": "segformer.processing.SegformerProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
-    "dpt": "depth_anything.processing.DepthAnythingProcessor",
+    "dpt": "dpt.processing.DPTProcessor",
     "zoedepth": "zoedepth.processing.ZoeDepthProcessor",
     "ijepa": "vit.processing.ViTProcessor",
     "vit_msn": "vit.processing.ViTProcessor",
