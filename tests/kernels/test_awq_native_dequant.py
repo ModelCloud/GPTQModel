@@ -44,3 +44,21 @@ def test_awq_dequant_falls_back_without_cuda_bindings(monkeypatch):
     s = torch.arange(80, dtype=torch.float16, device="cuda").reshape(2, 40)
     actual = dequant.awq_dequantize(q, s, z)
     torch.testing.assert_close(actual, s.repeat_interleave(32, dim=0), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_awq_and_paro_shared_fallback_rounding(monkeypatch, dtype):
+    pytest.importorskip("triton")
+    from gptqmodel.quantization.paro.modules import dequant as paro
+
+    monkeypatch.setattr(dequant, "driver", None)
+    monkeypatch.setattr(paro, "driver", None)
+    q = torch.full((64, 5), 0x77777777, dtype=torch.int32, device="cuda")
+    z = torch.zeros((2, 5), dtype=torch.int32, device="cuda")
+    s = torch.linspace(0.1, 1.5, 80, dtype=torch.float16, device="cuda").reshape(2, 40)
+    expected = 7 * s.to(dtype).repeat_interleave(32, dim=0)
+    full = dequant.awq_dequantize(q, s, z, output_dtype=dtype)
+    tile = paro.paro_dequantize(q, s, z, dtype=dtype, col_start=8, col_stop=32)
+    torch.testing.assert_close(full, expected, rtol=0, atol=0)
+    torch.testing.assert_close(tile, expected[:, 8:32].half().to(dtype), rtol=0, atol=0)

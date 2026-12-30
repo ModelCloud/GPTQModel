@@ -90,6 +90,31 @@ def test_forward_bias_is_added_once_and_no_dense_weight_is_retained():
     )
 
 
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    dtype = torch.float32
+    linear, result = _quantized_result(dtype)
+    module = _module_for(result, linear, dtype).eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_VALUES = tile_rows * module.in_features
+    x = torch.randn(2, result.in_features, dtype=dtype, requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    assert not saved_shapes
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_empty_input_and_forward_dtype_lock():
     dtype = torch.float32
     linear, result = _quantized_result(dtype)

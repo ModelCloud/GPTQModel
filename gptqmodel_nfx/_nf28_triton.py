@@ -12,12 +12,28 @@ from . import _nf28_cuda
 
 
 @triton.jit
-def cutlass_weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.constexpr):
+def cutlass_load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.constexpr,
+                 BASE: tl.constexpr, TAG: tl.constexpr):
+    if TAG == -2:
+        tile = (kk // 64) * (N // 64) + nn // 64
+        local = kk % 64 * 64 + nn % 64
+        offset = tile * 4096 + local
+        group = tile * 32 + (kk % 64 // 8) * 4 + nn % 64 // 16
+        ids = Outliers.to(tl.pointer_type(tl.int16))
+        adjustments = Outliers.to(tl.pointer_type(tl.int8)) + K * N // 64
+        index = tl.load(ids + group).to(tl.int32)
+        corr = tl.load(adjustments + index * 128 + (kk % 8) * 16 + nn % 16).to(tl.int32)
+    else:
+        offset = kk * N + nn
+
+    # Both layouts carry the same sign, 4-bit exponent and 23-bit fraction.
     high = tl.load(High + offset).to(tl.uint32)
     mid = tl.load(Mid + offset).to(tl.uint32)
     pair = tl.load(Tail + offset // 2).to(tl.uint32)
     low = (mid << 4) | ((pair >> (4 * (offset % 2))) & 15)
     exponent = ((high >> 11) & 15) + 2 * BASE
+    if TAG == -2:
+        exponent += corr << 4
     bits = ((high & 32768) << 16) | (exponent << 23) | ((high & 2047) << 12) | low
     if TAG >= 0:
         if TAG < 65536:
@@ -30,29 +46,6 @@ def cutlass_weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: t
         raw = tl.load(Outliers + index, mask=escaped, other=0).to(tl.uint32)
         bits = tl.where(escaped, raw, bits)
     return bits.to(tl.float32, bitcast=True)
-
-
-@triton.jit
-def cutlass_load_planes(High, Mid, Tail, Outliers, kk, nn, K: tl.constexpr, N: tl.constexpr,
-                 BASE: tl.constexpr, TAG: tl.constexpr):
-    if TAG == -2:
-        tile = (kk // 64) * (N // 64) + nn // 64
-        local = kk % 64 * 64 + nn % 64
-        offset = tile * 4096 + local
-        group = tile * 32 + (kk % 64 // 8) * 4 + nn % 64 // 16
-        ids = Outliers.to(tl.pointer_type(tl.int16))
-        adjustments = Outliers.to(tl.pointer_type(tl.int8)) + K * N // 64
-        index = tl.load(ids + group).to(tl.int32)
-        corr = tl.load(adjustments + index * 128 + (kk % 8) * 16 + nn % 16).to(tl.int32)
-        h = tl.load(High + offset).to(tl.uint32)
-        mid = tl.load(Mid + offset).to(tl.uint32)
-        pair = tl.load(Tail + offset // 2).to(tl.uint32)
-        exp = ((h >> 11) & 15) + BASE * 2 + (corr << 4)
-        bits = ((h & 32768) << 16) | (exp << 23) | ((h & 2047) << 12)
-        bits |= (mid << 4) | ((pair >> (4 * (nn % 2))) & 15)
-        return bits.to(tl.float32, bitcast=True)
-    else:
-        return cutlass_weight(High, Mid, Tail, Outliers, kk * N + nn, BASE, TAG)
 
 
 @triton.jit

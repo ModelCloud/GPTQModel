@@ -120,3 +120,23 @@ def test_hot_only_timing_needs_a_single_iteration(bench, monkeypatch):
 
     assert hot == pytest.approx(500.0)
     assert flushed is None
+
+
+@pytest.mark.parametrize("installed", [None, "pytorch-triton-rocm"])
+def test_device_report_without_triton_runtime(bench, monkeypatch, installed):
+    from importlib import metadata
+
+    real_version = metadata.version
+
+    def version(package):
+        if "triton" not in package:
+            return real_version(package)
+        if package == installed:
+            return "3.5.0"
+        raise metadata.PackageNotFoundError(package)
+
+    monkeypatch.setattr(metadata, "version", version)
+    monkeypatch.setitem(sys.modules, "triton", None)
+    monkeypatch.setattr(bench.torch.cuda, "is_available", lambda: False)
+    report = bench._device_report(bench.torch.device("cpu"))
+    assert report["triton"] == ("3.5.0" if installed else None)

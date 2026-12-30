@@ -185,6 +185,10 @@
       "definition": "Sam2QModel",
       "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
     },
+    "seggpt": {
+      "definition": "SegGptQModel",
+      "reason": "SegGpt uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "vitmatte": {
       "definition": "VitMatteQModel",
       "reason": "VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified."
@@ -245,9 +249,29 @@
       "definition": "ViTMAEQModel",
       "reason": "ViTMAE uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "clip": {
+      "definition": "CLIPQModel",
+      "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "siglip": {
+      "definition": "SiglipQModel",
+      "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "chinese_clip": {
+      "definition": "ChineseCLIPQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "groupvit": {
+      "definition": "GroupViTQModel",
+      "reason": "GroupViT has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "clipseg": {
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
+    },
+    "siglip2": {
+      "definition": "Siglip2QModel",
+      "reason": "SigLIP2 has no qualified fusion profile for the bidirectional vision encoder."
     },
     "vit": {
       "definition": "ViTQModel",

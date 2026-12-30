@@ -62,6 +62,26 @@ def test_native_matches_torch(name, shape):
     assert nat._native_state is not None and "ops" in nat._native_state
 
 
+@pytest.mark.parametrize("rows", (0, 1, 9, 65))
+def test_native_forward_with_grad_input_returns_detached_output(rows):
+    _ops()
+    n, k = 48, 80
+    module = FITQCudaLinear(bits=3, in_features=k, out_features=n, bias=True)
+    module.pack(torch.nn.Linear(k, n), fitq_result=_result("t3", n, k))
+    module.cuda().eval()
+    x = torch.randn(rows, k, device="cuda", requires_grad=True)
+
+    out = module(x)
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    if rows:
+        assert module._native_state is not None and "ops" in module._native_state
+    with torch.no_grad():
+        expected = module(x.detach())
+    assert out.shape == (rows, n)
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_native_prefill_preserves_rotated_output_range():
     _ops()
     k = n = 16

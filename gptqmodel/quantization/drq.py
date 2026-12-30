@@ -100,7 +100,6 @@ class DRQCapture:
             raise ValueError(f"DRQCapture: expected {self.columns} columns, got {rows.shape[1]}.")
         count = rows.shape[0]
         storage_dtype = torch.float64 if rows.dtype == torch.float64 else torch.float32
-        new_rows = rows.to(device="cpu", dtype=storage_dtype)
         with self._lock:
             if batch_index is None or batch_index < 0:
                 start = self.next_index
@@ -109,19 +108,45 @@ class DRQCapture:
                 start = (batch_index << 32) + offset
             indices = torch.arange(start, start + count, device="cpu", dtype=torch.int64)
             priorities = _row_priority(indices, self.seed)
-            if self.rows is not None:
-                new_rows = torch.cat((self.rows, new_rows), dim=0)
-                priorities = torch.cat((self.priorities, priorities))
-            if priorities.numel() > self.capacity:
-                keep = torch.argsort(priorities, stable=True)[: self.capacity]
-                new_rows = new_rows.index_select(0, keep)
-                priorities = priorities.index_select(0, keep)
+            existing_rows = self.rows
+            existing_count = 0 if existing_rows is None else existing_rows.shape[0]
+            if existing_rows is None:
+                combined_priorities = priorities
             else:
-                # The input may alias a CPU activation view whose caller
-                # reuses its storage after the hook returns.
-                new_rows = new_rows.clone()
-            self.rows = new_rows
-            self.priorities = priorities
+                combined_priorities = torch.cat((self.priorities, priorities))
+            if combined_priorities.numel() > self.capacity:
+                keep = torch.argsort(combined_priorities, stable=True)[: self.capacity]
+            else:
+                keep = None
+
+            if keep is None:
+                # Every incoming row survives; copy them before the caller can
+                # reuse its input storage.
+                new_rows = rows.to(device="cpu", dtype=storage_dtype, copy=True)
+                selected_rows = new_rows if existing_rows is None else torch.cat((existing_rows, new_rows), dim=0)
+                selected_priorities = combined_priorities
+            else:
+                is_new = keep >= existing_count
+                # Preserve the promotion from concatenating both batches
+                # before selection, even if one batch has no surviving rows.
+                selected_dtype = (
+                    storage_dtype if existing_rows is None else torch.promote_types(existing_rows.dtype, storage_dtype)
+                )
+                selected_rows = torch.empty(
+                    (keep.numel(), self.columns), dtype=selected_dtype, device="cpu"
+                )
+                if is_new.any():
+                    new_positions = keep[is_new] - existing_count
+                    selected_rows[is_new] = rows.index_select(
+                        0, new_positions.to(rows.device)
+                    ).to(device="cpu", dtype=storage_dtype).to(dtype=selected_dtype)
+                if existing_rows is not None and not is_new.all():
+                    old_positions = keep[~is_new]
+                    selected_rows[~is_new] = existing_rows.index_select(0, old_positions).to(dtype=selected_dtype)
+                selected_priorities = combined_priorities.index_select(0, keep)
+
+            self.rows = selected_rows
+            self.priorities = selected_priorities
             if batch_index is None or batch_index < 0:
                 self.next_index += count
             else:

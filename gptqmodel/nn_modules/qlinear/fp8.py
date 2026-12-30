@@ -25,10 +25,6 @@ from ...quantization.dtype import (
 )
 from ...utils.backend import BACKEND
 from ...utils.fp8_block_cuda import FP8_BLOCK_FORMATS, _repair_bf16, fp8_block_decode, fp8_block_decode_supported
-from ...utils.fp8_block_triton import (
-    fp8_block_gemv,
-    fp8_block_gemv_payload_supported,
-)
 from ...utils.fp8_lean_cuda import (
     fp8_lean_epilogue,
     fp8_lean_epilogue_supported,
@@ -1562,6 +1558,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             block_size=block,
             dtype=dtype,
         )
+        # Only the fused CUDA product needs the optional compiler.
+        from ...utils.fp8_block_triton import fp8_block_gemv_payload_supported
+
         fused = fp8_block_gemv_payload_supported(
             weight,
             scale,
@@ -1777,6 +1776,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if scale.device != device or scale.dtype != torch.float32:
             scale = scale.to(device=device, dtype=torch.float32)
         block_rows, block_cols = self.weight_block_size
+        from ...utils.fp8_block_triton import fp8_block_gemv
+
         return fp8_block_gemv(
             x_flat,
             weight,

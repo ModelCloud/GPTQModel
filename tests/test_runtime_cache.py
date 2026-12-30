@@ -313,6 +313,14 @@ def test_cache_layer_kind_only_matches_native_classes():
         assert cache_layer_kind(framework_cls) is None, name
 
 
+def test_static_cache_distinct_head_dims():
+    layer = cache.StaticLayer(max_cache_len=5)
+    layer.lazy_initialization(torch.zeros(1, 2, 3, 8), torch.zeros(1, 2, 3, 4))
+    assert (layer.key_head_dim, layer.value_head_dim) == (8, 4)
+    assert layer.keys.shape == (1, 2, 5, 8)
+    assert layer.values.shape == (1, 2, 5, 4)
+
+
 def test_cache_layer_kind_accepts_instances_and_rejects_subclasses():
     assert cache_layer_kind(cache.DynamicLayer()) == "dynamic"
     assert cache_layer_kind(framework.DynamicLayer()) is None

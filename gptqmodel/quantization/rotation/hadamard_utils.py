@@ -23,6 +23,7 @@ log = setup_logger()
 # only the number of rows processed at once is capped.
 _BUTTERFLY_SCRATCH_BYTES = 4 * 1024 * 1024
 _WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_FOLD_TILE_BYTES = 8 * 1024 * 1024
 # Bound the transient scratch of the non-native FP64 repair fallback.  The
 # per-row arithmetic order stays intact; only the number of rows processed at
 # once is capped.
@@ -568,7 +569,6 @@ def fold_online_hadamard_weight(
         if weight.dtype in (torch.float16, torch.bfloat16)
         else weight.dtype
     )
-    work = weight.to(work_dtype)
 
     def _apply_transpose(x: torch.Tensor) -> torch.Tensor:
         # ``matmul_hadU_cuda`` applies the factor on the leading axis of the
@@ -578,22 +578,37 @@ def fold_online_hadamard_weight(
         factor = had_K.T if K != 1 else None
         return matmul_hadU_cuda(x, factor, K, portable=x.dtype == torch.float64)
 
-    if online_full_had:
-        folded = _apply_transpose(work.T.contiguous()).T
-    else:
-        if had_dim <= 0 or work.shape[0] % had_dim:
-            raise ValueError(
-                f"Partial Hadamard width {had_dim} does not divide input width "
-                f"{work.shape[0]}."
-            )
-        in_features, out_features = work.shape
-        chunks = work.reshape(-1, had_dim, out_features)
-        folded = (
-            _apply_transpose(chunks.permute(0, 2, 1).contiguous())
-            .permute(0, 2, 1)
-            .reshape(in_features, out_features)
+    in_features, out_features = weight.shape
+    if not online_full_had and (had_dim <= 0 or in_features % had_dim):
+        raise ValueError(
+            f"Partial Hadamard width {had_dim} does not divide input width "
+            f"{in_features}."
         )
-    return folded.to(weight.dtype)
+    out = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
+    if out.numel() == 0:
+        return out
+    # Every output column of ``weight`` is transformed independently, so
+    # streaming output-column tiles bounds the FP32/FP64 work plane while
+    # preserving the exact row transform. The previous implementation
+    # materialized the full work weight, a full transposed copy, the full
+    # transformed result and the full output cast at the same time.
+    tile_bytes = _FOLD_TILE_BYTES
+    work_itemsize = 8 if work_dtype == torch.float64 else 4
+    tile_cols = max(1, tile_bytes // max(1, in_features * work_itemsize))
+    for start in range(0, out_features, tile_cols):
+        stop = min(out_features, start + tile_cols)
+        block = weight[:, start:stop].to(device=weight.device, dtype=work_dtype).contiguous()
+        if online_full_had:
+            folded = _apply_transpose(block.T.contiguous()).T
+        else:
+            chunks = block.reshape(-1, had_dim, stop - start)
+            folded = (
+                _apply_transpose(chunks.permute(0, 2, 1).contiguous())
+                .permute(0, 2, 1)
+                .reshape(in_features, stop - start)
+            )
+        out[:, start:stop].copy_(folded.to(weight.dtype))
+    return out
 
 
 # def matmul_hadUt_cuda(X, hadK, K):

@@ -454,6 +454,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 "MacaqLinear.pack requires a `macaq_result` produced by the MACaQ quantizer."
             )
         bias = None if linear is None else getattr(linear, "bias", None)
+        if linear is not None and (bias is not None) != (self.bias is not None):
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: source bias does not match the target module "
+                f"(source has bias={bias is not None}, target has bias={self.bias is not None})."
+            )
         if "W_packed" not in self._buffers:
             device = None if self._buffers else macaq_result.W_packed.device
             self._allocate_buffers(bias=bias is not None, device=device)
@@ -461,6 +466,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
+        require_no_forward(self, "load a MACaQ quantization result")
+        if bias is not None and self.bias is None:
+            raise ValueError(
+                f"MacaqLinear `{self.name}`: received a bias for a module built without one."
+            )
         device = self.W_packed.device
         if self.BH is None:
             eye = torch.eye(result.BH.shape[0], dtype=result.BH.dtype, device=result.BH.device)
@@ -482,7 +492,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
                 self.pre_scale.data.fill_(1.0)
         if self.BH is not None:
             self.BH.data.copy_(result.BH.to(device=device, dtype=self.compute_dtype))
-        if bias is not None and self.bias is not None:
+        if bias is not None:
             # Keep the source dtype: an FP32 bias such as -257 is -256 in
             # BF16, and the rounded value no longer cancels the product
             # (#5632). `linear_fp32_reduce` adds a wider bias in FP32 and

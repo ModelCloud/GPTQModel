@@ -205,7 +205,7 @@ class Xing4_0Attn(nn.Module):
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_head_dim = config.qk_head_dim
 
@@ -225,12 +225,12 @@ class Xing4_0Attn(nn.Module):
         self.kv_a_layernorm = Xing4_0RMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim),
+            self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim),
             bias=False,
         )
 
         self.out = nn.Linear(
-            self.attn_heads * self.v_head_dim,
+            self.attn_heads * self.value_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
         )
@@ -247,7 +247,7 @@ class Xing4_0Attn(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
         batch_size, seq_length = hidden_states.shape[:-1]
         query_shape = (batch_size, seq_length, -1, self.qk_head_dim)
-        key_shape = (batch_size, seq_length, -1, self.qk_nope_head_dim + self.v_head_dim)
+        key_shape = (batch_size, seq_length, -1, self.qk_nope_head_dim + self.value_head_dim)
 
         if self.q_lora_rank is None:
             q_states = self.q(hidden_states)
@@ -260,7 +260,7 @@ class Xing4_0Attn(nn.Module):
         k_pass, k_rot = torch.split(compressed_kv, [self.kv_lora_rank, self.qk_rope_head_dim], dim=-1)
 
         k_pass = self.kv_b_proj(self.kv_a_layernorm(k_pass)).view(key_shape).transpose(1, 2)
-        k_pass, value_states = torch.split(k_pass, [self.qk_nope_head_dim, self.v_head_dim], dim=-1)
+        k_pass, value_states = torch.split(k_pass, [self.qk_nope_head_dim, self.value_head_dim], dim=-1)
 
         k_rot = k_rot.view(batch_size, 1, seq_length, self.qk_rope_head_dim)
 
@@ -277,8 +277,8 @@ class Xing4_0Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.v_head_dim:
-            value_states = F.pad(value_states, [0, self.qk_head_dim - self.v_head_dim])
+        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.value_head_dim:
+            value_states = F.pad(value_states, [0, self.qk_head_dim - self.value_head_dim])
 
         attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
@@ -295,8 +295,8 @@ class Xing4_0Attn(nn.Module):
             **kwargs,
         )
 
-        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.v_head_dim:
-            attn_output = attn_output[:, :, :, : self.v_head_dim]
+        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.value_head_dim:
+            attn_output = attn_output[:, :, :, : self.value_head_dim]
 
         attn_output = attn_output.reshape(batch_size, seq_length, -1).contiguous()
         attn_output = self.out(attn_output)

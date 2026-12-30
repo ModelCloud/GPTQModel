@@ -2,13 +2,15 @@
 """Compare the same Triton kernel with stock and prefixed entry names on CUDA."""
 
 import torch
-import triton
 
-from gptqmodel.nn_modules.triton_utils import gptq_gemm, gptq_gemv
 from scripts.bench_ab import ab, format_result
 
 
 def compare(m, q, scales, zeros, groups, weights):
+    import triton
+
+    from gptqmodel.nn_modules.triton_utils import gptq_gemm, gptq_gemv
+
     k, n = weights.shape
     x = torch.randint(-4, 5, (m, k), device="cuda").half()
     y = torch.empty((m, n), device=x.device, dtype=x.dtype)
@@ -52,6 +54,8 @@ def compare(m, q, scales, zeros, groups, weights):
 
 
 def main():
+    import triton
+
     torch.manual_seed(2)
     print(torch.cuda.get_device_name(), torch.__version__, triton.__version__)
     k = n = 2048

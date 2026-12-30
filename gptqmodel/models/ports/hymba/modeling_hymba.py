@@ -178,7 +178,7 @@ class HymbaAttn(nn.Module):
         self.attn_heads = config.attn_heads
         self.kv_heads = config.kv_heads
         self.kq_head_dim = config.hidden_size // self.attn_heads
-        self.v_head_dim = int(config.mamba_expand * config.hidden_size) // self.attn_heads
+        self.value_head_dim = int(config.mamba_expand * config.hidden_size) // self.attn_heads
         self.attention_dropout = config.attention_dropout
         self.q_norm = self.k_norm = None
         if config.kq_norm == "rms":
@@ -207,7 +207,7 @@ class HymbaAttn(nn.Module):
             key, value = kv_last_layer
         else:
             key = key_states.view(batch, length, self.kv_heads, self.kq_head_dim).transpose(1, 2)
-            value = value_states.view(batch, length, self.kv_heads, self.v_head_dim).transpose(1, 2)
+            value = value_states.view(batch, length, self.kv_heads, self.value_head_dim).transpose(1, 2)
             if self.k_norm is not None:
                 key = self.k_norm(key)
             if self.config.rope:

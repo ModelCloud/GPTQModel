@@ -609,3 +609,52 @@ def test_tiled_forward_releases_tile_outputs_before_epilogue(device):
     # (2.5x activation bytes here). Releasing the tile list before the
     # epilogue and adding the bias in place stays at 2x.
     assert tracker.peak <= 2.25 * activation_bytes
+
+
+def _input_width(kind, in_features):
+    if kind == "minus_one":
+        return in_features - 1
+    if kind == "exact":
+        return in_features
+    if kind == "plus_one":
+        return in_features + 1
+    if kind == "double":
+        return 2 * in_features
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize("in_features", (120, 125, 192))
+@pytest.mark.parametrize("width_kind", ("minus_one", "exact", "plus_one", "double"))
+@pytest.mark.parametrize("rows", (0, 1, 5))
+def test_forward_rejects_mismatched_input_width(device, in_features, width_kind, rows):
+    module = _minimal_module(in_features=in_features, out_features=3).to(device)
+    width = _input_width(width_kind, in_features)
+    x = torch.randn(rows, width, device=device, dtype=torch.float32)
+    if width_kind == "exact":
+        out = module(x)
+        assert out.shape == (rows, 3)
+        assert out.dtype == torch.float32
+    else:
+        with pytest.raises(RuntimeError, match="expected input width"):
+            module(x)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_forward_rejects_scalar_input(device):
+    module = _minimal_module(in_features=192, out_features=3).to(device)
+    with pytest.raises(ValueError, match="at least one dimension"):
+        module(torch.tensor(1.0, device=device))
+
+
+def test_forward_rejects_mismatched_width_before_rotation_or_decode(monkeypatch):
+    module = _minimal_module(in_features=192, out_features=3)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("rotation or decode ran before input width validation")
+
+    monkeypatch.setattr(TetraLinear, "_rotate_activations", fail)
+    monkeypatch.setattr(TetraLinear, "_decode_weights", fail)
+    monkeypatch.setattr(TetraLinear, "_decode_rows", fail)
+    with pytest.raises(RuntimeError, match="expected input width"):
+        module(torch.ones(1, 384))

@@ -1718,6 +1718,48 @@ def _finish_ggml_output(
     return output.to(x_flat.dtype)
 
 
+def _ggml_invalid_rows(
+    native: torch.Tensor,
+    native_input: torch.Tensor,
+    *,
+    q8_0: bool,
+) -> np.ndarray:
+    """Find rows whose native ggml product must be recomputed in Torch.
+
+    Both the finiteness scan and the Q8_0 activation block-maximum check run
+    over bounded row chunks.  The previous full-matrix ``np.isfinite`` and
+    ``np.abs`` copies overlapped the FP32 native output and the cast result on
+    long prefill batches.
+    """
+
+    rows = native.shape[0]
+    invalid = np.zeros(rows, dtype=bool)
+    native_rows = native.detach().numpy()
+    input_rows = native_input.detach().numpy() if q8_0 else None
+    width = native_rows.shape[1]
+    if input_rows is not None:
+        width = max(width, input_rows.shape[1])
+    # Bound the per-chunk FP32 absolute-value scratch to 4 MiB.
+    chunk_rows = max(1, min(rows, (4 * 1024 * 1024) // max(1, width * 4)))
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        bad = ~np.isfinite(native_rows[start:end]).all(axis=1)
+        if input_rows is not None:
+            values = np.abs(input_rows[start:end])
+            if end - start != 1 or (
+                (values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)
+            ).any():
+                starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
+                maxima = np.maximum.reduceat(values, starts, axis=1)
+                bad |= (
+                    (maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)
+                ).any(axis=1)
+                del maxima
+            del values
+        invalid[start:end] = bad
+    return invalid
+
+
 class GGUFCppKernel(GGUFTorchLinear):
     # ``EAGER``: this forward never becomes a torch graph. It branches on
     # host-side capability (``_use_ggml_cpu_matmul``), wraps the ggml call in
@@ -1938,7 +1980,13 @@ class GGUFCppKernel(GGUFTorchLinear):
                 # Reuse the FP32 activations that GGML needs for the scale check.
                 native_input = x_flat.float() if q8_0 else x_flat
                 native = self._forward_ggml_cpu(native_input)
+                # Check the native result before allocating the public-dtype
+                # output so the finiteness and block-maximum scratch cannot
+                # overlap both output planes.
+                invalid = _ggml_invalid_rows(native, native_input, q8_0=q8_0)
+                del native_input
                 output = _finish_ggml_output(self, x_flat, native)
+                del native
             except Exception:
                 # A layout the backend cannot actually run must not make the
                 # path depend on timing or on call order: remember it and take
@@ -1949,22 +1997,7 @@ class GGUFCppKernel(GGUFTorchLinear):
                 # Q8 activation metadata may overflow even for a finite
                 # weight dot. Recover only those rows, without marking the
                 # kernel unsupported for subsequent ordinary inputs.
-                finite = np.isfinite(native.detach().numpy())
-                invalid = None
-                if q8_0:
-                    # A nonzero activation block can acquire a zero FP16
-                    # scale and produce a finite but incomplete native dot.
-                    values = np.abs(native_input.detach().numpy())
-                    # Single-token decode usually has no value in this range.
-                    # Prefill checks block maxima in one pass across its rows.
-                    if values.shape[0] != 1 or ((values > 0) & (values <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any():
-                        starts = np.arange(0, values.shape[1], _GGML_Q8_0_ACTIVATION_BLOCK)
-                        maxima = np.maximum.reduceat(values, starts, axis=1)
-                        invalid = ((maxima > 0) & (maxima <= _GGML_Q8_0_SCALE_ZERO_AMAX)).any(axis=1)
-                if not finite.all():
-                    nonfinite = ~finite.all(axis=1)
-                    invalid = nonfinite if invalid is None else invalid | nonfinite
-                if invalid is not None and invalid.any():
+                if invalid.any():
                     replay = torch.from_numpy(invalid)
                     output[replay] = self._forward_torch_cpu(x_flat[replay], bias=self.bias)
         else:

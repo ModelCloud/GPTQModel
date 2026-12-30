@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import drq
 from gptqmodel.quantization.drq import DRQCapture, refine_drq
@@ -1232,6 +1233,123 @@ def test_drq_capture_cpu_cuda_parity():
     assert final_cpu is not None and final_gpu is not None
     assert torch.equal(final_cpu, final_gpu)
     assert final_gpu.device.type == "cpu"
+
+
+class _CpuCopyRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.copied_shapes = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        out = func(*args, **kwargs)
+        if func is torch.ops.aten._to_copy.default and out.device.type == "cpu":
+            self.copied_shapes.append(tuple(args[0].shape))
+        return out
+
+
+def _row_copy_shapes(shapes, columns):
+    return [shape[0] for shape in shapes if len(shape) == 2 and shape[-1] == columns]
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="No accelerator"))],
+)
+def test_drq_capture_copies_only_selected_rows_to_cpu(device):
+    columns = 256
+    values = torch.arange(-2048, 2048, dtype=torch.float16)
+    rows = values[:, None].expand(-1, columns).contiguous().to(device)
+    capture = DRQCapture(columns, capacity=32, seed=42)
+    recorder = _CpuCopyRecorder()
+    with recorder:
+        capture.add(rows)
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (32, columns)
+    assert final.dtype == torch.float32
+    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
+    assert sum(copied_rows) == 32
+    keep = torch.argsort(drq._row_priority(torch.arange(len(values)), capture.seed), stable=True)[:32]
+    expected = values[keep].float()[:, None].expand(-1, columns)
+    torch.testing.assert_close(final, expected, rtol=0, atol=0)
+
+
+def test_drq_capture_copies_only_new_survivors_when_reservoir_is_full():
+    columns = 64
+    rows = torch.arange(-2048, 2048, dtype=torch.float16).unsqueeze(1).expand(-1, columns).contiguous()
+    capture = DRQCapture(columns, capacity=32, seed=42)
+    capture.add(rows[:2048])
+    recorder = _CpuCopyRecorder()
+    with recorder:
+        capture.add(rows[2048:])
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (32, columns)
+    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
+    new_survivors = int((final[:, 0] >= 0).sum())
+    assert 0 < new_survivors < 32
+    assert sum(copied_rows) == new_survivors
+    whole = DRQCapture(columns, capacity=32, seed=42)
+    whole.add(rows)
+    assert torch.equal(final, whole.finalize())
+
+
+def test_drq_capture_low_eviction_and_below_capacity_controls():
+    columns = 8
+    rows = torch.arange(64 * columns, dtype=torch.float32).reshape(64, columns)
+    capture = DRQCapture(columns, capacity=64, seed=42)
+    capture.add(rows)
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (64, columns)
+    assert sorted(map(tuple, final.tolist())) == sorted(map(tuple, rows.tolist()))
+
+    low_eviction = torch.arange(1100 * columns, dtype=torch.float32).reshape(1100, columns)
+    whole = DRQCapture(columns, capacity=1024, seed=7)
+    whole.add(low_eviction)
+    split = DRQCapture(columns, capacity=1024, seed=7)
+    split.add(low_eviction[:1000])
+    split.add(low_eviction[1000:])
+    assert torch.equal(whole.finalize(), split.finalize())
+    assert whole.finalize().shape == (1024, columns)
+
+
+def test_drq_capture_cpu_isolation_and_float64_storage():
+    rows = torch.arange(10 * 2, dtype=torch.float32).reshape(10, 2)
+    capture = DRQCapture(2, capacity=4, seed=42)
+    capture.add(rows)
+    expected = capture.finalize().clone()
+    rows.fill_(-1)
+    assert torch.equal(capture.finalize(), expected)
+
+    double_rows = torch.arange(10 * 2, dtype=torch.float64).reshape(10, 2)
+    double_capture = DRQCapture(2, capacity=4, seed=42)
+    double_capture.add(double_rows)
+    assert double_capture.finalize().dtype == torch.float64
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="No accelerator"))],
+)
+@pytest.mark.parametrize("first_dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "priorities, retained",
+    [([0, 1, 1, 2], [0, 1]), ([1, 1, 0, 1], [2, 0]), ([2, 3, 0, 1], [2, 3])],
+    ids=["old-only-tie", "mixed-tie", "new-only"],
+)
+def test_drq_capture_promotes_mixed_batches(monkeypatch, device, first_dtype, priorities, retained):
+    priorities = torch.tensor(priorities)
+    monkeypatch.setattr(drq, "_row_priority", lambda indices, seed: priorities[indices])
+    second_dtype = torch.float64 if first_dtype == torch.float32 else torch.float32
+    rows = torch.arange(1, 5, dtype=torch.float64).unsqueeze(1) + 2**-40
+    first = rows[:2].to(device=device, dtype=first_dtype)
+    second = rows[2:].to(device=device, dtype=second_dtype)
+    expected = torch.cat((first.cpu(), second.cpu()))[retained]
+    capture = DRQCapture(1, capacity=2)
+    capture.add(first)
+    capture.add(second)
+    torch.testing.assert_close(capture.finalize(), expected, rtol=0, atol=0)
 
 
 # ---------------------------------------------------------------------------

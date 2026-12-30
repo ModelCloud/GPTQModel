@@ -606,6 +606,37 @@ def spqr_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def slim_llm_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SliM-LLM mixed-width group module."""
+
+    from ...quantization.slim_llm_codec import (
+        group_byte_lengths,
+        slim_llm_group_lengths,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config.get("bits", 3))
+    group_size = int(module_config.get("group_size", 128))
+    lengths = slim_llm_group_lengths(in_features, group_size)
+    low_bytes = out_features * sum(
+        group_byte_lengths(lengths, [max(1, bits - 1)] * len(lengths))
+    )
+    high_bytes = out_features * sum(
+        group_byte_lengths(lengths, [bits + 1] * len(lengths))
+    )
+    rules = {
+        "slim_codes": TensorRule.bounded(
+            ((low_bytes, high_bytes),), (torch.uint8,)
+        ),
+        "slim_bits": TensorRule.fixed((len(lengths),), (torch.uint8,)),
+        "slim_scales": TensorRule.fixed((out_features, len(lengths)), (torch.float16,)),
+        "slim_zeros": TensorRule.fixed((out_features, len(lengths)), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -752,6 +783,52 @@ def owq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def quik_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the QUIK mixed-precision module."""
+
+    from ...quantization.quik_codec import (
+        QUIK_ACTIVATION_BITS,
+        QUIK_BITS,
+        packed_words,
+        resolve_quik_kept_columns,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    if bits not in QUIK_BITS:
+        raise ValueError(f"unsupported QUIK checkpoint bits: {bits!r}")
+    options = module_config.get("options") or {}
+    kept_columns = resolve_quik_kept_columns(
+        in_features,
+        options.get("kept_columns", module_config.get("kept_columns")),
+        options.get("keep_ratio", 0.0),
+    )
+    activation_bits = int(
+        options.get(
+            "activation_bits",
+            module_config.get("activation_bits", QUIK_ACTIVATION_BITS[1]),
+        )
+    )
+    if activation_bits not in QUIK_ACTIVATION_BITS:
+        raise ValueError(f"unsupported QUIK activation bits: {activation_bits!r}")
+    storage_dtypes = (torch.float16, torch.bfloat16, torch.float32)
+    low_columns = in_features - kept_columns
+    rules = {
+        "quik_qweight": TensorRule.fixed(
+            (out_features, packed_words(low_columns, bits)), (torch.int32,)
+        ),
+        "quik_scales": TensorRule.fixed((out_features,), storage_dtypes),
+        "quik_kept_weight": TensorRule.fixed((out_features, kept_columns), storage_dtypes),
+        "quik_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "quik_inv_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "quik_rows_sum": TensorRule.fixed((out_features,), storage_dtypes),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), storage_dtypes)
+    return rules
+
+
 def aaac_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the AAAC dual-codebook module."""
 
@@ -816,9 +893,11 @@ __all__ = [
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
     "owq_tensor_rules",
+    "quik_tensor_rules",
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",
+    "slim_llm_tensor_rules",
     "spqr_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",

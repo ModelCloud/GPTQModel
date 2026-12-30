@@ -415,6 +415,7 @@ from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamQModel  # noqa: E402
 from .definitions.sam2 import Sam2QModel  # noqa: E402
+from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -430,7 +431,12 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.clip import CLIPQModel  # noqa: E402
+from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
+from .definitions.groupvit import GroupViTQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
+from .definitions.siglip import SiglipQModel  # noqa: E402
+from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
@@ -612,6 +618,7 @@ MODEL_MAP = {
     "hiera": HieraQModel,
     "sam": SamQModel,
     "sam2_video": Sam2QModel,
+    "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,
@@ -627,7 +634,12 @@ MODEL_MAP = {
     "vivit": VivitQModel,
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
+    "clip": CLIPQModel,
+    "chinese_clip": ChineseCLIPQModel,
+    "groupvit": GroupViTQModel,
     "clipseg": CLIPSegQModel,
+    "siglip": SiglipQModel,
+    "siglip2": Siglip2QModel,
     "vit": ViTQModel,
     "ijepa": IJepaQModel,
     "vit_msn": ViTMSNQModel,
@@ -1103,12 +1115,14 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.RPTQ,
     METHOD.KRONQ,
     METHOD.OWQ,
+    METHOD.QUIK,
     METHOD.SQUEEZELLM,
     METHOD.RECAST,
     METHOD.AFFINEQUANT,
     METHOD.GPTVQ,
     METHOD.AAAC,
     METHOD.SPQR,
+    METHOD.SLIM_LLM,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,

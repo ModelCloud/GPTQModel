@@ -45,7 +45,7 @@ import json
 import math
 import statistics
 import sys
-import time
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -158,12 +158,13 @@ def _device_report(device: torch.device) -> dict[str, Any]:
         "gemm_fused_dtypes": None,
         "error": None,
     }
-    try:
-        import triton
-
-        report["triton"] = triton.__version__
-    except Exception:  # pragma: no cover - triton is a hard dependency of the kernels
-        pass
+    # Reporting the installed distribution must not initialize a GPU compiler.
+    for package in ("triton", "pytorch-triton", "pytorch-triton-rocm", "triton-windows"):
+        try:
+            report["triton"] = metadata.version(package)
+            break
+        except metadata.PackageNotFoundError:
+            continue
     if not report["cuda_available"]:
         return report
     try:
@@ -316,7 +317,7 @@ def _gptq_gemv_row(module, in_features, out_features, args, device, dtype, l2):
             block_k = min(cfg.max_block_k, max(32, 1 << (in_features - 1).bit_length()))
             block_n = cfg.block_n
             out = torch.empty((1, out_features), device=device, dtype=dtype)
-            gemv_mod._gptq_gemv_kernel[(triton_cdiv(out_features, block_n),)](
+            gemv_mod._gptq_gemv_kernel[(_ceil_div(out_features, block_n),)](
                 x, module.qweight, module.scales, module.qzeros, module.g_idx, out,
                 in_features=in_features, out_features=out_features,
                 num_groups=module.scales.shape[0], block_k=block_k, block_n=block_n,
@@ -445,7 +446,7 @@ def _gptq_fp64_oracle(x: torch.Tensor, module, bits: int) -> torch.Tensor:
     return x.detach().cpu().to(torch.float64) @ weights
 
 
-def triton_cdiv(a: int, b: int) -> int:
+def _ceil_div(a: int, b: int) -> int:
     return (a + b - 1) // b
 
 
@@ -509,7 +510,7 @@ def _gptq_dequant_row(module, in_features, out_features, args, device, dtype, l2
     def launch(cfg):
         def fn():
             out = torch.empty((in_features, out_features), device=device, dtype=dtype)
-            grid = (triton_cdiv(out.numel(), cfg.x_block),)
+            grid = (_ceil_div(out.numel(), cfg.x_block),)
             dequant_mod.dequant_kernel[grid](
                 module.g_idx, module.scales, module.qweight, module.qzeros, out,
                 dequant_mod.torch_dtype_to_triton(dtype), out.numel(),
@@ -521,6 +522,7 @@ def _gptq_dequant_row(module, in_features, out_features, args, device, dtype, l2
         return fn
 
     tuned_fn, portable_fn = launch(user_arch), launch(portable)
+
     tuned_hot, tuned_flushed = _timed_us(device, tuned_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     base_hot, base_flushed = _timed_us(device, portable_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     with torch.inference_mode():
@@ -596,7 +598,10 @@ def _gguf_row(qtype, in_features, out_features, rows, device, l2, args):
         "Q6_K": lambda: gt._launch_q6_k_fixed_matmul(
             x, cache["ql"], cache["qh"], cache["scale"], fixed_config=config),
     }
-    auto_fn = lambda: module._forward_triton(x)
+
+    def auto_fn():
+        return module._forward_triton(x)
+
     fixed_fn = launchers[qtype]
     fixed_hot, fixed_flushed = _timed_us(device, fixed_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     auto_hot, auto_flushed = _timed_us(device, auto_fn, warmup=args.warmup, iters=args.iters, l2=l2)
@@ -681,8 +686,12 @@ def _paro_row(in_features, out_features, rows, device, l2, args):
     ).to(torch.float64)
     truth = x.to(torch.float64) @ dense
 
-    tuned_fn = lambda: _paro_launch(tuned, x, qweight, scales, qzeros, args.group_size)
-    ref_fn = lambda: _paro_launch(reference, x, qweight, scales, qzeros, args.group_size)
+    def tuned_fn():
+        return _paro_launch(tuned, x, qweight, scales, qzeros, args.group_size)
+
+    def ref_fn():
+        return _paro_launch(reference, x, qweight, scales, qzeros, args.group_size)
+
     tuned_hot, tuned_flushed = _timed_us(device, tuned_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     ref_hot, ref_flushed = _timed_us(device, ref_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     with torch.inference_mode():
@@ -726,15 +735,13 @@ def _awq_gemv_oracle(qweight, qzeros, scales, group_size):
 
 
 def _awq_gemv_launch(config, x, qweight, scales, qzeros, group_size):
-    import triton
-
     from gptqmodel.quantization.awq.modules.triton import gemv as gv
 
     rows, k = x.shape
     n = qweight.shape[0]
     block_k = min(config.max_block_k, group_size)
     out = torch.empty((rows, n), dtype=x.dtype, device=x.device)
-    gv._awq_gemv_kernel[(triton.cdiv(n, config.block_n), rows)](
+    gv._awq_gemv_kernel[(_ceil_div(n, config.block_n), rows)](
         x, qweight, scales, qzeros, out, rows, n, k, group_size,
         qzeros.stride(0), scales.stride(0),
         BLOCK_N=config.block_n, BLOCK_K=block_k,
@@ -755,8 +762,12 @@ def _awq_gemv_row(in_features, out_features, device, l2, args):
     truth = x.to(torch.float64) @ _awq_gemv_oracle(
         qweight, qzeros, scales, args.group_size).t()
 
-    tuned_fn = lambda: _awq_gemv_launch(tuned, x, qweight, scales, qzeros, args.group_size)
-    ref_fn = lambda: _awq_gemv_launch(reference, x, qweight, scales, qzeros, args.group_size)
+    def tuned_fn():
+        return _awq_gemv_launch(tuned, x, qweight, scales, qzeros, args.group_size)
+
+    def ref_fn():
+        return _awq_gemv_launch(reference, x, qweight, scales, qzeros, args.group_size)
+
     tuned_hot, tuned_flushed = _timed_us(device, tuned_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     ref_hot, ref_flushed = _timed_us(device, ref_fn, warmup=args.warmup, iters=args.iters, l2=l2)
     with torch.inference_mode():
@@ -775,7 +786,6 @@ def _awq_gemv_row(in_features, out_features, device, l2, args):
 
 
 def run(args: argparse.Namespace) -> int:
-    from gptqmodel.utils import arch
 
     device = torch.device(args.device)
     torch.cuda.set_device(device)

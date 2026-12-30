@@ -6,7 +6,7 @@ Each constructor supplies its method and default checkpoint format.
 
 | Quantization family | Public configuration classes |
 | --- | --- |
-| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
+| GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig`, `SlimLLMConfig` |
 | AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
 | Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig`, `RPTQConfig`, `KronQConfig`, `SqueezeLLMConfig`, `OWQConfig`, `ReCastConfig`, `GPTVQConfig` |
 | Two-level affine and sparse formats | `SpQRConfig` |
@@ -79,7 +79,7 @@ flowchart TD
 | base classes | `None`, coerced to `GPTQ` | `()` | `None` |
 | GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
 | ADMMQ, AWQ, CPTC | own method | `()` | `None` |
-| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ, SpQR | own method | `<X>_EXPORT_FORMATS` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ, SpQR, SliM-LLM | own method | `<X>_EXPORT_FORMATS` | `None` |
 | MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
 | FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
 
@@ -134,7 +134,7 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ and SpQR declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, RPTQ, KronQ, SqueezeLLM, OWQ, ReCast, GPTVQ, SpQR and SliM-LLM declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
 VQRound and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 

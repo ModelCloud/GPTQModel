@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Quantize the image encoder of a paired SigLIP checkpoint."""
+
+from ..local import LocalModelLoader
+from ..ports.clipseg.checkpoint import checkpoint_key as clip_key
+from .vit import ViTQModel
+
+
+def checkpoint_key(name):
+    if name.startswith("vision_model.head.attention."):
+        return name.replace(".head.attention.", ".head.self_attn.")
+    return clip_key(name)
+
+
+class SiglipQModel(ViTQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig",
+        model_class="gptqmodel.models.ports.native.siglip.modeling_siglip.SiglipModel",
+        processor_class="gptqmodel.models.ports.native.siglip.processing_siglip.SiglipProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
+    require_load_tokenizer = True
+    modality = []
+    calibration_device_modules = ("vision_model.embeddings",)
+    lm_head = "text_model.head"
+    module_tree = ["vision_model", *ViTQModel.module_tree[1:]]
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model.vision_model(example["pixel_values"])

@@ -316,7 +316,7 @@ class GigaChat35Attn(nn.Module):
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.attn_heads = config.num_attention_heads
         self.rope_interleave = config.rope_interleave
         self.gated_attention = config.gated_attention
@@ -359,11 +359,11 @@ class GigaChat35Attn(nn.Module):
         self.kv_a_layernorm = _build_norm(config, config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             config.kv_lora_rank,
-            config.num_attention_heads * (self.qk_nope_head_dim + self.v_head_dim),
+            config.num_attention_heads * (self.qk_nope_head_dim + self.value_head_dim),
             bias=False,
         )
         self.out = nn.Linear(
-            config.num_attention_heads * self.v_head_dim,
+            config.num_attention_heads * self.value_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
         )
@@ -373,7 +373,7 @@ class GigaChat35Attn(nn.Module):
         if self.gated_attention:
             self.gate = nn.Linear(
                 config.hidden_size,
-                config.num_attention_heads * self.v_head_dim,
+                config.num_attention_heads * self.value_head_dim,
                 bias=False,
             )
 
@@ -413,10 +413,10 @@ class GigaChat35Attn(nn.Module):
             batch_size,
             seq_len,
             self.attn_heads,
-            self.qk_nope_head_dim + self.v_head_dim,
+            self.qk_nope_head_dim + self.value_head_dim,
         ).transpose(1, 2)
         k_pass, value_states = expanded.split(
-            [self.qk_nope_head_dim, self.v_head_dim], dim=-1
+            [self.qk_nope_head_dim, self.value_head_dim], dim=-1
         )
         k_rot = k_rot.view(
             batch_size, seq_len, 1, self.qk_rope_head_dim

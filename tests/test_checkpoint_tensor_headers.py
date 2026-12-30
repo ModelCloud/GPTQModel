@@ -28,6 +28,7 @@ _REMOVED_SUFFIX_TABLE = {
     "owq": ("owq_weak_weight", "owq_weak_indices"),
     "squeezellm": ("squeezellm_cols", "squeezellm_vals"),
     "spqr": ("spqr_cols", "spqr_vals"),
+    "slim_llm": ("slim_codes",),
 }
 
 

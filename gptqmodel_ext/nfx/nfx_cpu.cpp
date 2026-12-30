@@ -440,32 +440,40 @@ NFX_VBMI void prefill_panels(const Out* x, const uint8_t* packed, const T* escap
   constexpr int stride = sizeof(T) == 4 ? NF28_GROUP_BYTES : NF57_GROUP_BYTES;
   const int64_t block = std::min<int64_t>(k, sizeof(Out) == 4 ? 256 : 512);
   const int64_t row_bytes = k / NFX_GROUP * stride;
-  std::vector<Out> weight(block * width), partial(m * width);
+  // Bound each worker's partial to 1024 rows; tile order preserves every
+  // row's K-block accumulation and bias rounding.
+  const int64_t tile_rows = std::min<int64_t>(m, 1024);
+  std::vector<Out> weight(block * width), partial(tile_rows * width);
   int invalid = 0;
-  for (int64_t panel = start; panel < end; ++panel) {
-    const int64_t first_row = panel * width;
-    const int rows = std::min<int64_t>(n - first_row, width);
-    for (int64_t col = 0; col < k; col += block) {
-      const int64_t cols = std::min(k - col, block);
-      for (int r = 0; r < rows; r += 8) {
-        const int live = std::min(8, rows - r);
-        for (int64_t p = 0; p < cols; p += NFX_GROUP) {
-          __m512i bits[8]{};
-          const auto* src = packed + (first_row + r) * row_bytes + (col + p) / NFX_GROUP * stride;
-          for (int j = 0; j < live; ++j)
-            bits[j] = unpack_vbmi(src + j * row_bytes, base, escapes, escape_rows, invalid);
-          transpose_groups(bits, weight.data() + p * width + r, width);
+  for (int64_t tile_start = 0; tile_start < m; tile_start += tile_rows) {
+    const int64_t tile_m = std::min(tile_rows, m - tile_start);
+    for (int64_t panel = start; panel < end; ++panel) {
+      const int64_t first_row = panel * width;
+      const int rows = std::min<int64_t>(n - first_row, width);
+      for (int64_t col = 0; col < k; col += block) {
+        const int64_t cols = std::min(k - col, block);
+        for (int r = 0; r < rows; r += 8) {
+          const int live = std::min(8, rows - r);
+          for (int64_t p = 0; p < cols; p += NFX_GROUP) {
+            __m512i bits[8]{};
+            const auto* src = packed + (first_row + r) * row_bytes + (col + p) / NFX_GROUP * stride;
+            for (int j = 0; j < live; ++j)
+              bits[j] = unpack_vbmi(src + j * row_bytes, base, escapes, escape_rows, invalid);
+            transpose_groups(bits, weight.data() + p * width + r, width);
+          }
         }
+        int64_t i = 0;
+        for (; i + 6 <= tile_m; i += 6)
+          multiply_panel<6>(x + (tile_start + i) * k + col, k, weight.data(), cols,
+                            partial.data() + i * width, col == 0);
+        for (; i < tile_m; ++i)
+          multiply_panel<1>(x + (tile_start + i) * k + col, k, weight.data(), cols,
+                            partial.data() + i * width, col == 0);
       }
-      int64_t i = 0;
-      for (; i + 6 <= m; i += 6)
-        multiply_panel<6>(x + i * k + col, k, weight.data(), cols, partial.data() + i * width, col == 0);
-      for (; i < m; ++i)
-        multiply_panel<1>(x + i * k + col, k, weight.data(), cols, partial.data() + i * width, col == 0);
+      for (int64_t i = 0; i < tile_m; ++i)
+        for (int j = 0; j < rows; ++j)
+          output[(tile_start + i) * n + first_row + j] = partial[i * width + j] + bias_at(bias, first_row + j);
     }
-    for (int64_t i = 0; i < m; ++i)
-      for (int j = 0; j < rows; ++j)
-        output[i * n + first_row + j] = partial[i * width + j] + bias_at(bias, first_row + j);
   }
   TORCH_CHECK(!invalid, "escape index out of bounds");
 }
