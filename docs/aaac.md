@@ -69,6 +69,25 @@ FP32, and the output is cast to the FP16, BF16, or FP32 activation dtype.
 Each tile unpacks only its own bitmap rows and discards decoded weights after
 the reduction.
 
+## Scratch lifecycle and validation
+
+Quantization and inference keep every intermediate plane bounded by a row or
+output tile: calibration accumulates squared columns in 2M-element FP64 chunks,
+scale encoding fills 2M-element row chunks into the preallocated payload, the
+solver selects its quantile ranks through a 16,384-bin histogram and collects
+only the target bins, table assignment keeps one distance plane at a time, and
+final codes are packed straight into uint8 nibbles.  The final decode and
+objective reuse bounded row tiles, and `AAACLinear.forward` writes the
+activation-dtype output directly from bounded output-row tiles without a full
+FP32 output plane.  The packed payload, decoded weight and forward results stay
+bitwise identical to the full-plane path.  See
+[AAAC solver, capture and linear scratch](kernel-scratch-lifecycle.md#aaac-solver-capture-and-linear-scratch)
+for the old/new flow diagrams and before/after measurements.
+
+`tests/test_aaac_scratch_memory.py` pins the bounded peak storage and bitwise
+parity; `scripts/bench_aaac_scratch.py` reproduces the peak-memory and latency
+measurements for solver, calibration capture and decode/prefill forwards.
+
 ## Configuration
 
 ```python

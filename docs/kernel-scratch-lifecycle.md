@@ -13427,6 +13427,97 @@ scratch; the wide 14336x4096 GPTQ packing case also drops latency.  The
 benchmark JSON includes both `peak_live_mib` and `cuda_peak_mib` for every
 case.
 
+## AAAC solver, capture and linear scratch
+
+AAAC quantization and inference previously materialized full-width intermediate
+planes around every stage: calibration squared the whole batch in FP64, scale
+encoding padded the whole weight in FP64, the solver copied the weight to FP64
+and sorted its normalized matrix with a multi-plane sort workspace, assignment
+built full INT64 code matrices, the final objective decoded and widened the
+whole layer, and `AAACLinear.forward` held an FP32 output beside its activation
+dtype cast.  The revised path bounds each stage to row chunks or output tiles
+while keeping the packed payload and forward results bitwise identical.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-width AAAC planes"]
+        W0["weight"] --> WF0["full FP64 weight copy"]
+        WF0 --> N0["full FP64 normalized matrix"]
+        N0 --> S0["full FP64 stable-sort workspace"]
+        N0 --> C0["full INT64 code matrix"]
+        C0 --> P0["full FP32 decoded weight"]
+        P0 --> D0["full FP64 diff and weighted planes"]
+        B0["calibration batch"] --> BQ0["full FP64 rows and squared plane"]
+        E0["weight"] --> EC0["full FP64 padded copy for scales"]
+        T0["INT64 codes and table selector"] --> G0["INT64 gather and expanded scale plane"]
+        G0 --> O0["full FP32 output, then cast"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded AAAC scratch"]
+        W1["weight rows"] --> C1["2M-element FP64 chunk"]
+        C1 --> N1["owned FP64 normalized matrix"]
+        N1 --> H1["16384-bin histogram"]
+        H1 --> CAND1["target bins only"]
+        CAND1 --> TAB1["initial tables"]
+        N1 --> A1["one table distance plane at a time"]
+        A1 --> PACK1["uint8 nibbles packed per chunk"]
+        N1 --> U1["uint8 stable argsort and per-column segment sum"]
+        PACK1 --> TILE1["1M-element decode tiles"]
+        TILE1 --> OBJ1["500k-element FP64 objective chunks"]
+        B1["calibration rows"] --> BC1["2M-element FP64 chunks"]
+        E1["weight rows"] --> SC1["2M-element scale chunks"]
+        T1["INT32 code and selector planes"] --> G1["in-place group-scale product"]
+        G1 --> TILE2["bounded output-row tile"]
+        TILE2 --> OUT1["activation-dtype output slice"]
+    end
+```
+
+| Mechanism | Previous transient | Current lifetime |
+| --- | --- | --- |
+| `AAAC.add_batch` | Whole batch in FP64 plus a same-size squared plane | 2M-element FP64 row chunks summed into one per-column vector |
+| `encode_scales` | Whole weight in FP64, padded by concatenation | 2M-element FP64 row chunks written into preallocated payload outputs |
+| `_initial_tables` | Full FP64 stable sort and its multi-plane workspace | 16,384-bin histogram; only the bins holding the requested order statistics (at most 58) are collected and sorted; concentrated distributions fall back to the direct sort |
+| `_assign` | Both tables' distances, codes and weighted planes at once; final full INT64 code matrix | One table distance plane at a time with in-place code buffers; final codes packed into uint8 nibbles per chunk |
+| `_update_tables` | INT64 codes, stacked two-column source and sorted copy across table iterations | Uint8 stable bucket sort and per-column `segment_reduce`; gathered planes are released before the next reduction and per-chunk locals are dropped |
+| Final decode and `aaac_objective` | Full FP32 decode, full FP64 difference and weighted planes | 1M-element decode tiles; 500k-element FP64 objective chunks (reused from the required decoded result in `aaac_solve`) |
+| `AAACLinear.forward` | INT64 codes and selector, expanded scale plane, full FP32 output then dtype cast | INT32 codes and selector, in-place group-scale multiply, bounded output-row tile written directly into the activation-dtype output with FP32 bias added once per tile |
+
+The packed indices, scales, BF16 tables, selection bitmap and decoded weight
+remain bitwise identical to the previous implementation; the chunked FP64
+objective matches the full reduction within `1e-12` relative error.  No dense
+weight, decoded tile or solver plane is cached on the module or between calls.
+The forward dtype contract and the deterministic ordering contract are
+unchanged: the stable sort and `segment_reduce` keep tie order fixed, and the
+linear output dtype still equals the activation dtype.
+
+Measured with `scripts/bench_aaac_scratch.py` on an RTX 4090 (GPU 3, SM89,
+torch 2.15.0+cu132) on a shared host whose load average was 180-244 during the
+rounds.  Baseline and candidate ran in alternating separate processes; each
+cell is the median of 3 rounds of 15 iterations after warm-up, and peak is the
+synchronized `torch.cuda.max_memory_allocated` delta around one call.  Peak
+includes the returned payload or output tensor.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Solver `1024x1024`, `g=128`, `S=16`, `outer=3`, `inner=10` | 90.32 | 34.21 | 190.81 | 58.43 |
+| `AAAC.add_batch` `1024x4096`, weighted FP32 | 128.04 | 30.56 | 0.631 | 0.650 |
+| Forward `4096x4096` FP16 `g=128`, `S=16`, `M=1` | 28.13 | 16.12 | 3.504 | 3.378 |
+| Forward `4096x4096` FP16 `g=128`, `S=16`, `M=16` | 28.59 | 16.47 | 3.742 | 3.454 |
+| Forward `4096x4096` FP16 `g=128`, `S=16`, `M=2048` | 92.09 | 64.09 | 5.185 | 4.996 |
+| Forward `4096x4096` BF16 `g=128`, `S=16`, `M=2048` | 92.09 | 64.09 | 5.341 | 5.078 |
+| Forward `4096x4096` FP16 `g=16`, `S=4`, `M=2048` | 92.50 | 64.50 | 5.346 | 5.127 |
+
+The decode and prefill medians stay within the shared-host noise floor or
+improve; the solver is faster as well as smaller because its table update now
+sorts uint8 bucket codes instead of INT64 keys.  `tests/test_aaac_scratch_memory.py`
+pins the bounded peaks and bitwise parity: its memory nodes fail on the base
+commit at 35.29 MiB (solver 640x640), 96.01 MiB (`add_batch` 1024x4096) and
+28.63/32.62 MiB (linear forward `M=1`/`M=512` at 1024x1024), and pass after the
+change.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -13707,3 +13798,16 @@ case.
 - The differentiable unit-lower solve computes only the gradients requested by
   `ctx.needs_input_grad`; an empty right-hand side allocates one zero system
   gradient.  Its native kernels keep no global scratch.
+
+- AAAC calibration accumulates squared activation columns in 2M-element FP64
+  row chunks; scale encoding writes 2M-element row chunks into preallocated
+  payload bytes; the solver collects only the histogram bins that hold its requested
+  order statistics, keeps one table distance plane at a time, packs final codes
+  straight into uint8 nibbles, and scores bounded decode/objective chunks.  The
+  packed payload and decoded weight stay bitwise identical to the full-plane
+  path, and no decoded weight or solver scratch survives the call.
+- AAAC linear forward decodes bounded output-row tiles with INT32 code and
+  table-selector planes, multiplies group scales in place, adds the FP32 bias
+  once per tile and writes the activation-dtype output directly; no full FP32
+  output or cast plane survives the call, and the forward dtype contract is
+  unchanged.
