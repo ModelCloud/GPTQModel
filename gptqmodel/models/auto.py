@@ -434,7 +434,7 @@ from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
 from .definitions.glpn import GLPNQModel  # noqa: E402
-from .definitions.segformer import SegformerQModel  # noqa: E402
+from .definitions.segformer import SegformerQModel, segformer_definition  # noqa: E402
 from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel  # noqa: E402
@@ -1283,6 +1283,9 @@ def select_model_definition(model_type: str, config) -> type:
     # Unsupported model types use BaseQModel and fail closed unless the caller
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
+
+    if model_type == "segformer":
+        return segformer_definition(getattr(config, "architectures", None))
 
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))

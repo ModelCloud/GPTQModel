@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Overlapping patches, spatially reduced attention and multiscale segmentation."""
+"""Overlapping patches, spatially reduced attention and classification or segmentation heads."""
 
 from dataclasses import dataclass
 
@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
-from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple
+from ..runtime import GradientCheckpointingLayer, ModelOutput, SequenceClassifierOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
 from .configuration import SegformerConfig
 
@@ -128,7 +128,7 @@ class SegformerOutput(ModelOutput):
     hidden_states: tuple | None = None
 
 
-class SegformerForSemanticSegmentation(TypedModelBase):
+class SegformerBase(TypedModelBase):
     config_class = SegformerConfig
     main_input_name = "pixel_values"
     _supports_sdpa = True
@@ -138,17 +138,42 @@ class SegformerForSemanticSegmentation(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.encoder = SegformerEncoder(config)
-        self.decode_head = SegformerHead(config)
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.encoder.stages[0].patch_embedding
 
+    def encode(self, pixel_values, labels):
+        if labels is not None:
+            raise ValueError("This model supports inference and activation calibration")
+        if pixel_values.ndim != 4 or not pixel_values.numel():
+            raise ValueError("Expected a nonempty BCHW image batch")
+        return self.encoder(pixel_values)
+
+
+class SegformerForSemanticSegmentation(SegformerBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.decode_head = SegformerHead(config)
+        self.post_init()
+
     @can_return_tuple
     def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
-        if labels is not None:
-            raise ValueError("SegFormer supports segmentation inference and activation calibration")
-        if pixel_values.ndim != 4 or not pixel_values.numel():
-            raise ValueError("SegFormer requires a nonempty BCHW image batch")
-        features = self.encoder(pixel_values)
+        features = self.encode(pixel_values, labels)
         return SegformerOutput(logits=self.decode_head(features), hidden_states=features if output_hidden_states else None)
+
+
+class SegformerForImageClassification(SegformerBase):
+    input_modalities = ("image",)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, labels=None, output_hidden_states=False, **kwargs):
+        features = self.encode(pixel_values, labels)
+        return SequenceClassifierOutput(
+            logits=self.classifier(features[-1].mean(dim=(-2, -1))),
+            hidden_states=features if output_hidden_states else None,
+        )

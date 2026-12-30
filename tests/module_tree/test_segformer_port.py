@@ -10,12 +10,12 @@ import torch
 from PIL import Image
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
-from gptqmodel.models.definitions.segformer import SegformerQModel
+from gptqmodel.models.definitions.segformer import SegformerClassificationQModel, SegformerQModel, segformer_definition
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForSemanticSegmentation
 from gptqmodel.models.ports.segformer.checkpoint import checkpoint_key
 from gptqmodel.models.ports.segformer.configuration import SegformerConfig
-from gptqmodel.models.ports.segformer.modeling import SegformerForSemanticSegmentation
+from gptqmodel.models.ports.segformer.modeling import SegformerForImageClassification, SegformerForSemanticSegmentation
 from gptqmodel.weight_loader import safe_open
 
 
@@ -25,31 +25,45 @@ _TINY = {"hidden_sizes": [8, 16, 32, 64], "num_attention_heads": [1, 2, 4, 4], "
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
-def test_segformer_b0_inventory():
-    config = SegformerConfig.load(_RELEASE)
+@pytest.mark.parametrize(("release", "architecture", "definition", "count", "digest"), [
+    (_RELEASE, SegformerForSemanticSegmentation, SegformerQModel, 208,
+     "be26f4b18eb9fafb23999be15e9899e3acdf3d99a0992965314b204f0dd2db33"),
+    (_RELEASE / "mit_b0", SegformerForImageClassification, SegformerClassificationQModel, 194,
+     "aa293d303651888cd7fa05c3eb799b9be1155f6a600bdbcb8f19e84d0a9f5636"),
+])
+def test_segformer_b0_inventory(release, architecture, definition, count, digest):
+    # The MiT fixture replaces the ImageNet label dictionaries with their count.
+    config = SegformerConfig.load(release)
+    assert segformer_definition(config.architectures) is definition
     with torch.device("meta"):
-        model = SegformerForSemanticSegmentation(config)
+        model = architecture(config)
     owners = {name: list(value.shape) for name, value in model.state_dict().items()}
-    assert len(owners) == 208
-    digest = hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest()
-    assert digest == "be26f4b18eb9fafb23999be15e9899e3acdf3d99a0992965314b204f0dd2db33"
-    plan = ModulePlan.from_tree(SegformerQModel.module_tree)
+    assert len(owners) == count
+    assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(definition.module_tree)
     for layer in model.encoder.stages[3].layers:
         paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in paths if plan.find(name).quantize} == _TARGETS
         assert all(plan.find(name).quantize or "!" in plan.find(name).flags for name in paths)
-        assert SegformerQModel.awq_fold_declarations(None, layer) == []
+        assert definition.awq_fold_declarations(None, layer) == []
 
 
+def test_segformer_rejects_ambiguous_heads():
+    assert segformer_definition(None) is SegformerQModel
+    with pytest.raises(ValueError, match="Unsupported SegFormer"):
+        segformer_definition(["SegformerForImageClassification", "SegformerForSemanticSegmentation"])
+
+
+@pytest.mark.parametrize("architecture", [SegformerForSemanticSegmentation, SegformerForImageClassification])
 @torch.inference_mode()
-def test_rectangular_segmentation_and_feature_maps():
+def test_rectangular_images_and_feature_maps(architecture):
     reference = pytest.importorskip("transformers", minversion="5.26.0")
     with torch.random.fork_rng():
         torch.manual_seed(61)
-        oracle = reference.SegformerForSemanticSegmentation(
+        oracle = getattr(reference, architecture.__name__)(
             reference.SegformerConfig(**_TINY, attn_implementation="eager"),
         ).eval()
-        model = SegformerForSemanticSegmentation(SegformerConfig(**_TINY, attn_implementation="eager")).eval()
+        model = architecture(SegformerConfig(**_TINY, attn_implementation="eager")).eval()
         pixels = torch.randn(2, 3, 61, 95)
     model.load_state_dict({checkpoint_key(key): tensor for key, tensor in oracle.state_dict().items()}, strict=True)
     expected = oracle(pixels, output_hidden_states=True)
@@ -61,29 +75,37 @@ def test_rectangular_segmentation_and_feature_maps():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_segformer_native_and_packed_masks(tmp_path, method):
+@pytest.mark.parametrize("architecture", [SegformerForSemanticSegmentation, SegformerForImageClassification])
+def test_segformer_native_and_packed_heads(tmp_path, method, architecture):
+    classification = architecture is SegformerForImageClassification
     folder = "vision/segments"
     source = tmp_path / folder
     source.mkdir(parents=True)
-    processor = json.loads((_RELEASE / "preprocessor_config.json").read_text())
+    release = _RELEASE / "mit_b0" if classification else _RELEASE
+    processor = json.loads((release / "preprocessor_config.json").read_text())
     processor["size"] = 64
     (source / "preprocessor_config.json").write_text(json.dumps(processor))
     with torch.random.fork_rng():
         torch.manual_seed(15)
-        model = SegformerForSemanticSegmentation(SegformerConfig(**_TINY)).eval()
+        model = architecture(SegformerConfig(**_TINY)).eval()
     state = model.state_dict()
-    for original, owner in (
+    renamed = [
         ("segformer.encoder.block.3.0.attention.self.query.weight", "encoder.stages.3.layers.0.self_attn.q.weight"),
         ("segformer.encoder.block.0.0.attention.self.sr.weight", "encoder.stages.0.layers.0.self_attn.reduction.weight"),
-        ("decode_head.linear_c.1.proj.weight", "decode_head.projections.1.weight"),
-    ):
+    ]
+    if not classification:
+        renamed.append(("decode_head.linear_c.1.proj.weight", "decode_head.projections.1.weight"))
+    for original, owner in renamed:
         state[original] = state.pop(owner)
     model.save(source, state_dict=state)
-    native = NativeForSemanticSegmentation.load(tmp_path, subfolder=folder, local_files_only=True)
-    torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
+    if not classification:
+        native = NativeForSemanticSegmentation.load(tmp_path, subfolder=folder, local_files_only=True)
+        torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
     options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": SDPAttn()}
     quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
+    assert isinstance(wrapped.model, architecture)
+    head = "classifier.weight" if classification else "decode_head.classifier.weight"
     rows = [wrapped.processor(Image.new("RGB", (84, 52), color)) for color in ("red", "gray", "cyan")]
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     packed = tmp_path / "packed"
@@ -92,12 +114,15 @@ def test_segformer_native_and_packed_masks(tmp_path, method):
         assert {name for name in checkpoint.keys() if name.endswith(".qweight")} == {
             f"encoder.stages.3.layers.{index}.{leaf}.qweight" for index in range(2) for leaf in _TARGETS
         }
-        for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", "decode_head.classifier.weight"):
+        for name in ("encoder.stages.3.layers.0.mlp.depthwise.weight", head):
             torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
     loaded = GPTQModel.load(packed, device="cpu", hub=HubConfig(offline=True), **options)
     batch = loaded.processor(Image.new("RGB", (74, 45), "orange")).to(dtype=torch.bfloat16)
     with torch.inference_mode():
         output = loaded(**batch)
         torch.testing.assert_close(output.logits, wrapped(**batch).logits, atol=0, rtol=0)
+    if classification:
+        assert output.logits.shape == (1, 5)
+        return
     masks = loaded.processor.post_process_semantic_segmentation(output, [(45, 74)])
     assert masks[0].shape == (45, 74)
