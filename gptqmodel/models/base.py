@@ -2499,6 +2499,12 @@ class BaseQModel(nn.Module):
         invoke_with_effective_tree.__gptqmodel_tree_bound__ = True
         return invoke_with_effective_tree
 
+    def execution_plan(self):
+        """Inspect installed projections, current adapters and fusion decisions."""
+        from .execution_plan import ExecutionPlan
+
+        return ExecutionPlan(self.model, self._fusion_plan)
+
     def module_plan(self) -> ModulePlan:
         """Return the immutable module plan compiled for this model instance."""
 
