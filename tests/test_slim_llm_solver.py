@@ -7,7 +7,9 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel.quantization.config import SlimLLMConfig
 from gptqmodel.quantization.slim_llm import (
+    SlimLLM,
     fit_slim_llm_weight,
     quantize_slim_llm_group,
     select_slim_llm_bits,
@@ -277,3 +279,59 @@ def test_fused_block_feedback_matches_eager_column_feedback():
     assert torch.equal(fused.scales, eager.scales)
     assert torch.equal(fused.zeros, eager.zeros)
     assert torch.equal(fused.quantized_weight, eager.quantized_weight)
+
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_sba_projection_ignores_ambient_autocast(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("accelerator unavailable")
+    generator = torch.Generator().manual_seed(7)
+    weight = torch.randn(3, 8, generator=generator).to(device)
+    activation = torch.randn(16, 8, generator=generator).to(device)
+    hessian = _hessian_from(activation)
+    kwargs = {"hessian": hessian, "activation": activation, "bits": 3, "group_size": 4}
+    reference, reference_stats = select_slim_llm_bits(weight, **kwargs)
+    dtype = torch.bfloat16 if device == "cpu" else torch.float16
+    with torch.autocast(device, dtype=dtype):
+        actual, actual_stats = select_slim_llm_bits(weight, **kwargs)
+        assert torch.is_autocast_enabled(device)
+    assert torch.equal(actual, reference)
+    assert actual_stats["kl_by_p"] == reference_stats["kl_by_p"]
+
+
+def test_unobserved_weights_cannot_change_live_group_grid():
+    activation = torch.tensor([[1., 0., 0., 0.], [0., 1., 0., 0.]])
+    weight = torch.tensor([[1., 0.5, 0., 0.], [-1., 0.25, 0., 0.]])
+    different_dead_weights = weight.clone()
+    different_dead_weights[:, 2:] = 1000.
+    hessian = _hessian_from(activation)
+    kwargs = {"hessian": hessian, "activation": activation, "bits": 3, "group_size": 4}
+    reference = fit_slim_llm_weight(weight, **kwargs)
+    actual = fit_slim_llm_weight(different_dead_weights, **kwargs)
+    expected = activation.double() @ reference.decode().t()
+    assert expected.abs().max() > 0
+    torch.testing.assert_close(activation.double() @ actual.decode().t(), expected, atol=0, rtol=0)
+
+    # With no signal at all, preserve the weight-only fallback.
+    no_signal = fit_slim_llm_weight(weight, **{**kwargs, "hessian": torch.zeros_like(hessian)})
+    uncaptured = fit_slim_llm_weight(weight, **{**kwargs, "hessian": None})
+    assert torch.equal(no_signal.codes, uncaptured.codes)
+
+
+
+def test_sba_capture_uses_batch_order_not_worker_completion():
+    module = torch.nn.Linear(2, 1)
+    config = SlimLLMConfig(sba_tokens=8, offload_to_disk=False)
+
+    def capture(order):
+        task = SlimLLM(module, qcfg=config)
+        for index in order:
+            task.add_batch(torch.tensor([[index + 1., 1.]]), None, batch_index=index)
+        return task.slim_activation()
+
+    ascending = capture(range(12))
+    descending = capture(reversed(range(12)))
+    assert ascending.shape == (8, 2)
+    assert torch.equal(ascending, descending)
+    torch.testing.assert_close(ascending[:, 0], torch.arange(5., 13.))

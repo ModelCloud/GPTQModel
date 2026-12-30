@@ -83,6 +83,7 @@ def _run_tiny_lifecycle(tmp_path, device):
     qcfg = SlimLLMConfig(
         bits=2,
         group_size=8,
+        dynamic={r"+:.*[.]q$": {"bits": 4}},
         use_sba=True,
         use_sqc=True,
         tau_steps=4,
@@ -127,6 +128,10 @@ def _run_tiny_lifecycle(tmp_path, device):
         if isinstance(module, SlimLLMLinear)
     }
     assert len(modules) == 7
+    assert {name: module.bits for name, module in modules.items()} == {
+        name: 4 if name.endswith(".q") else 2 for name in modules
+    }
+    assert sum(name.endswith(".q") for name in modules) == 1
     assert all(module.slim_codes.device.type == ("cpu" if device == "cpu" else "cuda") for module in modules.values())
 
     resave_dir = tmp_path / "resaved"

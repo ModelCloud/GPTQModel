@@ -472,7 +472,14 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
         return torch.nn.functional.linear(x, weight, out=out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        empty = self.empty_linear_output(x)
+        empty = self.empty_linear_output(
+            x,
+            operands=(
+                self._buffers.get("slim_scales"),
+                self._buffers.get("slim_zeros"),
+                self._buffers.get("bias"),
+            ),
+        )
         if empty is not None:
             return empty
         rows = self.input_rows(x)
@@ -490,8 +497,6 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
             bias = self.bias
             tracks_grad = torch.is_grad_enabled() and (
                 flat.requires_grad
-                or self.slim_codes.requires_grad
-                or self.slim_bits.requires_grad
                 or self.slim_scales.requires_grad
                 or self.slim_zeros.requires_grad
                 or (bias is not None and bias.requires_grad)

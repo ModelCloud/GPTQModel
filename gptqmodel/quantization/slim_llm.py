@@ -26,6 +26,7 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ..utils.kernel import resolve_kernel_config
 from .gptq import GPTQ
+from .quantizer import _neutralize_dead_columns
 from .slim_llm_codec import (
     SLIM_LLM_LAYOUT_VERSION,
     SLIM_LLM_SUPPORTED_BITS,
@@ -99,30 +100,26 @@ def _subsample_rows(rows: torch.Tensor, limit: int) -> torch.Tensor:
 
 
 def _inverse_hessian_factor(
-    hessian: torch.Tensor, damp_percent: float
+    hessian: Optional[torch.Tensor], work: torch.Tensor, damp_percent: float
 ) -> Optional[torch.Tensor]:
-    """Return upper ``U`` with ``U.T @ U = (H + damp I)^-1``."""
+    """Neutralize dead columns and factor the damped inverse Hessian."""
 
     if hessian is None:
         return None
     if not isinstance(hessian, torch.Tensor) or hessian.ndim != 2:
         raise ValueError("SliM-LLM hessian must be a two-dimensional tensor.")
-    if hessian.shape[0] != hessian.shape[1]:
-        raise ValueError("SliM-LLM hessian must be square.")
+    columns = work.shape[1]
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"SliM-LLM hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
+        )
     if not bool(torch.isfinite(hessian).all()):
         raise ValueError("SliM-LLM hessian must contain finite values.")
-    device = hessian.device
-    h = hessian.detach().to(dtype=torch.float32).clone()
-    if h.numel() == 0:
+    if not bool((hessian.diagonal() > 0).any()):
         return None
-    diagonal = h.diagonal().clone()
-    dead = diagonal == 0
-    if bool(dead.any()):
-        index = torch.nonzero(dead, as_tuple=False).flatten()
-        h[index, index] = 1.0
-    mean_diag = float(diagonal.mean().item())
-    if not math.isfinite(mean_diag) or mean_diag <= 0.0:
-        return torch.eye(h.shape[0], dtype=torch.float32, device=device)
+    h = hessian.detach().to(device=work.device, dtype=torch.float32, copy=True)
+    _neutralize_dead_columns(h, work)
+    mean_diag = float(h.diagonal().mean().item())
     damp = float(damp_percent) * mean_diag
     if damp <= 0.0:
         damp = torch.finfo(torch.float32).eps * mean_diag
@@ -186,20 +183,6 @@ def _kl_divergence(reference_logits: torch.Tensor, candidate_logits: torch.Tenso
     return value if math.isfinite(value) else float("inf")
 
 
-def _quantized_weight_for_bits(
-    weight: torch.Tensor,
-    group_lengths: Sequence[int],
-    group_widths: Sequence[int],
-) -> torch.Tensor:
-    out = torch.empty_like(weight, dtype=torch.float32)
-    cursor = 0
-    for length, bits in zip(group_lengths, group_widths):
-        stop = cursor + int(length)
-        out[:, cursor:stop] = _simple_group_quantize_bits(weight[:, cursor:stop], int(bits))
-        cursor = stop
-    return out
-
-
 def _quantized_groups_for_widths(
     weight: torch.Tensor,
     group_lengths: Sequence[int],
@@ -242,11 +225,23 @@ def select_slim_llm_bits(
         raise ValueError("SliM-LLM weight must be a non-empty 2-D tensor.")
     if not bool(torch.isfinite(weight).all()):
         raise ValueError("SliM-LLM weight must contain finite values.")
+    work = weight.detach().to(dtype=torch.float32, copy=True)
+    factor = (
+        _inverse_hessian_factor(hessian, work, damp_percent)
+        if use_sba and activation is not None and weight.shape[1] > group_size
+        else None
+    )
+    return _select_slim_llm_bits(work, factor, activation, bits, group_size, use_sba)
+
+
+def _select_slim_llm_bits(weight, factor, activation, bits, group_size, use_sba):
     in_features = int(weight.shape[1])
     lengths = slim_llm_group_lengths(in_features, group_size)
     groups = len(lengths)
     base = torch.full((groups,), bits, dtype=torch.uint8, device=weight.device)
-    if not use_sba or groups < 2 or activation is None:
+    if not use_sba or groups < 2 or activation is None or (
+        isinstance(activation, torch.Tensor) and activation.ndim == 2 and activation.shape[0] == 0
+    ):
         return base, {
             "selected_p": 0,
             "kl": float("nan"),
@@ -263,47 +258,37 @@ def select_slim_llm_bits(
     if not bool(torch.isfinite(activation).all()):
         raise ValueError("SliM-LLM activation must contain finite values.")
 
-    factor = _inverse_hessian_factor(hessian, damp_percent) if hessian is not None else None
-    if factor is None:
-        factor_diag = None
-    else:
-        factor_diag = factor.diagonal()
+    factor_diag = factor.diagonal() if factor is not None else None
     scores = _group_salience(weight, factor_diag, group_size)
-    order = torch.argsort(scores, stable=True)
+    order = torch.argsort(scores, stable=True).tolist()
 
-    x = activation.to(device=weight.device, dtype=torch.float32)
-    w = weight.to(device=weight.device, dtype=torch.float32)
-    reference = x @ w.t()
+    x = activation.detach().to(device=weight.device, dtype=torch.float32)
     max_pairs = groups // 2
     candidate_widths = (bits - 1, bits, bits + 1)
-    quantized_groups = _quantized_groups_for_widths(w, lengths, candidate_widths)
+    quantized_groups = _quantized_groups_for_widths(weight, lengths, candidate_widths)
     base_groups = quantized_groups[bits]
     best_p = 0
-    baseline = torch.cat(base_groups, dim=1)
-    best_kl = _kl_divergence(reference, x @ baseline.t())
-    kl_values = [best_kl]
-    for p in range(1, max_pairs + 1):
-        low = set(order[:p].tolist())
-        high = set(order[groups - p :].tolist())
-        candidate_groups = []
-        for index in range(groups):
-            if index in low:
-                candidate_groups.append(quantized_groups[bits - 1][index])
-            elif index in high:
-                candidate_groups.append(quantized_groups[bits + 1][index])
-            else:
-                candidate_groups.append(base_groups[index])
-        candidate = torch.cat(candidate_groups, dim=1)
-        kl = _kl_divergence(reference, x @ candidate.t())
-        kl_values.append(kl)
-        if kl < best_kl:
-            best_kl = kl
-            best_p = p
+    kl_values = []
+    with torch.autocast(device_type=x.device.type, enabled=False):
+        reference = x @ weight.t()
+        best_kl = _kl_divergence(reference, x @ torch.cat(base_groups, dim=1).t())
+        kl_values.append(best_kl)
+        candidate_groups = base_groups.copy()
+        for p in range(1, max_pairs + 1):
+            low, high = order[p - 1], order[groups - p]
+            candidate_groups[low] = quantized_groups[bits - 1][low]
+            candidate_groups[high] = quantized_groups[bits + 1][high]
+            candidate = torch.cat(candidate_groups, dim=1)
+            kl = _kl_divergence(reference, x @ candidate.t())
+            kl_values.append(kl)
+            if kl < best_kl:
+                best_kl = kl
+                best_p = p
     selected = base.clone()
     if best_p > 0:
-        for index in order[:best_p].tolist():
+        for index in order[:best_p]:
             selected[int(index)] = bits - 1
-        for index in order[groups - best_p :].tolist():
+        for index in order[groups - best_p :]:
             selected[int(index)] = bits + 1
     return selected, {
         "selected_p": int(best_p),
@@ -505,35 +490,23 @@ def fit_slim_llm_weight(
 
     device = weight.device
     out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
-    if hessian is not None and tuple(hessian.shape) != (in_features, in_features):
-        raise ValueError(
-            f"SliM-LLM hessian must have shape {(in_features, in_features)}, got {tuple(hessian.shape)}."
-        )
     if activation is not None:
-        if activation.ndim != 2 or int(activation.shape[1]) != in_features:
+        if not isinstance(activation, torch.Tensor) or activation.ndim != 2 or activation.shape[1] != in_features:
             raise ValueError("SliM-LLM activation must be 2-D and match weight input width.")
         activation = _subsample_rows(activation, sba_tokens)
     lengths = slim_llm_group_lengths(in_features, group_size)
     groups = len(lengths)
 
     started = time.time()
-    group_bits, selection_stats = select_slim_llm_bits(
-        weight,
-        hessian=hessian,
-        activation=activation,
-        bits=bits,
-        group_size=group_size,
-        use_sba=use_sba,
-        damp_percent=damp_percent,
-        tau_radius=tau_radius,
-        tau_steps=tau_steps,
+    work = weight.detach().to(dtype=torch.float32, copy=True)
+    factor = _inverse_hessian_factor(hessian, work, damp_percent)
+    group_bits, selection_stats = _select_slim_llm_bits(
+        work, factor, activation, bits, group_size, use_sba
     )
-    factor = _inverse_hessian_factor(hessian, damp_percent) if hessian is not None else None
-    work = weight.detach().to(dtype=torch.float32, device=device, copy=True)
     quantized_weight = torch.empty_like(work)
     codes_per_group = []
-    scales = torch.empty((out_features, groups), dtype=torch.float32, device=device)
-    zeros = torch.empty((out_features, groups), dtype=torch.float32, device=device)
+    scales = torch.empty((out_features, groups), dtype=torch.float16, device=device)
+    zeros = torch.empty_like(scales)
     fused_block = None
     widths = [int(value) for value in group_bits.tolist()]
     if (
@@ -547,9 +520,8 @@ def fit_slim_llm_weight(
         if block_update_available():
             fused_block = gptq_block_update
     start = 0
-    for group_index, length in enumerate(lengths):
-        stop = start + int(length)
-        width = int(group_bits[group_index].item())
+    for group_index, (length, width) in enumerate(zip(lengths, widths)):
+        stop = start + length
         group = work[:, start:stop]
         scale, zero = _fit_group_parameters(
             group,
@@ -567,8 +539,8 @@ def fit_slim_llm_weight(
             raise ValueError("SliM-LLM non-binary group scale underflowed float16.")
         scale = scale16.to(torch.float32)
         zero = zero16.to(torch.float32)
-        scales[:, group_index] = scale
-        zeros[:, group_index] = zero
+        scales[:, group_index] = scale16
+        zeros[:, group_index] = zero16
         if factor is None:
             group_codes, decoded = _encode_columns(group, width, scale, zero)
             quantized_weight[:, start:stop] = decoded
@@ -587,25 +559,18 @@ def fit_slim_llm_weight(
         codes_per_group.append(group_codes)
         start = stop
 
-    packed = pack_grouped_codes(codes_per_group, group_bits.tolist())
-    scales16 = scales.to(torch.float16)
-    zeros16 = zeros.to(torch.float16)
-    if not bool(torch.isfinite(scales16).all()) or not bool(torch.isfinite(zeros16).all()):
-        raise ValueError("SliMLLM scale or zero overflowed float16.")
-    for group_index, width in enumerate(group_bits.tolist()):
-        if int(width) > 1 and bool((scales16[:, group_index] <= 0).any()):
-            raise ValueError("SliMLLM non-binary group scale underflowed float16.")
+    packed = pack_grouped_codes(codes_per_group, widths)
     stats = {
         "damp": float(damp_percent),
         "selection": selection_stats,
         "duration": time.time() - started,
-        "selected_widths": [int(value) for value in group_bits.tolist()],
+        "selected_widths": widths,
     }
     return SlimLLMQuantResult(
         codes=packed,
         group_bits=group_bits.to(torch.uint8),
-        scales=scales16,
-        zeros=zeros16,
+        scales=scales,
+        zeros=zeros,
         quantized_weight=quantized_weight,
         in_features=in_features,
         out_features=out_features,
@@ -724,32 +689,34 @@ class SlimLLM(GPTQ):
 
     def __init__(self, module, qcfg=None, region_timer=None):
         super().__init__(module=module, qcfg=qcfg, region_timer=region_timer)
-        self._slim_batch_counter = 0
-        self._slim_slots: list[torch.Tensor] = []
-        self._slim_slot_capacity = max(1, min(8, int(getattr(self.qcfg, "sba_tokens", 512))))
+        self._slim_next_batch = 0
+        self._slim_batches: dict[int, torch.Tensor] = {}
+        self._slim_batch_capacity = min(8, self.qcfg.sba_tokens)
 
-    def _capture_slim_inputs(self, inp: torch.Tensor) -> None:
+    def _capture_slim_inputs(self, inp: torch.Tensor, batch_index: Optional[int]) -> None:
         if not isinstance(inp, torch.Tensor) or inp.ndim < 2 or not inp.numel():
             return
-        token_budget = int(getattr(self.qcfg, "sba_tokens", 512))
-        slots = max(1, min(self._slim_slot_capacity, token_budget))
-        per_batch = max(1, token_budget // slots)
+        rows_per_batch = self.qcfg.sba_tokens // self._slim_batch_capacity
         flat = inp.detach().reshape(-1, inp.shape[-1])
-        count = int(flat.shape[0])
-        if count == 0:
-            return
-        take = min(count, per_batch)
-        if take < count:
-            indices = torch.linspace(0, count - 1, take, dtype=torch.float64).round().to(torch.int64)
-            selected = flat.index_select(0, indices.to(flat.device))
-        else:
-            selected = flat
-        selected = selected.to(device="cpu", dtype=torch.float32).clone()
-        slot = self._slim_batch_counter % slots
-        self._slim_batch_counter += 1
-        while len(self._slim_slots) <= slot:
-            self._slim_slots.append(selected)
-        self._slim_slots[slot] = selected
+        selected = _subsample_rows(flat, rows_per_batch).to(
+            device="cpu", dtype=torch.float32, copy=True
+        )
+        with self.lock:
+            if batch_index is None:
+                batch_index = self._slim_next_batch
+            self._slim_next_batch = max(self._slim_next_batch, batch_index + 1)
+            previous = self._slim_batches.get(batch_index)
+            if previous is not None:
+                remaining = rows_per_batch - previous.shape[0]
+                if remaining:
+                    self._slim_batches[batch_index] = torch.cat((previous, selected[:remaining]))
+                return
+            if len(self._slim_batches) == self._slim_batch_capacity:
+                oldest = min(self._slim_batches)
+                if batch_index < oldest:
+                    return
+                del self._slim_batches[oldest]
+            self._slim_batches[batch_index] = selected
 
     def add_batch(
         self,
@@ -759,12 +726,12 @@ class SlimLLM(GPTQ):
         row_weights: Optional[torch.Tensor] = None,
     ):
         super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
-        self._capture_slim_inputs(inp)
+        self._capture_slim_inputs(inp, batch_index)
 
     def slim_activation(self) -> Optional[torch.Tensor]:
-        if not self._slim_slots:
-            return None
-        return torch.cat(self._slim_slots, dim=0)
+        with self.lock:
+            batches = [self._slim_batches[index] for index in sorted(self._slim_batches)]
+        return torch.cat(batches, dim=0) if batches else None
 
     def quantize(self, blocksize=128):
         del blocksize
@@ -795,14 +762,16 @@ class SlimLLM(GPTQ):
             use_fused_block=resolve_kernel_config(self.qcfg).gptq_fused_block_update,
         )
         if activation is not None:
-            target = activation @ weight.t()
-            fitted = activation @ result.quantized_weight.t()
-            avg_loss = float(((target - fitted) ** 2).mean().item())
+            with torch.autocast(device_type=device.type, enabled=False):
+                target = activation @ weight.t()
+                fitted = activation @ result.quantized_weight.t()
+                avg_loss = float(((target - fitted) ** 2).mean().item())
         else:
             avg_loss = float(((weight - result.quantized_weight) ** 2).mean().item())
         duration = float(result.stats.get("duration", 0.0))
         return result, duration, avg_loss
 
     def free(self):
-        self._slim_slots.clear()
+        with self.lock:
+            self._slim_batches.clear()
         super().free()

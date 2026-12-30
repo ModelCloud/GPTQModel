@@ -8,12 +8,12 @@ Quantizes one pretrained model with RTN, GPTQ, SliM-LLM and SliM-LLM
 ablations under identical calibration windows, reloads each saved checkpoint,
 and scores every row (plus the dense model) on the same WikiText-2 test
 tokens.  The script reports stored payload bits per weight from the loaded
-quantized modules.
+checkpoint headers.
 
 Example:
     python scripts/benchmark_slim_llm_ppl.py \
         --model /monster/data/model/Qwen2.5-0.5B-Instruct \
-        --configs dense,rtn-3,gptq-3,slim-3,slim-3-sba-only,slim-3-sqc-only
+        --bits 3 --configs dense,rtn,gptq,slim,slim-sba-only,slim-sqc-only
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.slim_llm import SlimLLMLinear
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -40,6 +40,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
     SlimLLMConfig,
 )
+from gptqmodel.weight_loader import CheckpointSession
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
@@ -70,8 +71,10 @@ def _validate_output_dir(path: Path) -> Path:
     return resolved
 
 
-def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tensor:
-    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split)
+def _load_windows(
+    tokenizer, split: str, rows: int, seq_len: int, *, local_only: bool
+) -> torch.Tensor:
+    dataset = load_dataset(WIKITEXT_DATASET, WIKITEXT_CONFIG, split=split, local_only=local_only)
     text = "\n\n".join(row["text"] for row in dataset)
     tokens = tokenizer(
         text,
@@ -80,12 +83,12 @@ def _load_windows(tokenizer, split: str, rows: int, seq_len: int) -> torch.Tenso
         truncation=True,
         max_length=rows * seq_len,
     ).input_ids
-    usable = (tokens.shape[1] // seq_len) * seq_len
-    if usable < seq_len:
+    requested = rows * seq_len
+    if tokens.shape[1] != requested:
         raise RuntimeError(
-            f"Only {tokens.shape[1]} tokens available for split {split!r}."
+            f"Expected {requested} tokens for split {split!r}, got {tokens.shape[1]}."
         )
-    return tokens[:, :usable]
+    return tokens
 
 
 def _build_config(name: str, args: argparse.Namespace):
@@ -138,7 +141,7 @@ def _build_config(name: str, args: argparse.Namespace):
 def _quantize(
     name: str,
     args: argparse.Namespace,
-    calibration: list[str],
+    calibration: list[dict[str, torch.Tensor]],
     output_dir: Path,
 ):
     quant_config = _build_config(name, args)
@@ -150,7 +153,7 @@ def _quantize(
     model = GPTQModel.load(
         args.model,
         quant=quant_config,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         hub=HubConfig(offline=args.local_files_only),
     )
     model.quantize(
@@ -192,27 +195,24 @@ def _perplexity(model, tokens: torch.Tensor, device: torch.device, seq_len: int)
     return math.exp(total_nll / total_tokens)
 
 
-def _quantized_payload_stats(model) -> tuple[int, int]:
-    """Return (payload bytes, quantized weight elements) from loaded modules."""
+def _quantized_payload_stats(model, checkpoint: Path) -> tuple[int, int]:
+    """Return persisted quantized weight bytes and covered source elements."""
 
-    payload_bytes = 0
-    elements = 0
-    for module in model.modules():
-        if isinstance(module, SlimLLMLinear):
-            payload_bytes += sum(
-                getattr(module, name).numel() * getattr(module, name).element_size()
-                for name in ("slim_codes", "slim_bits", "slim_scales", "slim_zeros")
-            )
-            elements += int(module.in_features) * int(module.out_features)
-            continue
-        qweight = getattr(module, "qweight", None)
-        if not isinstance(qweight, torch.Tensor):
-            continue
-        for name in ("qweight", "scales", "qzeros", "g_idx"):
-            tensor = getattr(module, name, None)
-            if isinstance(tensor, torch.Tensor):
-                payload_bytes += tensor.numel() * tensor.element_size()
-        elements += int(module.in_features) * int(module.out_features)
+    session = CheckpointSession(checkpoint)
+    slim_suffixes = ("slim_codes", "slim_bits", "slim_scales", "slim_zeros")
+    gptq_suffixes = ("qweight", "scales", "qzeros", "g_idx")
+    suffixes = (*slim_suffixes, *gptq_suffixes)
+    payload_bytes = sum(
+        session.ref(name).wire.nbytes
+        for name in session.weight_map
+        if name.rpartition(".")[2] in suffixes
+    )
+    elements = sum(
+        int(module.in_features) * int(module.out_features)
+        for module in model.modules()
+        if isinstance(module, SlimLLMLinear)
+        or isinstance(getattr(module, "qweight", None), torch.Tensor)
+    )
     return payload_bytes, elements
 
 
@@ -228,10 +228,10 @@ def _evaluate(
     model = GPTQModel.load(
         str(checkpoint),
         backend=backend,
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         device=args.device,
     )
-    payload_bytes, elements = _quantized_payload_stats(model.model)
+    payload_bytes, elements = _quantized_payload_stats(model.model, checkpoint)
     ppl = _perplexity(model.model, eval_tokens, args.device, args.eval_seq_len)
     del model
     gc.collect()
@@ -298,7 +298,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     args.device = _device(args.device)
-    args.output_dir = _validate_output_dir(args.output_dir)
+    args.output_dir = _validate_output_dir(
+        args.output_dir / f"{args.bits}bit-g{args.group_size}"
+    )
+    if min(args.calibration_rows, args.calibration_seq_len, args.eval_rows) < 1 or args.eval_seq_len < 2:
+        parser.error("Window counts and calibration length must be positive and evaluation length must be at least 2.")
     torch.cuda.set_device(args.device)
 
     tokenizer = load_tokenizer(args.model, local_files_only=args.local_files_only)
@@ -307,13 +311,14 @@ def main() -> None:
         "train",
         args.calibration_rows,
         args.calibration_seq_len,
+        local_only=args.local_files_only,
     )
     calibration = [
-        tokenizer.decode(row.tolist())
-        for row in calibration_ids.reshape(-1, args.calibration_seq_len)
+        {"input_ids": row, "attention_mask": torch.ones_like(row)}
+        for row in calibration_ids.reshape(-1, 1, args.calibration_seq_len)
     ]
     eval_tokens = _load_windows(
-        tokenizer, "test", args.eval_rows, args.eval_seq_len
+        tokenizer, "test", args.eval_rows, args.eval_seq_len, local_only=args.local_files_only
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -323,7 +328,7 @@ def main() -> None:
             dense = GPTQModel.load(
                 args.model,
                 device=args.device,
-                dtype=torch.float16,
+                dtypes=DtypeConfig(compute=torch.float16),
                 hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(
@@ -358,6 +363,7 @@ def main() -> None:
             eval_rows=args.eval_rows,
             eval_seq_len=args.eval_seq_len,
             eval_tokens=int(eval_tokens.shape[1]),
+            scored_tokens=args.eval_rows * (args.eval_seq_len - 1),
             bits=args.bits,
             group_size=args.group_size,
         )

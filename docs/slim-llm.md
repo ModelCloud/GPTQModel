@@ -19,13 +19,13 @@ layout was copied from the authors' reference repository.
   `gptqmodel/nn_modules/qlinear/slim_llm.py`, and
   `gptqmodel/looper/slim_llm_processor.py`.
 
-The implementation follows the paper's equations and algorithms. Where the
-released reference implementation differs from the paper, GPT-QModel follows
-the paper: SBA scores candidate projections with the forward KL divergence
-`KL(softmax(Y) || softmax(Y_p))`, searches every `p` from 1 through
-`floor(G / 2)`, and uses a two-level mean-centered codebook for one-bit groups.
-The `slim-llm-v1` layout is GPT-QModel's own and is not byte-compatible with
-the reference project's AutoGPTQ fork.
+SBA scores candidate projections with forward KL divergence
+`KL(softmax(Y) || softmax(Y_p))`. The search includes the uniform allocation
+`p = 0` alongside the mixed allocations in the paper's Algorithm 2, whose
+pseudocode starts at `p = 1`. The solver uses a zero-inclusive affine grid
+for widths above one bit and a mean-centered two-level codebook at one bit.
+The native format uses FP16 scales and zeros. The reference AutoGPTQ layout
+packs the affine zero points as integers.
 
 ## Flow
 
@@ -37,7 +37,8 @@ flowchart TD
     C --> E["slim_activation"]
     D --> F["fit_slim_llm_weight"]
     E --> F
-    F --> G["select_slim_llm_bits"]
+    F --> P["_inverse_hessian_factor"]
+    P --> G["_select_slim_llm_bits"]
     G --> H["_fit_group_parameters"]
     H --> I["_encode_group_with_feedback"]
     I --> J["SlimLLMLinear.pack"]
@@ -63,18 +64,21 @@ factors `H + d I` and computes an upper factor `U` satisfying
 
 `S_g = mean_{j in g} (W_j^2 / U_{jj}^2)`.
 
-Groups are ordered by increasing salience with stable tie ordering by original
-group index.
+For partially observed projections, dead input columns are zeroed before
+fitting and their Hessian diagonal is filled with the live mean before damping.
+SBA and feedback reuse the resulting factor. Groups are ordered by increasing
+salience with stable tie ordering by original group index.
 
 ### Salience-Determined Bit Allocation (SBA)
 
 For `G` groups and base width `N`, candidate `p` (`1 <= p <= floor(G / 2)`)
 assigns `N - 1` bits to the `p` least-salient groups, `N + 1` bits to the `p`
-most-salient groups, and `N` bits to the rest. The total bit budget is
-unchanged: `sum_g b_g = G * N`.
+most-salient groups, and `N` bits to the rest. The sum of group widths stays at
+`G * N`. A shorter final group and per-group byte alignment can change the
+physical code rate.
 
 Each candidate weight is reconstructed with simple per-group rounding and
-scored by the mean token KL divergence from the dense projection. The
+scored by the mean token KL divergence from the dense projection in FP32. The
 baseline `p = 0` is the all-`N`-bit quantized projection, not the dense
 projection. The smallest `p` with the lowest score wins; exact ties keep the
 smaller `p`.
@@ -118,7 +122,7 @@ the half-distance, so the two levels decode to `zero - scale` and
 `zero + scale`.
 
 For `N` output rows, `K` input columns, and group byte lengths `L_g`, the
-weight payload is `N * sum_g L_g + 2 * N * G + G` bytes. The stored bits per
+weight payload is `N * sum_g L_g + 4 * N * G + G` bytes. The stored bits per
 weight include the packed codes, bit map, and FP16 parameters. Checkpoint
 headers, configuration, unquantized layers, and bias are outside this payload
 count.
@@ -165,4 +169,5 @@ Unit coverage is in `tests/test_slim_llm_codec.py`,
 `tests/test_slim_llm_linear.py`, and `tests/test_slim_llm_e2e.py`.
 `scripts/benchmark_slim_llm_ppl.py` compares dense, RTN, GPTQ, SliM-LLM, and
 SBA/SQC ablations on the same calibration and evaluation windows and reports
-WikiText-2 perplexity, stored BPW, and checkpoint size.
+WikiText-2 perplexity, stored BPW, and checkpoint size. Calibration consumes the original token ID windows.
+Evaluation reports scored next-token targets separately from the window size.

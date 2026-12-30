@@ -136,6 +136,23 @@ def test_empty_input_and_forward_dtype_lock():
         module(x.half())
 
 
+@pytest.mark.parametrize("operand_name", ["slim_scales", "slim_zeros", "bias"])
+def test_empty_forward_preserves_weight_side_gradients(operand_name):
+    linear, result = _linear_and_result()
+    module = _module(result, linear)
+    operand = getattr(module, operand_name).requires_grad_()
+    x = torch.randn(2, result.in_features)
+    module(x).sum().backward()
+    assert operand.grad is not None
+    operand.grad = None
+
+    output = module(x[:0])
+    assert output.shape == (0, result.out_features)
+    assert output.requires_grad
+    output.sum().backward()
+    torch.testing.assert_close(operand.grad, torch.zeros_like(operand))
+
+
 def test_autograd_does_not_save_dense_decoded_weight():
     linear, result = _linear_and_result()
     module = _module(result, linear)
