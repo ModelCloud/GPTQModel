@@ -16,6 +16,7 @@ from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.beit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.beit.configuration import BeitConfig
+from gptqmodel.models.ports.beit.masked import BeitForMaskedImageModeling
 from gptqmodel.models.ports.beit.segmentation import BeitForSemanticSegmentation
 from gptqmodel.models.ports.native.auto import NativeForSemanticSegmentation
 from gptqmodel.weight_loader import safe_open
@@ -131,3 +132,77 @@ def test_beit_native_and_packed_masks(tmp_path, method):
         torch.testing.assert_close(output.logits, wrapped(**batch).logits, atol=0, rtol=0)
     masks = loaded.processor.post_process_semantic_segmentation(output, [(45, 74)])
     assert masks[0].shape == (45, 74)
+
+
+_MASKED = {
+    "architectures": ["BeitForMaskedImageModeling"],
+    "hidden_size": 32,
+    "num_attention_heads": 4,
+    "num_hidden_layers": 2,
+    "intermediate_size": 64,
+    "image_size": 32,
+    "patch_size": 8,
+    "vocab_size": 128,
+    "use_mask_token": True,
+    "use_relative_position_bias": False,
+    "use_shared_relative_position_bias": True,
+}
+
+
+def test_masked_beit_reference():
+    reference = pytest.importorskip("transformers", minversion="5.26.0")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(77)
+        oracle = reference.BeitForMaskedImageModeling(
+            reference.BeitConfig(**_MASKED, attn_implementation="eager")
+        ).eval()
+        model = BeitForMaskedImageModeling(BeitConfig(**_MASKED, attn_implementation="eager")).eval()
+        pixels = torch.randn(2, 3, 32, 32)
+    state = {checkpoint_key(key): value for key, value in oracle.state_dict().items()}
+    state.setdefault("beit.position_bias.relative_position_index", model.beit.position_bias.position_index())
+    model.load_state_dict(state, strict=True)
+    mask = torch.arange(32).reshape(2, 16) % 3 == 0
+    for selected in (None, mask):
+        expected = oracle(pixels, bool_masked_pos=selected)
+        actual = model(pixels, bool_masked_pos=selected)
+        torch.testing.assert_close(actual.logits, expected.logits)
+    with pytest.raises(ValueError, match="one boolean"):
+        model(pixels, bool_masked_pos=mask[:1])
+    with pytest.raises(ValueError, match="one boolean"):
+        model(pixels, bool_masked_pos=mask.long())
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_masked_beit_reload(tmp_path, method):
+    model = BeitForMaskedImageModeling(BeitConfig(**_MASKED)).eval()
+    state = model.state_dict()
+    state["beit.embeddings.mask_token"] = state.pop("beit.embedder.mask_token")
+    state["beit.encoder.relative_position_bias.relative_position_bias_table"] = state.pop(
+        "beit.position_bias.relative_position_bias"
+    )
+    model.save(tmp_path, state_dict=state)
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({"size": 32}))
+    options = {
+        "backend": BACKEND.TORCH,
+        "dtypes": DtypeConfig(compute=torch.bfloat16),
+        "attn": EagerAttn(),
+        "hub": HubConfig(offline=True),
+    }
+    quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [
+        {"pixel_values": torch.randn(1, 3, 32, 32), "bool_masked_pos": torch.arange(16)[None] % 3 == i}
+        for i in range(3)
+    ]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    wrapped.save(dst)
+    with safe_open(dst / "model.safetensors", framework="pt") as checkpoint:
+        assert {name for name in checkpoint.keys() if name.endswith(".qweight")} == {
+            f"beit.encoder.layers.{index}.{leaf}.qweight" for index in range(2) for leaf in _TARGETS
+        }
+        for name in ("beit.embedder.mask_token", "beit.position_bias.relative_position_bias", "lm_head.weight"):
+            torch.testing.assert_close(checkpoint.get_tensor(name), model.state_dict()[name].bfloat16(), atol=0, rtol=0)
+    loaded = GPTQModel.load(dst, device="cpu", **options)
+    with torch.inference_mode():
+        torch.testing.assert_close(loaded(**rows[0]).logits, wrapped(**rows[0]).logits, atol=0, rtol=0)
