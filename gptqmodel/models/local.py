@@ -267,10 +267,10 @@ def local_model_loader_for_config(payload):
 
         return swin_definition(payload.get("architectures")).loader
 
-    if payload.get("model_type") == "dinov2":
+    if payload.get("model_type") in ("dinov2", "dinov2_with_registers"):
         from .definitions.dinov2 import dinov2_definition
 
-        return dinov2_definition(payload.get("architectures")).loader
+        return dinov2_definition(payload["model_type"], payload.get("architectures")).loader
 
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition

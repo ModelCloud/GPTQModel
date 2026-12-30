@@ -5,7 +5,9 @@ from ..depth_anything.checkpoint import checkpoint_key as backbone_key
 
 
 def checkpoint_key(name):
-    name = name.removeprefix("dinov2.")
+    prefix, _, suffix = name.partition(".")
+    if prefix in ("dinov2", "dinov2_with_registers"):
+        name = suffix
     if name == "embeddings.register_tokens":
         return "embedder.register_embedding"
     return backbone_key("backbone." + name).removeprefix("backbone.")

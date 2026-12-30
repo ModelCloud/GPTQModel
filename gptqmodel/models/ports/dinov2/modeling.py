@@ -68,7 +68,9 @@ class Dinov2WithRegistersModel(Dinov2Model):
             init.zeros_(module.register_embedding)
 
 
-class Dinov2ForImageClassification(Dinov2Model):
+class Dinov2ClassifierMixin:
+    patch_start = 1
+
     def __init__(self, config):
         super().__init__(config)
         self.classifier = nn.Linear(2 * config.hidden_size, config.num_labels)
@@ -78,7 +80,17 @@ class Dinov2ForImageClassification(Dinov2Model):
     def forward(self, pixel_values, **kwargs):
         features = super().forward(pixel_values, return_dict=True, **kwargs)
         tokens = features.last_hidden_state
-        pooled = torch.cat((tokens[:, 0], tokens[:, 1:].mean(dim=1)), dim=-1)
+        pooled = torch.cat((tokens[:, 0], tokens[:, self.patch_start:].mean(dim=1)), dim=-1)
         return ImageClassifierOutput(
             logits=self.classifier(pooled), hidden_states=features.hidden_states, attentions=features.attentions,
         )
+
+
+class Dinov2ForImageClassification(Dinov2ClassifierMixin, Dinov2Model):
+    pass
+
+
+class Dinov2WithRegistersForImageClassification(Dinov2ClassifierMixin, Dinov2WithRegistersModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.patch_start = 1 + config.num_register_tokens

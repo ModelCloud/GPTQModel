@@ -42,7 +42,18 @@ class Dinov2ClassificationQModel(Dinov2QModel):
     lm_head = "classifier"
 
 
-def dinov2_definition(architectures):
+class Dinov2WithRegistersClassificationQModel(Dinov2ClassificationQModel):
+    loader = replace(
+        Dinov2WithRegistersQModel.loader,
+        model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2WithRegistersForImageClassification",
+    )
+
+
+def dinov2_definition(model_type, architectures):
+    if model_type == "dinov2_with_registers":
+        if architectures and list(architectures) == ["Dinov2WithRegistersForImageClassification"]:
+            return Dinov2WithRegistersClassificationQModel
+        return Dinov2WithRegistersQModel
     if architectures and list(architectures) == ["Dinov2ForImageClassification"]:
         return Dinov2ClassificationQModel
     return Dinov2QModel
