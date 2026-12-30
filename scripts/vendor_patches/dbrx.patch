@@ -18,7 +18,7 @@
      checkpoint="transformers-community/dbrx-instruct",
  )
 -class DbrxAttentionConfig(ConfigBase):
-+class DbrxAttentionConfig(ModelingConfig):
++class DbrxAttnConfig(ModelingConfig):
      r"""
      attn_pdrop (`float`, *optional*, defaults to 0.0):
          The dropout probability for the attention layers.
@@ -48,6 +48,36 @@
      r"""
      max_seq_len (`int`, *optional*, defaults to 2048):
          The maximum sequence length of the model.
+@@ -113,7 +114,7 @@
+     """
+ 
+     model_type = "dbrx"
+-    sub_configs = {"attn_config": DbrxAttentionConfig, "ffn_config": DbrxFFNConfig}
++    sub_configs = {"attn_config": DbrxAttnConfig, "ffn_config": DbrxFFNConfig}
+     attribute_map = {
+         "num_attention_heads": "n_heads",
+         "hidden_size": "d_model",
+@@ -128,7 +129,7 @@
+     vocab_size: int = 32000
+     resid_pdrop: float | None = 0.0
+     emb_pdrop: float | None = 0.0
+-    attn_config: DbrxAttentionConfig | dict | None = None
++    attn_config: DbrxAttnConfig | dict | None = None
+     ffn_config: DbrxFFNConfig | dict | None = None
+     use_cache: bool = True
+     initializer_range: float = 0.02
+@@ -141,9 +142,9 @@
+ 
+     def __post_init__(self, **kwargs):
+         if self.attn_config is None:
+-            self.attn_config = DbrxAttentionConfig()
++            self.attn_config = DbrxAttnConfig()
+         elif isinstance(self.attn_config, dict):
+-            self.attn_config = DbrxAttentionConfig(**self.attn_config)
++            self.attn_config = DbrxAttnConfig(**self.attn_config)
+ 
+         if self.ffn_config is None:
+             self.ffn_config = DbrxFFNConfig()
 @@ -153,6 +154,8 @@
          # The experts read/write hidden states, so `ffn_config.hidden_size` must mirror the model's `hidden_size`.
          self.ffn_config.hidden_size = self.d_model
