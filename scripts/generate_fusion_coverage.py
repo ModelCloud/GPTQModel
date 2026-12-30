@@ -73,6 +73,7 @@ def _summary(inventory):
     unqualified = len(inventory) - len(qualified)
     groups = sum(len(row.get("groups", ())) for row in qualified.values())
     cases = groups * 4
+    expert_types = ", ".join(f"`{key}`" for key, row in inventory.items() if "expert_profiles" in row)
     topology = len(qualified)
     total = cases + topology + 1
     return (
@@ -81,7 +82,8 @@ def _summary(inventory):
         f"**{unqualified} not\nqualified for the standard dense executor**. Qualified means the real tiny native\n"
         f"model resolves the declared parents and the planner admits them. It does not\n"
         f"mean every layer or quantization setting is compatible. The standard matrix\n"
-        f"excludes routed experts. Klear has a separate opt-in Torch GPTQ path for\n"
+        f"excludes routed experts. The separate opt-in Torch GPTQ path supports\n"
+        f"{expert_types}. It requires\n"
         f"routed experts with frozen LoRA on both projections. Enable it with\n"
         f'`model.fuse(overrides={{"expert_gate_up": True}})`. Each routed expert shares\n'
         f"one base multiplication across its own gate and up projections.\n\n"

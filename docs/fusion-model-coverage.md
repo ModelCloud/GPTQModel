@@ -11,7 +11,8 @@ accounts for all **486 registered model types**: **75 qualified** and **411 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
-excludes routed experts. Klear has a separate opt-in Torch GPTQ path for
+excludes routed experts. The separate opt-in Torch GPTQ path supports
+`bailing_moe`, `klear`, `llada2_moe`, `xing4_0`. It requires
 routed experts with frozen LoRA on both projections. Enable it with
 `model.fuse(overrides={"expert_gate_up": True})`. Each routed expert shares
 one base multiplication across its own gate and up projections.
@@ -200,7 +201,7 @@ layout alone does not authorize it.
 | `axk2` | `AXK2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `baichuan` | `BaiChuanQModel` | Package-owned fused-QKV Baichuan implementation; fusion executor remains unqualified. |
 | `bailing_hybrid` | `BailingMoeQModel` | Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor. |
-| `bailing_moe` | `BailingMoeQModel` | Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor. |
+| `bailing_moe` | `BailingMoeQModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. |
 | `bamba` | `BambaQModel` | Definition does not opt this model type into projection fusion. |
 | `bart` | `BartQModel` | Definition does not opt this model type into projection fusion. |
 | `beam` | `BeamQModel` | Definition does not opt this model type into projection fusion. |
@@ -383,7 +384,7 @@ layout alone does not authorize it.
 | `lfm3_vl` | `LFM3VLQModel` | Native Transformers LFM3-VL hybrid conv/attention decoder; fusion executor has not been qualified. |
 | `lightglue` | `LightGlueQModel` | Cross-image attention exchanges key and value inputs between views. |
 | `lighton_ocr` | `LightOnOcrQModel` | Qwen3 decoder with Pixtral OCR conditioning. Projection fusion has not been qualified for this wrapper. |
-| `llada2_moe` | `LLaDA2MoeQModel` | Package-owned LLaDA2 packed-QKV diffusion MoE with versioned block masking, routing and edit decoding; fusion executor has not been qualified. |
+| `llada2_moe` | `LLaDA2MoeQModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. |
 | `llama4` | `Llama4QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `llama4_text` | `Llama4TextQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `llava_next` | `LlavaNextQModel` | Projection fusion has not been qualified for LLaVA-NeXT. |
@@ -581,7 +582,7 @@ layout alone does not authorize it.
 | `wavlm` | `WavLMCTCQModel` | WavLM CTC keeps split projections alongside its content-dependent relative position gate. |
 | `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xglm` | `XGLMQModel` | Definition does not opt this model type into projection fusion. |
-| `xing4_0` | `Xing4_0QModel` | Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified. |
+| `xing4_0` | `Xing4_0QModel` | Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified. |
 | `xlm` | `XLMDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xlm-roberta` | `XLMRobertaDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xlm-roberta-xl` | `XLMRobertaXLDecoderQModel` | Definition does not opt this model type into projection fusion. |

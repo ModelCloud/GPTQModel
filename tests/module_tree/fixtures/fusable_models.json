@@ -94,7 +94,8 @@
     },
     "bailing_moe": {
       "definition": "BailingMoeQModel",
-      "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "blip": {
       "definition": "BlipQModel",
@@ -2729,7 +2730,8 @@
     },
     "llada2_moe": {
       "definition": "LLaDA2MoeQModel",
-      "reason": "Package-owned LLaDA2 packed-QKV diffusion MoE with versioned block masking, routing and edit decoding; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "llama": {
       "definition": "LlamaQModel",
@@ -5769,7 +5771,8 @@
     },
     "xing4_0": {
       "definition": "Xing4_0QModel",
-      "reason": "Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified."
+      "expert_profiles": {"expert_gate_up": ["gate", "up"]},
+      "reason": "Only the opt-in routed expert gate/up path with frozen Torch GPTQ LoRA is qualified."
     },
     "xverse": {
       "definition": "XverseQModel",

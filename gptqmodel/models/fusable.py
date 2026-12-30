@@ -230,6 +230,10 @@ class FusableConfig:
                        _replaced_profiles=self._replaced_profiles | {name},
                        _profile_conflicts=tuple(conflict for conflict in self._profile_conflicts if conflict[1] != name))
 
+    def with_routed_lora(self):
+        """Declare the opt-in routed gate/up profile without enabling it."""
+        return self.profile("expert_gate_up", roles=("gate", "up")).override("expert_gate_up", enabled=False)
+
     def override(self, family, *, enabled, layers=None):
         """Set explicit local family policy, optionally scoped to layer indices."""
         if not isinstance(family, str) or not family or "." in family or type(enabled) is not bool:

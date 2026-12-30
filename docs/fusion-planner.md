@@ -3,8 +3,8 @@
 The fusion planner consumes `model.module_plan()` and combines compatible
 Q/K/V or gate/up projections for inference. The [qualification matrix](fusion-model-coverage.md)
 lists supported profiles. Attention, shared MLPs and routed experts have
-separate eligibility rules. Only Klear currently declares the opt-in routed
-expert profile.
+separate eligibility rules. Klear, Bailing MoE, LLaDA2 MoE and Xing4.0 declare
+the opt-in routed expert profile.
 Introduced in [PR #3567](https://github.com/ModelCloud/GPTQModel/pull/3567).
 The [ExLlamaV2 descriptor lifecycle](exllamav2-descriptor-lifecycle.md)
 documents how its destructive native shuffle is preserved across cache clears,
@@ -202,7 +202,7 @@ result at the original output widths, applies each adapter to its own slice
 and restores the input dtype. Ranks and scales may differ. Partial coverage,
 request-scoped bindings and trainable adapters retain independent execution.
 
-For a quantized Klear model with static LoRA on routed expert gate and up
+For a supported quantized model with static LoRA on routed expert gate and up
 projections, opt in after binding the adapters with
 `plan = model.fuse(overrides={"expert_gate_up": True})`. Inspect each
 decision with `plan.print()` before generating tokens.
@@ -213,6 +213,30 @@ exclude a single expert. Router selection, shared experts, down projections
 and output mixing keep their original execution. A packed three-dimensional
 expert bank has no individual projection parents and remains ineligible.
 Calling `model.fuse()` alone leaves this profile disabled.
+
+### Routed MLP measurement
+
+Run `python -m tests.benchmark_routed_lora --device cuda:0 --iterations 20`
+from the repository root. The benchmark uses a synthetic Klear MLP with
+2,048 input channels, 768 intermediate channels, eight experts and top-2
+routing. Each expert has Torch GPTQ INT4 gate and up projections with group
+size 128 and static rank-16 LoRA. The FP16 workload includes the router,
+independent down projections, shared expert and output mixing.
+
+On a shared NVIDIA GB10, four alternating samples per mode after five
+warmups per sample gave the following synchronized median times. Memory
+is the maximum additional Torch allocation above the warmed baseline and
+excludes installation. The error compares final MLP outputs with the
+independent projection run.
+
+| Rows | Active experts | Independent µs | Fused µs | Independent peak bytes | Fused peak bytes | Max absolute error |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 4,527 | 3,448 | 36,719,616 | 39,866,880 | 0.000123 |
+| 512 | 8 | 9,100 | 4,654 | 40,564,736 | 43,923,968 | 0.000489 |
+
+Fusion used about 3 MiB more temporary memory on this workload. Shared
+device timings are indicative only. Repeat the comparison on an idle
+device with representative routing and expert widths before deployment.
 
 ### Native kernel contracts
 
@@ -589,7 +613,7 @@ compiled descriptor are runtime state, not new model-definition weight obligatio
 The planner is a correctness-gated execution option, not a guarantee of speedup
 for every batch size or device. Evaluate its packed-memory cost and measured
 latency on the target workload. Full-model measurements below apply to Llama
-3.2 1B. The Klear test compares routed logits and gate/up outputs against
+3.2 1B. The expert test compares routed logits and gate/up outputs against
 separate execution and an integer-grid reference. Measure performance on
 the intended expert distribution before enabling this path in production.
 

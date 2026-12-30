@@ -8,6 +8,7 @@ from typing import List
 import torch
 
 from ..base import BaseQModel
+from ..fusable import FusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
@@ -18,6 +19,7 @@ class Xing4_0QModel(BaseQModel):
     awq_groups_from_tree_order = True
 
     require_trust_remote_code = False
+    fusable = FusableConfig("xing4_0").with_routed_lora()
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.xing4_0.configuration_xing4_0.Xing4_0Config",
         model_class="gptqmodel.models.ports.xing4_0.modeling_xing4_0.Xing4_0ForCausalLM",

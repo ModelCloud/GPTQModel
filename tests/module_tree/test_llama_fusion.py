@@ -1096,19 +1096,36 @@ def test_registering_named_lora_retires_existing_projection_fusion():
     assert "request-scoped" in model.execution_plan().explain(path).fusion_reason
 
 
+def _routed_model(family):
+    options = {"num_hidden_layers": 1, "hidden_size": 64, "moe_intermediate_size": 128, "num_experts_per_tok": 2}
+    if family == "klear":
+        from tests.test_klear_local_port import KlearMoeForCausalLM, KlearQModel, tiny_config
+
+        return KlearQModel, KlearMoeForCausalLM(tiny_config(**options, num_experts=2, decoder_sparse_step=1))
+    if family == "xing4_0":
+        from tests.test_xing4_0_local_port import Xing4_0ForCausalLM, Xing4_0QModel, tiny_config
+
+        return Xing4_0QModel, Xing4_0ForCausalLM(tiny_config(**options, n_routed_experts=2, first_k_dense_replace=0))
+    options.update(num_experts=2, first_k_dense_replace=0, n_group=1, head_dim=16, num_attention_heads=4)
+    if family == "bailing_moe":
+        from tests.test_bailing_moe_local_port import BailingForCausalLM, BailingMoeQModel, tiny_config
+
+        return BailingMoeQModel, BailingForCausalLM(tiny_config(**options))
+    from tests.test_llada2_local_port import LLaDA2MoeModelLM, LLaDA2MoeQModel, tiny_config
+
+    return LLaDA2MoeQModel, LLaDA2MoeModelLM(tiny_config(**options))
+
+
+@pytest.mark.parametrize("family", ["klear", "xing4_0", "llada2_moe", "bailing_moe"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@torch.no_grad()
 @pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
-def test_routed_klear_static_lora_fuses_only_with_expert_override(dtype, device):
+@torch.no_grad()
+def test_routed_static_lora_fuses_only_with_expert_override(dtype, device, family):
     from gptqmodel.adapter.adapter import Lora
-    from gptqmodel.models.definitions.klear import KlearQModel
-    from tests.test_klear_local_port import KlearMoeForCausalLM, tiny_config
 
     source, weights = _wrapper(dtype=dtype, device=device)
-    model = KlearMoeForCausalLM(tiny_config(
-        num_hidden_layers=1, hidden_size=64, moe_intermediate_size=128,
-        num_experts=2, num_experts_per_tok=2, decoder_sparse_step=1,
-    )).eval().to(device=device, dtype=dtype)
+    definition, model = _routed_model(family)
+    model.eval().to(device=device, dtype=dtype)
     experts = model.model.layers[0].mlp.experts
     for index, expert in enumerate(experts):
         for rank, name in enumerate(("gate", "up"), 1):
@@ -1119,7 +1136,7 @@ def test_routed_klear_static_lora_fuses_only_with_expert_override(dtype, device)
                 lora_B=torch.randn(rank, 128, dtype=dtype) / 8,
             )
             setattr(expert, name, module)
-    wrapper = KlearQModel(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
     ids = torch.tensor([[1, 2, 3, 4]], device=device)
     oracle = model(ids).logits
     assert not wrapper.fuse().groups

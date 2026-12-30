@@ -12,11 +12,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class KlearQModel(BaseQModel):
     # Restrict opt-in to routed experts. The shared expert and dense MLP
     # paths have their own caller semantics.
-    fusable = (
-        FusableConfig(("Klear", "klear"))
-        .profile("expert_gate_up", roles=("gate", "up"))
-        .override("expert_gate_up", enabled=False)
-    )
+    fusable = FusableConfig(("Klear", "klear")).with_routed_lora()
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.klear.configuration_klear.KlearConfig",
         model_class="gptqmodel.models.ports.klear.modeling_klear.KlearMoeForCausalLM",
