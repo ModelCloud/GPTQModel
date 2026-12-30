@@ -144,6 +144,13 @@ can produce a finite native output with a missing contribution. Single-token
 decode checks for any candidate value before scanning individual blocks. The canonical
 bias epilogue is applied once to the result ultimately returned for each row.
 
+The scan runs over bounded row chunks (a 4 MiB FP32 chunk budget) before the
+public-dtype output is allocated, then releases the FP32 activation copy before
+the bias epilogue and cast. On an `8192 x 4096` Q8_0 layer with 512 BF16 rows,
+the NumPy validation peak fell from 18.88 MiB to 4.23 MiB and the median forward
+latency from 83.02 ms to 58.88 ms. The lifetimes are documented in
+[GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch).
+
 ```mermaid
 flowchart LR
     A[CPU native Q8 matmul] --> B{Non-finite output or Q8_0 scale underflow}

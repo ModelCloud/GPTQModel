@@ -5601,6 +5601,159 @@ for Q6_K/Q1_0, and the forced SM80 u32 BF16 prefill path, each against an
 independent NumPy GGUF decode plus FP64 Torch dot product. The benchmark is
 [scripts/bench_gguf_triton_bias_memory.py](../scripts/bench_gguf_triton_bias_memory.py).
 
+## GGUF Torch forward, NumPy decode and CPU scan scratch
+
+Earlier GGUF passes bounded Triton metadata, biased forward, Torch block
+dequantization, exact-bias fallback and BF16 reader scratch. Three transient
+lifetimes remained in the Torch and CPU paths.
+
+### GGUF Torch fused-forward chunk and bias lifetime
+
+`GGUFTorchLinear._forward_fused_k` dequantizes one bounded K chunk at a time.
+The loop used to leave the previous decoded `weight_chunk` referenced while the
+next chunk was decoded, and left the final chunk alive through the bias add
+and public-dtype cast. The low-precision branch allocated a fresh FP32 output
+plane for every chunk, and the CPU FP16/BF16 dense bias branch added the bias
+out of place before casting, holding three output planes beside the FP32
+weight.
+
+Each iteration now releases its decoded chunk before the next allocation. The
+low-precision `torch.addmm` writes into the owned FP32 output with `out=`. The
+activation copy is released before the epilogue, and the bias is added in
+place when autograd is not tracking it. The CPU dense bias branch delegates to
+`_forward_wide_dequant`, which keeps the same FP32 math and adds the bias in
+place before the single output rounding.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: two chunks and overlapping epilogue planes"]
+        C1["chunk i: decode q and weight"] --> G1["addmm"]
+        G1 --> C2["chunk i+1: decode while chunk i is still referenced"]
+        C2 --> G2["addmm"]
+        G2 --> H["last chunk still referenced"]
+        H --> B["output + bias: second FP32 plane"]
+        B --> C["to public dtype: third plane"]
+    end
+    classDef fail fill:#ffe5e5,stroke:#b00020,color:#111;
+    class H,B,C fail;
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: one live chunk and one epilogue plane"]
+        C3["chunk i: decode q and weight"] --> G3["addmm into owned output"]
+        G3 --> D3["release weight chunk"]
+        D3 --> N3["next chunk or finish"]
+        N3 --> X3["release activation copy"]
+        X3 --> B3["add bias in place when grad is off"]
+        B3 --> C4["single cast to public dtype"]
+    end
+    classDef ok fill:#e5f5e5,stroke:#2e7d32,color:#111;
+    class C4 ok;
+```
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132, Triton 3.9.0) on GPU 3
+while other GPUs on the shared host were busy, with
+`scripts/bench_gguf_remaining_scratch.py --mode gpu-fused` on a `14336 x 4096`
+layer, eight rows and no bias. Peaks are
+`torch.cuda.max_memory_allocated` deltas; latencies are medians of seven
+rounds of five calls.
+
+| Qtype | Input dtype | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Q4_K | BF16 | 75.19 | 43.19 | 1.191 | 1.169 |
+| Q4_K | FP16 | 41.69 | 25.69 | 0.974 | 0.933 |
+| Q5_K | BF16 | 75.19 | 43.19 | 1.450 | 1.446 |
+| Q6_K | BF16 | 82.19 | 50.19 | 1.345 | 1.332 |
+| Q4_0 | BF16 | 69.56 | 40.69 | 0.852 | 0.782 |
+| Q8_0 | BF16 | 65.56 | 40.69 | 0.616 | 0.581 |
+
+The regression is
+[tests/kernels/test_gguf_remaining_scratch_memory.py](../tests/kernels/test_gguf_remaining_scratch_memory.py).
+It pins one decoded chunk for every qtype and dtype above, and checks the
+multi-chunk fused output against an independent Torch FP64 oracle.
+
+### GGUF pure-NumPy block decoders
+
+`_dequantize_gguf_tensor_numpy` feeds `internal_gguf.dequantize_to_torch`, the
+CPU dense fallback, and the generic chunked fused path for formats without a
+dedicated Torch decoder. The Q4_0/Q4_K/Q5_K/Q6_K/Q5_0/Q2_0/TQ/MXFP4/NVFP4 and
+Q8 decoders used to build full-size code, cast, product and minimum planes
+before producing the float32 output. A 4096 x 4096 Q5_K weight is 64 MiB, but
+its decode peaked at 229 MiB.
+
+Each decoder now fills one compact code plane, converts it once into the owned
+float32 output, and applies scale and minimum in place. Every output stays
+bitwise identical to the pre-change decoder. Formats that resolve through the
+ggml SIMD dequantizer (`Q4_1`, `Q5_1`, `Q2_K`, `Q3_K`, the IQ layouts) already
+returned one output plane and are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-size intermediates"]
+        P0["packed blocks"] --> C0["uint8 code plane"]
+        C0 --> F0["float32 code copy"]
+        F0 --> M0["scale product plane"]
+        M0 --> S0["minimum subtract plane"]
+        S0 --> O0["float32 output"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: one compact code plane and one output"]
+        P1["packed blocks"] --> C1["uint8 or int16 code plane"]
+        C1 --> F1["owned float32 output"]
+        F1 --> S1["in-place scale multiply and minimum subtract"]
+        S1 --> O1["float32 output"]
+    end
+```
+
+Measured with the same script on a 4096 x 4096 weight (64 MiB FP32 output);
+peaks are `tracemalloc` deltas and latencies are medians of nine calls.
+
+| Qtype | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K | 197.29 | 85.25 | 36.23 | 26.57 |
+| Q5_K | 229.29 | 85.25 | 51.01 | 40.58 |
+| Q6_K | 168.03 | 104.00 | 41.52 | 34.61 |
+| Q4_0 | 178.03 | 74.01 | 29.50 | 20.33 |
+| Q5_0 | 242.03 | 84.00 | 55.81 | 30.69 |
+| Q2_0 | 145.03 | 81.00 | 53.17 | 48.82 |
+| TQ1_0 | 160.28 | 80.25 | 34.79 | 25.88 |
+| TQ2_0 | 144.28 | 80.25 | 22.79 | 18.76 |
+| MXFP4 | 162.03 | 82.00 | 47.18 | 44.62 |
+| NVFP4 | 148.03 | 84.00 | 56.73 | 51.16 |
+| Q8_1 | 130.03 | 66.03 | 13.75 | 11.21 |
+| Q8_K | 128.03 | 64.03 | 11.61 | 9.03 |
+| Q1_0 | 97.07 | 81.07 | 79.01 | 78.93 |
+
+### GGUFCppKernel CPU Q8_0 validity scan
+
+The CPU native path checks for non-finite rows and, for Q8_0, activation blocks
+whose FP16 scale rounded to zero. It used to materialize full
+`np.isfinite(native)` and `np.abs(native_input)` planes while the FP32 native
+result and its public-dtype cast were both live; the FP32 activation copy was
+also still referenced through the bias epilogue and output cast.
+
+`_ggml_invalid_rows` now scans bounded row chunks with a 4 MiB FP32 chunk
+budget, and runs before the public-dtype output is allocated. The FP32
+activation copy is released before `_finish_ggml_output`, so it cannot overlap
+the bias add or final cast. Rows that fail the scan still take the exact Torch
+recompute.
+
+Measured on the same host with
+`scripts/bench_gguf_remaining_scratch.py --mode cpp-cpu`, an `8192 x 4096`
+Q8_0 layer, 512 BF16 rows and no bias:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| NumPy validation peak (`tracemalloc`) | 18.88 MiB | 4.23 MiB |
+| Median forward latency (9 calls) | 83.02 ms | 58.88 ms |
+
+The bound is the NumPy validation scratch; ggml's own compute buffers still
+set the end-to-end RSS peak on square layers.
+
 ## Paro dense fallback weight tiles
 
 `ParoLinear` and `ParoTritonLinear` keep only packed AWQ weights, scales, zero
@@ -12670,6 +12823,12 @@ independent FP64 oracle plus bitwise row-tile invariance.
 - A GGUF CUDA layer has one device copy of its packed weight.  Once uploaded
   from a same-device `qweight`, the ggml buffer is `qweight`'s storage and is
   freed only when no kernel, plan, or Torch tensor references it.
+- A GGUF Torch fused forward holds one decoded K chunk at a time; the chunk is
+  released before the next decode and before the bias epilogue or output cast.
+- Pure-NumPy GGUF decoders allocate one float32 output plus at most one compact
+  code plane; no full-size intermediate product plane survives the call.
+- The CPU GGUF Q8_0 validity scan reads bounded row chunks, releases the
+  activation copy before the bias epilogue and output cast.
 - BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
   buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
   on the module.
