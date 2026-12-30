@@ -88,13 +88,14 @@ def _full_plane_reference(
     scale = torch.clamp((high - low) / maxq, min=_MIN_SCALE, max=_MAX_SCALE)
     zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
     zero = torch.clamp(zero, min=0.0, max=maxq)
-    group_index = (
-        torch.zeros(in_features, dtype=torch.long, device=work.device)
-        if group_size == -1 or group_size >= in_features
-        else torch.arange(in_features, dtype=torch.long, device=work.device) // group_size
-    )
-    scale_col = scale.index_select(1, group_index)
-    zero_col = zero.index_select(1, group_index)
+
+    def repeat_groups(values):
+        if group_size == -1 or group_size >= in_features:
+            return values.repeat_interleave(in_features, dim=1)
+        return values.repeat_interleave(group_size, dim=1)[:, :in_features]
+
+    scale_col = repeat_groups(scale)
+    zero_col = repeat_groups(zero)
     scaled = work / scale_col
     rounded = torch.round(scaled)
     if learn:
@@ -106,7 +107,7 @@ def _full_plane_reference(
                 torch.maximum(scale, stored_scale),
                 torch.finfo(torch.float16).max,
             )
-            limit = limit.index_select(1, group_index)
+            limit = repeat_groups(limit)
         rounded = torch.clamp(rounded, min=-limit, max=limit)
     codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
     quantized = scale_col * (codes - zero_col)
@@ -214,6 +215,69 @@ def test_tiled_fake_quant_gradients_match_full_plane_reference(monkeypatch):
                     assert torch.equal(left, right)
                 else:
                     torch.testing.assert_close(left, right, rtol=0, atol=tolerance)
+
+
+@pytest.mark.parametrize("path", ["reference", "production"])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(("in_features", "group_size"), [(17, 4), (16, 4), (17, -1)])
+def test_fake_quant_gradients_repeat_bitwise(path, device, dtype, in_features, group_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(23)
+    out_features = 11
+    groups = 1 if group_size == -1 else (in_features + group_size - 1) // group_size
+    weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
+    low = torch.rand(out_features, groups, dtype=dtype, device=device)
+    up = torch.rand_like(low)
+    upstream = (torch.randn_like(weight), torch.randn_like(low), torch.randn_like(up))
+    bit_dtype = torch.int32 if dtype == torch.float32 else torch.int64
+    first = None
+    for _ in range(8):
+        w, lo, hi = (tensor.detach().requires_grad_() for tensor in (weight, low, up))
+        kwargs = {
+            "bits": 4,
+            "group_size": group_size,
+            "low_factor": lo,
+            "up_factor": hi,
+            "learn": True,
+            "replay_dtype": torch.float16,
+        }
+        if path == "reference":
+            quantized, scales, zeros, _, _ = _full_plane_reference(w, **kwargs)
+        else:
+            result = fake_quant_weight(w, **kwargs)
+            quantized, scales, zeros = result.quantized, result.scales, result.zeros
+        values = (quantized, scales, zeros)
+        gradients = torch.autograd.grad(values, (w, lo, hi), grad_outputs=upstream)
+        observed = tuple(tensor.detach().view(bit_dtype) for tensor in (*gradients, *values))
+        if first is None:
+            first = observed
+        else:
+            for actual, expected in zip(observed, first):
+                assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_fp16_replay_clamps_only_out_of_range_codes(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    weight = torch.tensor([[0.0, 65504.0, 0.0, 15.0, -80000.0]], dtype=torch.float32, device=device)
+    unrestricted = fake_quant_weight(weight, bits=4, group_size=2)
+    bounded = fake_quant_weight(weight, bits=4, group_size=2, replay_dtype=torch.float16)
+    assert torch.equal(bounded.scales, unrestricted.scales)
+    assert torch.equal(bounded.zeros, unrestricted.zeros)
+
+    expected = weight.clone()
+    expected[0, 1] = 14 * weight.new_tensor(65504.0 / 15)
+    expected[0, -1] = -12 * weight.new_tensor(80000.0 / 15)
+    torch.testing.assert_close(bounded.quantized, expected, rtol=1e-6, atol=0)
+    torch.testing.assert_close(unrestricted.quantized, weight, rtol=1e-6, atol=0)
+    assert torch.equal(bounded.quantized[:, 2:4], unrestricted.quantized[:, 2:4])
+
+    stored_scales = bounded.scales.half()
+    assert torch.isinf(weight.new_tensor([15, 13]).half() * stored_scales[:, [0, 2]]).all()
+    assert torch.isfinite(weight.new_tensor([14, 12]).half() * stored_scales[:, [0, 2]]).all()
 
 
 class _ToyBlock(nn.Module):

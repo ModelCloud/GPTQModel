@@ -35,11 +35,13 @@ from .config import (
                      KronQConfig,
                      OWQConfig,
                      MixLLMConfig,
+                     QuikConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
                      AffineQuantConfig,
                      GPTVQConfig,
                      SpQRConfig,
+                     SlimLLMConfig,
                      EBSSConfig,
                      DRQConfig,
                      OSAQConfig,
@@ -167,7 +169,9 @@ from .sinq import SINQ
 from .cdquant import CDQuant
 from .owq import OWQ
 from .mixllm import MixLLM
+from .quik import QUIK
 from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM
 from .spqr import SpQR
+from .slim_llm import SlimLLM

@@ -162,6 +162,22 @@ position within that batch. Concurrent completion order has no effect. Untagged
 rows use stream position. AWQ splits the rows already retained by its normal
 calibration policy, so DRQ leaves the scale and clip search budgets intact.
 
+`DRQCapture.add` ranks incoming rows on the CPU before reading their values.
+When the reservoir would exceed capacity, it gathers only the winning new rows
+on the input device and copies those rows to the CPU. It merges the winning old
+and new rows in priority order, with equal priorities keeping their prior order.
+The reservoir promotes its dtype across batches, including batches with no
+winning rows.
+
+```mermaid
+flowchart LR
+    A["GPTQ.add_batch"] --> B["DRQCapture.add: rank CPU priorities"]
+    B --> C["Gather incoming winners on the input device"]
+    C --> D["Copy winning rows to CPU and merge with retained rows"]
+    D --> E["DRQCapture.finalize: return rows in priority order"]
+    E --> F["refine_drq: split calibration rows"]
+```
+
 A seeded permutation orders the retained rows. For three or more rows, each
 checking subset receives up to one quarter of the rows, subject to
 `check_size`. The split can grow the checking subsets to respect

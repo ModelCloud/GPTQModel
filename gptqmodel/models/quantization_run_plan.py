@@ -38,12 +38,14 @@ class ProcessorStep(str, Enum):
     KRONQ = "kronq"
     OWQ = "owq"
     MIXLLM = "mixllm"
+    QUIK = "quik"
     SQUEEZELLM = "squeezellm"
     RECAST = "recast"
     AFFINEQUANT = "affinequant"
     GPTVQ = "gptvq"
     AAAC = "aaac"
     SPQR = "spqr"
+    SLIM_LLM = "slim_llm"
     TESSERAQ = "tesseraq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
@@ -83,12 +85,14 @@ _CALIBRATED_PRIMARY = {
     METHOD.KRONQ: ProcessorStep.KRONQ,
     METHOD.OWQ: ProcessorStep.OWQ,
     METHOD.MIXLLM: ProcessorStep.MIXLLM,
+    METHOD.QUIK: ProcessorStep.QUIK,
     METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.AFFINEQUANT: ProcessorStep.AFFINEQUANT,
     METHOD.GPTVQ: ProcessorStep.GPTVQ,
     METHOD.AAAC: ProcessorStep.AAAC,
     METHOD.SPQR: ProcessorStep.SPQR,
+    METHOD.SLIM_LLM: ProcessorStep.SLIM_LLM,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -115,6 +119,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.KRONQ: "primary",
     ProcessorStep.OWQ: "primary",
     ProcessorStep.MIXLLM: "primary",
+    ProcessorStep.QUIK: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -141,12 +146,14 @@ _PROCESSOR_TYPES = {
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
     ProcessorStep.OWQ: ("owq_processor", "OWQProcessor"),
     ProcessorStep.MIXLLM: ("mixllm_processor", "MixLLMProcessor"),
+    ProcessorStep.QUIK: ("quik_processor", "QuikProcessor"),
     ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.AFFINEQUANT: ("affinequant_processor", "AffineQuantProcessor"),
     ProcessorStep.GPTVQ: ("gptvq_processor", "GPTVQProcessor"),
     ProcessorStep.AAAC: ("aaac_processor", "AAACProcessor"),
     ProcessorStep.SPQR: ("spqr_processor", "SpQRProcessor"),
+    ProcessorStep.SLIM_LLM: ("slim_llm_processor", "SlimLLMProcessor"),
     ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
