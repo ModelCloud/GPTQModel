@@ -1389,6 +1389,13 @@ GPTQ and plain AWQ pack 72 attention and feed-forward projections.
 Calibration rows can include both `pixel_values` and `bool_masked_pos`.
 The patch embedder, mask token, shared relative bias, residual scales,
 normalization and vocabulary head stay dense. AWQ uses no scale folding.
+For higher patch agreement on this release, try `group_size=16` and
+`dynamic={r"-:^beit\.encoder\.layers\.[0-9]\.": {}}` in the four-bit recipe.
+This keeps the first ten blocks dense. On three held-out photos and a
+screenshot, the final-two-block recipe preserved 166 of 196 FP32 masked
+patch winners with GPTQ and 167 with AWQ. Quantizing all blocks at group
+size 32 preserved 107 and 113 respectively. These are small CPU probes
+with two calibration photos and their horizontal flips.
 
 ### BEiT Base ADE20K
 
