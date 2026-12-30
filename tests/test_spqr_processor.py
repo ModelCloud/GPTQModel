@@ -157,6 +157,26 @@ def test_processor_builds_spqr_task_and_preserves_state():
     assert processor.log[-1]["samples"] == "4"
 
 
+def test_processor_rejects_fp16_replay_overflow_before_replacing_weight():
+    linear = torch.nn.Linear(16, 1, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.zero_()
+        linear.weight[0, :2] = torch.tensor([-65504.0, 65504.0])
+    source = linear.weight.detach().clone()
+    named = NamedModule(linear, "proj", "model.layers.0.proj", layer_index=0)
+    processor = SpQRProcessor(
+        tokenizer=None,
+        qcfg=SpQRConfig(outlier_relative_threshold=float("inf")),
+        calibration=CalibrationConfig(),
+    )
+    processor.preprocess(named)
+
+    with pytest.raises(ValueError, match="overflow"):
+        processor.process(named)
+    assert torch.equal(linear.weight, source)
+    assert "spqr_result" not in named.state
+
+
 def test_processor_helpers_and_invalid_configs():
     processor = SpQRProcessor(
         tokenizer=None,

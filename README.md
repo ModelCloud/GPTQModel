@@ -186,6 +186,7 @@ compatible deployment engine.
 | **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[OmniQuant](docs/omniquant.md)** | Block-wise learnable weight clipping and equivalent transformations trained against the clean block output, then folded into the weights and exported as standard GPTQ W2–W8 A16 checkpoints for Llama/Qwen2. |
 | **[SqueezeLLM](docs/squeezellm.md)** | 3- or 4-bit weight-only quantization with Fisher-weighted codebooks per output row, sparse outlier residuals, and packed Torch inference on CPU, CUDA, and ROCm. |
+| **[SpQR](docs/spqr.md)** | Calibrated 3-bit weight quantization with two-level affine grids, FP16 sparse outliers, and portable Torch inference. |
 | **[TesseraQ](docs/tesseraq.md)** | Block-level reconstruction with progressive adaptive rounding and learned per-group dequantization scales over an asymmetric GPTQ affine grid. Exports standard GPTQ checkpoints for 2, 3, or 4 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |

@@ -87,6 +87,100 @@ def test_constant_rows_are_exactly_representable(constant):
     )
 
 
+@pytest.fixture(params=["cpu", "cuda"])
+def solve_device(request):
+    if request.param == "cuda" and not torch.cuda.is_available():
+        pytest.skip("SpQR accelerator solver requires CUDA or ROCm")
+    return torch.device(request.param)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_narrow_one_sided_group_survives_second_level_storage(solve_device, sign):
+    weight = (sign * (0.25 + torch.arange(16) * 1e-6)).repeat(2, 1).to(solve_device)
+    result = fit_spqr_weight(weight, outlier_relative_threshold=float("inf"))
+
+    decoded = _decode_oracle(result)
+    assert result.nnz == 0
+    torch.testing.assert_close(decoded, weight.cpu().double(), rtol=0, atol=1e-4)
+
+
+def test_nearly_equal_scales_fit_through_fp16_second_level(solve_device):
+    pattern = torch.arange(16, dtype=torch.float32) % 8 / 8
+    larger = 1 + torch.finfo(torch.float32).eps
+    weight = torch.stack((pattern, pattern * larger)).to(solve_device)
+    result = fit_spqr_weight(weight, outlier_relative_threshold=float("inf"))
+
+    assert result.nnz == 0
+    torch.testing.assert_close(_decode_oracle(result), weight.cpu().double(), rtol=0, atol=3e-4)
+
+
+def test_zero_row_does_not_set_scale_range_for_live_rows(solve_device):
+    pattern = (torch.arange(16, device=solve_device) % 8).float() / 128
+    live = torch.stack((pattern, 4 * pattern))
+    weight = torch.cat((live, torch.zeros_like(live[:1])))
+    control = fit_spqr_weight(live, outlier_relative_threshold=float("inf"))
+    result = fit_spqr_weight(weight, outlier_relative_threshold=float("inf"))
+
+    decoded = _decode_oracle(result)
+    torch.testing.assert_close(decoded[:2], _decode_oracle(control), rtol=0, atol=0)
+    assert torch.count_nonzero(decoded[2]) == 0
+
+
+def test_zero_row_stays_zero_between_mixed_offset_grids(solve_device):
+    pattern = (torch.arange(16, device=solve_device) % 8).float() / 128
+    weight = torch.stack((pattern - 3 / 128, pattern + 1 / 128, torch.zeros_like(pattern)))
+    result = fit_spqr_weight(weight, outlier_relative_threshold=float("inf"))
+
+    decoded = _decode_oracle(result)
+    assert torch.count_nonzero(decoded[2]) == 0
+    torch.testing.assert_close(decoded[:2], weight[:2].cpu().double(), rtol=0, atol=2e-3)
+
+
+def test_zero_hessian_falls_back_without_zeroing_weights(solve_device):
+    weight = (torch.arange(16, device=solve_device) % 8).float().repeat(2, 1) / 16
+    result = fit_spqr_weight(weight, torch.zeros(16, 16, device=solve_device))
+
+    assert result.stats["fallback"]
+    assert result.nnz == 0
+    torch.testing.assert_close(_decode_oracle(result), weight.cpu().double(), rtol=0, atol=0)
+
+
+def test_autocast_preserves_spqr_feedback(solve_device):
+    generator = torch.Generator().manual_seed(4)
+    weight = (torch.randn((17, 33), generator=generator) * 0.2).to(solve_device)
+    activations = torch.randn((48, 33), generator=generator)
+    hessian = (activations.T @ activations).to(solve_device)
+    expected = fit_spqr_weight(weight, hessian, outlier_relative_threshold=float("inf"))
+    with torch.autocast(solve_device.type, dtype=torch.bfloat16):
+        autocast = fit_spqr_weight(weight, hessian, outlier_relative_threshold=float("inf"))
+        assert torch.is_autocast_enabled(solve_device.type)
+
+    assert torch.equal(autocast.qweight, expected.qweight)
+    assert torch.equal(autocast.group_codes, expected.group_codes)
+    torch.testing.assert_close(
+        autocast.quantized_weight, expected.quantized_weight, rtol=0, atol=0,
+    )
+
+
+def test_spqr_propagates_fp16_outlier_rounding_into_next_group(solve_device):
+    weight = torch.full((1, 17), 0.1, device=solve_device)
+    weight[0, 16] = 1.00048
+    hessian = torch.eye(17, device=solve_device)
+    hessian[0, 16] = hessian[16, 0] = 0.5
+    result = fit_spqr_weight(
+        weight, hessian, damp_percent=0, outlier_relative_threshold=0, simplified_outliers=True,
+    )
+
+    decoded = _decode_oracle(result)
+    source = weight.cpu().double()
+    rounded_outlier = source[0, 0].half().double()
+    # For the 2x2 Gram block, the column update adds H[0,16] times the residual.
+    expected = (source[0, 16] + 0.5 * (source[0, 0] - rounded_outlier)).half().double()
+    assert expected != source[0, 16].half()
+    assert decoded[0, 0] == rounded_outlier
+    assert decoded[0, 16] == expected
+
+
 def test_sparse_outlier_is_stored_exactly_and_replaced_in_dense_decode():
     weight = torch.full((2, 16), 0.1, dtype=torch.float32)
     weight[0, 3] = 5.0

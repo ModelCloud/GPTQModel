@@ -36,9 +36,11 @@ w_hat = s * (q - z)
 ```
 
 `ss`, `zs`, `sz`, and `zz` are stored per row group and input group, with
-`ss > 0` and `sz > 0`. Constant first-level rows are represented exactly: a
-zero row uses scale 1 and zero 0, while a constant value `c` uses scale `|c|`
-with zero `0` or `1` according to its sign.
+`ss > 0` and `sz > 0`. A row with a span within the relative precision of FP16
+metadata uses its midpoint as a reconstruction value. Zero rows borrow a live row's
+scale in the shared grid and use an exact zero point. When the second-level
+parameters of a one-sided grid overflow or underflow FP16, the solver tries
+a grid with zero as one endpoint.
 
 Sparse outliers store absolute weights as FP16 values in a CSR table. At an
 outlier position the dense first-level code is zero and the sparse value
@@ -53,22 +55,31 @@ mark every residual as an outlier.
 Calibration uses GPTQ's Hessian capture and damped factor. The solver walks
 input columns left to right, encodes each column against the current tile's
 second-level grid, records outliers, and propagates the error to the remaining
-columns through the upper-triangular factor. When no calibration Hessian is
-available, or the damped factor is unusable, the solver still fits the grids
-without error feedback.
+columns through the upper-triangular factor. The feedback includes any residual
+left by rounding a sparse outlier to FP16. When no calibration Hessian is
+available, all channels are unobserved, or the damped factor is unusable, the
+solver fits the grids without Hessian feedback.
 
 ## Quantization and load flow
 
 ```mermaid
 flowchart LR
-    A[GPTQModel.quantize] --> B[SpQRProcessor captures input rows]
-    B --> R[ModuleLooper materializes and binds the source]
-    R --> C[SpQR fits two-level grids and sparse outliers]
-    C --> D[SpQRProcessor replays decoded weights]
-    D --> E[SpQRLinear owns packed buffers]
-    E --> F[GPTQModel.save]
-    F --> G[GPTQModel.load validates packed buffers]
-    G --> H[SpQRLinear decodes bounded row tiles]
+    A["GPTQModel.quantize"] --> B["SpQRProcessor captures input rows"]
+    B --> C["fit_spqr_weight selects Hessian feedback"]
+    C -->|Observed channels and usable factor| D["Fit grids and propagate stored-value residuals"]
+    C -->|Missing, unobserved, or unusable Hessian| F["Fit grids without feedback"]
+    D --> S["SpQRProcessor.process casts weights for replay"]
+    F --> S
+    D -->|Unrepresentable values| X["ValueError"]
+    F -->|Unrepresentable values| X
+    S -->|Replay overflow| X
+    S --> P["SpQRLinear.pack validates and stores buffers"]
+    P --> W["GPTQModel.save"]
+    W --> L["GPTQModel.load validates packed buffers"]
+    L -->|Invalid payload| X
+    L --> H["SpQRLinear.forward decodes bounded row tiles"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
 ```
 
 ## Storage and decode
@@ -103,9 +114,9 @@ Entries present in the CSR table then replace `W(r,c)` with `spqr_vals`.
 parameters and outlier values, positive `ss` and `sz`, zero padding bits, row
 offsets that start at 0, end at `nnz`, and are nondecreasing, in-range strictly
 sorted sparse columns, and equal `cols` and `vals` lengths. The solver rejects
-non-finite source weights and raises `ValueError` when second-level FP16
-parameters overflow, a second-level scale underflows to zero in FP16, or a
-sparse outlier value overflows FP16.
+non-finite source weights and raises `ValueError` if the chosen grid cannot be
+stored, a sparse value overflows or underflows FP16, or a decoded weight
+overflows the source dtype during replay.
 
 The physical payload for one projection is:
 
@@ -122,6 +133,10 @@ stored_bpw = 8 * payload_bytes / (K * N)
 CSR row offsets, and `6 * nnz` covers INT32 columns plus FP16 values. Stored
 BPW includes code padding and CSR metadata and excludes the canonical bias,
 file headers, and JSON sidecars.
+
+The published representation uses 16-bit column indices and sparse
+corrections to the dense decode. `spqr-v1` uses 32-bit column indices and
+absolute replacement values. Each outlier adds 48 bits to the packed payload.
 
 ## Runtime
 

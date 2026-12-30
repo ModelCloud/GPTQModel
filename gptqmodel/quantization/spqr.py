@@ -89,37 +89,29 @@ def _fit_first_level(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fit one asymmetric 3-bit affine grid per row.
 
-    Constant rows are represented exactly: zero uses scale 1 / zero 0, a
-    positive constant uses scale ``c`` / zero 0, and a negative constant uses
-    scale ``|c|`` / zero 1.  This avoids the reference implementation's
-    constant-group bias toward zero.
+    Rows whose span fits within the relative precision of the stored FP16
+    metadata use their midpoint. This keeps near-constant one-sided rows
+    from requiring a large zero point and a tiny scale.
     """
 
-    rows, columns = int(values.shape[0]), int(values.shape[1])
     if valid is None:
-        valid = torch.ones((rows, columns), dtype=torch.bool, device=values.device)
-    has_any = valid.any(dim=1)
-    big = torch.finfo(values.dtype).max
-    minimum = torch.where(valid, values, big).amin(dim=1)
-    maximum = torch.where(valid, values, -big).amax(dim=1)
-    no_valid = ~has_any
-    if bool(no_valid.any()):
-        minimum = torch.where(no_valid, torch.zeros_like(minimum), minimum)
-        maximum = torch.where(no_valid, torch.zeros_like(maximum), maximum)
+        minimum, maximum = values.aminmax(dim=1)
+    else:
+        has_any = valid.any(dim=1)
+        minimum = torch.where(valid, values, float("inf")).amin(dim=1)
+        maximum = torch.where(valid, values, -float("inf")).amax(dim=1)
+        minimum = torch.where(has_any, minimum, 0)
+        maximum = torch.where(has_any, maximum, 0)
     span = maximum - minimum
-    is_constant = span == 0
-    safe_span = torch.where(is_constant, torch.ones_like(span), span)
-    scale = safe_span / 7.0
+    single_value = span <= minimum.abs() * torch.finfo(torch.float16).eps
+    safe_span = torch.where(single_value, torch.ones_like(span), span)
+    scale = safe_span / SPQR_MAX_CODE
     zero = -minimum / scale
 
-    constant_scale = torch.where(minimum != 0, minimum.abs(), torch.ones_like(minimum))
-    constant_zero = torch.where(
-        minimum > 0, torch.zeros_like(minimum), torch.where(
-            minimum < 0, torch.ones_like(minimum), torch.zeros_like(minimum)
-        )
-    )
-    scale = torch.where(is_constant, constant_scale, scale)
-    zero = torch.where(is_constant, constant_zero, zero)
+    midpoint = minimum + 0.5 * span
+    constant_scale = torch.where(midpoint != 0, midpoint.abs(), 1)
+    scale = torch.where(single_value, constant_scale, scale)
+    zero = torch.where(single_value, midpoint < 0, zero)
     if not bool(torch.isfinite(scale).all()) or not bool(torch.isfinite(zero).all()):
         raise ValueError("SpQR affine grid parameters are not finite.")
     if bool((scale <= 0).any()):
@@ -177,73 +169,59 @@ def _loo_outlier_mask(
     return improvement > threshold
 
 
-def _fit_second_level_pair(
-    scale_values: torch.Tensor,
-    zero_values: torch.Tensor,
+def _fit_second_level(
+    values: torch.Tensor,
     row_group_size: int,
-) -> tuple[
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-]:
-    """Fit independent second-level grids for first-level scale and zero."""
+    *,
+    informative: Optional[torch.Tensor] = None,
+    exact_zero: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fit and encode first-level parameters using the stored FP16 grids."""
 
-    rows = int(scale_values.shape[0])
-    row_groups = (rows + row_group_size - 1) // row_group_size
-    ss = torch.empty((row_groups,), dtype=torch.float16, device=scale_values.device)
-    zs = torch.empty_like(ss)
-    sz = torch.empty((row_groups,), dtype=torch.float16, device=scale_values.device)
-    zz = torch.empty((row_groups,), dtype=torch.float16, device=scale_values.device)
-    s_hat = torch.empty_like(scale_values)
-    z_hat = torch.empty_like(zero_values)
-    for rg in range(row_groups):
-        start = rg * row_group_size
-        stop = min(start + row_group_size, rows)
-        for values, scale_out, zero_out, decoded_out in (
-            (scale_values, ss, zs, s_hat),
-            (zero_values, sz, zz, z_hat),
-        ):
-            block = values[start:stop].reshape(1, -1)
-            scale, zero = _fit_first_level(block)
-            scale16 = scale.to(torch.float16)
-            zero16 = zero.to(torch.float16)
-            if not bool(torch.isfinite(scale16).all()) or not bool(torch.isfinite(zero16).all()):
-                raise ValueError("SpQR second-level FP16 parameters overflow.")
-            if bool((scale16 <= 0).any()):
-                raise ValueError("SpQR second-level scale underflowed to zero in FP16.")
-            scale_out[rg] = scale16[0]
-            zero_out[rg] = zero16[0]
-            _, dec = _encode_affine(
-                block, scale16[0].to(torch.float32), zero16[0].to(torch.float32)
-            )
-            decoded_out[start:stop] = dec.reshape(-1)
-    if not bool(torch.isfinite(s_hat).all()) or not bool(torch.isfinite(z_hat).all()):
-        raise ValueError("SpQR second-level grid produced non-finite first-level parameters.")
-    if bool((s_hat <= 0).any()):
-        raise ValueError("SpQR second-level grid underflowed a first-level scale.")
-    return ss, zs, sz, zz, s_hat, z_hat
+    rows = values.numel()
+    tail = (-rows) % row_group_size
+    blocks = torch.cat((values, values[-1:].expand(tail))).reshape(-1, row_group_size)
+    if informative is not None:
+        active = torch.cat((informative, informative[-1:].expand(tail))).view_as(blocks)
+        smallest = torch.where(active, blocks, float("inf")).amin(dim=1, keepdim=True)
+        # Borrow a live scale for rows whose first-level scale is a placeholder.
+        blocks = torch.where(active | ~active.any(dim=1, keepdim=True), blocks, smallest)
 
-
-def _second_level_codes(
-    first_level: torch.Tensor,
-    row_group_size: int,
-    stored_scale: torch.Tensor,
-    stored_zero: torch.Tensor,
-) -> torch.Tensor:
-    rows = int(first_level.shape[0])
-    codes = torch.empty_like(first_level, dtype=torch.int64)
-    for rg in range(int(stored_scale.numel())):
-        start = rg * row_group_size
-        stop = min(start + row_group_size, rows)
-        block = first_level[start:stop].reshape(1, -1)
-        q, _ = _encode_affine(
-            block,
-            stored_scale[rg].to(torch.float32),
-            stored_zero[rg].to(torch.float32),
+    scale, zero = _fit_first_level(blocks)
+    if exact_zero:
+        minimum, maximum = blocks.aminmax(dim=1)
+        rounded_zero = zero.round()
+        anchor = (blocks == 0).any(dim=1) & (zero != rounded_zero)
+        # An integer second-level zero point gives a literal first-level zero.
+        # Widen the grid to retain both endpoints after snapping the offset.
+        anchored_zero = torch.where(minimum < 0, rounded_zero.clamp_min(1), 0)
+        anchored_zero = torch.where(maximum > 0, anchored_zero.clamp_max(SPQR_MAX_CODE - 1), SPQR_MAX_CODE)
+        anchored_scale = torch.maximum(
+            -minimum / anchored_zero.clamp_min(1),
+            maximum / (SPQR_MAX_CODE - anchored_zero).clamp_min(1),
         )
-        codes[start:stop] = q.reshape(-1)
-    return codes
+        scale = torch.where(anchor, anchored_scale, scale)
+        zero = torch.where(anchor, anchored_zero, zero)
+    scale16, zero16 = scale.half(), zero.half()
+    fits = scale16.isfinite() & zero16.isfinite() & (scale16 > 0)
+    if not bool(fits.all()):
+        # A narrow one-sided span can require an offset above the FP16 range.
+        # Anchor that grid at zero and spend the code range on the magnitude.
+        minimum, maximum = blocks.aminmax(dim=1)
+        retry = ~fits & ((minimum >= 0) | (maximum <= 0))
+        magnitude = torch.maximum(minimum.abs(), maximum.abs())
+        endpoint_scale = (magnitude / SPQR_MAX_CODE).half()
+        endpoint_zero = torch.where(maximum <= 0, SPQR_MAX_CODE, 0).half()
+        scale16 = torch.where(retry, endpoint_scale, scale16)
+        zero16 = torch.where(retry, endpoint_zero, zero16)
+        if not bool((scale16.isfinite() & zero16.isfinite()).all()):
+            raise ValueError("SpQR second-level FP16 parameters overflow.")
+        if bool((scale16 <= 0).any()):
+            raise ValueError("SpQR second-level scale underflowed to zero in FP16.")
+    codes, decoded = _encode_affine(blocks, scale16.float()[:, None], zero16.float()[:, None])
+    if not bool(decoded.isfinite().all()):
+        raise ValueError("SpQR second-level grid produced non-finite first-level parameters.")
+    return scale16, zero16, codes.flatten()[:rows], decoded.flatten()[:rows]
 
 
 def fit_spqr_weight(
@@ -310,11 +288,11 @@ def fit_spqr_weight(
             raise ValueError("SpQR hessian must contain only finite values.")
         hessian_work = hessian.detach().to(device=device, dtype=torch.float32, copy=True)
         diag = hessian_work.diagonal()
-        dead = diag == 0
-        if bool(dead.any()):
-            work[:, dead] = 0.0
-            hessian_work[dead, dead] = 1.0
-        if bool((hessian_work.diagonal() > 0).any()):
+        if bool((diag > 0).any()):
+            dead = diag == 0
+            if bool(dead.any()):
+                work[:, dead] = 0.0
+                hessian_work[dead, dead] = 1.0
             factor, used = recover_damped_hessian_factor(
                 hessian_work,
                 damp_percent=float(damp_percent),
@@ -378,17 +356,15 @@ def fit_spqr_weight(
             candidate = _loo_outlier_mask(group_values, group_inv, tau)
         valid = ~candidate if bool(candidate.any()) else None
         scale, zero = _fit_first_level(group_values, valid)
-        ss_col, zs_col, sz_col, zz_col, s_hat, z_hat = _fit_second_level_pair(
-            scale, zero, row_group_size
+        informative = ((group_values != 0) & ~candidate).any(dim=1)
+        ss[:, group_index], zs[:, group_index], s_codes[:, group_index], s_hat = (
+            _fit_second_level(scale, row_group_size, informative=informative)
         )
-        ss[:, group_index] = ss_col
-        zs[:, group_index] = zs_col
-        sz[:, group_index] = sz_col
-        zz[:, group_index] = zz_col
-        s_code_col = _second_level_codes(scale, row_group_size, ss_col, zs_col)
-        z_code_col = _second_level_codes(zero, row_group_size, sz_col, zz_col)
-        s_codes[:, group_index] = s_code_col
-        z_codes[:, group_index] = z_code_col
+        sz[:, group_index], zz[:, group_index], z_codes[:, group_index], z_hat = (
+            _fit_second_level(zero, row_group_size, exact_zero=True)
+        )
+        if bool((s_hat <= 0).any()):
+            raise ValueError("SpQR second-level grid underflowed a first-level scale.")
 
         group_errors = torch.zeros((out_features, width), dtype=torch.float32, device=device)
         for offset in range(width):
@@ -411,7 +387,7 @@ def fit_spqr_weight(
                     rounded_outliers[is_outlier] = stored_outliers.to(dtype=torch.float32)
                     code = torch.where(is_outlier, torch.zeros_like(code), code)
                     decoded = torch.where(is_outlier, rounded_outliers, decoded)
-                    error = torch.where(is_outlier, torch.zeros_like(error), error)
+                    error = (values - decoded) / inverse_diag[column]
                     outlier_rows.append(
                         torch.nonzero(is_outlier, as_tuple=False).flatten().to(torch.int32)
                     )
@@ -434,9 +410,8 @@ def fit_spqr_weight(
                         error.unsqueeze(1) * hessian_factor[column, column + 1 : next_stop].unsqueeze(0)
                     )
         if hessian_factor is not None and stop < in_features:
-            tail_update = group_errors @ hessian_factor[start:stop, stop:]
-            work[:, stop:] -= tail_update
-            del tail_update
+            # In-place addmm uses the FP32 operands even under ambient autocast.
+            work[:, stop:].addmm_(group_errors, hessian_factor[start:stop, stop:], alpha=-1)
         del group_errors, group_values, scale, zero, s_hat, z_hat
 
     if not bool(torch.isfinite(decoded_weight).all()):

@@ -98,8 +98,10 @@ class SpQRProcessor(GPTQProcessor):
     @staticmethod
     def _replay_weight(module: NamedModule, weight: torch.Tensor) -> torch.Tensor:
         target_dtype = getattr(module, "module_dtype", None)
-        if target_dtype is not None:
+        if target_dtype is not None and weight.dtype != target_dtype:
             weight = weight.to(dtype=target_dtype)
+            if not bool(weight.isfinite().all()):
+                raise ValueError(f"SpQR decoded weights overflow the source dtype {target_dtype}.")
         if isinstance(module.module, Conv1D):
             return weight.t().contiguous()
         return weight.contiguous()
