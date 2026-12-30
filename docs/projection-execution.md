@@ -1,0 +1,113 @@
+# Projection execution and normalization
+
+## Inspect a loaded model
+
+Call `snapshot = model.execution_plan()` on a GPT-QModel wrapper. Use
+`snapshot.explain("model.layers.0.self_attn.q")` for one projection or
+`snapshot.to_dict()` for a JSON-compatible inventory. The paths are relative
+to the underlying model. A snapshot records dense Linear and BaseQuantLinear
+modules without reading tensor contents or running a forward. Take a new
+snapshot after changing adapters or fusion settings.
+
+The kernel class, bits and format describe the installed module where exposed.
+A missing activation dtype means the module has no observed eager dtype lock.
+The bias field reports the current tensor and bias_policy reports the resolved
+source requirement when available. Fusion describes the planner decision.
+An individual forward can still fall back after a guard checks its inputs.
+
+## Select adapters
+
+After materializing the quantized model on its final device, register a local
+PEFT adapter against explicit runtime paths. Use the activation dtype the
+model will run with. Register all names before serving requests.
+
+```python
+import torch
+
+def generate_with_finance_adapter(model, inputs):
+    model.adapters.load(
+        "finance", "./finance-lora",
+        targets=["model.layers.0.self_attn.q"], dtype=torch.float16,
+    )
+    try:
+        with model.adapters.use("finance"):
+            print(model.execution_plan().explain("model.layers.0.self_attn.q"))
+        return model.generate(inputs, adapters="finance", max_new_tokens=32)
+    finally:
+        model.adapters.unload("finance")
+```
+
+For in-memory adapters, use `model.adapters.register(name, {path: lora}, dtype=dtype)`.
+Each projection must advertise LoRA support and have no existing static adapter.
+Setup validates the shapes and prepares private operands before binding the targets.
+A nested `use(None)` selects the base projection. Leaving a scope, including
+by exception, restores its predecessor. Unloading drops future lookup by name.
+Already active scopes retain their own references.
+
+Use synchronous eager execution in the same context. Do not share a populated
+KV cache across adapters, compile or replace bound projections, change their
+device or dtype, or rely on scope propagation through worker threads or
+continuous decoding. A named adapter does not enable cross-request batching.
+
+For a scheduler that already owns contiguous token rows, call
+`model.adapters.project_segments(path, x, [("finance", 3), (None, 1)])`
+before unloading the adapter. This lower-level inference helper accepts a
+registered TorchLinear in eval mode and a matrix with four rows in this example.
+It submits one base batch and applies updates to consecutive row slices. It
+coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
+
+## Execution changes
+
+| Decision | Earlier behavior | Current behavior |
+| --- | --- | --- |
+| RMSNorm gain | Independent class bodies chose where to narrow | GainOrder selects the operation at construction |
+| Scan boundary | Callers flattened and cast around the gate individually | scan_gate_output retains the accumulator through normalization |
+| Projection bias | A permissive load could report a mismatch after assignment | ProjectionBias validates mapped bias keys before assignment |
+| AWQ CPU | Untiled half products used the general reduction helper | Eligible bias-free projections can use direct CPU matmul |
+| LoRA | Each projection held a single adapter | Opted-in targets resolve a concrete adapter in the request context |
+| Projection fusion | Any adapter disabled the group | Fully covered static Torch GPTQ groups share a base projection |
+| Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
+
+```mermaid
+flowchart TD
+    A[create_quant_module] --> B[ProjectionBias.resolve]
+    B --> C{Mapped bias matches source?}
+    C -->|No| D[Reject before assignment]
+    C -->|Yes| E[Load and post_init]
+    E --> F{FusionPlanner eligible?}
+    F -->|Static frozen Torch LoRA on every slice| G[Shared packed projection]
+    G --> H[_ProjectionLora.apply per slice before narrowing]
+    F -->|Scoped or partial LoRA| I[Independent projections]
+    I --> J[ScopedAdapter or static binding]
+    J --> K[Current Torch adapter output policy]
+    F -->|Eligible without adapter| L[Existing fused executor]
+    classDef failure fill:#ffe4e4,color:#610000
+    class D failure
+```
+
+```mermaid
+flowchart LR
+    A[Scan accumulator] --> B[scan_gate_output]
+    B --> C[Flatten and normalize with gate]
+    C --> D[Cast to output projection dtype]
+    E[RMSNorm] --> F{GainOrder}
+    F -->|Round before gain| G[Normalize then cast then multiply]
+    F -->|Round after gain| H[Normalize then multiply then cast]
+```
+
+### Compatibility boundaries
+
+- Bias validation applies to converted modules carrying a source policy.
+  Missing required bias is checked when the projection's qweight is selected.
+  Explicit skips and unrelated partial loads retain their semantics.
+- The direct AWQ product requires matching FP16 or BF16 operands on CPU,
+  no autocast and the resolved bias-free layout. Other layouts retain their
+  existing paths. See [AWQ tiling](awq-dequantize-tiling.md).
+- [Projection fusion](fusion-planner.md) remains opt-in. Partial adapter
+  coverage, named bindings, trainable adapters and unsupported backends keep
+  independent projections. Each eligible static slice owns its rank and scaling.
+- Llama-family gain presets and gated scan paths in Mamba2, Zamba2 and Falcon H1
+  retain existing checkpoint names. The modeling CI check catches new local
+  reductions in named norm implementations and common pre-gate casts. Remove
+  entries from `tests/legacy_norm_reductions.txt` as existing owners migrate.
+  Independent reference tests remain necessary for numerical equivalence.

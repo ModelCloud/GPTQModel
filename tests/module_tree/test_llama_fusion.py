@@ -1069,3 +1069,28 @@ def test_request_binding_retires_previously_published_group():
     group.modules[0]._adapter_binding = object()
     assert group.execute(x) is None
     assert group.packed is None
+
+
+@torch.no_grad()
+def test_registering_named_lora_retires_existing_projection_fusion():
+    from gptqmodel.adapter.adapter import Lora
+
+    model, _ = _wrapper()
+    attn = model.model.model.layers[0].self_attn
+    x = torch.ones(1, 64, dtype=torch.float16)
+    plan = model.fuse()
+    group = next(g for g in plan.groups if g.parent is attn)
+    base = attn.q(x)
+    assert group.execute(x) is not None
+    path = "model.layers.0.self_attn.q"
+    adapter = Lora(rank=1, lora_A=torch.ones(64, 1), lora_B=torch.ones(1, 64))
+    model.adapters.register("named", {path: adapter}, dtype=x.dtype)
+    assert group.execute(x) is None
+    assert group.packed is None
+    with model.adapters.use("named"):
+        assert group.execute(x) is None
+        assert model.execution_plan().explain(path).rank == 1
+        torch.testing.assert_close(attn.q(x), base + 64)
+    torch.testing.assert_close(attn.q(x), base)
+    model.fuse()
+    assert "request-scoped" in model.execution_plan().explain(path).fusion_reason
