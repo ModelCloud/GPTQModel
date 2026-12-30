@@ -203,6 +203,7 @@ CONFIG = vendored.CONFIG | _entries({
     "pp_doclayout_v3": "pp_doclayout_v3.configuration.PPDocLayoutV3Config",
     "pp_doclayout_v4": "pp_doclayout_v4.configuration.PPDocLayoutV4Config",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
+    "lxmert": "lxmert.configuration.LxmertConfig",
     "visual_bert": "visual_bert.configuration.VisualBertConfig",
     "bridgetower": "bridgetower.configuration.BridgeTowerConfig",
     "vilt": "vilt.configuration.ViltConfig",
