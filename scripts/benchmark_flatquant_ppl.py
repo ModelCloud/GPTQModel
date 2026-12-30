@@ -108,6 +108,7 @@ def _build_config(name: str, args: argparse.Namespace):
         "desc_act": False,
         "device": args.device,
         "calibration_data_device": args.device,
+        "offload_to_disk": False,
     }
     if name == "rtn":
         return RTNConfig(format=FORMAT.GPTQ, **common)
