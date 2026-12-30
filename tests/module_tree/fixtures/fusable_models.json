@@ -252,6 +252,10 @@
       "definition": "SiglipQModel",
       "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "chinese_clip": {
+      "definition": "ChineseCLIPQModel",
+      "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "clipseg": {
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."

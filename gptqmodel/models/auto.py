@@ -431,6 +431,7 @@ from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel  # noqa: E402
+from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
@@ -631,6 +632,7 @@ MODEL_MAP = {
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
     "clip": CLIPQModel,
+    "chinese_clip": ChineseCLIPQModel,
     "clipseg": CLIPSegQModel,
     "siglip": SiglipQModel,
     "siglip2": Siglip2QModel,

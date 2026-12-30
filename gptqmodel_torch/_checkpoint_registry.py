@@ -109,6 +109,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
+        "chinese_clip"
+    ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
     ],
