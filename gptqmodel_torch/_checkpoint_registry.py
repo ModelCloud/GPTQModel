@@ -449,6 +449,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.rf_detr.configuration.RfDetrConfig": [
         "rf_detr"
     ],
+    "gptqmodel.models.ports.lw_detr.configuration.LwDetrConfig": [
+        "lw_detr"
+    ],
     "gptqmodel.models.ports.dab_detr.configuration.DabDetrConfig": [
         "dab-detr"
     ],

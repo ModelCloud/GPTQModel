@@ -234,6 +234,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
 | [RF-DETR Nano](#rf-detr-nano) | `rf_detr` |
+| [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -1922,6 +1923,37 @@ flowchart LR
     E --> F[Two decoder layers]
     D --> F
     F --> G[Class scores and boxes]
+```
+
+### LW-DETR Tiny
+
+Use the [object detection example](#rt-detrv2-r18) with
+[`stevenbucaille/lwdetr_tiny_60e_coco`](https://huggingface.co/stevenbucaille/lwdetr_tiny_60e_coco/tree/a5e6c1b4f0c4ba2a0d7c22e57a4d6abcc9da7d60).
+The processor resizes RGB images to 640 × 640. For custom inputs, each
+dimension must be a multiple of 64 and the image must contain at least
+100 patches of 16 × 16 pixels.
+
+GPTQ and plain AWQ pack the 36 attention and MLP projections in the six
+ViT blocks. The patch embedding, layer scales, convolutional projector,
+proposal heads and deformable decoder stay dense. The plan disables
+joint AWQ folding and supports the single-scale detector.
+
+On two held-out photos, full-backbone 4-bit quantization at group size 32
+changed the detected classes. FP16 with group size 16 preserved both class
+lists at a 0.5 threshold for GPTQ. For AWQ at those settings, keep the first
+four blocks dense with `dynamic={r"-:^model[.]backbone[.]layers[.][0123][.]": {}}`
+to reproduce that comparison. We used eight calibration
+images. Full COCO accuracy is unmeasured.
+
+```mermaid
+flowchart LR
+    A[RGB image] --> B[Local and global ViT blocks]
+    B --> C[Concatenate three feature maps]
+    C --> D[Single-scale projector]
+    D --> E[Rank 100 proposals]
+    D --> F[Deformable decoder]
+    E --> F
+    F --> G[Class scores and refined boxes]
 ```
 
 ### DAB-DETR ResNet-50

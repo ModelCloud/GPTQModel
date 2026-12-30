@@ -112,6 +112,7 @@
     "table-transformer": "TableTransformerQModel",
     "deformable_detr": "DeformableDetrQModel",
     "conditional_detr": "ConditionalDetrQModel",
+    "lw_detr": "LwDetrQModel",
     "dab-detr": "DabDetrQModel",
     "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
@@ -1837,6 +1838,19 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LwDetrQModel/gptq": {
+      "layers": ["model.backbone.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attn_scale:!"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
       ]
     },
     "RfDetrQModel/gptq": {

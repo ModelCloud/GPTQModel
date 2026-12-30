@@ -3689,6 +3689,10 @@
       "definition": "ConditionalDetrQModel",
       "reason": "Conditional DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."
     },
+    "lw_detr": {
+      "definition": "LwDetrQModel",
+      "reason": "LW-DETR alternates local and global windows and has no fusion qualification."
+    },
     "dab-detr": {
       "definition": "DabDetrQModel",
       "reason": "DAB-DETR adds scaled spatial positions to encoder query and key inputs and has no fusion qualification."

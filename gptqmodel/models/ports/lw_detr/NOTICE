@@ -1,0 +1,3 @@
+Independent implementation of LW-DETR Tiny for stevenbucaille/lwdetr_tiny_60e_coco
+(revision a5e6c1b4f0c4ba2a0d7c22e57a4d6abcc9da7d60). Inference outputs
+compared with Transformers 5.26 LwDetrForObjectDetection.
