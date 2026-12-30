@@ -376,11 +376,12 @@ def test_checkpoint_validation_checks_padding_without_expanding_codes(monkeypatc
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
 def test_dynamic_activation_grid_handles_large_finite_ranges(device):
     limit = torch.finfo(torch.float32).max
-    values = torch.tensor([[-limit, limit], [limit, limit]], device=device)
+    values = torch.tensor([[-limit, limit], [limit, limit], [-limit, -0.4 * limit]], device=device)
     result = codec.quantize_dequantize_activations_dynamic(
         values, torch.tensor([0, 2], dtype=torch.int32), 4
     )
     # For the symmetric range the grid step is 2*limit/16 and the signed
     # endpoints are -8 and 7. The constant row uses its exact value.
-    expected = torch.tensor([[-limit, limit * 7 / 8], [limit, limit]], device=device)
+    # The last row's lower code decodes to -1.0125 * limit before clamping.
+    expected = torch.tensor([[-limit, limit * 7 / 8], [limit, limit], [-limit, -0.45 * limit]], device=device)
     torch.testing.assert_close(result, expected, rtol=1e-7, atol=0)
