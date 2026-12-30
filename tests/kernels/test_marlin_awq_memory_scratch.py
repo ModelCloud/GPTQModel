@@ -549,6 +549,9 @@ def test_gptq_marlin_fallback_bounds_forward_scratch():
 @pytest.mark.cuda
 @pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
 def test_gptq_marlin_fallback_unpack_path(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import _packed_cuda
+
+    monkeypatch.setattr(_packed_cuda, "driver", None)
     monkeypatch.setattr(marlin_module, "triton_dequant", None)
     _assert_gptq_marlin_fallback(4, 20261243)
 

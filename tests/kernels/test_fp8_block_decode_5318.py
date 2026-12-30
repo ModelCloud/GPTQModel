@@ -318,10 +318,10 @@ def test_block_dispatch_skips_an_operand_the_device_cannot_lower(monkeypatch):
     expected[0, :] = 0.25
 
     calls: list[str] = []
-    real_gemv = fp8_module.fp8_block_gemv
+    real_gemv = fp8_block_triton.fp8_block_gemv
     real_decode = fp8_module.fp8_block_decode
     monkeypatch.setattr(
-        fp8_module,
+        fp8_block_triton,
         "fp8_block_gemv",
         lambda *a, **k: calls.append("fused") or real_gemv(*a, **k),
     )
@@ -465,7 +465,7 @@ def test_block_decode_range_gate_keeps_the_in_range_fast_path() -> None:
     x[0, 0] = 0.25
     x_flat = x.reshape(-1, module.in_features)
     calls = {"gemv": 0, "decode": 0}
-    original_gemv = fp8_module.fp8_block_gemv
+    original_gemv = fp8_block_triton.fp8_block_gemv
     original_decode = fp8_module.fp8_block_decode
 
     def counted_gemv(*args, **kwargs):
@@ -476,7 +476,7 @@ def test_block_decode_range_gate_keeps_the_in_range_fast_path() -> None:
         calls["decode"] += 1
         return original_decode(*args, **kwargs)
 
-    fp8_module.fp8_block_gemv = counted_gemv
+    fp8_block_triton.fp8_block_gemv = counted_gemv
     fp8_module.fp8_block_decode = counted_decode
     try:
         with torch.inference_mode():
@@ -486,7 +486,7 @@ def test_block_decode_range_gate_keeps_the_in_range_fast_path() -> None:
             assert module._block_decode_eligible(x_flat, fused=True)
             output = module(x)
     finally:
-        fp8_module.fp8_block_gemv = original_gemv
+        fp8_block_triton.fp8_block_gemv = original_gemv
         fp8_module.fp8_block_decode = original_decode
 
     assert calls == {"gemv": 1, "decode": 0}, calls
