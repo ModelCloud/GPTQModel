@@ -82,7 +82,7 @@ to the paper's implementation. [QUIK paper](https://arxiv.org/html/2310.09259v2#
 | Selection | AUTO for the QUIK method and format, or explicit `BACKEND.QUIK_TORCH` |
 | Inputs | FP16, BF16 or FP32 on CPU, CUDA and ROCm, for decode and prefill. W4 or W8, with A4 or A16. Projection widths need no alignment. |
 | Reduction | FP32 dot product and canonical bias, rounded to the activation dtype on output. |
-| Scratch | Decoded weight or code tiles are released each forward. The A16 and A4 tile budgets are 2²⁰ and 2²² values respectively, with a minimum of one output row. |
+| Scratch | Codec, quantization and forward scratch use bounded row chunks, and decoded weight or code tiles are released each forward. A16 input casts are capped at 2²⁵ values, A4 row chunks at 2²³ values and A4 activation sub-chunks at 2²² values; output-column tile budgets are 2²⁰ and 2²² values with a minimum of one output row. See [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch). |
 | Execution | Eager Torch using the current stream. Graph capture is unsupported. |
 
 ## Checkpoint layout
