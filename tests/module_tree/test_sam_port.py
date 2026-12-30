@@ -12,12 +12,14 @@ from gptqmodel.models.definitions.sam import SamQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sam.checkpoint import checkpoint_key
 from gptqmodel.models.ports.sam.configuration import SamConfig
-from gptqmodel.models.ports.sam.modeling import SamModel
+from gptqmodel.models.ports.sam.modeling import MaskAttn, SamModel
+from gptqmodel.models.ports.vitmatte.modeling import SpatialAttn
 from gptqmodel.weight_loader import safe_open
 
 
 _PORT = Path(__file__).parents[1] / "fixtures" / "ports" / "sam"
 _TINY = json.loads((_PORT / "config.json").read_text())
+_TINY["prompt_encoder_config"].update(image_size=64, image_embedding_size=4)
 _TINY["vision_config"].update(
     image_size=64,
     hidden_size=32,
@@ -120,3 +122,130 @@ def test_sam_resize():
     assert result.shape == (1, 3, 1024, 1024)
     assert not result[:, :, :, 512:].count_nonzero()
     assert result[:, :, :, 511].count_nonzero()
+
+
+def _paired_sam(backend, dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = json.loads(json.dumps(_TINY))
+    torch.manual_seed(41)
+    reference = oracle.SamModel(oracle.SamConfig(**config, attn_implementation=backend)).eval()
+    local = SamModel(SamConfig(**config, attn_implementation=backend)).eval()
+    weights = {
+        checkpoint_key(name): value
+        for name, value in reference.state_dict().items()
+        if name != "prompt_encoder.shared_embedding.positional_embedding"
+    }
+    local.load_state_dict(weights, strict=True)
+    return reference.to(dtype), local.to(dtype)
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_sam_full_model_matches_reference(backend, dtype):
+    reference, local = _paired_sam(backend, dtype)
+    pixels = torch.randn(1, 3, 64, 64, generator=torch.Generator().manual_seed(19)).to(dtype)
+    points = torch.tensor([[[[30.0, 25.0]]]])
+    expected = reference(pixel_values=pixels, input_points=points)
+    actual = local(pixels, input_points=points)
+    tolerance = {torch.float32: 2e-5, torch.float16: 2e-5, torch.bfloat16: 2e-4}[dtype]
+    torch.testing.assert_close(
+        actual.pred_masks.float(), expected.pred_masks.float(), atol=tolerance, rtol=tolerance
+    )
+    torch.testing.assert_close(
+        actual.iou_scores.float(), expected.iou_scores.float(), atol=tolerance, rtol=tolerance
+    )
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_sam_attention_modules_match_reference(backend, dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.sam.configuration_sam import SamMaskDecoderConfig, SamVisionConfig
+    from transformers.models.sam.modeling_sam import SamAttention, SamVisionAttention, SamVisionSdpaAttention
+
+    torch.manual_seed(7)
+    vision_config = SamVisionConfig(
+        hidden_size=32,
+        num_attention_heads=4,
+        attention_dropout=0.0,
+        qkv_bias=True,
+        use_rel_pos=True,
+        image_size=48,
+        patch_size=16,
+    )
+    vision_cls = SamVisionAttention if backend == "eager" else SamVisionSdpaAttention
+    reference_vision = vision_cls(vision_config, window_size=3).to(dtype).eval()
+    local_vision = SpatialAttn(
+        32, 4, 3, attn_implementation=backend, fp32_softmax=True
+    ).to(dtype).eval()
+    local_vision.load_state_dict(
+        {
+            "fused_qkv.weight": reference_vision.qkv.weight.detach(),
+            "fused_qkv.bias": reference_vision.qkv.bias.detach(),
+            "out.weight": reference_vision.proj.weight.detach(),
+            "out.bias": reference_vision.proj.bias.detach(),
+            "rel_pos_h": reference_vision.rel_pos_h.detach(),
+            "rel_pos_w": reference_vision.rel_pos_w.detach(),
+        },
+        strict=True,
+    )
+    pixels = torch.randn(2, 3, 3, 32, generator=torch.Generator().manual_seed(3)).to(dtype)
+    expected_vision, _ = reference_vision(pixels)
+    torch.testing.assert_close(local_vision(pixels).float(), expected_vision.float(), atol=1e-6, rtol=1e-6)
+
+    mask_config = SamMaskDecoderConfig(
+        hidden_size=256,
+        num_attention_heads=8,
+        attention_downsample_rate=2,
+        mlp_dim=2048,
+        num_hidden_layers=2,
+        num_multimask_outputs=3,
+        iou_head_depth=3,
+        iou_head_hidden_dim=256,
+    )
+    mask_config._attn_implementation = backend
+    reference_mask = SamAttention(mask_config, downsample_rate=2).to(dtype).eval()
+    local_mask = MaskAttn(128, attn_implementation=backend).to(dtype).eval()
+    local_mask.load_state_dict(
+        {
+            "q.weight": reference_mask.q_proj.weight.detach(),
+            "q.bias": reference_mask.q_proj.bias.detach(),
+            "k.weight": reference_mask.k_proj.weight.detach(),
+            "k.bias": reference_mask.k_proj.bias.detach(),
+            "v.weight": reference_mask.v_proj.weight.detach(),
+            "v.bias": reference_mask.v_proj.bias.detach(),
+            "out.weight": reference_mask.out_proj.weight.detach(),
+            "out.bias": reference_mask.out_proj.bias.detach(),
+        },
+        strict=True,
+    )
+    tokens = torch.randn(2, 5, 256, generator=torch.Generator().manual_seed(3)).to(dtype)
+    expected_mask, _ = reference_mask(tokens.unsqueeze(1), tokens.unsqueeze(1), tokens.unsqueeze(1))
+    torch.testing.assert_close(
+        local_mask(tokens, tokens, tokens).float(),
+        expected_mask.squeeze(1).float(),
+        atol=1e-6,
+        rtol=1e-6,
+    )
+
+
+def test_sam_attention_backend_default_and_switching():
+    model = SamModel(SamConfig(**_TINY)).eval()
+    assert model.config._attn_implementation == "sdpa"
+    assert all(layer.self_attn.attn_implementation == "sdpa" for layer in model.encoder.layers)
+    assert all(
+        layer.self_attn.attn_implementation == "sdpa" for layer in model.mask_decoder.transformer.layers
+    )
+    model.set_attn_implementation("eager")
+    assert model.config._attn_implementation == "eager"
+    assert all(layer.self_attn.attn_implementation == "eager" for layer in model.encoder.layers)
+    assert all(
+        layer.self_attn.attn_implementation == "eager" for layer in model.mask_decoder.transformer.layers
+    )
+    assert model.mask_decoder.transformer.final_attn_token_to_image.attn_implementation == "eager"
+    model.set_attn_implementation("sdpa")
+    assert all(layer.self_attn.attn_implementation == "sdpa" for layer in model.encoder.layers)
+    with pytest.raises(ValueError, match="does not support"):
+        model.set_attn_implementation("flash_attention_2")
