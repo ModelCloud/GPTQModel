@@ -14,6 +14,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.clipseg.checkpoint import checkpoint_key
 from gptqmodel.models.ports.clipseg.configuration import CLIPSegConfig
 from gptqmodel.models.ports.clipseg.modeling import CLIPSegForImageSegmentation
+from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
 from gptqmodel.weight_loader import safe_open
 
 
@@ -127,6 +128,10 @@ def test_clipseg_packed_reload(tmp_path, recipe):
     assert packed.tokenizer is None
     pixels = packed.processor(images[-1], return_tensors="pt").pixel_values
     assert pixels.shape == (1, 3, 48, 48)
+    selected = NativeConfig.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
+    assert isinstance(selected, CLIPSegConfig)
+    processor = NativeProcessor.load(tmp_path, subfolder="nested/clipseg", local_files_only=True)
+    torch.testing.assert_close(processor(images[-1]).pixel_values, pixels, atol=0, rtol=0)
     with torch.inference_mode():
         inputs = {"pixel_values": pixels, "input_ids": torch.tensor([[1, 6, 63]])}
         logits = packed.model(**inputs).logits
