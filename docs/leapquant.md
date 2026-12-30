@@ -57,7 +57,7 @@ model.enable_state_quant(None)  # use the unquantized path for new caches
 | `window` | `16` | Tokens between state quantizations. `1` is per-token quantization. |
 | `rank` | `4` | Compensator Tokens. `0` disables them; `6` is recommended for 4/6-bit. |
 | `smooth` | `True` | Key-row residual smoothing. |
-| `use_triton` | `True` | Use the fused Triton decode and sketch kernels on accelerators. Set `False` to force the portable Torch path. |
+| `use_cuda` | `True` | Use the fused CUDA decode and sketch kernels on accelerators. Set `False` to force the portable Torch path. |
 | `buffer_dtype` | `bfloat16` | In-window key/update buffer dtype (`float16`, `bfloat16`, or `float32`). |
 | `lowrank_iters` | `2` | Power iterations for the randomized Compensator fit. |
 | `lowrank_oversample` | `4` | Oversampling columns for that fit. |
@@ -266,7 +266,7 @@ delta-rule recurrence, covers 4/6/8-bit, window boundaries, Compensator rank,
 smoothing, packed-container bit layout, every representable code, partial rows,
 storage accounting, reorder, and non-finite rejection. It also selects the
 fused and Torch paths explicitly, compares their outputs and reconstruction
-error, and covers the `use_triton` switch. `test_leapquant_models.py`
+error, and covers the `use_cuda` switch. `test_leapquant_models.py`
 checks Kimi K3, Qwen3.5, Qwen3.5-MoE, Qwen3-Next, and GLM-5.3 prefill/decode
 parity, packed-code cache ownership, cache-layer selection, padded-mask and
 `cu_seqlens` rejection, and the public toggle. The regressions also cover
@@ -274,13 +274,16 @@ parity, packed-code cache ownership, cache-layer selection, padded-mask and
 invalid packed restore or a quantization failure.
 
 The portable Torch path remains the correctness reference and the fallback.
-On accelerators, `use_triton=True` selects two fused Triton kernels:
+Replace the retired `LeapQuantConfig(use_triton=...)` switch with `use_cuda`.
+ROCm, CPU and systems without CUDA bindings use Torch.
 
-- `leapquant_triton._leapquant_step_kernel` dequantizes one `[K, V]` state
+On NVIDIA GPUs with CUDA Python bindings and NVRTC, `use_cuda=True` selects two fused CUDA kernels:
+
+- `cutlass_leapquant_step` dequantizes one `[K, V]` state
   slice, replays the buffered records in registers, computes the prediction,
   update and readout, and stages the rounded record. It reads the packed code
-  container directly and never materializes the full state.
-- `leapquant_triton._mgs_kernel` orthonormalizes the narrow randomized-fit
+  container directly and writes dense state only at a window boundary.
+- `cutlass_leapquant_sketch` orthonormalizes the narrow randomized-fit
   sketch with modified Gram-Schmidt, replacing the Cholesky and triangular
   solve pair that dominated the fit's host time.
 
@@ -288,20 +291,20 @@ Both kernels compute in FP32. The decode kernel stages the buffer record but
 the caller commits it only after the kernel's finiteness flag passes, so a
 rejected token leaves the packed state unchanged. The fused decode path is
 used when `rank > 0`, `K <= 256`, and `rank <= 16`; the fused sketch path also
-requires at most 16 sketch columns. CPU, explicit `use_triton=False`, and other
+requires at most 16 sketch columns. CPU, explicit `use_cuda=False`, and other
 shapes keep the Torch path.
 
 ```mermaid
 flowchart TD
-    A[Decode token] --> B{use_triton and accelerator}
+    A[Decode token] --> B{use_cuda and accelerator}
     B -->|no| C[Torch replay]
-    B -->|yes| D[Triton step kernel]
+    B -->|yes| D[CUDA step kernel]
     D --> E{finiteness flag}
     E -->|bad| F["raise; packed state unchanged"]
     E -->|ok| G{window boundary}
     G -->|no| H["commit staged key/update/decay"]
     G -->|yes| I[fit compensator]
-    I --> J[Triton MGS sketch]
+    I --> J[CUDA MGS sketch]
     J --> K[Torch eigendecomposition and residual quantization]
     K --> L[packed checkpoint]
 ```
@@ -309,10 +312,18 @@ flowchart TD
 | Area | Before | After |
 | --- | --- | --- |
 | Decode | Replays the buffered window into a transient dense state every token, about 40 eager kernels. | One fused kernel per token; the state slice stays in registers. |
-| Fit sketch | Cholesky factorization plus triangular solve, five times per fit. | Triton modified Gram-Schmidt, five times per fit. |
+| Fit sketch | Cholesky factorization plus triangular solve, five times per fit. | CUDA modified Gram-Schmidt, five times per fit. |
 | Fail closed | One host synchronization per token. | One finiteness-flag read per token; the staged record is committed only after it passes. |
-| Fallback | Torch only. | Torch on CPU, `use_triton=False`, or an unsupported shape. |
+| Fallback | Torch only. | Torch on CPU, `use_cuda=False`, or an unsupported shape. |
 | Numerics | FP32 replay. | FP32 kernel accumulation; the output dtype is unchanged. |
+
+On NVIDIA GB10, both CUDA launchers reduced median latency across 20 cases.
+CUDA events timed 30 calls per implementation after ten warmups, alternating
+launch order. On a zero-initialized 8-bit state with 64 heads, rank 4,
+128 keys and 128 values per head, replaying seven records took 63.63 µs
+versus 86.82 µs with Triton. The boundary launch took 73.38 versus 91.78 µs,
+excluding the subsequent fit. Orthonormalizing eight sketch columns took
+43.79 versus 58.61 µs. These times exclude the host finiteness check.
 
 Measure both paths with:
 
@@ -353,7 +364,7 @@ Gram matrix, while the sketch orthonormalization is fused.
 `LeapQuantState` keeps only the packed checkpoint and the window buffer
 between calls. The dense `[B, H, K, V]` state is transient: the Torch path
 builds it in place from a single residual/checkpoint buffer, and the fused
-Triton path materializes it only at a window boundary. Before this change,
+CUDA path materializes it only at a window boundary. Before this change,
 `launch_step` cached the full FP32 `next_state` in `LeapQuantState._scratch`,
 so every cache layer retained a dense state-sized tensor for the lifetime of
 the cache even though the boundary consumer only needed it for one call.

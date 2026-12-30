@@ -119,7 +119,7 @@ flowchart LR
 | W4A `_grouped_fp8_gemm` | int32 row offsets | `w4a_triton.py` uses a 64-bit row index. |
 | GGUF bias repair | `row * N` | The repair kernels in `gguf_triton.py` widen both the row and output width to 64 bits before multiplication. |
 | GGUF Q4_K/Q6_K fused matmuls | `offs_m * stride_xm` | `gguf_triton.py:416` and siblings cast `offs_m`. |
-| NVFP4 pack/decode | int32 row and element offsets | `w4a_nvfp4_triton.py` casts them. |
+| NVFP4 pack/decode | int32 row and element offsets | `w4a_nvfp4_triton.py` and `gptqmodel_ext/fp8/nvfp4.cu` widen row addresses. |
 | EXL3 Hadamard | `gridDim.y * 128 * blockIdx.x` in unsigned 32-bit | `hadamard.cu` uses `size_t`. |
 | BitsAndBytes 4-bit fused GEMM | int32 `rows * K` and `rows * N` | `bitsandbytes_triton.py` casts the activation and output row offsets. |
 
@@ -175,7 +175,7 @@ flowchart TD
 | --- | --- | --- |
 | GGUF wide-output restore | `N` and `ELEMENTS` constexpr | runtime ints with `do_not_specialize` (`gguf_triton.py:68`) |
 | W4A `_grouped_fp8_gemm` | `M` constexpr | runtime `M` with `do_not_specialize` (`w4a_triton.py`) |
-| NVFP4 pack/decode/accumulate | `M` and `PADDED_M` constexpr | runtime ints with `do_not_specialize` (`w4a_nvfp4_triton.py`) |
+| NVFP4 pack/decode/accumulate | `M` and `PADDED_M` constexpr | runtime integers in Triton pack and native CUDA decode and accumulation |
 
 ## Contracts for new kernels
 

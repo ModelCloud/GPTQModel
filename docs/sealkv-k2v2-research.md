@@ -147,6 +147,34 @@ The following paired medians cover 60 head/layer/context comparisons on Qwen4-35
 
 On an M5 Ultra, the synthetic MLX benchmark with Qwen4's head geometry measured 32K–128K cache builds within 0.5% of the key-only fit using paired medians. Across 128 subsequent dense attention steps with incremental seals, neither variant increased the paired median time at these lengths. [Timing script](../scripts/benchmark_sealkv_value_contrast.py)
 
+### CUDA paired rotation
+
+Before sealing, a native CUDA kernel rotates keys and values into one
+contiguous FP32 buffer. One warp owns each row. It computes the Walsh–Hadamard
+butterflies across lanes first, then across registers, before applying the
+normalization and signs. The order matches the single-row Triton transform.
+It accepts FP16, BF16 and FP32 inputs of power-of-two widths 8 through 256,
+including grouped five-dimensional views and token prefixes. The launcher
+selects the input device and current stream. Without CUDA Python bindings,
+the existing single-input transform runs twice.
+
+```mermaid
+flowchart LR
+    A["Keys and values"] --> B{"Native CUDA rotation available?"}
+    B -->|Yes| C["One paired rotation"]
+    B -->|No| D["Separate single-input rotations"]
+    C --> E["Stacked FP32 rows"]
+    D --> E
+    E --> F["Mean reduction and trellis encoding"]
+```
+
+On NVIDIA GB10 the native rotation matched Triton exactly and lowered median
+latency across 24 contiguous cases. CUDA events timed 30 paired calls after
+10 warmups in alternating order, with 16, 512 or 16384 rows per operand.
+BF16 covered all six widths. FP16 and FP32 covered width 128. For BF16 at
+width 128, 16 rows took 36.56 µs versus 40.94 µs and 16384 rows took
+105.65 µs versus 112.32 µs. These timings exclude trellis encoding.
+
 ### CUDA value scales
 
 The CUDA cache accepts the same `per-token` preset through

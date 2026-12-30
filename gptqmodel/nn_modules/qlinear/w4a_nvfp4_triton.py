@@ -18,6 +18,7 @@ from triton.language.extra import libdevice
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.rocm import IS_ROCM
+from .w4a_nvfp4_cuda import nvfp4_accumulate_group, nvfp4_decode
 from .w4a_triton import _launch_device
 
 
@@ -412,103 +413,6 @@ def nvfp4_pack_and_swizzle(x: torch.Tensor, global_scale: torch.Tensor, *, recip
                 num_warps=4,
             )
     return packed.view(torch.float4_e2m1fn_x2), scales
-
-
-@triton_jit(do_not_specialize=["M", "PADDED_M"])
-def _decode_nvfp4(Packed, Scales, GlobalScale, Out,
-                  M, K: tl.constexpr, PADDED_M):
-    # rows * K can exceed 2^31; address rows with 64-bit offsets.
-    row = tl.program_id(0).to(tl.int64)
-    group = tl.program_id(1)
-    element = tl.arange(0, 128)
-    block = element // 16
-    encoded = tl.load(Packed + row * (K // 2) + group * 64 + element // 2)
-    code = (encoded >> ((element % 2) * 4)) & 15
-    magnitude = code & 7
-    value = tl.full((128,), 0.0, tl.float32)
-    value = tl.where(magnitude == 1, 0.5, value)
-    value = tl.where(magnitude == 2, 1.0, value)
-    value = tl.where(magnitude == 3, 1.5, value)
-    value = tl.where(magnitude == 4, 2.0, value)
-    value = tl.where(magnitude == 5, 3.0, value)
-    value = tl.where(magnitude == 6, 4.0, value)
-    value = tl.where(magnitude == 7, 6.0, value)
-    value = tl.where((code & 8) != 0, -value, value)
-    scale_offset = (
-        group * PADDED_M * 8 + (row // 128) * 1024 + (block // 4) * 512
-        + (row % 32) * 16 + ((row % 128) // 32) * 4 + block % 4
-    )
-    local = tl.load(Scales + scale_offset).to(tl.float32)
-    global_scale = tl.load(GlobalScale).to(tl.float32)
-    tl.store(Out + row * K + group * 128 + element, value * local * global_scale)
-
-
-def nvfp4_decode(codes: torch.Tensor, scales: torch.Tensor, global_scale: torch.Tensor,
-                 width: int, output_dtype: torch.dtype) -> torch.Tensor:
-    """Decode packed E2M1 and SWIZZLE_32_4_4 scales at a nonlinear consumer."""
-    if codes.ndim != 2 or codes.dtype != torch.float4_e2m1fn_x2 or codes.shape[1] * 2 != width:
-        raise ValueError("Malformed packed NVFP4 operand.")
-    rows = codes.shape[0]
-    padded_rows = triton.cdiv(rows, 128) * 128
-    if scales.dtype != torch.float8_e4m3fn or scales.shape != (width // 128, padded_rows * 8):
-        raise ValueError("Malformed NVFP4 block scales.")
-    output = torch.empty((rows, width), device=codes.device, dtype=output_dtype)
-    if rows:
-        # The decoder addresses packed codes and swizzled scales as dense arrays.
-        codes = codes.contiguous()
-        scales = scales.contiguous()
-        with _launch_device(codes.device):
-            _decode_nvfp4[(rows, width // 128)](
-                codes.view(torch.uint8), scales, global_scale, output, rows, width, padded_rows, num_warps=4,
-            )
-    return output
-
-
-@triton_jit(do_not_specialize=["M"])
-def _accumulate_fp4_planes(Both, GroupScales, GlobalScale, TokenScale, Bias, Accumulator, Output,
-                           M, N: tl.constexpr, FIRST: tl.constexpr,
-                           LAST: tl.constexpr, HAS_BIAS: tl.constexpr, HAS_TOKEN_SCALE: tl.constexpr,
-                           BLOCK: tl.constexpr):
-    index = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
-    # M is a runtime i32 and N is a constexpr, so `M * N` is evaluated in
-    # 32 bits and wraps negative once rows * N >= 2^31. Every lane then masks
-    # off and the output is left uninitialized. Widen the row count first.
-    total = M.to(tl.int64) * N
-    active = index < total
-    plane_offset = (index // N) * (2 * N) + index % N
-    low = tl.load(Both + plane_offset, active, other=0).to(tl.float32)
-    high = tl.load(Both + plane_offset + N, active, other=0).to(tl.float32)
-    scale = tl.load(GroupScales + index % N, active, other=0).to(tl.float32)
-    if FIRST:
-        total = tl.full((BLOCK,), 0.0, tl.float32)
-    else:
-        total = tl.load(Accumulator + index, active, other=0).to(tl.float32)
-    total += (low + 4.0 * high) * scale
-    if LAST:
-        total *= tl.load(GlobalScale).to(tl.float32)
-        if HAS_TOKEN_SCALE:
-            total *= tl.load(TokenScale + index // N, active, other=1.0)
-        if HAS_BIAS:
-            total += tl.load(Bias + index % N, active, other=0).to(tl.float32)
-        tl.store(Output + index, total, active)
-    else:
-        tl.store(Accumulator + index, total, active)
-
-
-def nvfp4_accumulate_group(both: torch.Tensor, group_scales: torch.Tensor,
-                           global_scale: torch.Tensor,
-                           bias: torch.Tensor | None, accumulator: torch.Tensor,
-                           output: torch.Tensor, *, first: bool, last: bool,
-                           token_scale: torch.Tensor | None = None) -> None:
-    """Fuse exact low/high INT4 planes with one GPTQ group scale."""
-    rows, doubled_columns = both.shape
-    columns = doubled_columns // 2
-    with _launch_device(both.device):
-        _accumulate_fp4_planes[(triton.cdiv(rows * columns, 256),)](
-            both, group_scales, global_scale, token_scale, bias, accumulator, output,
-            rows, columns, first, last, bias is not None, token_scale is not None, 256,
-            num_warps=4, enable_fp_fusion=False,
-        )
 
 
 __all__ = ["nvfp4_pack_and_swizzle", "nvfp4_decode", "nvfp4_accumulate_group"]

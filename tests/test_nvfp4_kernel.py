@@ -27,6 +27,7 @@ from gptqmodel.quantization.nvfp4 import (
     round_e2m1,
     unpack_e2m1_codes,
 )
+from gptqmodel.utils import nvfp4_cuda, nvfp4_triton
 from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_available
 
 
@@ -1099,13 +1100,14 @@ def test_portable_nvfp4_adds_bias_before_overflow_rounding(device, monkeypatch):
     with torch.inference_mode():
         assert not linear._fused_forward_available(x)
         torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
-    assert launches == (["cuda"] if device == "cuda" and nvfp4_w4a16_available(x.device) else [])
+    can_repair = nvfp4_w4a16_available(x.device) or nvfp4_cuda.supported(x.device)
+    assert launches == (["cuda"] if device == "cuda" and can_repair else [])
 
 
 @pytest.mark.cuda
 def test_portable_nvfp4_strided_bias_recovers_range_without_host_read():
     device = torch.device("cuda")
-    if not nvfp4_w4a16_available(device):
+    if not torch.cuda.is_available() or not (nvfp4_w4a16_available(device) or nvfp4_cuda.supported(device)):
         pytest.skip("requires CUDA and the native NVFP4 repair kernel")
 
     layer = nvfp4_module.NVFP4Linear(
@@ -1128,3 +1130,42 @@ def test_portable_nvfp4_strided_bias_recovers_range_without_host_read():
             actual = layer(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert all(event.key != "aten::_local_scalar_dense" for event in profile.key_averages())
+
+
+@pytest.mark.cuda
+@pytest.mark.parametrize("native", [True, False])
+def test_nvfp4_wide_dispatch_repair_and_bias(monkeypatch, native):
+    """Both device paths preserve strided bias, finite lanes and cancelled FP64 bits."""
+    device = torch.device("cuda")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    if native:
+        if not nvfp4_cuda.supported(device):
+            pytest.skip("native CUDA reduction unavailable")
+        monkeypatch.setattr(nvfp4_triton, "TRITON_AVAILABLE", False)
+    else:
+        if not nvfp4_w4a16_available(device):
+            pytest.skip("optional fallback unavailable")
+        monkeypatch.setattr(nvfp4_cuda, "supported", lambda device: False)
+
+    with torch.cuda.stream(torch.cuda.Stream()):
+        packed = torch.zeros((67, 8), dtype=torch.uint8, device=device)
+        packed[:, 0] = 2
+        scales = torch.full((67, 1), 56, dtype=torch.uint8, device=device)
+        scales[0] = 0
+        global_scale = torch.tensor(1.0, device=device)
+        bias = torch.full((134,), -1.0 + 2.0**-25, device=device, dtype=torch.float64)[::2]
+        x = torch.ones((2, 16), dtype=torch.bfloat16, device=device)
+        y = nvfp4_triton.nvfp4_w4a16_linear(x, packed, scales, global_scale, bias=bias)
+        assert torch.equal(y[:, 1:], torch.full_like(y[:, 1:], 2.0**-25))
+        assert torch.equal(y[:, 0], torch.full_like(y[:, 0], -1.0))
+
+        out = torch.full((2, 67), 7.0, device=device)
+        out[1, 0] = float("nan")
+        out[0, -1] = float("inf")
+        repair_bias = torch.arange(134, device=device, dtype=torch.float32)[::2]
+        nvfp4_triton.nvfp4_repair_portable_range(x.float(), packed, scales, global_scale, repair_bias, out)
+        expected = torch.full_like(out, 7.0)
+        expected[1, 0] = 2.0**-9
+        expected[0, -1] = 133.0
+        torch.testing.assert_close(out, expected, rtol=0, atol=0)

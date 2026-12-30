@@ -34,6 +34,8 @@ import triton.language as tl
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
+from .twla_cuda import narrow_rotated_activations as _narrow_rotated_activations
+
 
 #: ``(max_small_rows, small_tile, large_tile)``; a tile is
 #: ``(block_m, block_n, num_warps, num_stages)``. Measured on an Ada class
@@ -42,17 +44,6 @@ _TILES = {
     "ada": (32, (16, 64, 8, 1), (64, 128, 4, 1)),
     "rdna4": (32, (16, 64, 4, 1), (64, 128, 8, 2)),
 }
-
-
-#: Largest column tile for the activation-narrowing kernel. Triton unrolls
-#: ``tl.arange(0, BLOCK_K)``; a 65536-wide tile took minutes to compile while
-#: a 4096-wide tile compiles in about a second and loops over the row.
-_NARROW_BLOCK_K = 4096
-
-#: Bound on the boolean mask scratch of the wide-column fallback. Above this
-#: width the narrowing cannot run in one Triton tile, so rows are narrowed in
-#: bounded chunks instead of materialising full-row isinf/zero masks at once.
-_NARROW_FALLBACK_TILE_BYTES = 8 * 1024 * 1024
 
 
 def twla_gemm_tile(
@@ -247,64 +238,6 @@ def _twla_ternary_gemm_kernel(
         out,
         mask=row_mask[:, None] & (offs_n[None, :] < N),
     )
-
-
-@triton_jit
-def _narrow_rotated_activations_kernel(
-    x_ptr,
-    narrow_ptr,
-    wide_rows_ptr,
-    K,
-    stride_xm,
-    stride_xk,
-    BLOCK_K: tl.constexpr,
-):
-    row = tl.program_id(0)
-    wide = 0
-    for k0 in range(0, K, BLOCK_K):
-        columns = k0 + tl.arange(0, BLOCK_K)
-        mask = columns < K
-        values = tl.load(
-            x_ptr + row * stride_xm + columns * stride_xk, mask=mask, other=0.0
-        )
-        narrowed = values.to(tl.float16)
-        tl.store(narrow_ptr + row * K + columns, narrowed, mask=mask)
-        outside_range = (tl.abs(narrowed) == float("inf")) | (
-            (values != 0.0) & (narrowed == 0.0)
-        )
-        wide += tl.sum(outside_range.to(tl.int32), 0)
-    tl.store(wide_rows_ptr + row, wide > 0)
-
-
-def _narrow_rotated_activations(x):
-    rows, columns = x.shape
-    if columns > 65536:
-        narrowed = torch.empty_like(
-            x, dtype=torch.float16, memory_format=torch.contiguous_format
-        )
-        wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
-        if rows == 0:
-            return narrowed, wide_rows
-        chunk_rows = max(1, _NARROW_FALLBACK_TILE_BYTES // columns)
-        for start in range(0, rows, chunk_rows):
-            stop = min(start + chunk_rows, rows)
-            source = x[start:stop]
-            narrowed_chunk = source.to(torch.float16)
-            narrowed[start:stop] = narrowed_chunk
-            outside_range = torch.isinf(narrowed_chunk)
-            outside_range.logical_or_(
-                narrowed_chunk.eq(0).logical_and_(source.ne(0))
-            )
-            wide_rows[start:stop] = outside_range.any(dim=1)
-        return narrowed, wide_rows
-    narrowed = torch.empty_like(x, dtype=torch.float16, memory_format=torch.contiguous_format)
-    wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
-    with torch.cuda.device(x.device):
-        _narrow_rotated_activations_kernel[(rows,)](
-            x, narrowed, wide_rows, columns, *x.stride(),
-            BLOCK_K=min(triton.next_power_of_2(columns), _NARROW_BLOCK_K),
-        )
-    return narrowed, wide_rows
 
 
 def _validate(

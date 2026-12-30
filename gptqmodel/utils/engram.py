@@ -9,7 +9,6 @@ import torch
 from torch import nn
 
 from ..weight_loader import safe_open
-from . import sealkv_cuda
 from .sealkv import _codec_tables, _encode
 from .turboquant import _rotate, _unpack_codes, _unrotate
 
@@ -45,7 +44,12 @@ class PackedEngramEmbedding(nn.Module):
     def pack(self, source, chunk_rows, compute_device, offset=0):
         signs = self.signs.to(compute_device).float()
         book = self.book.to(compute_device).float()
-        encode = sealkv_cuda.encode if sealkv_cuda.supported(signs) else _encode
+        encode = _encode
+        if signs.is_cuda:
+            from . import sealkv_cuda
+
+            if sealkv_cuda.supported(signs):
+                encode = sealkv_cuda.encode
         row_count = source.shape[0] if isinstance(source, torch.Tensor) else source.get_shape()[0]
         for start in range(0, row_count, chunk_rows):
             chunk = slice(start, min(start + chunk_rows, row_count))

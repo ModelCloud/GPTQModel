@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Rank-16 LoRA vector decode. See docs/torch-streaming-decode-dtype.md."""
+"""Rank-16 LoRA inference. See docs/torch-streaming-decode-dtype.md."""
 
 import ctypes
 import functools
@@ -56,3 +56,50 @@ def lora16_decode(x, base, adapter):
         args = (base.data_ptr(), projection.data_ptr(), b.data_ptr(), out.data_ptr())
         _check(driver.cuLaunchKernel(kernel, 64, 1, 1, 64, 1, 1, 0, stream, (args, _ADD), 0))
         return out
+
+_TILE = _ADD + (ctypes.c_int, ctypes.c_int)
+
+
+@functools.cache
+def _tile_kernel(device, height, vec):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_SOURCE.with_name("prefill.cu"), b"cutlass_lora_tile", [
+        f"-arch=sm_{major}{minor}", f"-DROWS={height}", f"-DVEC={vec}",
+    ])
+
+
+def lora16_into(base, projection, b, out):
+    """Finish one whole tile, using the parent column pitch for B and output."""
+    rows, cols = base.shape
+    if not (
+        rows and cols and rows % 32 == cols % 64 == 0
+        and base.is_cuda and base.device == projection.device == b.device == out.device
+        and base.dtype == projection.dtype == torch.float32
+        and out.dtype == b.dtype == torch.float16
+        and base.is_contiguous() and projection.is_contiguous()
+        and projection.shape == (rows, 16) and b.shape == (16, cols)
+        and out.shape == base.shape and b.stride() == out.stride()
+        and out.stride(1) == 1 and out.stride(0) >= cols
+        and rows * out.stride(0) < 2**31
+        and not torch.is_grad_enabled()
+    ):
+        raise ValueError("Invalid rank-16 LoRA inference tile")
+    height = 2 if cols > 2048 else 8
+    if driver is None or torch.version.hip is not None or rows // height > 65535:
+        # Keep fallback scratch bounded even for inputs beyond CUDA grid.y.
+        with torch.autocast("cuda", enabled=False):
+            weights = b.float()
+            step = max(1, (1 << 20) // cols)
+            for start in range(0, rows, step):
+                block = slice(start, start + step)
+                out[block].copy_(torch.addmm(base[block], projection[block], weights))
+        return
+    pitch = out.stride(0)
+    args = (base.data_ptr(), projection.data_ptr(), b.data_ptr(), out.data_ptr(), cols, pitch)
+    aligned = not (args[0] % 16 or args[2] % 8 or args[3] % 8 or pitch % 4)
+    vec = 4 if aligned and cols % 256 == 0 else 1
+    with torch.cuda.device(base.device):
+        _, kernel = _tile_kernel(base.device, height, vec)
+        stream = torch.cuda.current_stream(base.device).cuda_stream
+        _check(driver.cuLaunchKernel(kernel, cols // (64 * vec), rows // height, 1,
+                                     64, 1, 1, 0, stream, (args, _TILE), 0))

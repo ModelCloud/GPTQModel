@@ -1613,7 +1613,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""
-        from ..triton_utils.lora import lora16_into
+        from .lora_cuda import lora16_into
 
         adapter = self.adapter
         adapter._align_forward_dtype(x)

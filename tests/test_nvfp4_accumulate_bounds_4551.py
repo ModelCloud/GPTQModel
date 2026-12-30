@@ -1,127 +1,110 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""NVFP4 accumulator bounds must be computed in 64 bits (#4551).
+"""The NVFP4 group kernel addresses each row independently (#4551)."""
 
-``_accumulate_fp4_planes`` masks with ``index < M * N``. ``M`` is a runtime i32
-and ``N`` a constexpr, so the product wrapped negative once ``rows * N >= 2^31``
-and every lane was masked off, leaving ``torch.empty`` output uninitialized.
-The full output cannot be allocated on the available GPUs, so the regression
-runs one 256-element block with an ``M`` that crosses the int32 product
-boundary, and separately inspects the emitted Triton IR for the widened mask.
-"""
-
-import pcre
 import pytest
 import torch
 
-
-# The accumulate kernel and its IR come from Triton.
-pytest.importorskip("triton")
-
-from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton
+from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda as native
 from gptqmodel.utils.rocm import IS_ROCM
 
 
-pytestmark = pytest.mark.skipif(IS_ROCM, reason="NVFP4 accumulate kernel is CUDA-only")
+pytestmark = pytest.mark.skipif(IS_ROCM or not torch.cuda.is_available(), reason="requires CUDA")
 
 
-def _require_cuda():
-    if not torch.cuda.is_available():
-        pytest.skip("requires a CUDA device to compile and run the Triton kernel")
+@pytest.mark.parametrize("columns", [4, 257])
+@pytest.mark.parametrize("portable", [False, True])
+def test_accumulate_mask_stops_at_the_row_limit(columns, portable, monkeypatch):
+    """A partial output tile must leave trailing storage untouched."""
+    if portable:
+        monkeypatch.setattr(native, "driver", None)
+    rows = 3
+    both = torch.zeros((rows, columns * 2), device="cuda")
+    scale = torch.ones(columns, device="cuda")
+    global_scale = torch.ones((), device="cuda")
+    acc = torch.empty(rows, columns, device="cuda")
+    storage = torch.full((rows * columns + 256,), float("nan"), device="cuda")
+    output = storage[:-256].view(rows, columns)
+    native.nvfp4_accumulate_group(both, scale, global_scale, None, acc, output, first=True, last=True)
+    assert torch.equal(output, torch.zeros_like(output))
+    assert torch.isnan(storage[-256:]).all()
 
 
-def _kernel_args(rows: int, columns: int):
-    both = torch.zeros((2 * columns,), device="cuda", dtype=torch.uint8)
-    group_scales = torch.ones((columns,), device="cuda", dtype=torch.float32)
-    global_scale = torch.ones((), device="cuda", dtype=torch.float32)
-    accumulator = torch.zeros((256,), device="cuda", dtype=torch.float32)
-    output = torch.full((256,), float("nan"), device="cuda", dtype=torch.float32)
-    return both, group_scales, global_scale, accumulator, output
-
-
-def _launch(rows: int, columns: int):
-    both, group_scales, global_scale, accumulator, output = _kernel_args(rows, columns)
-    w4a_nvfp4_triton._accumulate_fp4_planes[(1,)](
-        both, group_scales, global_scale, None, None, accumulator, output,
-        rows, columns, True, True, False, False, 256,
-        num_warps=4, enable_fp_fusion=False,
-    )
-    torch.cuda.synchronize()
-    return output
-
-
-def test_accumulate_mask_stops_at_the_row_limit():
-    """The mask still bounds the last partial block by rows * columns."""
-
-    _require_cuda()
-    output = _launch(rows=1, columns=4)
-
-    assert not torch.isnan(output[:4]).any()
-    assert torch.isnan(output[4:]).all()
-    assert torch.equal(output[:4], torch.zeros(4, device="cuda"))
-
-
-def test_accumulate_mask_covers_indices_past_the_int32_product():
-    """rows * N >= 2^31 must still store every index of the first block."""
-
-    _require_cuda()
+def test_accumulate_mask_covers_indices_past_the_int32_product(monkeypatch):
+    """The launch passes rows and columns separately, avoiding a 32-bit product."""
+    if native.driver is None:
+        pytest.skip("CUDA Python bindings unavailable")
     columns = 14336
     rows = (2**31) // columns + 1
-    assert rows * columns >= 2**31
-    assert rows <= 2**31 - 1  # still a valid runtime i32 row count
+    # Simulate large buffers with real device pointers and intercept the launch to
+    # avoid committing tens of GiB. Only the first tile is executed.
+    both = torch.zeros((1, 2 * columns), device="cuda")
+    scale = torch.ones(columns, device="cuda")
+    global_scale = torch.ones((), device="cuda")
+    acc = torch.empty(1, columns, device="cuda")
+    output = torch.full_like(acc, float("nan"))
+    launch = native.driver.cuLaunchKernel
 
-    output = _launch(rows=rows, columns=columns)
+    def first_tile(kernel, grid_x, grid_y, grid_z, *args):
+        assert grid_x * 256 == columns and grid_y * grid_z >= rows
+        return launch(kernel, 1, 1, 1, *args)
 
-    assert not torch.isnan(output).any(), "bounds mask wrapped negative and stored nothing"
-    assert torch.equal(output, torch.zeros(256, device="cuda"))
+    class LogicalRows:
+        def __init__(self, data):
+            self.shape = (rows, data.shape[1])
+            self.device, self.dtype = data.device, data.dtype
+            self.data_ptr, self.is_contiguous = data.data_ptr, data.is_contiguous
+            self.is_cuda = True
+
+        def numel(self):
+            return rows * self.shape[1]
+
+    monkeypatch.setattr(native.driver, "cuLaunchKernel", first_tile)
+    native.nvfp4_accumulate_group(
+        LogicalRows(both), scale, global_scale, None, LogicalRows(acc), LogicalRows(output), first=True, last=True,
+    )
+    assert torch.equal(output[0, :256], torch.zeros(256, device="cuda"))
+    assert torch.isnan(output[0, 256:]).all()
 
 
-def test_accumulate_output_matches_torch_oracle():
-    """The widened mask must not change the accumulated values it stores."""
-
-    _require_cuda()
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_accumulate_output_matches_torch_oracle(dtype):
+    """Preserve separate FP32 rounding over first, middle and final groups."""
+    rows, columns = 3, 259
     torch.manual_seed(0)
-    rows, columns = 3, 4
-    total = rows * columns
-    both = torch.randn((rows, 2 * columns), device="cuda", dtype=torch.float32)
-    group_scales = torch.rand((columns,), device="cuda", dtype=torch.float32) + 0.5
-    global_scale = torch.tensor(0.75, device="cuda", dtype=torch.float32)
-    bias = torch.randn((columns,), device="cuda", dtype=torch.float32)
-    token_scale = torch.rand((rows,), device="cuda", dtype=torch.float32) + 0.5
-    accumulator = torch.zeros((256,), device="cuda", dtype=torch.float32)
-    output = torch.full((256,), float("nan"), device="cuda", dtype=torch.float32)
-
-    w4a_nvfp4_triton._accumulate_fp4_planes[(1,)](
-        both.reshape(-1), group_scales, global_scale, token_scale, bias,
-        accumulator, output, rows, columns, True, True, True, True, 256,
-        num_warps=4, enable_fp_fusion=False,
-    )
-    torch.cuda.synchronize()
-
-    index = torch.arange(total, device="cuda")
-    plane_offset = (index // columns) * (2 * columns) + index % columns
-    low = both.reshape(-1)[plane_offset]
-    high = both.reshape(-1)[plane_offset + columns]
-    expected = (low + 4.0 * high) * group_scales[index % columns]
-    expected = expected * global_scale * token_scale[index // columns] + bias[index % columns]
-
-    assert torch.allclose(output[:total], expected, rtol=1e-6, atol=1e-6)
-    assert torch.isnan(output[total:]).all()
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        group_scales = torch.rand(columns, device="cuda", dtype=dtype)
+        global_scale = torch.tensor(0.75, device="cuda")
+        bias = torch.randn(columns, device="cuda", dtype=dtype)
+        token_scale = torch.rand(rows, device="cuda")
+        accumulator = torch.empty(rows, columns, device="cuda")
+        output = torch.empty_like(accumulator, dtype=dtype)
+        total = torch.zeros_like(accumulator)
+        for group in range(3):
+            both = torch.randn(rows, 2 * columns, device="cuda")
+            native.nvfp4_accumulate_group(
+                both, group_scales, global_scale, bias, accumulator, output,
+                first=group == 0, last=group == 2, token_scale=token_scale,
+            )
+            total += (both[:, :columns] + 4 * both[:, columns:]) * group_scales
+        expected = (total * global_scale * token_scale[:, None] + bias).to(dtype)
+        assert torch.equal(output, expected)
 
 
-def test_accumulate_mask_product_is_widened_in_the_emitted_ir():
-    """The Triton IR must multiply the widened row count, not the i32 M."""
-
-    _require_cuda()
-    both, group_scales, global_scale, accumulator, output = _kernel_args(rows=4, columns=4)
-    compiled = w4a_nvfp4_triton._accumulate_fp4_planes.warmup(
-        both, group_scales, global_scale, None, None, accumulator, output,
-        4, 4, True, True, False, False, 256,
-        grid=(1,), num_warps=4, enable_fp_fusion=False,
-    )
-    ttir = compiled.asm["ttir"]
-
-    assert "arith.extsi %M : i32 to i64" in ttir
-    assert not pcre.search(r"arith\.muli %M, %c\d+_i32 : i32", ttir), "M * N is still computed in int32"
-    assert pcre.search(r"arith\.muli %\w+, %c\d+_i64 : i64", ttir)
+def test_decode_matches_portable_unswizzle(monkeypatch):
+    if torch.cuda.get_device_capability() < (8, 9) or native.driver is None or not hasattr(torch, "float4_e2m1fn_x2"):
+        pytest.skip("native E4M3 conversion requires SM89+ and CUDA bindings")
+    # Include a second row tile and every possible E2M1 code.
+    codes = torch.arange(129 * 128, device="cuda").byte().reshape(129, 128).view(torch.float4_e2m1fn_x2)
+    scales = torch.rand((2, 2048), device="cuda").to(torch.float8_e4m3fn)
+    factor = torch.tensor(0.75, device="cuda")
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        actual = native.nvfp4_decode(codes, scales, factor, 256, torch.float32)
+        monkeypatch.setattr(native, "driver", None)
+        expected = native.nvfp4_decode(codes, scales, factor, 256, torch.float32)
+        assert torch.equal(actual, expected)

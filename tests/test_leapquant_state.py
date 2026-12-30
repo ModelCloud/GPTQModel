@@ -232,7 +232,7 @@ def test_packed_code_container_pads_partial_rows(bits, value_dim):
 @pytest.mark.parametrize("device", _devices())
 @pytest.mark.parametrize(("smooth", "power"), [(False, -55), (True, -100)])
 def test_leapquant_keeps_small_nonzero_state_through_the_next_step(device, smooth, power):
-    config = LeapQuantConfig(bits=4, rank=0, window=4, smooth=smooth, use_triton=False)
+    config = LeapQuantConfig(bits=4, rank=0, window=4, smooth=smooth, use_cuda=False)
     state = LeapQuantState(1, 1, 4, 4, config, gate_dim=1, device=device)
     source = torch.full((1, 1, 4, 4), 2.0**power, device=device)
     source[..., -1] = 0.0
@@ -339,15 +339,15 @@ def test_packed_restore_rejects_out_of_range_packed_codes(bits):
 
 
 @pytest.mark.parametrize("migrate", [False, True])
-@pytest.mark.parametrize("use_triton", [False, True])
-def test_leapquant_unindexed_cuda_binds_the_allocated_ordinal(migrate, use_triton):
+@pytest.mark.parametrize("use_cuda", [False, True])
+def test_leapquant_unindexed_cuda_binds_the_allocated_ordinal(migrate, use_cuda):
     if torch.cuda.device_count() < 2:
         pytest.skip("requires two CUDA or ROCm devices")
-    if use_triton:
-        from gptqmodel.utils.leapquant_triton import TRITON_AVAILABLE
-        if not TRITON_AVAILABLE:
-            pytest.skip("requires Triton")
-    config = LeapQuantConfig(rank=int(use_triton), window=4, use_triton=use_triton)
+    if use_cuda:
+        from gptqmodel.utils.leapquant_cuda import CUDA_AVAILABLE
+        if not CUDA_AVAILABLE:
+            pytest.skip("requires native CUDA")
+    config = LeapQuantConfig(rank=int(use_cuda), window=4, use_cuda=use_cuda)
     if migrate:
         state = LeapQuantState(1, 1, 16, 16, config, gate_dim=1, device="cuda:1")
         with torch.cuda.device(0):
@@ -363,7 +363,7 @@ def test_leapquant_unindexed_cuda_binds_the_allocated_ordinal(migrate, use_trito
     with torch.cuda.device(1):
         output = state.step(query, query * 0.25, query * 0.5, alpha, beta)
         assert state.window_count == 1
-        assert state._step_backend == ("triton" if use_triton else "torch")
+        assert state._step_backend == ("cuda" if use_cuda else "torch")
         assert state.device == output.device == torch.device("cuda:0")
         torch.testing.assert_close(output, torch.full_like(output, 2.0), rtol=0, atol=0)
         state.reset()
@@ -543,27 +543,27 @@ def test_randomized_compensator_respects_explicit_generator_device():
     torch.testing.assert_close(state.materialize(), expected, rtol=2e-3, atol=2e-3)
 
 
-def _triton_ready(device):
+def _cuda_ready(device):
     if not str(device).startswith("cuda") or not torch.cuda.is_available():
         return False
     try:
-        from gptqmodel.utils import leapquant_triton
+        from gptqmodel.utils import leapquant_cuda
     except Exception:
         return False
-    return leapquant_triton.TRITON_AVAILABLE
+    return leapquant_cuda.CUDA_AVAILABLE
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 def test_fused_step_backend_selection():
-    if not _triton_ready("cuda"):
-        pytest.skip("Triton is unavailable")
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
     query, key, value, alpha, beta = _fixture("cuda", tokens=2)
     state = LeapQuantState(2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cuda")
     state.step(query[:, 0], key[:, 0], value[:, 0], alpha[:, 0], beta[:, 0])
-    assert state._step_backend == "triton"
+    assert state._step_backend == "cuda"
 
     reference = LeapQuantState(
-        2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2, use_triton=False), gate_dim=1, device="cuda",
+        2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2, use_cuda=False), gate_dim=1, device="cuda",
     )
     reference.step(query[:, 0], key[:, 0], value[:, 0], alpha[:, 0], beta[:, 0])
     assert reference._step_backend == "torch"
@@ -577,8 +577,8 @@ def test_fused_step_backend_selection():
 @pytest.mark.parametrize("bits", [4, 6, 8])
 @pytest.mark.parametrize("gate_dim", [1, 8])
 def test_fused_step_matches_torch_path(bits, gate_dim):
-    if not _triton_ready("cuda"):
-        pytest.skip("Triton is unavailable")
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
     query, key, value, alpha, beta = _fixture("cuda", tokens=8)
     if gate_dim == 8:
         alpha = alpha[..., None].expand(-1, -1, -1, 8)
@@ -590,7 +590,7 @@ def test_fused_step_matches_torch_path(bits, gate_dim):
     )
     reference = LeapQuantState(
         2, 2, 8, 8,
-        LeapQuantConfig(bits=bits, window=4, rank=2, buffer_dtype=torch.float32, use_triton=False),
+        LeapQuantConfig(bits=bits, window=4, rank=2, buffer_dtype=torch.float32, use_cuda=False),
         gate_dim=gate_dim,
         device="cuda",
     )
@@ -603,7 +603,7 @@ def test_fused_step_matches_torch_path(bits, gate_dim):
         reference_outputs.append(
             reference.step(query[:, index], key[:, index], value[:, index], alpha[:, index], beta[:, index])
         )
-    assert native._step_backend == "triton"
+    assert native._step_backend == "cuda"
     assert reference._step_backend == "torch"
     limit = {4: 8e-2, 6: 2e-2, 8: 5e-3}[bits]
     assert _relative(torch.stack(native_outputs), torch.stack(reference_outputs)) < limit
@@ -612,18 +612,18 @@ def test_fused_step_matches_torch_path(bits, gate_dim):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 def test_fused_fit_backend_selection():
-    if not _triton_ready("cuda"):
-        pytest.skip("Triton is unavailable")
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
     generator = torch.Generator(device="cpu").manual_seed(19)
     dense = torch.randn(2, 2, 8, 8, generator=generator).to("cuda") * 0.05
     native = LeapQuantState(2, 2, 8, 8, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cuda")
     native.quantize_(dense)
-    assert native._fit_backend == "triton"
+    assert native._fit_backend == "cuda"
 
     reference = LeapQuantState(
         2, 2, 8,
         8,
-        LeapQuantConfig(bits=8, window=4, rank=2, use_triton=False),
+        LeapQuantConfig(bits=8, window=4, rank=2, use_cuda=False),
         gate_dim=1,
         device="cuda",
     )
@@ -635,9 +635,9 @@ def test_fused_fit_backend_selection():
     assert abs(native_error - reference_error).item() < 1e-3
 
 
-def test_use_triton_must_be_bool():
+def test_use_cuda_must_be_bool():
     with pytest.raises(TypeError):
-        LeapQuantConfig(use_triton=1)
+        LeapQuantConfig(use_cuda=1)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
@@ -658,8 +658,8 @@ def test_fused_step_falls_back_for_unsupported_shape():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 def test_fused_step_releases_boundary_state_scratch():
-    if not _triton_ready("cuda"):
-        pytest.skip("Triton is unavailable")
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
     batch, heads, key_dim, value_dim = 1, 2, 16, 16
     state = LeapQuantState(
         batch, heads, key_dim, value_dim,
@@ -675,7 +675,7 @@ def test_fused_step_releases_boundary_state_scratch():
 
     state.step(query, key, value, alpha, beta)
     state.step(query, key, value, alpha, beta)
-    assert state._step_backend == "triton"
+    assert state._step_backend == "cuda"
     assert state.window_count == 0
 
     state_bytes = batch * heads * key_dim * value_dim * 4
@@ -702,10 +702,10 @@ def test_finite_check_spans_chunks_and_layouts():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 @pytest.mark.parametrize("key_dim", [48, 96])
-def test_triton_orthonormalize_non_power_of_two_key_dim(key_dim):
-    if not _triton_ready("cuda"):
-        pytest.skip("Triton is unavailable")
-    from gptqmodel.utils.leapquant_triton import orthonormalize
+def test_cuda_orthonormalize_non_power_of_two_key_dim(key_dim):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    from gptqmodel.utils.leapquant_cuda import orthonormalize
 
     generator = torch.Generator(device="cpu").manual_seed(0)
     cols = 4
@@ -720,11 +720,11 @@ def test_triton_orthonormalize_non_power_of_two_key_dim(key_dim):
     dense = torch.randn(2, 2, key_dim, 12, generator=generator, dtype=torch.float32).to("cuda") * 0.05
     native = LeapQuantState(2, 2, key_dim, 12, LeapQuantConfig(bits=8, window=4, rank=2), gate_dim=1, device="cuda")
     native.quantize_(dense)
-    assert native._fit_backend == "triton"
+    assert native._fit_backend == "cuda"
 
     reference = LeapQuantState(
         2, 2, key_dim, 12,
-        LeapQuantConfig(bits=8, window=4, rank=2, use_triton=False),
+        LeapQuantConfig(bits=8, window=4, rank=2, use_cuda=False),
         gate_dim=1,
         device="cuda",
     )
@@ -734,3 +734,34 @@ def test_triton_orthonormalize_non_power_of_two_key_dim(key_dim):
     native_error = (native.dequantize() - dense).norm() / dense.norm()
     reference_error = (reference.dequantize() - dense).norm() / dense.norm()
     assert abs(native_error - reference_error).item() < 1e-3
+
+
+@pytest.mark.parametrize("bits,dtype", [(4, torch.float16), (6, torch.bfloat16), (8, torch.float32)])
+def test_cuda_step_odd_dimensions_and_partial_tiles(bits, dtype):
+    if not _cuda_ready("cuda"):
+        pytest.skip("native CUDA is unavailable")
+    torch.manual_seed(704)
+    options = {"bits": bits, "window": 4, "rank": 2, "buffer_dtype": dtype}
+    native = LeapQuantState(1, 2, 37, 67, LeapQuantConfig(**options), gate_dim=37, device="cuda")
+    reference = LeapQuantState(
+        1, 2, 37, 67, LeapQuantConfig(**options, use_cuda=False), gate_dim=37, device="cuda",
+    )
+    torch.cuda.synchronize()
+    with torch.cuda.stream(torch.cuda.Stream()):
+        native.quantize_(torch.randn(1, 2, 37, 67, device="cuda") * 0.05)
+        reference.load_packed_state(native.packed_state())
+        for _ in range(3):
+            args = (
+                torch.randn(1, 2, 37, device="cuda") * 0.1,
+                torch.randn(1, 2, 37, device="cuda") * 0.1,
+                torch.randn(1, 2, 67, device="cuda"),
+                torch.rand(1, 2, 37, device="cuda"),
+                torch.rand(1, 2, device="cuda"),
+            )
+            torch.testing.assert_close(native.step(*args), reference.step(*args), atol=1e-5, rtol=1e-4)
+        assert native._step_backend == "cuda"
+
+
+def test_leapquant_rejects_retired_backend_switch():
+    with pytest.raises(TypeError, match="use_triton"):
+        LeapQuantConfig(use_triton=True)

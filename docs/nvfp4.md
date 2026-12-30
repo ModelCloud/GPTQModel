@@ -21,7 +21,7 @@ weight. Neither path could produce NVFP4 **weights**.
 | Weight format | INT4 affine (GPTQ) or MXFP4 (MACaQ); NVFP4 only loadable | `FORMAT.NVFP4` with E2M1 nibbles, E4M3 block scales, FP32 multiplier |
 | Solver | — | GPTQ recursion with a per-group scale selector (`schur_replay` or `max`) |
 | Checkpoint | — | GPT-QModel NVFP4 `weight` / `weight_scale` / `weight_scale_2` |
-| Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 Triton GEMM on accelerators, portable FP32 tile decoder elsewhere |
+| Kernel | `TorchFP4Linear` (load-only) | `NVFP4Linear` packs, runs, and re-saves; fused W4A16 on accelerators, portable FP32 tile decoder elsewhere |
 | Config | — | `NVFP4Config()` |
 
 ### Dense checkpoint export scale precision
@@ -143,7 +143,7 @@ configuration. [ModelOpt exporter](https://github.com/NVIDIA/Model-Optimizer/blo
 
 ## Execution paths
 
-`NVFP4Linear.forward` chooses one of two paths per call. The fused path runs
+`NVFP4Linear.forward` chooses one of two paths per call. For FP16, BF16 or FP32 bias the fused path runs
 the Triton W4A16 GEMM from `gptqmodel/utils/nvfp4_triton.py`: each K tile of
 the packed weight is decoded inside the kernel, multiplied by the activation
 tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
@@ -161,7 +161,7 @@ flowchart TD
     B -->|yes| C["nvfp4_w4a16_linear"]
     C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
     D --> F64{"FP64 bias?"}
-    F64 -->|yes| WB["_nvfp4_wide_bias_kernel<br/>FP64 reduction and bias"]
+    F64 -->|yes| WB["CUDA wide reduction or Triton fallback<br/>FP64 reduction and bias"]
     F64 -->|no| E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
     E --> F["Global scale and bias"]
     F --> J{"FP32 tile is finite"}
@@ -169,7 +169,7 @@ flowchart TD
     J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
     W --> I
     WB --> I
-    B -->|"no: CPU, FP32, no Triton, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
+    B -->|"no: CPU, FP32, unsupported kernel, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
     G --> H["_decode_tile per output tile<br/>FP32 or FP64 weight tile, torch.mm"]
     I["Round output once to x.dtype"]
     H --> I
@@ -178,6 +178,28 @@ flowchart TD
     class C,D,E,F,J,W,WB fused;
     class G,H fallback;
 ```
+
+The two former Triton entry points for FP64 bias and range repair share
+`gptqmodel_ext/fp8/nvfp4_wide.cu` on NVIDIA SM80+ with CUDA Python bindings
+and NVRTC. This route works without Triton. ROCm and devices without native
+support use the existing optional Triton GEMM's FP64 helper. The usual
+FP16/BF16 product with narrower bias still uses the Triton GEMM.
+
+Each CUDA thread owns one output and consumes 16-column groups in order.
+With an FP64 bias the entire dot, global scaling and bias addition use
+FP64. With an FP32 output requiring repair, finite lanes return immediately.
+The 64-thread blocks need no decoded weight scratch or shared memory.
+The launch runs on the activation device's current stream, uses 64-bit
+offsets, and has no atomic updates. The native launch stays outside compiler
+traces. The same kernel handles one-row decode and multirow prefill.
+
+On NVIDIA GB10, the native implementation beat the previous Triton launchers
+in 12 alternating comparisons covering FP64 bias, finite FP32 output checks
+and one nonfinite FP32 result. The A/A control was within 3% noise. With
+M=1 and N=K=4096 the FP64-bias call fell from 4912.2 to 432.1 µs. Repairing
+one invalid output fell from 727.8 to 415.2 µs. At M=N=512 and K=256 the
+FP64-bias call fell from 1168.7 to 969.8 µs. The repair benchmarks exclude
+the preceding FP32 multiplication.
 
 The portable path keeps decoded weights in bounded output-channel tiles. If
 the FP32 result after the bias is nonfinite, it re-decodes those tiles and
@@ -194,7 +216,7 @@ flowchart LR
     Input["_wide_forward"] --> Precision{"FP64 activation or bias?"}
     Precision -->|yes| Wide["_tiled_product in FP64"]
     Precision -->|no| Product["_tiled_product in FP32"]
-    Product --> Dispatch{"Triton correction available and no trainable operand in grad mode"}
+    Product --> Dispatch{"Device correction available and no trainable operand in grad mode"}
     Dispatch -->|yes| Native["nvfp4_repair_portable_range checks and repairs tiles on device"]
     Dispatch -->|no| Finite{"Result after bias is finite"}
     Native --> Output["Round to input dtype"]
@@ -220,15 +242,16 @@ flowchart LR
 
 | Forward call | Selected path |
 | --- | --- |
-| FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` (FP64 bias uses `_nvfp4_wide_bias_kernel`) |
+| FP16/BF16 activation, FP64 bias, NVIDIA SM80+ with CUDA Python bindings and NVRTC, no grad | Native CUDA wide reduction |
+| Other FP16/BF16 calls with packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` with the corresponding precision |
 | FP32 activation | `_wide_forward`, exact FP32 product (FP64 when the stored bias is FP64) and one rounding |
-| CPU, `meta`, or a runtime without Triton | `_wide_forward` |
+| CPU, `meta`, or a runtime without an eligible device kernel | `_wide_forward` |
 | Activation and packed tensors on different devices | `_wide_forward` |
 | Any differentiable operand requires grad under `torch.enable_grad` | `_wide_forward` |
 
 `_needs_differentiable_forward(x)` is true when grad mode is enabled and any
 of the activation `x`, `bias`, or `weight_scale_2` requires grad. Both the
-fused dispatch and the Triton range-repair branch check that predicate. When
+fused dispatch and the device range-repair branch check that predicate. When
 it is true, `_wide_forward` keeps the Torch graph and a nonfinite FP32 result
 falls back to the FP64 Torch reduction instead of the repair kernel. Under
 `no_grad` or inference mode the fused and repair kernels remain eligible.
