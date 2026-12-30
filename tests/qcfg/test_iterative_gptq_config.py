@@ -58,6 +58,14 @@ def test_incompatible_configs(overrides):
         GPTQConfig(iterative_gptq=True, **overrides)
 
 
+def test_osaq_and_iterative_gptq_orders_conflict():
+    with pytest.raises(ValueError, match="iterative_gptq.*osaq"):
+        GPTQConfig(iterative_gptq=True, osaq=True)
+    cfg = GPTQConfig(iterative_gptq=True, dynamic={"proj": {"osaq": True}})
+    with pytest.raises(ValueError, match="iterative_gptq.*osaq"):
+        clone_gptq_config_for_module(cfg, "proj")
+
+
 def test_symmetric_export_and_dynamic_mirror_override():
     option = IterativeGPTQConfig(export_mode="symmetric")
     cfg = GPTQConfig(bits=4, iterative_gptq=option)

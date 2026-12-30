@@ -597,6 +597,13 @@ falls from 90.1 MiB to 66.1 MiB, and on an RTX 4090 4096 x 4096 BF16 prefill
 the M=2048 peak falls from 160.0 MiB to 96.1 MiB with bit-identical output.
 See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
 
+The native MMA path (`rows <= 17`) writes one FP32 partial per K-block split
+and reduces them with `sum(0)`. Its split count is capped by an 8 MiB partial
+budget, so a wide 11008-output projection keeps at most 8.06 MiB of split
+scratch instead of 11.42 MiB; the 4096-wide case stays at 16 splits and
+unchanged peak. See
+[CPTC native MMA split-K partial](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial).
+
 ### Apple Silicon MLX/Metal
 
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and

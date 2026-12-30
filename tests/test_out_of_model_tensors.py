@@ -49,26 +49,26 @@ class _DummyQuantizeConfig:
     lm_head = False
 
     def __init__(self):
-        self._meta = {}
+        self.meta = {}
 
     def __deepcopy__(self, memo):
         clone = type(self)()
         memo[id(self)] = clone
-        clone._meta = copy.deepcopy(self._meta, memo)
+        clone.meta = copy.deepcopy(self.meta, memo)
         return clone
 
     def meta_set_versionable(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def meta_set(self, key, value):
-        self._meta[key] = value
+        self.meta[key] = value
 
     def to_dict(self):
-        return {"meta": dict(self._meta)}
+        return {"meta": dict(self.meta)}
 
     def save(self, save_dir):
         with open(os.path.join(save_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
-            json.dump({"meta": dict(self._meta)}, handle)
+            json.dump({"meta": dict(self.meta)}, handle)
 
     def has_dynamic_exclusions(self):
         return False

@@ -30,6 +30,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <optional>
 #include "gemv_cuda.h"
 #include "../dequantize.cuh"
 #define PACK_FACTOR 8
@@ -57,6 +58,24 @@ static inline __device__ void store_gemv_output(half* ptr, float value)
 static inline __device__ void store_gemv_output(float* ptr, float value)
 {
     *ptr = value;
+}
+
+// Optional bias fused into the FP32 accumulator before the single output
+// rounding. A non-null pointer is either FP16 or FP32 as selected by
+// bias_is_float.
+// Contract: docs/awq-native-gemv-bias-epilogue.md
+static inline __device__ float load_gemv_bias(
+    const void* bias, int col, bool bias_is_float)
+{
+    if (bias == nullptr)
+    {
+        return 0.0f;
+    }
+    if (bias_is_float)
+    {
+        return reinterpret_cast<const float*>(bias)[col];
+    }
+    return __half2float(reinterpret_cast<const half*>(bias)[col]);
 }
 
 // Reduce sum within the warp using the tree reduction algorithm.
@@ -98,7 +117,8 @@ __device__ __forceinline__ int make_divisible(int c, int divisor){
 
 template <int NPerBlock, int Batch, int BlockSize, int GroupSize, typename output_t>
 __global__ void cutlass_gemv_kernel(
-  const half* inputs, const uint32_t* weight, const half* scales, const half* zeros, output_t* outputs, 
+  const half* inputs, const uint32_t* weight, const half* scales, const half* zeros, output_t* outputs,
+  const void* __restrict__ bias, bool bias_is_float,
   const int IC, const int OC)
 {
     const int kStride = 64;
@@ -227,7 +247,10 @@ __global__ void cutlass_gemv_kernel(
         {
             acc += out_smem[j][i];
         }
-        store_gemv_output(outputs + batch_idx * OC + blk_row_offset + oc_idx, acc);
+        const int out_col = blk_row_offset + oc_idx;
+        store_gemv_output(
+            outputs + batch_idx * OC + out_col,
+            acc + load_gemv_bias(bias, out_col, bias_is_float));
     }
 }
 
@@ -257,7 +280,9 @@ static void launch_gemv_forward_decode(
     const uint32_t* kernel,
     const half* scaling_factors,
     const half* zeros,
-    output_t* out_feats)
+    output_t* out_feats,
+    const void* bias,
+    bool bias_is_float)
 {
     static constexpr int N_PER_BLOCK = 2;
     static constexpr int BLOCK_SIZE = 256;
@@ -269,37 +294,37 @@ static void launch_gemv_forward_decode(
     {
     case 1:
       cutlass_gemv_kernel<N_PER_BLOCK, 1, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 2:
       cutlass_gemv_kernel<N_PER_BLOCK, 2, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 3:
       cutlass_gemv_kernel<N_PER_BLOCK, 3, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 4:
       cutlass_gemv_kernel<N_PER_BLOCK, 4, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 5:
       cutlass_gemv_kernel<N_PER_BLOCK, 5, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 6:
       cutlass_gemv_kernel<N_PER_BLOCK, 6, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     case 7:
       cutlass_gemv_kernel<N_PER_BLOCK, 7, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
-        in_feats, kernel, scaling_factors, zeros, out_feats, k, n
+        in_feats, kernel, scaling_factors, zeros, out_feats, bias, bias_is_float, k, n
       );
       break;
     default:
@@ -315,7 +340,8 @@ static void validate_gemv_fast_decode_args(
     int m,
     int n,
     int k,
-    int group_size)
+    int group_size,
+    const std::optional<torch::Tensor>& bias)
 {
     TORCH_CHECK(in_feats.is_cuda(), "AWQ GEMV_FAST decode expects CUDA input activations.");
     TORCH_CHECK(kernel.is_cuda() && scaling_factors.is_cuda() && zeros.is_cuda(),
@@ -359,6 +385,19 @@ static void validate_gemv_fast_decode_args(
                 "AWQ GEMV_FAST decode scale shape does not match n and k / group_size.");
     TORCH_CHECK(zeros.size(0) >= groups && zeros.size(1) == n,
                 "AWQ GEMV_FAST decode zero-point shape does not match n and k / group_size.");
+    if (bias.has_value()) {
+        const torch::Tensor& bias_tensor = *bias;
+        TORCH_CHECK(bias_tensor.is_cuda() &&
+                        bias_tensor.device() == in_feats.device(),
+                    "AWQ GEMV_FAST decode bias must be on the same CUDA device.");
+        TORCH_CHECK(bias_tensor.dim() == 1 && bias_tensor.size(0) == n,
+                    "AWQ GEMV_FAST decode bias must be a 1D tensor of length n.");
+        TORCH_CHECK(bias_tensor.is_contiguous(),
+                    "AWQ GEMV_FAST decode bias must be contiguous.");
+        TORCH_CHECK(bias_tensor.scalar_type() == at::kHalf ||
+                        bias_tensor.scalar_type() == at::kFloat,
+                    "AWQ GEMV_FAST decode bias must be float16 or float32.");
+    }
 }
 
 torch::Tensor gemv_forward_cuda_decode(
@@ -370,10 +409,11 @@ torch::Tensor gemv_forward_cuda_decode(
     int n,
     int k,
     int group_size,
-    bool fp32_output)
+    bool fp32_output,
+    const std::optional<torch::Tensor>& _bias)
 {
     validate_gemv_fast_decode_args(
-        _in_feats, _kernel, _scaling_factors, _zeros, m, n, k, group_size);
+        _in_feats, _kernel, _scaling_factors, _zeros, m, n, k, group_size, _bias);
 
     const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
 
@@ -384,9 +424,17 @@ torch::Tensor gemv_forward_cuda_decode(
     auto kernel = reinterpret_cast<uint32_t*>(_kernel.data_ptr());
     auto zeros = reinterpret_cast<half*>(_zeros.data_ptr<at::Half>());
     auto scaling_factors = reinterpret_cast<half*>(_scaling_factors.data_ptr<at::Half>());
+    const void* bias = nullptr;
+    bool bias_is_float = false;
+    if (_bias.has_value()) {
+        bias_is_float = _bias->scalar_type() == at::kFloat;
+        bias = bias_is_float
+                   ? static_cast<const void*>(_bias->data_ptr<float>())
+                   : static_cast<const void*>(_bias->data_ptr<at::Half>());
+    }
 
-    // A caller with a bias to add asks for FP32 output so the bias joins the
-    // complete FP32 reduction and the result is rounded exactly once.
+    // A caller can request FP32 output, or pass a bias to fuse into the FP32
+    // accumulator before the single rounding into the activation dtype.
     auto options = torch::TensorOptions()
         .dtype(fp32_output ? at::kFloat : _in_feats.scalar_type())
         .device(_in_feats.device());
@@ -406,7 +454,8 @@ torch::Tensor gemv_forward_cuda_decode(
     {
       launch_gemv_forward_decode<float>(
         m, n, k, num_blocks, num_threads, smem_size,
-        in_feats, kernel, scaling_factors, zeros, _out_feats.data_ptr<float>()
+        in_feats, kernel, scaling_factors, zeros, _out_feats.data_ptr<float>(),
+        bias, bias_is_float
       );
     }
     else
@@ -414,7 +463,8 @@ torch::Tensor gemv_forward_cuda_decode(
       launch_gemv_forward_decode<half>(
         m, n, k, num_blocks, num_threads, smem_size,
         in_feats, kernel, scaling_factors, zeros,
-        reinterpret_cast<half*>(_out_feats.data_ptr<at::Half>())
+        reinterpret_cast<half*>(_out_feats.data_ptr<at::Half>()),
+        bias, bias_is_float
       );
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();

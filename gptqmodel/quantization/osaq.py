@@ -1,0 +1,482 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""OSAQ: Outlier Self-Absorption for weight-only quantization.
+
+Clean-room implementation of the additive correction described in
+``OSAQ: Outlier Self-Absorption for Accurate Low-bit LLM Quantization``
+(arXiv:2605.04738v2).  The correction lives in the lowest-curvature eigenspace
+of the calibration Hessian and minimizes a row-wise softmax-weighted quadratic
+objective.  It changes weights only; the downstream GPTQ/AWQ/RTN quantizer and
+checkpoint layout stay untouched.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+from dataclasses import dataclass
+from functools import wraps
+from typing import Optional, Union
+
+import torch
+
+from ..utils.p2p import safe_move_to
+
+
+_WORK_BYTES = 16 * 1024 * 1024
+_FINITE_CHECK_BYTES = 4 * 1024 * 1024
+
+
+def _solver_precision(func):
+    """Run the solver with ambient autocast disabled on every active device."""
+
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        devices = []
+        if args:
+            if torch.is_tensor(args[0]):
+                devices.append(args[0].device)
+            if len(args) > 1 and torch.is_tensor(args[1]):
+                devices.append(args[1].device)
+        for key in ("weight", "hessian", "device"):
+            value = kwargs.get(key)
+            if torch.is_tensor(value):
+                devices.append(value.device)
+            elif isinstance(value, torch.device):
+                devices.append(value)
+            elif isinstance(value, str) and value.strip().lower() != "auto":
+                try:
+                    devices.append(torch.device(value))
+                except (RuntimeError, ValueError):
+                    pass
+
+        device_types = []
+        for device in devices:
+            if device.type and device.type not in device_types:
+                device_types.append(device.type)
+        if "cpu" not in device_types:
+            device_types.append("cpu")
+
+        with contextlib.ExitStack() as stack:
+            for device_type in device_types:
+                if (
+                    torch.amp.is_autocast_available(device_type)
+                    and torch.is_autocast_enabled(device_type)
+                ):
+                    stack.enter_context(
+                        torch.autocast(device_type=device_type, enabled=False)
+                    )
+            return func(*args, **kwargs)
+
+    return wrapped
+
+
+@dataclass
+class OSAQResult:
+    """Corrected weight copy and diagnostics for one linear module."""
+
+    weight: torch.Tensor
+    k: int
+    total_energy: float
+    selected_energy: float
+    energy_fraction: float
+    max_residual: float = 0.0
+    max_condition: Optional[float] = None
+    skipped: bool = False
+    coefficients: Optional[torch.Tensor] = None
+    basis: Optional[torch.Tensor] = None
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness without allocating a full-size boolean plane."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim != 2:
+        return bool(torch.isfinite(tensor).all())
+    rows, columns = tensor.shape
+    step = max(1, _FINITE_CHECK_BYTES // max(1, columns))
+    for start in range(0, rows, step):
+        if not bool(torch.isfinite(tensor[start : start + step]).all()):
+            return False
+    return True
+
+
+def _validate_parameters(
+    *,
+    gamma: float,
+    temperature: float,
+    mu1: float,
+    mu2: float,
+    hessian_scale: float,
+    work_dtype: torch.dtype,
+) -> None:
+    if isinstance(gamma, bool) or not isinstance(gamma, (int, float)):
+        raise ValueError(f"OSAQ: `gamma` must be a number, got {gamma!r}.")
+    if not math.isfinite(float(gamma)) or not 0.0 < float(gamma) < 1.0:
+        raise ValueError(f"OSAQ: `gamma` must be finite and in (0, 1), got {gamma!r}.")
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+        raise ValueError(f"OSAQ: `temperature` must be a number, got {temperature!r}.")
+    if not math.isfinite(float(temperature)) or float(temperature) <= 0.0:
+        raise ValueError(
+            f"OSAQ: `temperature` must be finite and positive, got {temperature!r}."
+        )
+    if isinstance(mu1, bool) or not isinstance(mu1, (int, float)):
+        raise ValueError(f"OSAQ: `mu1` must be a number, got {mu1!r}.")
+    if not math.isfinite(float(mu1)) or float(mu1) <= 0.0:
+        raise ValueError(f"OSAQ: `mu1` must be finite and positive, got {mu1!r}.")
+    if isinstance(mu2, bool) or not isinstance(mu2, (int, float)):
+        raise ValueError(f"OSAQ: `mu2` must be a number, got {mu2!r}.")
+    if not math.isfinite(float(mu2)) or float(mu2) < 0.0:
+        raise ValueError(f"OSAQ: `mu2` must be finite and non-negative, got {mu2!r}.")
+    if isinstance(hessian_scale, bool) or not isinstance(hessian_scale, (int, float)):
+        raise ValueError(
+            f"OSAQ: `hessian_scale` must be a number, got {hessian_scale!r}."
+        )
+    if not math.isfinite(float(hessian_scale)) or float(hessian_scale) <= 0.0:
+        raise ValueError(
+            f"OSAQ: `hessian_scale` must be finite and positive, got {hessian_scale!r}."
+        )
+    if work_dtype not in (torch.float32, torch.float64):
+        raise ValueError("OSAQ: `work_dtype` must be float32 or float64.")
+
+
+def _condition_number(matrix: torch.Tensor) -> Optional[float]:
+    try:
+        value = float(torch.linalg.cond(matrix).detach().to(device="cpu", dtype=torch.float64))
+    except Exception:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _solve_cholesky(
+    matrix: torch.Tensor,
+    rhs: torch.Tensor,
+    *,
+    row_index: int,
+) -> torch.Tensor:
+    """Solve ``matrix @ x = -rhs`` by Cholesky, without regularizing retries."""
+
+    factor, info = torch.linalg.cholesky_ex(matrix)
+    if int(info.item()) != 0:
+        condition = _condition_number(matrix)
+        condition_text = "unavailable" if condition is None else f"{condition:.6g}"
+        raise ValueError(
+            "OSAQ: Cholesky factorization failed at output row "
+            f"{row_index} (condition number {condition_text}; residual "
+            "unavailable before factorization); refusing to "
+            "silently increase regularization."
+        )
+    return torch.cholesky_solve((-rhs).unsqueeze(1), factor).squeeze(1)
+
+
+def _select_basis(
+    hessian: torch.Tensor,
+    *,
+    gamma: float,
+    hessian_scale: float,
+    compute_device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, int, float, float, float]:
+    """Symmetrize, eigendecompose in FP64, and select the low-curvature basis."""
+
+    if hessian.device.type == "mps":
+        hessian = hessian.cpu()
+    h = safe_move_to(hessian, compute_device, dtype=torch.float64, copy=True)
+    if not _all_finite(h):
+        raise ValueError("OSAQ received non-finite Hessian values.")
+    h_sym = h + h.T
+    h_sym.mul_(0.5)
+    del h
+
+    if h_sym.shape[0] == 0:
+        del h_sym
+        return (
+            torch.zeros((0, 0), dtype=torch.float64, device=compute_device),
+            torch.empty(0, dtype=torch.long, device=compute_device),
+            0,
+            0.0,
+            0.0,
+            0.0,
+        )
+
+    eigenvalues, eigenvectors = torch.linalg.eigh(h_sym)
+    del h_sym
+    if not bool(torch.isfinite(eigenvalues).all()) or not bool(
+        torch.isfinite(eigenvectors).all()
+    ):
+        raise ValueError("OSAQ eigendecomposition produced non-finite values.")
+
+    scaled = eigenvalues * float(hessian_scale)
+    if not bool(torch.isfinite(scaled).all()):
+        raise ValueError("OSAQ: scaled Hessian eigenvalues are non-finite.")
+    min_value = float(scaled[0].detach().to(device="cpu", dtype=torch.float64))
+    max_abs = float(
+        torch.maximum(scaled[0].abs(), scaled[-1].abs())
+        .detach()
+        .to(device="cpu", dtype=torch.float64)
+    )
+    negative_tolerance = 1e-6 * max(1e-12, max_abs)
+    if min_value < -negative_tolerance:
+        raise ValueError(
+            "OSAQ: Hessian has a negative eigenvalue "
+            f"({min_value:.6g}); the calibration Gram must be positive semidefinite."
+        )
+
+    absolute = scaled.abs()
+    sorted_abs, order = torch.sort(absolute, stable=True)
+    sorted_cpu = [
+        float(value)
+        for value in sorted_abs.detach().to(device="cpu", dtype=torch.float64).tolist()
+    ]
+    total_energy = math.fsum(sorted_cpu)
+    if not math.isfinite(total_energy):
+        raise ValueError("OSAQ: Hessian spectral energy is non-finite.")
+    if total_energy == 0.0:
+        empty = torch.zeros(
+            (0, eigenvectors.shape[0]), dtype=torch.float64, device=compute_device
+        )
+        del eigenvectors
+        return empty, torch.empty(0, dtype=torch.long, device=compute_device), 0, 0.0, 0.0, 0.0
+
+    threshold = float(gamma) * total_energy
+    cumulative = 0.0
+    k = 0
+    for value in sorted_cpu:
+        k += 1
+        cumulative += value
+        if cumulative >= threshold:
+            break
+    # Scale the boundary tolerance with the spectrum so exact power-of-two
+    # rescalings preserve K and the selected cluster.
+    tolerance = 1e-12 * max(sorted_cpu[-1], 1e-300)
+    boundary = sorted_cpu[k - 1]
+    while k < len(sorted_cpu) and abs(sorted_cpu[k] - boundary) <= tolerance:
+        k += 1
+    selected_energy = math.fsum(sorted_cpu[:k])
+    selected_order = order[:k]
+    basis = eigenvectors[:, selected_order].transpose(0, 1).contiguous()
+    # ``eigh`` may choose either sign for an eigenvector.  Fix a deterministic
+    # sign per row so auxiliary outputs and repeated runs are stable across
+    # devices; the corrected weight itself is invariant to these signs.
+    anchors = basis.abs().argmax(dim=1, keepdim=True)
+    signs = basis.gather(1, anchors).sign()
+    signs = torch.where(signs == 0, torch.ones_like(signs), signs)
+    basis.mul_(signs)
+    del eigenvectors, eigenvalues, scaled, absolute, sorted_abs
+    return basis, selected_order, k, total_energy, selected_energy, selected_energy / total_energy
+
+
+@_solver_precision
+def osaq_preprocess(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    *,
+    gamma: float = 1e-4,
+    temperature: float = 0.1,
+    mu1: float = 1e-3,
+    mu2: float = 1e-3,
+    work_dtype: torch.dtype = torch.float64,
+    device: Union[torch.device, str, None] = None,
+    hessian_scale: float = 1.0,
+    return_aux: bool = False,
+) -> OSAQResult:
+    """Apply the OSAQ additive correction to a weight copy.
+
+    Args:
+        weight: ``[out_features, in_features]`` source weight.
+        hessian: ``[in_features, in_features]`` calibration Gram matrix.
+        gamma: Tail-energy fraction in ``(0, 1)`` selecting the null-space basis.
+        temperature: Softmax temperature ``tau > 0`` for row salience.
+        mu1: Positive ridge regularization on the coefficient vector.
+        mu2: Non-negative anti-shift regularization on ``U 1_N``.
+        work_dtype: ``float32`` or ``float64`` for the row solves.
+        device: Solver device; ``None`` or ``"auto"`` follows the Hessian.
+        hessian_scale: Multiplier converting ``hessian`` to the paper's
+            ``H = X^T X / T`` units. Eigenvectors and K are invariant to a
+            positive scale; diagnostics use the scaled energy.
+        return_aux: Return the basis and coefficient matrix for tests or
+            diagnostics. FP64 auxiliaries for MPS weights stay on CPU.
+
+    Returns:
+        An :class:`OSAQResult` holding a corrected copy of ``weight`` in the
+        source dtype/device.  The input tensors are never mutated.
+    """
+
+    if not torch.is_tensor(weight) or weight.ndim != 2:
+        raise ValueError("OSAQ: `weight` must be a 2-D tensor.")
+    if not weight.is_floating_point():
+        raise ValueError("OSAQ: `weight` must be a floating-point tensor.")
+    if not torch.is_tensor(hessian) or hessian.ndim != 2:
+        raise ValueError("OSAQ: `hessian` must be a 2-D tensor.")
+    if not hessian.is_floating_point():
+        raise ValueError("OSAQ: `hessian` must be a floating-point tensor.")
+    rows, columns = weight.shape
+    if hessian.shape != (columns, columns):
+        raise ValueError(
+            f"OSAQ: `hessian` shape {tuple(hessian.shape)} does not match weight "
+            f"columns {columns}."
+        )
+    _validate_parameters(
+        gamma=gamma,
+        temperature=temperature,
+        mu1=mu1,
+        mu2=mu2,
+        hessian_scale=hessian_scale,
+        work_dtype=work_dtype,
+    )
+    if not _all_finite(weight):
+        raise ValueError("OSAQ received non-finite weight values.")
+    if not _all_finite(hessian):
+        raise ValueError("OSAQ received non-finite Hessian values.")
+
+    if device is None or (isinstance(device, str) and device.strip().lower() == "auto"):
+        compute_device = torch.device(hessian.device)
+    else:
+        compute_device = torch.device(device)
+    if compute_device.type == "mps":
+        # The spectral selection always uses float64, which MPS cannot hold.
+        # Run the arithmetic on the host and move the corrected copy back.
+        compute_device = torch.device("cpu")
+
+    aux_device = weight.device
+    if aux_device.type == "mps" and work_dtype == torch.float64:
+        aux_device = torch.device("cpu")
+
+    basis_fp64, _, k, total_energy, selected_energy, energy_fraction = _select_basis(
+        hessian,
+        gamma=gamma,
+        hessian_scale=hessian_scale,
+        compute_device=compute_device,
+    )
+    skipped = k == 0
+    if skipped:
+        result = OSAQResult(
+            weight=weight.detach().clone(),
+            k=0,
+            total_energy=0.0,
+            selected_energy=0.0,
+            energy_fraction=0.0,
+            skipped=True,
+            coefficients=(
+                torch.empty((rows, 0), dtype=work_dtype, device=aux_device)
+                if return_aux
+                else None
+            ),
+            basis=(
+                torch.empty((0, columns), dtype=work_dtype, device=aux_device)
+                if return_aux
+                else None
+            ),
+        )
+        return result
+
+    if rows == 0:
+        basis = basis_fp64.to(dtype=work_dtype)
+        result = OSAQResult(
+            weight=weight.detach().clone(),
+            k=k,
+            total_energy=total_energy,
+            selected_energy=selected_energy,
+            energy_fraction=energy_fraction,
+            skipped=False,
+            coefficients=(
+                torch.empty((0, k), dtype=work_dtype, device=aux_device)
+                if return_aux
+                else None
+            ),
+            basis=(
+                safe_move_to(basis, aux_device, copy=True) if return_aux else None
+            ),
+        )
+        return result
+
+    basis = basis_fp64.to(dtype=work_dtype, device=compute_device)
+    del basis_fp64
+    if not bool(torch.isfinite(basis).all()):
+        raise ValueError("OSAQ produced a non-finite basis after dtype conversion.")
+    v = basis.sum(dim=1)
+    vv = torch.outer(v, v)
+
+    output = torch.empty(weight.shape, dtype=weight.dtype, device=weight.device)
+    coefficients_full = (
+        torch.empty((rows, k), dtype=work_dtype, device=compute_device)
+        if return_aux
+        else None
+    )
+    element_size = torch.empty(0, dtype=work_dtype).element_size()
+    row_bytes = max(1, (columns + k) * element_size)
+    chunk_rows = max(1, min(rows, _WORK_BYTES // row_bytes))
+    max_residual = 0.0
+
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        w_chunk = weight[start:stop]
+        if w_chunk.device.type == "mps" and work_dtype == torch.float64:
+            w_chunk = w_chunk.cpu()
+        w_chunk = safe_move_to(w_chunk, compute_device, dtype=work_dtype)
+        if not _all_finite(w_chunk):
+            raise ValueError("OSAQ received non-finite values after dtype conversion.")
+        absolute = w_chunk.abs()
+        row_max = absolute.amax(dim=1, keepdim=True)
+        logits = (absolute - row_max) / float(temperature)
+        weights = logits.exp()
+        weights = weights / weights.sum(dim=1, keepdim=True)
+        coefficients = torch.empty(
+            (stop - start, k), dtype=work_dtype, device=compute_device
+        )
+        for offset in range(stop - start):
+            row_index = start + offset
+            s = weights[offset]
+            matrix = (basis * s.unsqueeze(0)) @ basis.T
+            matrix.diagonal().add_(float(mu1))
+            if mu2 != 0.0:
+                matrix.add_(vv, alpha=float(mu2))
+            rhs = basis @ (s * w_chunk[offset])
+            coefficient = _solve_cholesky(matrix, rhs, row_index=row_index)
+            if not bool(torch.isfinite(coefficient).all()):
+                raise ValueError(
+                    "OSAQ produced a non-finite row coefficient; the row system "
+                    "is numerically unsolvable in the configured precision."
+                )
+            coefficients[offset].copy_(coefficient)
+            residual = (matrix @ coefficient + rhs).abs().max().item()
+            if not math.isfinite(float(residual)):
+                raise ValueError("OSAQ row residual is non-finite.")
+            if residual > max_residual:
+                max_residual = float(residual)
+        if coefficients_full is not None:
+            coefficients_full[start:stop].copy_(coefficients)
+        corrected = w_chunk + coefficients @ basis
+        corrected_source = corrected.to(dtype=weight.dtype)
+        if not bool(torch.isfinite(corrected_source).all()):
+            raise ValueError(
+                "OSAQ produced non-finite weights after conversion to the source dtype."
+            )
+        if compute_device != weight.device:
+            corrected_source = safe_move_to(corrected_source, weight.device)
+        output[start:stop].copy_(corrected_source)
+
+    if not bool(torch.isfinite(output).all()):
+        raise ValueError("OSAQ produced non-finite weights.")
+
+    coefficients_out = None
+    basis_out = None
+    if return_aux:
+        coefficients_out = safe_move_to(coefficients_full, aux_device, copy=True)
+        basis_out = safe_move_to(basis, aux_device, copy=True)
+
+    return OSAQResult(
+        weight=output,
+        k=k,
+        total_energy=total_energy,
+        selected_energy=selected_energy,
+        energy_fraction=energy_fraction,
+        max_residual=max_residual,
+        skipped=False,
+        coefficients=coefficients_out,
+        basis=basis_out,
+    )
+
+
+__all__ = ["OSAQResult", "osaq_preprocess"]

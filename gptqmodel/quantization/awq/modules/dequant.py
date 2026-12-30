@@ -110,9 +110,11 @@ def awq_dequantize(
     )
 
     if not native_available(qweight.device):
-        from .triton.gemm import _dequantize_fallback
+        from gptqmodel.quantization.awq.modules.triton.dequant import _dequantize_fallback
 
-        return _dequantize_fallback(qweight, scales, zeros, result, group_size, block_size_x, block_size_y)
+        return _dequantize_fallback(
+            qweight, scales, zeros, group_size, result, 0, qweight.shape[1], block_size_x, block_size_y, paro=False,
+        )
 
     cols = result.shape[1] * result.element_size() // 16
     count = result.shape[0] * cols

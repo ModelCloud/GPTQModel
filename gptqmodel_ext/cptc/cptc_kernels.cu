@@ -33,6 +33,9 @@ namespace {
 constexpr int kThreads = 128;
 constexpr int kWarp = 32;
 constexpr int kOutTile = 16;
+// Cap the split-K FP32 partial (splits * rows * n) at 8 MiB so wide projections
+// do not hold an N-proportional workspace while still giving up to 16 splits.
+constexpr int64_t kMmaPartialBudgetBytes = 8LL << 20;
 #if defined(__HIP_PLATFORM_AMD__)
 constexpr int kInputTile = 16;
 #else
@@ -690,7 +693,10 @@ at::Tensor cptc_mma(const at::Tensor& input, const at::Tensor& packed, const at:
   const auto g = geometry(packed, table, coeffs, scales, bits, depth, shift, input.size(1), tile_rows);
   const c10::cuda::CUDAGuard guard(packed.device());
   const int rows = input.size(0), k = input.size(1);
-  const int groups_per_split = (g.groups + 15) / 16;
+  const int64_t partial_bytes = int64_t(rows) * g.n * sizeof(float);
+  const int max_splits = std::max<int>(1, int(kMmaPartialBudgetBytes / partial_bytes));
+  const int target_splits = std::max(1, std::min<int>(16, max_splits));
+  const int groups_per_split = (g.groups + target_splits - 1) / target_splits;
   const int splits = (g.groups + groups_per_split - 1) / groups_per_split;
   auto output = at::empty({splits, rows, g.n}, packed.options().dtype(at::kFloat));
   const int n_tile = kOutTile * (kThreads / kWarp);

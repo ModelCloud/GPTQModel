@@ -26,7 +26,13 @@ GPTVQ_CODEBOOK_BITS = 8
 GPTVQ_GROUP_BYTES = 512
 GPTVQ_CODEBOOK_BYTES = 32
 GPTVQ_SCALE_BYTES = 4
-_DECODE_DIRECT_ELEMENTS = 1 << 20
+# Bound each transient gather-index plane to about 2 MiB.  CPU uses INT64
+# indices, where Torch's gather kernel is faster; accelerators use INT32.
+_DECODE_INDEX_BYTES = 2 << 20
+# CPU keeps both chunk planes at 2 MiB; accelerators trade a 1 MiB larger
+# gathered-value plane for fewer gather launches per layer.
+_DECODE_VALUE_BYTES_CPU = 2 << 20
+_DECODE_VALUE_BYTES_ACCEL = 3 << 20
 
 __all__ = [
     "GPTVQ_LAYOUT_VERSION",
@@ -296,10 +302,48 @@ def unpack_gptvq_indices(
     pairs_per_row = vectors // 2
     groups = packed.shape[0]
     view = packed.reshape(groups, group_rows, pairs_per_row)
-    low = (view & 0x0F).to(torch.int64)
-    high = ((view >> 4) & 0x0F).to(torch.int64)
-    unpacked = torch.stack((low, high), dim=-1)
-    return unpacked.reshape(groups, group_rows, vectors)
+    return _unpack_gptvq_indices_dtype(
+        view,
+        groups=groups,
+        group_rows=group_rows,
+        vectors=vectors,
+        dtype=torch.int64,
+    )
+
+
+def _unpack_gptvq_indices_dtype(
+    view: torch.Tensor,
+    *,
+    groups: int,
+    group_rows: int,
+    vectors: int,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Unpack nibble pairs into one preallocated index plane.
+
+    Accelerators write through even/odd views so no temporary nibble planes
+    are materialized; CPU keeps the vectorized byte operations.
+    """
+
+    unpacked = torch.empty(
+        (groups, group_rows, vectors),
+        dtype=dtype,
+        device=view.device,
+    )
+    if view.device.type == "cpu":
+        # CPU prefers vectorized byte ops over strided writes; the temporary
+        # nibble planes are one chunk of the packed input.
+        unpacked[..., 0::2] = view & 0x0F
+        unpacked[..., 1::2] = (view >> 4) & 0x0F
+    else:
+        # Accelerators avoid the extra nibble-plane allocations and casts.
+        low = unpacked[..., 0::2]
+        low.copy_(view)
+        low.bitwise_and_(0x0F)
+        high = unpacked[..., 1::2]
+        high.copy_(view)
+        torch.bitwise_right_shift(high, 4, out=high)
+    return unpacked
 
 
 def _validate_codebook_tensors(
@@ -484,43 +528,34 @@ def decode_gptvq_weight(
         vector_size=vector_size,
         index_bits=index_bits,
     )
-    groups = validate_gptvq_dims(
-        out_features,
-        in_features,
-        group_rows=group_rows,
-        group_columns=group_columns,
-        vector_size=vector_size,
-        index_bits=index_bits,
-    )
-    decoded_table = decode_gptvq_codebook(table, scale, dtype=dtype)
+    # ``validate_gptvq_tensors`` above already checked the table and scale;
+    # decode directly instead of repeating that validation a second time.
+    decoded_table = table.to(dtype) * scale.to(dtype)[:, None, None]
     row_blocks = out_features // group_rows
     col_blocks = in_features // group_columns
-    vectors = group_rows * (group_columns // vector_size)
-    if out_features * in_features <= _DECODE_DIRECT_ELEMENTS:
-        # Inference row tiles stay on the original single-pass decode path.
-        unpacked = unpack_gptvq_indices(
-            packed,
-            group_rows=group_rows,
-            group_columns=group_columns,
-            vector_size=vector_size,
-            index_bits=index_bits,
-        )
-        flat_indices = unpacked.reshape(groups, vectors)
-        gather_indices = flat_indices.unsqueeze(-1).expand(
-            -1, -1, vector_size
-        )
-        values = torch.gather(decoded_table, 1, gather_indices)
-        values = values.reshape(groups, group_rows, group_columns)
-        blocks = values.view(row_blocks, col_blocks, group_rows, group_columns)
-        weight = blocks.permute(0, 2, 1, 3).reshape(
-            out_features, in_features
-        )
-        return weight.contiguous()
+    vectors_per_row = group_columns // vector_size
+    vectors = group_rows * vectors_per_row
     # Unpack and gather bounded row-block chunks directly into the output so
-    # neither an int64 index plane nor a second decoded-weight copy spans the
-    # whole layer.  One group's unpacked int64 plane is vectors*8 bytes;
-    # budget 4 MiB per chunk.
-    groups_per_chunk = max(1, (4 << 20) // (vectors * 8))
+    # neither a full gather-index plane nor a second decoded-weight copy spans
+    # the layer.  CPU uses INT64 indices; accelerators use INT32 indices,
+    # which Torch's gather kernel accepts.  Each chunk bounds both the index
+    # and gathered-value planes independently.
+    cpu = packed.device.type == "cpu"
+    index_dtype = torch.int64 if cpu else torch.int32
+    index_bytes = vectors * (8 if cpu else 4)
+    # Bound both the unpacked index plane and the gathered value plane: a
+    # smaller index element must not double the decoded chunk scratch.
+    value_bytes = vectors * vector_size * (8 if dtype == torch.float64 else 4)
+    value_budget = (
+        _DECODE_VALUE_BYTES_CPU if cpu else _DECODE_VALUE_BYTES_ACCEL
+    )
+    groups_per_chunk = max(
+        1,
+        min(
+            _DECODE_INDEX_BYTES // index_bytes,
+            value_budget // value_bytes,
+        ),
+    )
     row_blocks_per_chunk = max(1, groups_per_chunk // col_blocks)
     weight = torch.empty(
         (out_features, in_features), dtype=dtype, device=decoded_table.device
@@ -537,12 +572,16 @@ def decode_gptvq_weight(
         )
         group_start = row_block_start * col_blocks
         group_stop = row_block_stop * col_blocks
-        chunk_unpacked = unpack_gptvq_indices(
-            packed[group_start:group_stop],
+        pairs_per_row = vectors_per_row // 2
+        view = packed[group_start:group_stop].reshape(
+            group_stop - group_start, group_rows, pairs_per_row
+        )
+        chunk_unpacked = _unpack_gptvq_indices_dtype(
+            view,
+            groups=group_stop - group_start,
             group_rows=group_rows,
-            group_columns=group_columns,
-            vector_size=vector_size,
-            index_bits=index_bits,
+            vectors=vectors_per_row,
+            dtype=index_dtype,
         )
         flat_indices = chunk_unpacked.reshape(group_stop - group_start, vectors)
         gather_indices = flat_indices.unsqueeze(-1).expand(

@@ -18,10 +18,12 @@ Packed layout (verified against ``bitsandbytes.functional.quantize_4bit`` and
 ``i`` in byte ``i // 2``, with the **even** element in the high nibble and the
 odd element in the low nibble. ``absmax`` is indexed by
 ``(n * K + k) // block_size``. When ``compress_statistics`` is set the stored
-``absmax`` is itself blockwise quantized; it is expanded to FP32 once (a scale
-tensor, never a dequantized weight). The native CUDA path gathers the nested
-code and block scale, multiplies them, and adds the offset in one launch.
-The Torch fallback gathers nested codes then broadcasts scales by block.
+``absmax`` is itself blockwise quantized. The fused Triton GEMM reads the
+``uint8`` block index, nested codebook, nested scale and offset directly in
+its K loop, loading one scale per block when the row width and K tile align.
+The standalone CUDA decode path also reads standard compressed metadata
+directly and accepts a uniform packed-byte stride; the portable fallback
+gathers nested codes then broadcasts scales in bounded chunks.
 
 Measured on an AMD Radeon AI PRO R9700 (gfx1201, wave32, HIP 7.16.26385,
 torch 2.16.0.dev20261025+rocm10.1, bitsandbytes 0.50.2, FP16, median of 50
@@ -49,7 +51,11 @@ from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import tuning_family
 from ...utils.rocm import IS_ROCM
-from .bitsandbytes_cuda import _absmax_fp32, _codebook, dequantize_4bit
+from .bitsandbytes_cuda import (
+    _absmax_fp32,
+    _compressed_scale_metadata,
+    dequantize_4bit,
+)
 
 
 class BnbGemmLaunch(NamedTuple):
@@ -99,6 +105,73 @@ def tuned_families() -> tuple[str, ...]:
     return tuple(sorted(_BNB_GEMM_LAUNCH))
 
 
+def _uniform_flat_stride(tensor: torch.Tensor) -> Optional[int]:
+    """Return the element stride for a flat stream view, or ``None``.
+
+    The fused kernel reads flat packed bytes, scales, codebooks and bias.  A
+    tensor that is contiguous or that differs from contiguous only by a
+    uniform stride can be addressed without materializing a copy.
+    """
+
+    if tensor.numel() <= 1:
+        return 1
+    if tensor.is_contiguous():
+        return 1
+    if any(stride <= 0 for stride in tensor.stride()):
+        return None
+    base = None
+    expected = None
+    for dim in range(tensor.ndim - 1, -1, -1):
+        if tensor.shape[dim] == 1:
+            continue
+        stride = tensor.stride(dim)
+        if base is None:
+            base = stride
+            expected = stride * tensor.shape[dim]
+        elif stride != expected:
+            return None
+        else:
+            expected *= tensor.shape[dim]
+    return base if base is not None else 1
+
+
+def _flat_operand(tensor: torch.Tensor):
+    """Pass a flat operand and its element stride without copying when possible."""
+
+    stride = _uniform_flat_stride(tensor)
+    if stride is None:
+        return tensor.reshape(-1).contiguous(), 1
+    return tensor, stride
+
+
+def _activation_view(x: torch.Tensor, in_features: int):
+    """Return a two-dimensional activation view and its row/column strides."""
+
+    if x.ndim == 2 and x.shape[1] == in_features:
+        view = x
+    else:
+        try:
+            view = x.view(-1, in_features)
+        except RuntimeError:
+            view = x.reshape(-1, in_features).contiguous()
+    if any(stride < 0 for stride in view.stride()):
+        view = view.contiguous()
+    return view, view.stride(0), view.stride(1)
+
+
+def _codebook_view(quant_state, device):
+    """Return the FP32 codebook and its flat stride without a needless copy."""
+
+    code = getattr(quant_state, "code", None)
+    if code is None:
+        import bitsandbytes as bnb
+
+        code = bnb.functional.get_4bit_type(quant_state.quant_type, device="cpu")
+    if code.device != device or code.dtype != torch.float32:
+        code = code.to(device=device, dtype=torch.float32)
+    return _flat_operand(code)
+
+
 def available_for(
     device=None,
     dtype: Optional[torch.dtype] = None,
@@ -144,8 +217,15 @@ def should_use(
 @triton_jit
 def _bnb_4bit_gemm_kernel(
     x_ptr, q_ptr, am_ptr, code_ptr, bias_ptr, out_ptr, m,
+    nested_code_ptr, nested_scale_ptr, offset_ptr,
+    stride_xm: tl.constexpr, stride_xk: tl.constexpr,
+    q_stride: tl.constexpr, code_stride: tl.constexpr, bias_stride: tl.constexpr,
+    absmax_stride: tl.constexpr,
+    nested_code_stride: tl.constexpr, nested_scale_stride: tl.constexpr,
     K: tl.constexpr, N: tl.constexpr, BS: tl.constexpr,
-    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, HAS_BIAS: tl.constexpr,
+    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+    HAS_BIAS: tl.constexpr, COMPRESSED: tl.constexpr,
+    NESTED_BS: tl.constexpr, AM_BLOCKS: tl.constexpr,
 ):
     pid_m = tl.program_id(0)
     pid_n = tl.program_id(1)
@@ -161,13 +241,15 @@ def _bnb_4bit_gemm_kernel(
     half = tl.arange(0, BK // 2)
     acc = tl.zeros((BM, BN), tl.float32)
     acc_dtype = x_ptr.dtype.element_ty
+    if COMPRESSED:
+        offset = tl.load(offset_ptr)
 
     for k0 in range(0, K, BK):
         ks = k0 + kk
         kvalid = ks < K
         # Even element -> high nibble, odd element -> low nibble.
         packed = tl.load(
-            q_ptr + (cols[:, None] * K + k0) // 2 + half[None, :],
+            q_ptr + ((cols[:, None] * K + k0) // 2 + half[None, :]) * q_stride,
             mask=nmask[:, None] & ((k0 + 2 * half)[None, :] < K),
             other=0,
         )
@@ -178,7 +260,7 @@ def _bnb_4bit_gemm_kernel(
             # Their next code is the high nibble of the following byte.
             odd_row = ((cols * K) & 1) != 0
             next_packed = tl.load(
-                q_ptr + (cols[:, None] * K + k0) // 2 + half[None, :] + 1,
+                q_ptr + ((cols[:, None] * K + k0) // 2 + half[None, :] + 1) * q_stride,
                 mask=nmask[:, None] & odd_row[:, None] & ((k0 + 2 * half + 1)[None, :] < K),
                 other=0,
             )
@@ -188,19 +270,62 @@ def _bnb_4bit_gemm_kernel(
         else:
             codes = tl.interleave(hi, lo)
         valid = nmask[:, None] & kvalid[None, :]
-        am = tl.load(
-            am_ptr + (cols[:, None] * K + ks[None, :]) // BS, mask=valid, other=0.0,
-        ).to(tl.float32)
-        cw = tl.load(code_ptr + codes, mask=valid, other=0.0).to(tl.float32)
+        if AM_BLOCKS > 0:
+            # BK is a multiple of BS, so one scale covers each BS-element
+            # run. Load the run once and broadcast it instead of re-loading
+            # the same scale for every element of the tile.
+            block_offset = tl.arange(0, AM_BLOCKS)[None, :]
+            blocks = (cols[:, None] * K + k0) // BS + block_offset
+            block_valid = nmask[:, None] & ((k0 + block_offset * BS) < K)
+            if COMPRESSED:
+                code_index = tl.load(
+                    am_ptr + blocks * absmax_stride, mask=block_valid, other=0,
+                ).to(tl.int32)
+                nested_code = tl.load(
+                    nested_code_ptr + code_index * nested_code_stride, mask=block_valid, other=0.0,
+                )
+                nested_scale = tl.load(
+                    nested_scale_ptr + (blocks // NESTED_BS) * nested_scale_stride,
+                    mask=block_valid, other=0.0,
+                )
+                am_block = tl.where(block_valid, nested_code * nested_scale + offset, 0.0)
+            else:
+                am_block = tl.load(
+                    am_ptr + blocks * absmax_stride, mask=block_valid, other=0.0,
+                ).to(tl.float32)
+            am = tl.reshape(
+                tl.broadcast_to(am_block[:, :, None], (BN, AM_BLOCKS, BS)), (BN, BK),
+            )
+        else:
+            blocks = (cols[:, None] * K + ks[None, :]) // BS
+            if COMPRESSED:
+                code_index = tl.load(
+                    am_ptr + blocks * absmax_stride, mask=valid, other=0,
+                ).to(tl.int32)
+                nested_code = tl.load(
+                    nested_code_ptr + code_index * nested_code_stride, mask=valid, other=0.0,
+                )
+                nested_scale = tl.load(
+                    nested_scale_ptr + (blocks // NESTED_BS) * nested_scale_stride,
+                    mask=valid, other=0.0,
+                )
+                am = tl.where(valid, nested_code * nested_scale + offset, 0.0)
+            else:
+                am = tl.load(
+                    am_ptr + blocks * absmax_stride, mask=valid, other=0.0,
+                ).to(tl.float32)
+        cw = tl.load(code_ptr + codes * code_stride, mask=valid, other=0.0).to(tl.float32)
         w = (cw * am).to(acc_dtype)
         xv = tl.load(
-            x_ptr + rows64[:, None] * K + ks[None, :],
+            x_ptr + rows64[:, None] * stride_xm + ks[None, :] * stride_xk,
             mask=mmask[:, None] & kvalid[None, :], other=0.0,
         )
         acc = tl.dot(xv, tl.trans(w), acc)
 
     if HAS_BIAS:
-        acc += tl.load(bias_ptr + cols, mask=nmask, other=0.0)[None, :].to(tl.float32)
+        acc += tl.load(
+            bias_ptr + cols * bias_stride, mask=nmask, other=0.0,
+        )[None, :].to(tl.float32)
     tl.store(
         out_ptr + rows64[:, None] * N + cols[None, :],
         acc.to(out_ptr.dtype.element_ty),
@@ -219,17 +344,70 @@ def matmul_4bit(
 
     out_features, in_features = quant_state.shape
     out_dtype = out_dtype or x.dtype
-    # The GEMM kernel addresses x2 with a dense row-major stride.
-    x2 = x.reshape(-1, in_features).contiguous()
+    x2, stride_xm, stride_xk = _activation_view(x, in_features)
     out = torch.empty((x2.shape[0], out_features), device=x.device, dtype=out_dtype)
     cfg = gemm_launch(x.device)
     grid = (triton.cdiv(x2.shape[0], cfg.block_m), triton.cdiv(out_features, cfg.block_n))
+    packed_weight, q_stride = _flat_operand(qweight)
+    codebook, code_stride = _codebook_view(quant_state, x.device)
+    if bias is not None:
+        bias_arg, bias_stride = _flat_operand(bias)
+    else:
+        bias_arg, bias_stride = x, 1
+
+    absmax = quant_state.absmax
+    compressed = absmax.dtype == torch.uint8
+    nested_code = nested_scale = offset = x
+    nested_code_stride = nested_scale_stride = 1
+    nested_bs = 1
+    if compressed:
+        code, nested, offset, nested_bs = _compressed_scale_metadata(quant_state)
+        if (
+            absmax.numel() > 0
+            and code.numel() >= 256
+            and code.dtype == torch.float32
+            and nested.dtype == torch.float32
+            and code.device == absmax.device == nested.device
+            and isinstance(offset, torch.Tensor)
+            and offset.ndim == 0
+            and offset.dtype == torch.float32
+            and offset.device == absmax.device
+        ):
+            absmax_arg, absmax_stride = _flat_operand(absmax)
+            nested_code, nested_code_stride = _flat_operand(code)
+            nested_scale, nested_scale_stride = _flat_operand(nested)
+        else:
+            # Preserve the portable fallback for non-standard compressed state.
+            absmax_arg = _absmax_fp32(quant_state)
+            absmax_stride = 1
+            compressed = False
+    else:
+        absmax_arg, absmax_stride = _flat_operand(absmax)
+
+    blocksize = int(quant_state.blocksize)
+    am_blocks = (
+        cfg.block_k // blocksize
+        if blocksize > 0
+        and cfg.block_k % blocksize == 0
+        and in_features % blocksize == 0
+        else 0
+    )
+    if am_blocks and (am_blocks & (am_blocks - 1)):
+        # tl.arange requires a power-of-two extent; otherwise load per element.
+        am_blocks = 0
+    launch_kwargs = {"num_warps": cfg.num_warps, "num_stages": cfg.num_stages}
+    if compressed:
+        # Match the portable expansion's separate multiply and offset add.
+        launch_kwargs["enable_fp_fusion"] = False
     _bnb_4bit_gemm_kernel[grid](
-        x2, qweight.reshape(-1).contiguous(), _absmax_fp32(quant_state), _codebook(quant_state, x.device),
-        bias.contiguous() if bias is not None else x, out, x2.shape[0],
-        in_features, out_features, int(quant_state.blocksize),
-        cfg.block_m, cfg.block_n, cfg.block_k, bias is not None,
-        num_warps=cfg.num_warps, num_stages=cfg.num_stages,
+        x2, packed_weight, absmax_arg, codebook, bias_arg, out, x2.shape[0],
+        nested_code, nested_scale, offset,
+        stride_xm, stride_xk, q_stride, code_stride, bias_stride, absmax_stride,
+        nested_code_stride, nested_scale_stride,
+        in_features, out_features, blocksize,
+        cfg.block_m, cfg.block_n, cfg.block_k,
+        bias is not None, compressed, nested_bs, am_blocks,
+        **launch_kwargs,
     )
     return out.reshape(x.shape[:-1] + (out_features,))
 

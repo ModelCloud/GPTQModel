@@ -788,9 +788,11 @@ at::Tensor vptq_dequantize_cuda(
   const int64_t row_end = std::min(out_features, resolved_index_end * vector_len);
   const int64_t output_rows = row_end - row_start;
 
-  // An explicit target requests one direct conversion. The legacy FP32
-  // carrier keeps the codebook rounding, including its FP16 overflow escape.
-  const bool preserve_codebook_rounding = preserve_half_range && !out_dtype.has_value();
+  // preserve_half_range rounds each reconstructed codebook sum to the
+  // codebook storage dtype (keeping finite FP16 overflow values wide) before
+  // writing the requested output dtype. Without an explicit target the legacy
+  // FP32 carrier is retained.
+  const bool preserve_codebook_rounding = preserve_half_range;
   const auto target_dtype = out_dtype.has_value()
       ? *out_dtype
       : (preserve_codebook_rounding ? at::kFloat : centroids.scalar_type());
@@ -806,11 +808,15 @@ at::Tensor vptq_dequantize_cuda(
     using weight_t = scalar_t;
     if constexpr (std::is_same_v<weight_t, c10::Half> || std::is_same_v<weight_t, c10::BFloat16>) {
       if (preserve_codebook_rounding) {
-        launch_dequantize<float, weight_t, true>(out, indices, centroids, res_centroids,
-            outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
-            group_size, in_features, out_features, vector_len, outlier_size,
-            outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
-            row_start, output_rows);
+        // Round to the codebook dtype, then cast once to the requested output
+        // dtype inside the kernel so no second full-size weight copy is staged.
+        AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out.scalar_type(), "vptq_dequantize_out_rounded", [&] {
+          launch_dequantize<scalar_t, weight_t, true>(out, indices, centroids, res_centroids,
+              outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
+              group_size, in_features, out_features, vector_len, outlier_size,
+              outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
+              row_start, output_rows);
+        });
         return;
       }
     }

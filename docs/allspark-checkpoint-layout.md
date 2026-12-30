@@ -39,6 +39,26 @@ policy).  A 64-K restore block spans at most two groups, so it caches their
 the smem transpose; this avoids a second dense-RHS pass.  Biased calls remain
 on the fused MMA epilogue.
 
+## CUDA W8A16 dispatch and scratch contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | W8A16 `A @ dequant(code, scale, zero)` with FP32 accumulation, optional bias added before the single narrowing cast, and a bounded dequantized-RHS cuBLAS fallback for unbiased large batches |
+| Regimes | M 1..16 decode, M 512..16385 prefill; K multiple of 16, N multiple of 16 (padded to 32 in the N32K16 layout); group size -1/K or 32/64/128 dividing K; FP16 and BF16 |
+| Dispatch domain | Explicit `BACKEND.ALLSPARK`, GPTQ/AWQ 8-bit, `desc_act=False`, symmetric; NVIDIA compute capability 80..120. `M > cublas_m_threshold` (default 1024, Ada 16384 when threshold is default) and `bias=None` route to cuBLAS; grouped cuBLAS additionally requires M >= 2048. All other calls use fused split-K MMA. AUTO format rank is 0, so selection is explicit. |
+| Layouts | Packed `qweight` is N32K16 uint8 `(N32, K)`; scales/zeros are group-major `(groups, N32)` or 1-D per-channel; checkpoint tensors remain the persistent source. |
+| Numerics | FP32 accumulation and one cast to the activation dtype. The cuBLAS fallback dequantizes output-column tiles into the activation dtype before the GEMM; each output column is computed by one GEMM, so tiling changes only the scratch layout. For BF16, `CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION` is set for the tiled calls and the prior math mode restored afterwards. FP16 range repair runs after all cuBLAS tiles. Independent FP64 oracle gate is 2e-3 relative/absolute plus one output-dtype ULP. |
+| Determinism | Fixed column-tile order and fixed split-K reduction order; repeated calls and tiled versus full-RHS paths are deterministic within the stated tolerance. |
+| Arch coverage | Compiled for SM80..SM120; measured in this change on SM89 (RTX 4090) and SM120 (RTX 5090). SM80/90 are compiled but not run here. |
+| Resources | Split-K `C_tmp` exists only when `grid_z > 1` and is zero bytes when the tile grid covers at least five SM waves. The cuBLAS dequantized RHS is capped by `max_scratch_bytes` (default 32 MiB); 4096 x 11008 FP16 uses 28.75 MiB. No persistent dense/dequantized cache; one per-call `torch::empty` workspace. |
+| Runtime contract | Same current CUDA stream, graph-capture safe, no host synchronization in the tile loop; selectable with the optional `max_scratch_bytes` argument (`1 << 40` restores the full-RHS path). |
+| Selectability | Explicit backend or the public `allspark_gemm(..., max_scratch_bytes=...)` argument; no environment switches. |
+
+The lifecycle diagrams, before/after table, and measured memory/latency are in
+[AllSpark CUDA scratch](kernel-scratch-lifecycle.md#allspark-cuda-scratch).
+The regression is `tests/test_allspark_scratch_memory.py`; the benchmark is
+`scripts/bench_allspark_native_scratch.py`.
+
 ## Current flow
 
 ```mermaid
@@ -137,7 +157,8 @@ stateDiagram-v2
 - [Fusion kernel inventory](fusion-kernel-inventory.md)
 - Numerics follow the Torch-oracle contract for every changed path; the
   AllSpark oracles live in `tests/test_allspark_linear.py`,
-  `tests/test_allspark_awq.py` and `tests/test_allspark_awq_cuda.py`.
+  `tests/test_allspark_awq.py`, `tests/test_allspark_awq_cuda.py` and
+  `tests/test_allspark_scratch_memory.py`.
 
 ## CUDA FP16 reconstructed coefficients
 

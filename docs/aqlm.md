@@ -177,7 +177,7 @@ The first version provides only the portable Torch decoder `AQLMLinear`
 | Dispatch | `METHOD.AQLM` and `FORMAT.AQLM` select `BACKEND.AQLM_TORCH`; supported on CPU, CUDA, and ROCm. |
 | Persistent state | Only `codebooks`, `codes`, `scales`, and optional `bias`. No persistent dense weight cache is retained. |
 | Shapes | `in_features` must be divisible by `in_group_size`; no padding is applied. Output width and batch size are unrestricted. |
-| Forward | Decodes bounded output-row tiles in wide precision, multiplies each tile, and releases the transient weight before the next tile. Tiles target at most 1,048,576 decoded values, with a minimum of one output row. |
+| Forward | Decodes bounded output-row tiles in wide precision, multiplies each tile, and releases the transient weight before the next tile. Tiles target at most 1,048,576 decoded values, with a minimum of one output row. Small outputs concatenate once; larger outputs stage two tiles at a time into one preallocated output. |
 | Reduction and bias | Accumulates at FP32 or wider and adds the stored bias once after the reduction. If a LoRA adapter is present, its delta is added before casting to the input dtype. |
 | Dtype | Supports FP16, BF16, and FP32. The [forward dtype contract](forward-dtype-lock.md) applies: the first forward fixes the activation dtype, outputs use the input dtype, and stored buffer dtypes are frozen after the first forward. |
 | Runtime | Eager Torch only. Graph capture, `torch.compile`, and training are not supported. Empty batches bypass decoding. |
@@ -191,12 +191,19 @@ default greedy search scales only one weight row chunk at a time and releases
 the initial error plane before the group loop.  `torch.isfinite` checks run on
 row chunks so they do not allocate a full `abs` plane, code packing signs one
 private int64 copy, and `decode_aqlm_weight` unpacks and writes bounded 1M-value
-row tiles directly into a preallocated output instead of accumulating a tile
-list and concatenating it.  `AQLMLinear` still decodes bounded output-row tiles
-and retains only packed codebooks, codes, scales and optional bias.
+row tiles directly into a preallocated output.  Inference decode keeps the
+stored codebook dtype on accelerators when addition into the work dtype is
+exact, converts scales once per call, and releases each selected codebook
+plane before the next one; CPU keeps the FP32 codebook work copy for speed.
+`AQLMLinear` decodes bounded output-row tiles, stages larger outputs into one
+preallocated plane in two-tile concatenation batches, and retains only packed
+codebooks, codes, scales and optional bias.
 
 Peak memory and latency measurements, the before/after lifecycle, and the
-scratch contract are documented in [AQLM quantization scratch](kernel-scratch-lifecycle.md#aqlm-quantization-scratch).
+scratch contracts are documented in
+[AQLM quantization scratch](kernel-scratch-lifecycle.md#aqlm-quantization-scratch)
+and
+[AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch).
 
 ## Quantization and inference flow
 

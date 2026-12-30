@@ -26,3 +26,6 @@ GPT-QModel changes:
     the kernel and enabled OS XSAVE state
   * size the OpenMP region from PyTorch's intra-op thread count so
     `torch.set_num_threads()` is honored when `OMP_NUM_THREADS` is unset
+  * bound the FP64 range-recovery scratch to one reusable 64 MiB activation
+    row buffer and one reusable 128-column decoded tile instead of
+    materialising the full `[M, K]` activation and expanded zero/scale planes

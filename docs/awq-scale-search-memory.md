@@ -207,18 +207,18 @@ Perplexity on the same 1B model (wikitext-2 test, 8 x 2048 chunks) keeps the
 expected ordering after the fix: FP 12.575, RTN 15.891, GPTQ 14.036, AWQ
 13.752. AWQ is 13.5% below RTN and 2.0% below GPTQ.
 
-## CUDA weight statistics
+## Weight statistics
 
-For a large group of FP16 or BF16 projections on the same CUDA device,
-`weight_mean` processes contiguous slices of output rows. It normalizes the
-same weight groups in FP32, sums their channel values in FP64, and rounds only
-the completed mean to the source dtype. Row slicing works even with one
-weight group spanning the whole input row. CPU, mixed-device, and FP32
-statistics continue through the ordinary reduction.
+For a large group of FP16, BF16 or FP32 projections on the same CPU or CUDA
+device, `weight_mean` processes contiguous slices of output rows. It
+normalizes the same weight groups in FP32, sums their channel values in FP64,
+and rounds only the completed mean to the source dtype. Row slicing works even
+with one weight group spanning the whole input row. Mixed-device or
+non-floating-point statistics continue through the ordinary reduction.
 
 ```mermaid
 flowchart LR
-    A["weight_mean"] --> B{"Large same-device CUDA group in FP16 or BF16?"}
+    A["weight_mean"] --> B{"Large same-device CPU or CUDA group in FP16, BF16 or FP32?"}
     B -- "Yes" --> C["Normalize an output-row tile in FP32"]
     C --> D["Reduce into a channel vector in FP64"]
     D --> E["Release tile and continue"]
@@ -227,16 +227,24 @@ flowchart LR
     G --> F
 ```
 
-The old path reduced the full normalized matrix at once. A 4,096 × 4,096
-projection could allocate another 96 MiB of reduction workspace above its
-normalized matrix. Tiling limits the normal FP32 scratch to two million
-elements at a time, in addition to the backend's reduction workspace.
+The old path reduced the full normalized matrix at once. A 16,384 × 4,096
+FP32 projection copied and normalized 256 MiB of weights; the tiled path
+limits the normal FP32 scratch to two million elements (8 MiB) at a time.
 
 ## 3. Scale-search scratch allocation
 
-`activation_mean` takes magnitudes one chunk at a time and requests FP32
-accumulation from the reduction. A finite BF16 or FP32 sum that overflows
-still retries with FP64.
+`activation_mean` takes magnitudes one chunk at a time. On CUDA it uses an L1
+`torch.linalg.vector_norm`, which keeps a bounded reduction workspace instead
+of materializing the full chunk-wide `abs()` plane. Its result is bitwise
+equal to the previous `abs().sum(dim=0)` reduction on CUDA. CPU keeps the
+previous reduction because its L1 norm uses a different summation order. A
+finite BF16 or FP32 sum that overflows still retries with FP64 in one-million-
+element row tiles.
+
+`replay_mse` scores each replay chunk in one-million-element tiles rather than
+widening the entire chunk to FP64. FP16 subtraction and squaring run in FP32;
+BF16 and FP32 run in FP64. Each tile reduces to an FP64 scalar that accumulates
+into the candidate score.
 
 `_compute_best_scale` keeps one pristine master per projection. The
 combined size of the masters determines whether they reside with the
@@ -245,20 +253,38 @@ final restore copies the masters directly back into their projections.
 
 | Operation | Before | After |
 | --- | --- | --- |
-| Activation statistics | Widened a complete magnitude tile before reducing it | The reduction accumulates in FP32 |
+| Activation statistics | Built a chunk-wide `abs(x)` plane on CUDA | CUDA L1 vector norm; FP64 overflow retry in 1M-element tiles |
+| Weight statistics | Copied the full FP32 matrix; CPU groups were not tiled | 2M-element row tiles with FP64 channel accumulation |
+| Replay scoring | Widened the complete replay chunk to FP64 | 1M-element tiles accumulated into an FP64 scalar |
 | Host master creation | Copied each weight on its device and then moved the copy to the host | Copies the master directly to the host |
 | Host-backed candidate or final restore | Allocated a fresh device tensor for the uploaded weight | Copies directly into the existing projection |
 
 ```mermaid
 flowchart TD
-    A["_search_best_scale"] --> B["activation_mean reduces each magnitude chunk in FP32"]
+    A["_search_best_scale"] --> B["activation_mean: CUDA L1 norm or CPU chunk reduction"]
     B --> C["_compute_best_scale measures the master weight size"]
     C --> D{"Master size exceeds budget?"}
     D -- Yes --> E["Copy each master directly to the host"]
     D -- No --> F["Copy each master on the projection device"]
     E --> G["apply_scaled_weights copies into the projection and then multiplies"]
     F --> H["apply_scaled_weights multiplies the master into the projection"]
-    G --> I["Quantize and score the candidate"]
+    G --> I["Quantize and score the candidate in 1M-element replay tiles"]
     H --> I
     I --> J["restore_weights copies each master into its projection"]
 ```
+
+Measured on 2026-12-30 on a shared host with an idle RTX 4090 (SM89),
+`torch 2.15.0+cu132`, load average 13-29, CPU thread count 8. The full table
+and commands are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#awq-search-replay-and-statistics-scratch).
+The largest changes at columns=4096 were CUDA `activation_mean` FP32 from
+608.03 to 96.03 MiB, CUDA `weight_mean` FP32 from 352.03 to 24.06 MiB, and
+CUDA `replay_mse` BF16 from 1366.01 to 16.00 MiB; median latency also
+decreased. CPU `weight_mean` fell from 64.50 to 8.07 MiB, and CPU BF16
+`replay_mse` from 32.00 to 16.00 MiB.
+
+The regressions are in
+[tests/test_awq_search_scratch.py](../tests/test_awq_search_scratch.py), with
+independent FP64 replay and weight-statistics oracles plus allocation probes.
+The benchmark is
+[scripts/bench_awq_search_memory.py](../scripts/bench_awq_search_memory.py).

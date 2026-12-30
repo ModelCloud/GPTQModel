@@ -109,6 +109,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.chinese_clip.configuration.ChineseCLIPConfig": [
+        "chinese_clip"
+    ],
     "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
         "clipseg"
     ],
@@ -341,6 +344,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
         "grounding-dino"
+    ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
+        "groupvit"
     ],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": [
         "hiera"
@@ -769,6 +775,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.bart.configuration_bart.BartConfig": [
         "bart"
     ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig": [
+        "clip"
+    ],
     "gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config": [
         "idefics2"
     ],
@@ -783,6 +792,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetTDTConfig": [
         "parakeet_tdt"
+    ],
+    "gptqmodel.models.ports.native.siglip.configuration_siglip.SiglipConfig": [
+        "siglip"
+    ],
+    "gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config": [
+        "siglip2"
     ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
@@ -976,6 +991,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.segformer.configuration.SegformerConfig": [
         "segformer"
+    ],
+    "gptqmodel.models.ports.seggpt.configuration.SegGptConfig": [
+        "seggpt"
     ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"

@@ -70,6 +70,11 @@ def _mask_rows(logits: torch.Tensor, top_k: int) -> Tuple[torch.Tensor, torch.Te
     return deterministic_topk(logits.float(), top_k, dim=-1, largest=True)
 
 
+def _teacher_value_dtype(dtype: torch.dtype) -> torch.dtype:
+    """Rank FP64 teachers in FP64 and narrower logits in FP32."""
+    return torch.float64 if dtype == torch.float64 else torch.float32
+
+
 def _teacher_mask_from_logits(
     logits: torch.Tensor,
     top_k: int,
@@ -77,22 +82,29 @@ def _teacher_mask_from_logits(
     device: torch.device,
     dtype: torch.dtype,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Stream Top-K over 2-D logits while converting to ``(device, dtype)``."""
+    """Stream Top-K in teacher precision, then convert selected values to ``dtype``."""
     rows, experts = logits.shape
     values = torch.empty((rows, top_k), dtype=dtype, device=device)
     indices = torch.empty((rows, top_k), dtype=torch.int64, device=device)
     if rows == 0:
         return values, indices
+    ranking_dtype = _teacher_value_dtype(logits.dtype)
+    # MPS cannot hold FP64 logits, so rank those on their source device.
+    ranking_device = logits.device if ranking_dtype == torch.float64 and device.type == "mps" else device
+    narrows_values = ranking_dtype == torch.float64 and dtype == torch.float32
     step = max(1, _QESC_MASK_CHUNK_ELEMENTS // max(experts, 1))
     for start in range(0, rows, step):
         stop = min(start + step, rows)
-        chunk = logits[start:stop].to(device=device, dtype=dtype)
+        chunk = logits[start:stop].to(device=ranking_device, dtype=ranking_dtype)
         if not bool(torch.isfinite(chunk).all()):
             raise ValueError("QESC teacher logits contain non-finite values.")
         chunk_values, chunk_indices = _mask_rows(chunk, top_k)
-        values[start:stop].copy_(chunk_values)
+        converted_values = chunk_values.to(dtype=dtype)
+        if narrows_values and not bool(torch.isfinite(converted_values).all()):
+            raise ValueError("QESC teacher logits contain non-finite values.")
+        values[start:stop].copy_(converted_values)
         indices[start:stop].copy_(chunk_indices)
-        del chunk, chunk_values, chunk_indices
+        del chunk, chunk_values, converted_values, chunk_indices
     return values, indices
 
 
@@ -111,7 +123,7 @@ def qesc_teacher_mask(logits: torch.Tensor, top_k: int) -> Tuple[torch.Tensor, t
             f"QESC teacher top-k ({top_k}) exceeds the number of experts ({logits.shape[-1]})."
         )
     experts = logits.shape[-1]
-    value_dtype = torch.float64 if logits.dtype == torch.float64 else torch.float32
+    value_dtype = _teacher_value_dtype(logits.dtype)
     leading = logits.shape[:-1]
     if logits.ndim > 2 and not logits.is_contiguous():
         # Preserve the whole-tensor path for strided higher-rank inputs; the
@@ -238,7 +250,12 @@ def qesc_calibrate_router(
             teacher_logits, top_k, device=device, dtype=compute_dtype
         )
     else:
-        top_values = teacher_top_values.to(device=device, dtype=compute_dtype)
+        top_values = teacher_top_values
+        if top_values.dtype == torch.float64 and compute_dtype == torch.float32:
+            top_values = top_values.float()
+            if not _isfinite_all(top_values):
+                raise ValueError("QESC teacher top-k values contain non-finite values.")
+        top_values = top_values.to(device=device, dtype=compute_dtype)
         top_indices = teacher_top_indices.to(device=device, dtype=torch.int64)
         if top_indices.shape[1] != top_k:
             raise ValueError(

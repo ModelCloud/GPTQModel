@@ -264,9 +264,22 @@ class AwqGEMVFastLinear(AWQuantLinear):
 
         zeros = self._runtime_zeros().contiguous()
         scales = self.scales.contiguous()
-        # A biased layer asks the kernel to keep the complete reduction in FP32
-        # so the bias joins it before the single cast to the activation dtype.
-        wide_bias = self.bias is not None
+        # A biased layer adds the stored bias to the complete FP32 reduction
+        # before the single output rounding. When the activation is FP16 (the
+        # kernel's output dtype) and the bias is FP16/FP32, the native epilogue
+        # can fuse that add into the kernel and write the activation dtype
+        # directly, avoiding an FP32 output plane plus a host bias add and cast.
+        # A wider bias or a wider activation dtype keeps the FP32 output path.
+        bias = self.bias
+        fused_bias = (
+            bias is not None
+            and input_dtype == torch.float16
+            and bias.dtype in (torch.float16, torch.float32)
+            and bias.dim() == 1
+            and bias.shape[0] == self.out_features
+            and bias.is_contiguous()
+        )
+        wide_bias = bias is not None and not fused_bias
         if inputs_dim == 3 and batch_size < 8 and n_tokens == 1:
             out = awq_fast_gemv_forward_decode(
                 inputs,
@@ -278,16 +291,22 @@ class AwqGEMVFastLinear(AWQuantLinear):
                 self.in_features,
                 self.group_size,
                 fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
         else:
             out = awq_fast_gemm_forward_prefill(
-                inputs, self.qweight, scales, zeros, fp32_output=wide_bias
+                inputs,
+                self.qweight,
+                scales,
+                zeros,
+                fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
 
-        if self.bias is not None:
+        if bias is not None and not fused_bias:
             # ``out`` is the wide kernel result; add the stored bias
             # in place so only one allocation (the final cast) remains.
-            out.add_(self.bias)
+            out.add_(bias)
         out = out.to(dtype=input_dtype)
 
         if self.adapter:

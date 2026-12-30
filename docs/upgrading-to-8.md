@@ -34,7 +34,7 @@ still use a separate Triton operation in the same forward.
 
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
-| GPTQ INT3 | [Continuous 3-bit decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide FP32 output retains Triton when enabled. |
+| GPTQ INT2/3/4/8 | [Packed weight decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide INT3 FP32 output retains Triton when enabled. |
 | MXFP8 | CUDA decodes W8A16 weights for up to 16 rows and 32 MiB of weights. | Larger workloads prefer Triton when installed. |
 | W4A FP8 | Token packing, INT4 unpacking and packed grouped FP8 GEMM use CUDA. | NVFP4 has a separate packer. |
 | NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | CUDA handles W4A16 decode on SM89+. Larger prefills still prefer Triton. |

@@ -201,7 +201,15 @@ def decode_aqlm_weight(
         raise ValueError(f"AQLM decode out_dtype must be floating point, got {target_dtype}.")
 
     work_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
-    cb = codebooks.to(device=target_device, dtype=work_dtype)
+    # Keep the shared codebook in its stored dtype on accelerators when that
+    # dtype already adds exactly into the work dtype.  CPU mixed-dtype adds
+    # are slower, so CPU keeps the existing FP32 work copy.  The scale copy is
+    # small and stays outside the row loop to avoid one conversion per tile.
+    cpu = target_device.type == "cpu"
+    if cpu or torch.promote_types(codebooks.dtype, work_dtype) != work_dtype:
+        cb = codebooks.to(device=target_device, dtype=work_dtype)
+    else:
+        cb = codebooks.to(device=target_device)
     sc = scales.to(device=target_device, dtype=work_dtype)
 
     in_features = num_groups * in_group_size
@@ -224,7 +232,9 @@ def decode_aqlm_weight(
         # Move and unpack only the rows consumed by this tile.  The previous
         # path materialized an int64 index plane for the whole layer before
         # looping over row tiles.
-        indices = unpack_codebook_indices(codes[start:stop].to(device=target_device), bits)
+        indices = unpack_codebook_indices(
+            codes[start:stop].to(device=target_device), bits
+        )
         direct = target_dtype == work_dtype
         if direct:
             # Write FP32/FP64 target tiles straight into the output, avoiding a
@@ -240,6 +250,7 @@ def decode_aqlm_weight(
         for codebook_index in range(num_codebooks):
             selected = cb[codebook_index].reshape(codebook_size, in_group_size)[indices[:, :, codebook_index]]
             decoded.add_(selected)
+            del selected
         decoded.mul_(sc[start:stop].reshape(-1, 1, 1))
         if not direct:
             # ``copy_`` casts into the destination without a separate

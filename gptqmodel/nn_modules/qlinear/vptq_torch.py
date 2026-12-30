@@ -885,32 +885,45 @@ class VPTQLinear(WeightOnlyQuantLinear):
             limit = math.inf
         return bound < limit
 
-    def _forward_tile_rows(self, *, wide: bool = False) -> int:
+    def _forward_tile_rows(
+        self, *, wide: bool = False, per_element: Optional[int] = None
+    ) -> int:
         """Return the output-row count decoded by one forward tile."""
 
         # Budget for the gathered values, the contiguous tile and unpacked
         # indices. Use the padded input width, which is decoded before trim.
         stored_bytes = self.centroids.weight.element_size()
-        if wide:
-            # Arithmetic, outlier concatenation, and permutation can each
-            # hold two FP64 tiles at once.
-            two_wide_tiles = (
-                self.enable_residual or self.enable_norm or self.enable_outlier or self.enable_perm
-            )
-            per_element = 18 if two_wide_tiles else 10 + stored_bytes
-        else:
-            per_element = 10 if (self.enable_residual or self.enable_norm) else 2 * stored_bytes + 2
+        if per_element is None:
+            if wide:
+                # Arithmetic, outlier concatenation, and permutation can each
+                # hold two FP64 tiles at once.
+                two_wide_tiles = (
+                    self.enable_residual
+                    or self.enable_norm
+                    or self.enable_outlier
+                    or self.enable_perm
+                )
+                per_element = 18 if two_wide_tiles else 10 + stored_bytes
+            else:
+                per_element = (
+                    10
+                    if (self.enable_residual or self.enable_norm)
+                    else 2 * stored_bytes + 2
+                )
         columns = self.outlier_size + self.group_num * self.group_size
         budget = _VPTQ_FORWARD_TILE_BYTES // (per_element * columns)
         rows = min(_VPTQ_FORWARD_TILE_MAX_ROWS, budget)
         return max(self.vector_len, (rows // self.vector_len) * self.vector_len)
 
     def _forward_tile_bounds(
-        self, *, wide: bool = False
+        self, *, wide: bool = False, per_element: Optional[int] = None
     ) -> Optional[List[tuple[int, int, int, int]]]:
         """Return per-tile index-row and output-row bounds, or None if one tile."""
 
-        tile_indices = self._forward_tile_rows(wide=wide) // self.vector_len
+        tile_indices = (
+            self._forward_tile_rows(wide=wide, per_element=per_element)
+            // self.vector_len
+        )
         if self.num_indices <= tile_indices:
             return None
         bounds = []

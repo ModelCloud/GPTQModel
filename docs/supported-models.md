@@ -207,7 +207,12 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
+| [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [SigLIP Base](#siglip-base) | `siglip` |
+| [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [GroupViT image-text scoring](#groupvit-image-text-scoring) | `groupvit` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
+| [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -221,6 +226,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
+| [SegGPT ViT Large](#seggpt-vit-large) | `seggpt` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -1573,6 +1579,72 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+### CLIP ViT-B/32
+
+Use the [OpenAI CLIP ViT-B/32 safetensors conversion](https://huggingface.co/openai/clip-vit-base-patch32/tree/c237dc49a33fc61debc9276459120b7eac67e7ef)
+with the release tokenizer and image processing assets. The original PyTorch
+archive has noncontiguous weights that DataShoal rejects. Load the local
+snapshot with `model = GPTQModel.load(snapshot, device="cpu")`.
+
+Prepare an RGB image with `pixels = model.processor(image).pixel_values` and
+prompts with `tokens = model.tokenizer(["a cat", "a dog"], padding=True, return_tensors="pt")`.
+Pass `pixel_values=pixels`, `input_ids=tokens["input_ids"]` and
+`attention_mask=tokens["attention_mask"]` to `model.model` on the same device.
+Each row of `logits_per_image` scores the prompts in input order.
+
+Calibrate with image-only rows such as `dict(model.processor(image))`.
+GPTQ and plain AWQ pack the four attention and two MLP projections in each
+of 12 vision blocks. The text tower, embedding layers, norms, both output
+projections and logit scale stay dense. No AWQ scales are folded.
+
+### SigLIP Base
+
+[Google SigLIP Base patch 16](https://huggingface.co/google/siglip-base-patch16-224/tree/7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed)
+pairs a 224 by 224 image with text prompts. Load the paired checkpoint with
+`model = GPTQModel.load("google/siglip-base-patch16-224", device="cpu")`.
+For a PIL image, prepare `inputs = model.processor(images=image, text=["a photo of a dog", "a photo of a cat"], padding="max_length", return_tensors="pt")`.
+The text encoder pools the final position, so keep the released 64-token
+padding length. Use `model.model(**inputs).logits_per_image.sigmoid()`
+for independent scores per prompt. Tokenicer handles the text.
+
+Use image-only rows such as `dict(model.processor(images=image, return_tensors="pt"))`
+for calibration. Four-bit GPTQ and plain AWQ with group size 32 pack six
+projections in each of the 12 vision blocks. The pooling attention, text tower,
+patch and position embeddings, norms, and similarity parameters remain dense.
+This entry covers the paired SiglipModel checkpoint.
+
+
+### Chinese CLIP
+
+Download the [Chinese CLIP ViT-B/16 safetensors revision](https://huggingface.co/OFA-Sys/chinese-clip-vit-base-patch16/tree/f2a455dcf33a4efd2db7c1e02f7f431a70a4b0cd)
+including `config.json`, `preprocessor_config.json`, `vocab.txt` and
+`model.safetensors`. The main branch's PyTorch file includes a noncontiguous
+tensor that DataShoal rejects. Load the local snapshot with
+`model = GPTQModel.load(path, device="cpu")`. Assign
+`inputs = model.processor(images=image, text=["春节", "圣诞节"])`, then call
+`model.model(**inputs)` and read `logits_per_image`. Tokenicer handles
+the released BERT vocabulary.
+
+Calibrate with image-only rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
+projections in each vision layer. The text tower, embedding layers, norms,
+feature projections and logit scale stay dense. AWQ folds no scales.
+
+### GroupViT image-text scoring
+
+Load [NVIDIA GroupViT GCC-YFCC](https://huggingface.co/nvidia/groupvit-gcc-yfcc/tree/751f6d9a37c9e9e42ba527cc99d3c21b137bd2a3)
+with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", device="cpu", convert_bin=True)`.
+DataShoal converts the PyTorch ZIP checkpoint once. For a PIL image, prepare
+`inputs = model.processor(images=image, text=["a cat", "a dog"])` and read
+`model.model(**inputs).logits_per_image` with one column per prompt. Tokenicer
+handles the text. This port covers retrieval and zero-shot image classification.
+Pixel segmentation is outside its scope.
+
+Calibrate with image-only rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
+vision blocks. The two grouping operations, later vision stages, text encoder
+and projection heads stay dense. AWQ applies no scale folds.
+
 ### CLIPSeg RD64 refined
 
 [CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
@@ -1856,6 +1928,25 @@ the original size before thresholding at zero.
 Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
 projections across the final two Hiera blocks. The first ten blocks,
 transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
+
+### SegGPT ViT Large
+
+[BAAI SegGPT ViT Large](https://huggingface.co/BAAI/seggpt-vit-large/tree/77b179b5a1b50a48bd04ef3138804cfacc2ced73)
+predicts an RGB mask for a query image given one example image and its
+mask. Load it with `model = GPTQModel.load("BAAI/seggpt-vit-large", device="cpu")`.
+For PIL RGB images and a black and white prompt mask (0 and 255), call
+`inputs = model.processor(query, prompt_images=example, prompt_masks=mask)`.
+The processor resizes all three inputs to 448 × 448. Pass the inputs to
+`model.model(**inputs)` in the model's dtype. The lower 448 rows of
+`pred_masks` contain the normalized query mask. The default embedding type
+is instance. Semantic prompts use `embedding_type="semantic"` on the model.
+Custom patch masks, feature ensembles and training are unsupported.
+
+Use one such tensor dictionary per calibration example. GPTQ and plain
+AWQ quantize the fused QKV, attention output and two MLP projections in
+each of 24 encoder layers. The two streams merge after layer three.
+Relative position tables, embeddings, norms and the mask decoder stay
+dense. The port performs no AWQ scale folding.
 
 ### ViTMatte Small
 
@@ -4307,3 +4398,17 @@ flowchart LR
     C --> D["VitsLatentFlow"]
     D --> E["VitsVocoder waveform"]
 ```
+
+### SigLIP2 Base NaFlex
+
+Load [Google SigLIP2 Base NaFlex](https://huggingface.co/google/siglip2-base-patch16-naflex/tree/b53b807d3a2d5e2b3911292f2d69e5341cdc064c)
+with `model = GPTQModel.load("google/siglip2-base-patch16-naflex", device="cpu")`.
+For image and text scoring, pass an RGB image and candidate captions to
+`inputs = model.processor(images=image, text=captions, return_tensors="pt")`.
+Read `model.model(**inputs).logits_per_image` for the image-by-caption score matrix.
+
+For GPTQ and AWQ, use image-only processor outputs as calibration rows.
+Keep `pixel_values`, `pixel_attention_mask` and `spatial_shapes` together so that
+each image retains its patch grid and padding. The 12 vision blocks pack 72
+attention and MLP projections. Patch embeddings, attention pooling, text
+encoding and scoring stay dense. AWQ uses no scale folds.

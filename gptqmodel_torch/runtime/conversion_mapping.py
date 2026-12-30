@@ -2780,18 +2780,18 @@ def _build_checkpoint_conversion_mapping():
 
     mapping["sarvam_moe"] = mapping["qwen2_moe"].copy()
     mapping["sarvam_moe"] += [
-        WeightRenaming(r"^model\.word_embeddings\.", "model.embed_tokens."),
+        WeightRenaming(r"^model\.word_embeddings\.", "model.token_embedding."),
         WeightRenaming(r"\.attention\.", ".self_attn."),
         # GQA, so the fused rows `[q|k|v]` are split by each target's size
         WeightConverter(
             source_patterns="query_key_value",
-            target_patterns=["q_proj", "k_proj", "v_proj"],
+            target_patterns=["q", "k", "v"],
             operations=[Split(dim=0)],
         ),
-        WeightRenaming(r"\.self_attn\.dense\.", ".self_attn.o_proj."),
+        WeightRenaming(r"\.self_attn\.dense\.", ".self_attn.out."),
         WeightRenaming(r"\.self_attn\.query_layernorm\.", ".self_attn.q_norm."),
         WeightRenaming(r"\.self_attn\.key_layernorm\.", ".self_attn.k_norm."),
-        WeightRenaming(r"\.mlp\.gate\.expert_bias", ".mlp.gate.e_score_correction_bias"),
+        WeightRenaming(r"\.mlp\.gate\.expert_bias", ".mlp.router.e_score_correction_bias"),
     ]
     # Param2Moe checkpoints use the same original names as SarvamMoE
     mapping["param2moe"] = mapping["sarvam_moe"].copy()

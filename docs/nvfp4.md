@@ -166,7 +166,7 @@ flowchart TD
     E --> F["Global scale and bias"]
     F --> J{"FP32 tile is finite"}
     J -->|yes| I
-    J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
+    J -->|no| W["_scaled_wide_tile repeats reduction and bias in FP64"]
     W --> I
     WB --> I
     B -->|"no: CPU, FP32, unsupported kernel, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
@@ -281,7 +281,7 @@ flowchart TD
     B --> C["_mxfp8_w8a16_kernel scans the E8M0 scale bytes"]
     C --> D{"Tile has an exponent outside its activation dtype's exact range"}
     D -->|no| F["Use FP32 tensor-core accumulation and bias"]
-    D -->|yes| E["_mxfp8_wide_store recomputes packed products and bias in FP64"]
+    D -->|yes| E["_scaled_wide_tile recomputes packed products and bias in FP64"]
     E --> G["Round once to the output dtype"]
     F --> H{"BF16 or FP32 tile has a nonfinite result before output rounding"}
     H -->|yes| E

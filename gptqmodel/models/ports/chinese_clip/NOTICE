@@ -1,0 +1,6 @@
+Chinese CLIP is implemented from the dual encoder design described by
+Yang et al., Chinese CLIP (arXiv:2211.01335), using GPT-QModel's native
+bidirectional text encoder and CLIP vision tower.
+Behavioral reference: Transformers 5.26 ChineseCLIPModel.
+Configuration and weights: OFA-Sys/chinese-clip-vit-base-patch16
+safetensors revision f2a455dcf33a4efd2db7c1e02f7f431a70a4b0cd.

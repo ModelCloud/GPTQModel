@@ -30,23 +30,52 @@ __device__ Scalar convert(float f) {
 
 struct __align__(4 * sizeof(Scalar)) Group { Scalar v[4]; };
 
+#if COMPRESSED
 extern "C" __global__ void cutlass_bnb_decode(
-    const unsigned char* packed, const float* table, const float* scales,
-    Scalar* out, long long count) {
+    const unsigned char* packed, const float* table,
+    const unsigned char* absmax, const float* nested_code,
+    const float* nested_scale, const float* offset,
+    Scalar* out, long long count, long long stride) {
     // Packed nibbles run across row boundaries, including odd K.
     long long i = ((long long)blockIdx.x * blockDim.x + threadIdx.x) * 4;
     if (i >= count) return;
-    float scale = scales[i / BS];
+    long long block = i / BS;
+    // Separate rounding matches the portable scale expansion.
+    float scale = __fmul_rn(
+        nested_code[absmax[block]], nested_scale[block / NBS]) + *offset;
+    long long p = (i / 2) * stride;
     if (i + 4 <= count) {
-        unsigned a = packed[i / 2], b = packed[i / 2 + 1];
+        unsigned a = packed[p], b = packed[p + stride];
         Group decoded = {convert(table[a >> 4] * scale), convert(table[a & 15] * scale),
                          convert(table[b >> 4] * scale), convert(table[b & 15] * scale)};
         *(Group*)(out + i) = decoded;
     } else {
         for (; i < count; ++i) {
-            unsigned byte = packed[i / 2];
+            unsigned byte = packed[(i / 2) * stride];
             out[i] = convert(table[(i & 1) ? byte & 15 : byte >> 4] * scale);
         }
     }
 }
+#else
+extern "C" __global__ void cutlass_bnb_decode(
+    const unsigned char* packed, const float* table, const float* scales,
+    Scalar* out, long long count, long long stride) {
+    // Packed nibbles run across row boundaries, including odd K.
+    long long i = ((long long)blockIdx.x * blockDim.x + threadIdx.x) * 4;
+    if (i >= count) return;
+    float scale = scales[i / BS];
+    long long p = (i / 2) * stride;
+    if (i + 4 <= count) {
+        unsigned a = packed[p], b = packed[p + stride];
+        Group decoded = {convert(table[a >> 4] * scale), convert(table[a & 15] * scale),
+                         convert(table[b >> 4] * scale), convert(table[b & 15] * scale)};
+        *(Group*)(out + i) = decoded;
+    } else {
+        for (; i < count; ++i) {
+            unsigned byte = packed[(i / 2) * stride];
+            out[i] = convert(table[(i & 1) ? byte & 15 : byte >> 4] * scale);
+        }
+    }
+}
+#endif
 #endif

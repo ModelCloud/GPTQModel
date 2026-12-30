@@ -251,12 +251,13 @@ def _qesc_autograd_oracle(
     weight = initial_weight.to(device=device, dtype=compute_dtype).clone()
     student = student_inputs.to(device=device, dtype=compute_dtype)
     if teacher_top_indices is None:
-        logits = teacher_logits.to(device=device, dtype=compute_dtype)
+        ranking_dtype = torch.float64 if teacher_logits.dtype == torch.float64 else torch.float32
+        logits = teacher_logits.to(dtype=ranking_dtype)
         sorted_values, sorted_indices = torch.sort(
             logits, dim=-1, descending=True, stable=True
         )
-        top_values = sorted_values[..., :top_k]
-        top_indices = sorted_indices[..., :top_k]
+        top_values = sorted_values[..., :top_k].to(dtype=compute_dtype).to(device)
+        top_indices = sorted_indices[..., :top_k].to(device)
     else:
         top_values = teacher_top_values.to(device=device, dtype=compute_dtype)
         top_indices = teacher_top_indices.to(device=device, dtype=torch.int64)

@@ -19,6 +19,33 @@ _GLM_TIMESTAMPED = {"glm4v", "glm4v_moe"}
 _GLM_VISION = {"glm_ocr"} | _GLM_TIMESTAMPED
 
 
+def _save_model(model, dst, *, max_shard_size, save_original_format=None, state_dict=None):
+    if hasattr(model, "save_pretrained"):
+        kwargs = {"max_shard_size": max_shard_size}
+        if save_original_format is not None:
+            kwargs["save_original_format"] = save_original_format
+        if state_dict is not None:
+            kwargs["state_dict"] = state_dict
+        model.save_pretrained(dst, **kwargs)
+        return
+
+    from gptqmodel.reshard import ShardConfig
+
+    kwargs = {"shard": ShardConfig(layout="flat", max_shard_size=max_shard_size)}
+    if save_original_format is not None:
+        kwargs["save_original_format"] = save_original_format
+    if state_dict is not None:
+        kwargs["state_dict"] = state_dict
+    model.save(dst, **kwargs)
+
+
+def _save_processor(processor, dst):
+    if hasattr(processor, "save_pretrained"):
+        processor.save_pretrained(dst)
+    else:
+        processor.save(dst)
+
+
 def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
     if family == "exaone4_5":
         _exaone_source(path)
@@ -65,7 +92,14 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
 
         config_cls, model_cls = Qwen3VLMoeConfig, Qwen3VLMoeForConditionalGeneration
     if fourth:
+        from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import (
+            Qwen2VLImageProcessor as NativeQwen2VLImageProcessor,
+        )
+        from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import (
+            Qwen3VLVideoProcessor as NativeQwen3VLVideoProcessor,
+        )
         from gptqmodel.models.ports.qwen4.processing_qwen4 import Qwen4VLProcessor
+        from gptqmodel.models.ports.runtime import TokenizersBackend
 
         processor_cls = Qwen4VLProcessor
         if released_type == "qwen4":
@@ -209,7 +243,7 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
         key = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding"
         for i, shard in enumerate(state.pop(key + ".weight").chunk(2)):
             state[f"{key}.shard_{i}.weight"] = shard.contiguous()
-    model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not newer, state_dict=state)
+    _save_model(model, path / "source", max_shard_size="64KB", save_original_format=not newer, state_dict=state)
     if family in _QWEN4_ALIASES:
         config_path = path / "source/config.json"
         saved = json.loads(config_path.read_text())
@@ -241,17 +275,26 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
     vocab.update({str(i): i for i in range(len(vocab), 64)})
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tok,
-        pad_token="<pad>",
-        unk_token="<unk>",
-        extra_special_tokens={
-            "image_token": "<|image_pad|>",
-            "video_token": "<|video_pad|>",
-            "vision_start_token": "<|vision_start|>",
-            "vision_end_token": "<|vision_end|>",
-        },
-    )
+    special_tokens = {
+        "image_token": "<|image_pad|>",
+        "video_token": "<|video_pad|>",
+        "vision_start_token": "<|vision_start|>",
+        "vision_end_token": "<|vision_end|>",
+    }
+    if fourth:
+        tokenizer = TokenizersBackend(
+            tokenizer_object=tok,
+            pad_token="<pad>",
+            unk_token="<unk>",
+            extra_special_tokens=special_tokens,
+        )
+    else:
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_object=tok,
+            pad_token="<pad>",
+            unk_token="<unk>",
+            extra_special_tokens=special_tokens,
+        )
     kwargs = {
         "patch_size": 2,
         "temporal_patch_size": 2,
@@ -260,15 +303,19 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
     }
     processor = processor_cls(
         tokenizer=tokenizer,
-        image_processor=Qwen2VLImageProcessor(**kwargs),
-        video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
+        image_processor=(NativeQwen2VLImageProcessor if fourth else Qwen2VLImageProcessor)(**kwargs),
+        video_processor=(
+            NativeQwen3VLVideoProcessor
+            if fourth
+            else (Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)
+        )(**kwargs),
     )
-    processor.save_pretrained(path / "source")
+    _save_processor(processor, path / "source")
     if fourth and family != "qwen4_exp":
         source = path / "source"
         compat = source / "tokenizer-compat"
         compat.mkdir()
-        tokenizer.save_pretrained(compat)
+        _save_processor(tokenizer, compat)
         (source / "tokenizer.json").unlink()
         (source / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
     prompts = []
@@ -318,9 +365,9 @@ def _exaone_source(path):
 
     torch.manual_seed(438)
     model = tiny_model("exaone4_5").half().eval()
-    model.save_pretrained(path / "source", max_shard_size="64KB")
+    _save_model(model, path / "source", max_shard_size="64KB")
     processor = tiny_processor()
-    processor.save_pretrained(path / "source")
+    _save_processor(processor, path / "source")
     prompts = [
         processor(
             text=["t5 <|image_pad|> t9"],
@@ -389,13 +436,17 @@ def _glm_vision_source(path, family):
             **({} if ocr else {"image_size": 8}),
         },
     )
-    model = model_class._from_config(config, attn_implementation="eager").half().eval()
+    if hasattr(model_class, "_from_config"):
+        model = model_class._from_config(config, attn_implementation="eager").half().eval()
+    else:
+        config._attn_implementation = "eager"
+        model = model_class(config).half().eval()
     if moe:
         model.set_experts_implementation("eager")
         router = model.model.language_model.layers[1].mlp.gate.float()
         with torch.no_grad():
             router.e_score_correction_bias.copy_(torch.tensor([0.0, 0.35, -0.3, 0.05]))
-    model.save_pretrained(path / "source", max_shard_size="64KB", save_original_format=not moe)
+    _save_model(model, path / "source", max_shard_size="64KB", save_original_format=not moe)
     source_config = path / "source/config.json"
     config_data = json.loads(source_config.read_text())
     text = config_data["text_config"]
@@ -534,7 +585,12 @@ def _glm_fuse_reference_experts(state, count):
 
 def _glm_vision_packed_reference(path, device, family):
     config_class, model_class = _glm_vision_reference_classes(family)
-    config = config_class.from_pretrained(path / "source")
+    if hasattr(config_class, "from_pretrained"):
+        config = config_class.from_pretrained(path / "source")
+    else:
+        from gptqmodel.models.auto import MODEL_MAP
+
+        config = MODEL_MAP[family].loader.load_config(path / "source")
     state = _glm_unpacked_state(path / "packed", device)
     if family == "glm4v_moe":
         _glm_fuse_reference_experts(state, config.text_config.num_local_experts)
@@ -546,7 +602,12 @@ def _glm_vision_packed_reference(path, device, family):
             state[prefix + "gate_up_proj.weight"] = torch.cat([
                 state.pop(prefix + kind + ".weight") for kind in ("gate", "up")
             ])
-    model = model_class._from_config(config, attn_implementation="eager").to(device, torch.float16)
+    if hasattr(model_class, "_from_config"):
+        model = model_class._from_config(config, attn_implementation="eager")
+    else:
+        config._attn_implementation = "eager"
+        model = model_class(config)
+    model = model.to(device, torch.float16)
     if family == "glm4v_moe":
         model.set_experts_implementation("eager")
         for layer in model.model.language_model.layers[config.text_config.first_k_dense_replace:]:

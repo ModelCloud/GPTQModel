@@ -25,7 +25,9 @@ import pcre
 import pytest
 
 from gptqmodel.quantization.config import (
+    AAACConfig,
     ADMMQConfig,
+    AffineQuantConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
@@ -105,6 +107,36 @@ REJECTED = [
         lambda: RPTQConfig(mse=2.0),
         "mse.norm",
         "remove `mse`",
+    ),
+    (
+        "affinequant-foem",
+        lambda: AffineQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "affinequant-g2ptq",
+        lambda: AffineQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "affinequant-jointq",
+        lambda: AffineQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "affinequant-moequant",
+        lambda: AffineQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "affinequant-gsq",
+        lambda: AffineQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
     ),
 ]
 
@@ -441,6 +473,16 @@ OPTION_MATRIX = [
     (ReCastConfig, "act_group_aware", True, False),
     (ReCastConfig, "damp_auto_increment", 0.01, 0.0),
     (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
+    (AAACConfig, "desc_act", True, False),
+    (AAACConfig, "sym", True, False),
+    (AAACConfig, "fallback", {"threshold": "1%"}, None),
+    (AffineQuantConfig, "static_groups", True, False),
+    (AffineQuantConfig, "act_group_aware", True, False),
+    (AffineQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (AffineQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (AffineQuantConfig, "foem", True, None),
+    (AffineQuantConfig, "g2ptq", True, None),
+    (AffineQuantConfig, "gsq", {"enabled": True}, None),
 ]
 
 

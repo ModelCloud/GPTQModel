@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Construct the tiled NF28 representation directly from canonical groups."""
+"""ROCm-only tiled NF28 preparation from canonical groups."""
 
 import triton
 import triton.language as tl
@@ -20,30 +20,25 @@ def cutlass_word(P, row, word, ROW_STRIDE: tl.constexpr, BYTE_STRIDE: tl.constex
 
 
 @triton.jit
-def cutlass_reverse(x, HIP: tl.constexpr):
-    if HIP:
-        return tl.inline_asm_elementwise("v_bfrev_b32 $0, $1;", constraints="=v,v",
-                                         args=[x], dtype=tl.uint32, is_pure=True, pack=1)
-    else:
-        return tl.inline_asm_elementwise("brev.b32 $0, $1;", constraints="=r,r",
-                                         args=[x], dtype=tl.uint32, is_pure=True, pack=1)
+def cutlass_reverse(x):
+    return tl.inline_asm_elementwise("v_bfrev_b32 $0, $1;", constraints="=v,v",
+                                     args=[x], dtype=tl.uint32, is_pure=True, pack=1)
 
 
 @triton.jit
 def cutlass_canonical(P, E, k, n, BASE, ENTRIES, ROW: tl.constexpr,
-               BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr, ALIGNED: tl.constexpr,
-               HIP: tl.constexpr):
+               BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr, ALIGNED: tl.constexpr):
     lane = k % 8
     group = (k // 8) * 7
     w0 = cutlass_word(P, n, group, ROW, BYTE, ALIGNED)
     w1 = cutlass_word(P, n, group + 1, ROW, BYTE, ALIGNED)
     prefix = w0.to(tl.uint64) | (w1.to(tl.uint64) << 32)
-    meta = cutlass_reverse((prefix >> (5 * lane)).to(tl.uint32), HIP) >> 27
+    meta = cutlass_reverse((prefix >> (5 * lane)).to(tl.uint32)) >> 27
     bit = 40 + 23 * lane
     first = cutlass_word(P, n, group + bit // 32, ROW, BYTE, ALIGNED)
     last = cutlass_word(P, n, group + tl.minimum(bit // 32 + 1, 6), ROW, BYTE, ALIGNED)
     window = first.to(tl.uint64) | (last.to(tl.uint64) << 32)
-    mantissa = cutlass_reverse((window >> (bit % 32)).to(tl.uint32), HIP) >> 9
+    mantissa = cutlass_reverse((window >> (bit % 32)).to(tl.uint32)) >> 9
     bits = ((meta >> 4) << 31) | (((2 * BASE) + (meta & 15)) << 23) | mantissa
     escape = (w0 == 0) & ((w1 & 255) == 0)
     w2 = cutlass_word(P, n, group + 2, ROW, BYTE, ALIGNED)
@@ -62,11 +57,11 @@ def cutlass_microtiles(correction):
 @triton.jit
 def cutlass_tile(P, E, tile, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
-          ALIGNED: tl.constexpr, HIP: tl.constexpr):
+          ALIGNED: tl.constexpr):
     lane = tl.arange(0, 64)
     k = (tile // (N // 64)) * 64 + lane[:, None]
     n = (tile % (N // 64)) * 64 + lane[None, :]
-    bits, invalid = cutlass_canonical(P, E, k, n, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, invalid = cutlass_canonical(P, E, k, n, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED)
     delta = ((bits >> 23) & 255).to(tl.int32) - 2 * BASE
     correction = cutlass_microtiles(delta >> 4)
     flagged = tl.max((correction != 0).to(tl.int32), axis=1)
@@ -76,9 +71,9 @@ def cutlass_tile(P, E, tile, N: tl.constexpr, BASE, ENTRIES,
 @triton.jit
 def cutlass_scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
-          ALIGNED: tl.constexpr, HIP: tl.constexpr, TILES: tl.constexpr):
+          ALIGNED: tl.constexpr, TILES: tl.constexpr):
     tile = tl.program_id(0)
-    bits, _, _, flagged, invalid = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, _, _, flagged, invalid = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED)
     magnitude = bits & 0x7fffffff
     tl.store(Counts + tile, tl.sum(flagged, axis=0))
     nonzero = magnitude != 0
@@ -93,11 +88,11 @@ def cutlass_scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
 def cutlass_write(P, E, Prefix, High, Mid, Tail, Ids, Corrections, first_tile, first_id,
            N: tl.constexpr, BASE, ENTRIES,
            ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
-          ALIGNED: tl.constexpr, HIP: tl.constexpr):
+          ALIGNED: tl.constexpr):
     local_tile = tl.program_id(0)
     tile = local_tile + first_tile
     lane = tl.arange(0, 64)
-    bits, delta, correction, flagged, _ = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, delta, correction, flagged, _ = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED)
     offset = local_tile * 4096 + lane[:, None] * 64 + lane[None, :]
     upper = ((bits >> 16) & 32768) | ((delta & 15) << 11) | ((bits >> 12) & 2047)
     tl.store(High + offset, upper)

@@ -3,10 +3,8 @@
 
 """Real-model module-tree coverage for the Nemotron-H family.
 
-Transformers 5.22 renames the native tree root ``backbone`` -> ``model`` via
-the ``nemotron_h`` checkpoint conversion map, so the definition must resolve
-its decoder layers from ``model.layers`` and cover the native mixer
-projections.
+The package-owned Nemotron H decoder registers its layers at ``model.layers``.
+The definition must resolve that path and cover the native mixer projections.
 
 The multimodal Nemotron Omni checkpoint nests the same decoder under
 ``language_model.backbone``. Its definition previously kept a local, mixer-only
@@ -27,12 +25,11 @@ from gptqmodel.models.module_plan import ModulePlan
 
 
 def _tiny_nemotron_h_config():
-    from transformers.models.nemotron_h.configuration_nemotron_h import NemotronHConfig
+    from gptqmodel.models.ports.nemotron_h import NemotronHConfig
 
     return NemotronHConfig(
         vocab_size=128,
         hidden_size=64,
-        num_hidden_layers=2,
         num_attention_heads=4,
         num_key_value_heads=4,
         intermediate_size=128,
@@ -50,7 +47,7 @@ def _tiny_nemotron_h_config():
     )
 
 
-def test_nemotron_h_tree_root_matches_native_5_22_model_root():
+def test_nemotron_h_tree_root_matches_native_model_root():
     from gptqmodel.models.ports.nemotron_h import NemotronHForCausalLM
 
     assert NemotronHQModel.extract_layers_node() == ["model.layers"]

@@ -1,11 +1,24 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalize generic package configs at the native model constructor boundary."""
+"""Normalize external and generic package configs at the native model constructor boundary."""
 
 from functools import wraps
 
 from .configuration import ModelingConfig
-from .runtime import ConfigBase, ModelBase
+from .runtime import ModelBase
+
+
+def _config_implementation(config, attribute):
+    # Config serialization omits live backend choices, including those on nested configs.
+    implementation = getattr(config, attribute, None)
+    children = {
+        name: _config_implementation(child, attribute)
+        for name in getattr(config, "sub_configs", ()) or ()
+        if (child := getattr(config, name, None)) is not None
+    }
+    if children:
+        return {"": implementation, **children}
+    return implementation
 
 
 class TypedModelBase(ModelBase):
@@ -14,15 +27,21 @@ class TypedModelBase(ModelBase):
 
     @classmethod
     def _normalize_constructor_config(cls, config):
-        if isinstance(config, ConfigBase) and not isinstance(config, ModelingConfig):
-            family = cls.config_class
-            if family is not None and issubclass(family, ModelingConfig):
-                return family.from_dict(
-                    config.to_dict(),
-                    attn_implementation=config._attn_implementation,
-                    experts_implementation=config._experts_implementation,
-                )
-        return config
+        if isinstance(config, ModelingConfig):
+            return config
+        family = cls.config_class
+        if family is None or not issubclass(family, ModelingConfig):
+            return config
+        to_dict = getattr(config, "to_dict", None)
+        if not callable(to_dict):
+            return config
+
+        implementations = {}
+        for name in ("attn_implementation", "experts_implementation"):
+            implementation = _config_implementation(config, f"_{name}")
+            if implementation is not None:
+                implementations[name] = implementation
+        return family.from_dict(to_dict(), **implementations)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

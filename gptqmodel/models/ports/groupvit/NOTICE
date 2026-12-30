@@ -1,0 +1,5 @@
+GroupViT dual encoder implemented independently from Xu et al., GroupViT:
+Semantic Segmentation Emerges from Text Supervision (arXiv:2202.11094).
+Checkpoint shapes and behavioral validation with nvidia/groupvit-gcc-yfcc
+revision 751f6d9a37c9e9e42ba527cc99d3c21b137bd2a3 and Transformers 5.26.0.
+Reuses GPT-QModel's CLIP encoder components.

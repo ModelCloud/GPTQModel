@@ -403,6 +403,7 @@ class CDQuantLinear(WeightOnlyQuantLinear):
         )
 
     # ------------------------------------------------------------------ forward
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:

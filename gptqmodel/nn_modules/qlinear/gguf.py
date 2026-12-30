@@ -1437,7 +1437,7 @@ def _dequantize_sign_only_numpy(
     blocks = rows.reshape(*rows.shape[:-1], n_blocks, type_size)
     scales = np.ascontiguousarray(blocks[..., :2]).view(np.float16).astype(np.float32)[..., 0]
     sign_bits = np.unpackbits(blocks[..., 2:], axis=-1, bitorder="little")
-    weights = np.where(sign_bits == 1, scales[..., None], -scales[..., None]).astype(np.float32, copy=False)
+    weights = np.where(sign_bits, scales[..., None], -scales[..., None])
     return weights.reshape(*rows.shape[:-1], n_blocks * block_size)
 
 
@@ -1573,9 +1573,14 @@ def _dequantize_q4_k_numpy(qweight: np.ndarray) -> np.ndarray:
     dm = (dmin * mins.astype(np.float32)).reshape((-1, 8, 1))
 
     q = qs.reshape((-1, 4, 1, 32)) >> np.array([0, 4], dtype=np.uint8).reshape((1, 1, 2, 1))
-    q = (q & np.uint8(0x0F)).reshape((-1, 8, 32)).astype(np.float32)
+    q &= np.uint8(0x0F)
+    q = q.reshape((-1, 8, 32))
+    out = q.astype(np.float32)
+    del q
+    out *= d
+    out -= dm
 
-    return (d * q - dm).reshape(rows, -1)
+    return out.reshape(rows, -1)
 
 
 def _gguf_dequantized_shape(qweight: np.ndarray, tensor_qtype: str) -> tuple[int, ...]:
@@ -1594,8 +1599,13 @@ def _dequantize_q2_0_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["Q2_0"]["type_size"])
     d = blocks[:, :2].view(np.float16).astype(np.float32)
     qs = blocks[:, 2:].reshape(-1, 16, 1)
-    values = ((qs >> np.array([0, 2, 4, 6], dtype=np.uint8).reshape(1, 1, 4)) & 0x03).reshape(-1, 64)
-    return (d * (values.astype(np.int8) - 1).astype(np.float32)).reshape(output_shape)
+    values = qs >> np.array([0, 2, 4, 6], dtype=np.uint8).reshape(1, 1, 4)
+    values &= np.uint8(0x03)
+    out = values.reshape(-1, 64).astype(np.float32)
+    del values
+    out -= 1.0
+    out *= d
+    return out.reshape(output_shape)
 
 
 def _dequantize_tq1_0_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1603,19 +1613,29 @@ def _dequantize_tq1_0_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["TQ1_0"]["type_size"])
     qs, qh, d = blocks[:, :48], blocks[:, 48:52], blocks[:, 52:]
     d = d.view(np.float16).astype(np.float32)
-    qs0 = qs[:, :32].reshape(-1, 1, 1, 32) * np.array([1, 3, 9, 27, 81], dtype=np.uint8).reshape(1, 1, 5, 1)
-    qs1 = qs[:, 32:].reshape(-1, 1, 1, 16) * np.array([1, 3, 9, 27, 81], dtype=np.uint8).reshape(1, 1, 5, 1)
-    qh = qh.reshape(-1, 1, 1, 4) * np.array([1, 3, 9, 27], dtype=np.uint8).reshape(1, 1, 4, 1)
-    values = np.concatenate(
-        [
-            qs0.reshape(blocks.shape[0], -1),
-            qs1.reshape(blocks.shape[0], -1),
-            qh.reshape(blocks.shape[0], -1),
-        ],
-        axis=-1,
-    )
-    values = ((values.astype(np.uint16) * 3) >> 8).astype(np.int8) - 1
-    return (d * values.astype(np.float32)).reshape(output_shape)
+    n_blocks = blocks.shape[0]
+    factors = np.array([1, 3, 9, 27, 81], dtype=np.uint8)
+    codes = np.empty((n_blocks, 256), dtype=np.uint8)
+    qs0 = qs[:, :32].reshape(n_blocks, 1, 32) * factors.reshape(1, 5, 1)
+    codes[:, :160] = qs0.reshape(n_blocks, 160)
+    del qs0
+    qs1 = qs[:, 32:].reshape(n_blocks, 1, 16) * factors.reshape(1, 5, 1)
+    codes[:, 160:240] = qs1.reshape(n_blocks, 80)
+    del qs1
+    qh = qh.reshape(n_blocks, 1, 4) * np.array([1, 3, 9, 27], dtype=np.uint8).reshape(1, 4, 1)
+    codes[:, 240:] = qh.reshape(n_blocks, 16)
+    del qh
+    scaled = codes.astype(np.uint16)
+    del codes
+    scaled *= np.uint16(3)
+    scaled >>= np.uint16(8)
+    signed = scaled.astype(np.int8)
+    del scaled
+    signed -= np.int8(1)
+    out = signed.astype(np.float32)
+    del signed
+    out *= d
+    return out.reshape(output_shape)
 
 
 def _dequantize_tq2_0_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1623,17 +1643,27 @@ def _dequantize_tq2_0_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["TQ2_0"]["type_size"])
     qs, d = blocks[:, :64], blocks[:, 64:]
     d = d.view(np.float16).astype(np.float32)
-    values = ((qs.reshape(-1, 2, 1, 32) >> np.array([0, 2, 4, 6], dtype=np.uint8).reshape(1, 1, 4, 1)) & 0x03)
-    return (d * (values.reshape(-1, 256).astype(np.int8) - 1).astype(np.float32)).reshape(output_shape)
+    values = qs.reshape(-1, 2, 1, 32) >> np.array([0, 2, 4, 6], dtype=np.uint8).reshape(1, 1, 4, 1)
+    values &= np.uint8(0x03)
+    out = values.reshape(-1, 256).astype(np.float32)
+    del values
+    out -= 1.0
+    out *= d
+    return out.reshape(output_shape)
 
 
 def _dequantize_mxfp4_numpy(qweight: np.ndarray) -> np.ndarray:
     output_shape = _gguf_dequantized_shape(qweight, "MXFP4")
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["MXFP4"]["type_size"])
     d = _gguf_e8m0_to_fp32_half(blocks[:, :1])
-    qs = ((blocks[:, 1:].reshape(-1, 1, 16) >> np.array([0, 4], dtype=np.uint8).reshape(1, 2, 1)) & 0x0F)
+    qs = blocks[:, 1:].reshape(-1, 1, 16) >> np.array([0, 4], dtype=np.uint8).reshape(1, 2, 1)
+    qs &= np.uint8(0x0F)
     values = _GGUF_FP4_VALUES[qs].reshape(-1, 32)
-    return (d * values.astype(np.float32)).reshape(output_shape)
+    del qs
+    out = values.astype(np.float32)
+    del values
+    out *= d
+    return out.reshape(output_shape)
 
 
 def _gguf_ue4m3_to_fp32(values: np.ndarray) -> np.ndarray:
@@ -1652,9 +1682,15 @@ def _dequantize_nvfp4_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["NVFP4"]["type_size"])
     scales = _gguf_ue4m3_to_fp32(blocks[:, :4]).reshape(-1, 4, 1)
     qs = blocks[:, 4:].reshape(-1, 4, 8)
-    values = np.concatenate([qs & 0x0F, qs >> 4], axis=-1)
-    values = _GGUF_FP4_VALUES[values].reshape(-1, 64)
-    return (scales * values.reshape(-1, 4, 16).astype(np.float32)).reshape(output_shape)
+    codes = np.empty((qs.shape[0], 4, 16), dtype=np.uint8)
+    codes[:, :, :8] = qs & np.uint8(0x0F)
+    codes[:, :, 8:] = qs >> np.uint8(4)
+    values = _GGUF_FP4_VALUES[codes].reshape(-1, 4, 16)
+    del codes
+    out = values.astype(np.float32)
+    del values
+    out *= scales
+    return out.reshape(output_shape)
 
 
 def _dequantize_q5_k_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1675,11 +1711,19 @@ def _dequantize_q5_k_numpy(qweight: np.ndarray) -> np.ndarray:
     ql = qs.reshape((-1, 4, 1, 32)) >> np.array([0, 4], dtype=np.uint8).reshape((1, 1, 2, 1))
     qh = qh.reshape((-1, 1, 1, 32)) >> np.arange(8, dtype=np.uint8).reshape((1, 1, 8, 1))
 
-    ql = (ql & np.uint8(0x0F)).reshape((-1, 8, 32))
-    qh = (qh & np.uint8(0x01)).reshape((-1, 8, 32))
-    q = (ql | (qh << np.uint8(4))).astype(np.float32)
+    ql &= np.uint8(0x0F)
+    qh &= np.uint8(0x01)
+    ql = ql.reshape((-1, 8, 32))
+    qh = qh.reshape((-1, 8, 32))
+    qh <<= np.uint8(4)
+    ql |= qh
+    del qh
+    out = ql.astype(np.float32)
+    del ql
+    out *= d
+    out -= dm
 
-    return (d * q - dm).reshape(rows, -1)
+    return out.reshape(rows, -1)
 
 
 def _dequantize_q6_k_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1694,14 +1738,22 @@ def _dequantize_q6_k_numpy(qweight: np.ndarray) -> np.ndarray:
     d = (d * scales).reshape((-1, 16, 1))
 
     ql = ql.reshape((-1, 2, 1, 64)) >> np.array([0, 4], dtype=np.uint8).reshape((1, 1, 2, 1))
-    ql = (ql & np.uint8(0x0F)).reshape((-1, 8, 32))
+    ql &= np.uint8(0x0F)
+    ql = ql.reshape((-1, 8, 32))
     qh = qh.reshape((-1, 2, 1, 32)) >> np.array([0, 2, 4, 6], dtype=np.uint8).reshape((1, 1, 4, 1))
-    qh = (qh & np.uint8(0x03)).reshape((-1, 8, 32))
-
-    q = (ql | (qh << np.uint8(4))).astype(np.int16) - 32
-    q = q.reshape((-1, 16, 16)).astype(np.float32)
-
-    return (d * q).reshape(rows, -1)
+    qh &= np.uint8(0x03)
+    qh = qh.reshape((-1, 8, 32))
+    qh <<= np.uint8(4)
+    ql |= qh
+    del qh
+    q = ql.astype(np.int16)
+    del ql
+    q -= np.int16(32)
+    q = q.reshape((-1, 16, 16))
+    out = q.astype(np.float32)
+    del q
+    out *= d
+    return out.reshape(rows, -1)
 
 
 def _dequantize_q8_1_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1711,7 +1763,8 @@ def _dequantize_q8_1_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["Q8_1"]["type_size"])
     d = blocks[:, :2].view(np.float16).astype(np.float32)
     q = blocks[:, 4:].view(np.int8).astype(np.float32)
-    return (d * q).reshape(output_shape)
+    q *= d
+    return q.reshape(output_shape)
 
 
 def _dequantize_q8_k_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1721,7 +1774,8 @@ def _dequantize_q8_k_numpy(qweight: np.ndarray) -> np.ndarray:
     blocks = qweight.reshape(-1, _GGUF_TYPE_INFO["Q8_K"]["type_size"])
     d = blocks[:, :4].view(np.float32)
     q = blocks[:, 4:260].view(np.int8).astype(np.float32)
-    return (d * q).reshape(output_shape)
+    q *= d
+    return q.reshape(output_shape)
 
 
 _GGUF_RAW_NUMPY_DTYPES = {
@@ -1759,14 +1813,20 @@ def _dequantize_q5_0_numpy(data: np.ndarray) -> np.ndarray:
     d = blocks[:, :2].view(np.float16).astype(np.float32)
     qh = blocks[:, 2:6].view(np.uint32).reshape(-1)
     qs = blocks[:, 6:]
-    low = qs & np.uint8(0x0F)
-    high = qs >> np.uint8(4)
-    ql = np.concatenate([low, high], axis=1).reshape((-1, 32)).astype(np.uint16)
-    high_bits = (
-        (qh[:, None] >> np.arange(32, dtype=np.uint32)) & np.uint32(1)
-    ).astype(np.uint16)
-    q = (ql | (high_bits << np.uint16(4))).astype(np.int16) - 16
-    return (d * q.astype(np.float32)).reshape(rows.shape[0], -1)
+    codes = np.empty((blocks.shape[0], 32), dtype=np.uint8)
+    codes[:, :16] = qs & np.uint8(0x0F)
+    codes[:, 16:] = qs >> np.uint8(4)
+    bit_words = np.ascontiguousarray(qh).astype("<u4", copy=False)
+    bit_bytes = bit_words.view(np.uint8).reshape(blocks.shape[0], 4)
+    high_bits = np.unpackbits(bit_bytes, axis=1, bitorder="little")
+    high_bits <<= np.uint8(4)
+    codes |= high_bits
+    del high_bits
+    out = codes.astype(np.float32)
+    del codes
+    out -= 16.0
+    out *= d
+    return out.reshape(rows.shape[0], -1)
 
 
 def _dequantize_f8_e4m3_numpy(qweight: np.ndarray) -> np.ndarray:
@@ -1802,11 +1862,13 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
         type_size = _GGUF_TYPE_INFO["Q4_0"]["type_size"]
         blocks = rows.reshape(-1, type_size)
         d = blocks[:, :2].view(np.float16).astype(np.float32)
-        qs = blocks[:, 2:].reshape((-1, 1, 16))
-        low = qs & np.uint8(0x0F)
-        high = qs >> np.uint8(4)
-        q = np.concatenate([low, high], axis=1).reshape((-1, 32)).astype(np.int16) - 8
-        return (d * q.astype(np.float32)).reshape(rows.shape[0], -1)
+        qs = blocks[:, 2:]
+        out = np.empty((qs.shape[0], 32), dtype=np.float32)
+        out[:, :16] = qs & np.uint8(0x0F)
+        out[:, 16:] = qs >> np.uint8(4)
+        out -= 8.0
+        out *= d
+        return out.reshape(rows.shape[0], -1)
     if resolved_qtype == "Q5_0":
         return _dequantize_q5_0_numpy(np.asarray(data, dtype=np.uint8))
     if resolved_qtype == "Q8_0":
@@ -1820,7 +1882,8 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
         blocks = rows.reshape(-1, type_size)
         d = blocks[:, :2].view(np.float16).astype(np.float32)
         q = blocks[:, 2:].view(np.int8).astype(np.float32)
-        return (d * q).reshape(rows.shape[0], -1)
+        q *= d
+        return q.reshape(rows.shape[0], -1)
     if resolved_qtype == "Q2_0":
         return _dequantize_q2_0_numpy(np.asarray(data, dtype=np.uint8))
     if resolved_qtype == "Q4_K":
@@ -2574,19 +2637,11 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             and x_flat.dtype in (torch.float16, torch.bfloat16)
             and bias is not None
         ):
-            weight = self.dequantize_weight(
-                device=x_flat.device,
-                dtype=torch.float32,
-            )
             # CPU autocast would round the FP32 dot to BF16 before the bias
-            # can cancel it. Disable it only for the affected reduction.
-            if torch.is_autocast_enabled("cpu"):
-                with torch.autocast("cpu", enabled=False):
-                    output = torch.mm(x_flat.float(), weight)
-            else:
-                output = torch.mm(x_flat.float(), weight)
-            output = (output + bias.float()).to(x_flat.dtype)
-            return repair_nonfinite_linear_output(output, x_flat, weight, bias)
+            # can cancel it.  The wide fallback disables that autocast, adds
+            # the bias in place, and keeps the weight for the non-finite
+            # repair.
+            return self._forward_wide_dequant(x_flat, bias)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
             return self._forward_wide_dequant(x_flat, bias)
         weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
@@ -2821,6 +2876,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                             _dequantize_gguf_tensor_numpy(packed_chunk, self.gguf_tensor_qtype)
                         )
                     ).to(device=x_flat.device, dtype=weight_dtype)
+                    del packed_chunk
 
                 x_chunk = x_work[
                     :, start * self.gguf_block_size : end * self.gguf_block_size
@@ -2831,17 +2887,31 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 else:
                     # Low-precision operands use tensor cores on CUDA and the
                     # equivalent matrix path on ROCm, while out_dtype keeps
-                    # the accumulation and epilogue in FP32.
-                    output = torch.addmm(
+                    # the accumulation and epilogue in FP32.  Writing into the
+                    # existing output plane avoids allocating a second output
+                    # per chunk.
+                    torch.addmm(
                         output,
                         x_chunk,
                         weight_chunk.transpose(0, 1),
                         beta=0 if start == 0 else 1,
                         out_dtype=accum_dtype,
+                        out=output,
                     )
+                # Drop the decoded chunk before the next iteration allocates
+                # its replacement (and before the bias epilogue and cast), so
+                # at most one weight chunk is live at a time.
+                del weight_chunk
 
+        # The activation copy is no longer needed once the chunks have been
+        # consumed; release it before the bias epilogue and final cast.
+        del x_work
         if bias is not None:
-            output = output + bias.to(device=x_flat.device, dtype=accum_dtype)
+            bias_addend = bias.to(device=x_flat.device, dtype=accum_dtype)
+            if torch.is_grad_enabled() and (output.requires_grad or bias.requires_grad):
+                output = output + bias_addend
+            else:
+                output.add_(bias_addend)
 
         return output.to(target_dtype)
 

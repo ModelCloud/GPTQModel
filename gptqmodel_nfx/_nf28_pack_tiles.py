@@ -40,18 +40,23 @@ def prepare_tiles(packed, escapes, exp_base, n, k, *, stage_on_cpu=False):
             or escapes.ndim != 2 or escapes.shape[1] != 8 or escapes.device != packed.device
             or not 0 <= exp_base <= nf28.SPEC.max_exp_base):
         raise ValueError("invalid NF28 packed operands")
-    if (torch.version.hip or driver is None) and importlib.util.find_spec("triton") is None:
+    # NVIDIA uses native packing exclusively. Missing CUDA bindings let
+    # prepare_nf28_planes fall through to its portable tagged layout.
+    if torch.version.hip:
+        if importlib.util.find_spec("triton") is None:
+            return None
+    elif driver is None:
         return None
     tiles = k * n // 4096
     device = packed.device
     aligned = packed.data_ptr() % 4 == 0 and packed.stride(0) % 4 == 0 and packed.stride(1) == 1
-    args = (n, exp_base, escapes.shape[0], *packed.stride(), *escapes.stride(), aligned, bool(torch.version.hip))
     with torch.cuda.device(device):
         counts = torch.empty(tiles, dtype=torch.int32, device=device)
         status = torch.empty((3, tiles), dtype=torch.uint8, device=device)
-        if torch.version.hip or driver is None:
+        if torch.version.hip:
             from ._nf28_pack_triton import cutlass_scan, cutlass_write
 
+            args = (n, exp_base, escapes.shape[0], *packed.stride(), *escapes.stride(), aligned)
             cutlass_scan[(tiles,)](packed, escapes, counts, status, *args, tiles, num_warps=4, enable_fp_fusion=False)
 
             def write(size, buffers, start, first_id):

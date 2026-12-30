@@ -435,7 +435,12 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                     f"TwlaTorchLinear.pack: dim_r={dim_r} does not match "
                     f"in_features={self.in_features}."
                 )
-        if left is None or right is None:
+        if (left is None) != (right is None):
+            raise ValueError(
+                "TwlaTorchLinear.pack requires both `left` and `right` rotation "
+                "factors, or neither to use identity defaults."
+            )
+        if left is None:
             left = torch.eye(self.dim_l, dtype=torch.float32)
             right = torch.eye(self.dim_r, dtype=torch.float32)
         if self.dim_l * self.dim_r != self.in_features:

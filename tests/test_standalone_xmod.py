@@ -144,10 +144,10 @@ def test_xmod_base_release_checkpoint_geometry():
     with torch.device("meta"):
         model = StandaloneBert(config)
     geometries, packable = _source_shapes(model)
-    assert model.lm_head.decoder.weight is model.roberta.embeddings.word_embeddings.weight
+    assert model.lm_head.decoder.weight is model.roberta.embeddings.token_embedding.weight
     geometries.pop("lm_head.decoder.weight")
     assert (len(geometries), len(packable)) == (4090, 72)
     canonical = json.dumps(geometries, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(canonical).hexdigest() == "bed6c2529d296297768d258f43f97ab02de69563fb4696d3c4eea319f2a91b05"
+    assert hashlib.sha256(canonical).hexdigest() == "96480c3d985e57a8522062b1a55818839195828caed10db6f5b4eeb86b44ca15"
     with pytest.raises(ValueError, match="is_decoder=true"):
         StandaloneBert(dict(config, architectures=["XmodForMaskedLM"], is_decoder=False))

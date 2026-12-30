@@ -34,6 +34,10 @@ ALLSPARK_K_ALIGN = 16
 ALLSPARK_M_CUBLAS_THRESHOLD = 1024
 ALLSPARK_MIN_CAPABILITY = 80
 ALLSPARK_MAX_CAPABILITY = 120
+# Default ceiling for the cuBLAS fallback's dequantized-RHS workspace. The
+# native kernel tiles the output columns so one call never allocates more than
+# this budget (rounded to the 32-column dequant block, and at least one block).
+ALLSPARK_CUBLAS_SCRATCH_BUDGET_BYTES = 32 * 1024 * 1024
 
 
 def _allspark_root() -> Path:
@@ -261,7 +265,7 @@ def _prepare_bias(a: torch.Tensor, bias: torch.Tensor | None, n: int) -> torch.T
 
 def allspark_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tensor, n: int,
                   b_qzeros: torch.Tensor | None = None, bias: torch.Tensor | None = None,
-                  group_size: int = -1):
+                  group_size: int = -1, max_scratch_bytes: int | None = None):
     """W8A16 GEMM against weights already in N32K16 order.
 
     ``b_qzeros`` is the repacked ``zero_awq - 128`` buffer (see
@@ -270,7 +274,17 @@ def allspark_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tens
     ``bias`` is added to the FP32 accumulators before the single cast to the
     activation dtype. Adding it afterwards would round (and could overflow) the
     partial sum first; the kernel accepts an activation-dtype or FP32 buffer.
+
+    The large-M cuBLAS fallback dequantizes the RHS in output-column tiles.
+    ``max_scratch_bytes`` caps that per-call workspace (default 32 MiB, clamped
+    to at least one 32-column tile). It does not change the result math.
     """
+    if max_scratch_bytes is None:
+        max_scratch_bytes = ALLSPARK_CUBLAS_SCRATCH_BUDGET_BYTES
+    elif not isinstance(max_scratch_bytes, int) or isinstance(max_scratch_bytes, bool):
+        raise TypeError("max_scratch_bytes must be an integer or None")
+    elif max_scratch_bytes <= 0:
+        raise ValueError("max_scratch_bytes must be positive")
     bias = _prepare_bias(a, bias, n)
     device = a.device
     props = torch.cuda.get_device_properties(device)
@@ -288,4 +302,5 @@ def allspark_gemm(a: torch.Tensor, b_qweight: torch.Tensor, b_scales: torch.Tens
         b_qzeros is not None,
         True,
         bias,
+        max_scratch_bytes,
     )

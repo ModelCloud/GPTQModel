@@ -176,7 +176,7 @@ def test_fitq_cuda_recovers_subnormal_terms_in_a_mixed_activation_row():
     (
         (torch.float16, 2.0**-32, 2.0**15),
         (torch.float16, 2.0**13, 2.0**-7),
-        (torch.bfloat16, 2.0**126, 2.0**-126),
+        (torch.bfloat16, None, 2.0**-126),
         (torch.bfloat16, 2.0**-126, 2.0**125),
     ),
     ids=("fp16-weight-underflow", "fp16-weight-overflow", "bf16-weight-overflow", "bf16-reduction-overflow"),
@@ -187,8 +187,17 @@ def test_fitq_cuda_prefill_preserves_decoded_weight_range(dtype, unit, activatio
     result = replace(
         _result("t4", n, k), unit=unit, s_row=torch.ones(n, dtype=torch.float16), rot_in=1, rot_out=1
     )
+    if unit is None:
+        # Zero streams decode to -centre everywhere. Choose a magnitude in
+        # the finite FP32 interval that rounds to infinity in BF16.
+        unit = float.fromhex("0x1.ff8p127") / codec.get_code("t4").centre
+        result = replace(result, unit=unit, streams=torch.zeros_like(result.streams))
     unscaled = codec.dequantize_rotated_rows(result.streams, result.code, 1.0, result.s_row, n, k, 0, n)
-    weight = unscaled[:, 0].double() * unit
+    dense = unscaled.double() * unit
+    assert dense.float().isfinite().all()
+    if dtype == torch.bfloat16 and activation < 1.0:
+        assert dense.to(dtype).isinf().all()
+    weight = dense[:, 0]
     expected = (weight * activation).to(dtype).cuda()
     assert expected.isfinite().all()
     assert torch.count_nonzero(expected)

@@ -226,7 +226,19 @@ class AwqGEMVLinear(AWQuantLinear):
         # every split-K partial) in FP32. The bias then joins the wide sum and
         # the result is rounded once, instead of rounding the product first and
         # adding the bias to that already-rounded value.
-        wide_bias = self.bias is not None
+        # When the activation is already FP16 and the bias is FP16/FP32, the
+        # kernel can fuse that add into the FP32 reduction and write FP16
+        # directly, avoiding an FP32 output plane plus a host add and cast.
+        bias = self.bias
+        fused_bias = (
+            bias is not None
+            and input_dtype == torch.float16
+            and bias.dtype in (torch.float16, torch.float32)
+            and bias.dim() == 1
+            and bias.shape[0] == self.out_features
+            and bias.is_contiguous()
+        )
+        wide_bias = bias is not None and not fused_bias
         if inputs.shape[0] > 8:
             out = awq_gemmv2_forward(
                 inputs,
@@ -236,6 +248,7 @@ class AwqGEMVLinear(AWQuantLinear):
                 self.group_size,
                 self.split_k_iters,
                 fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
         else:
             out = awq_gemv_forward(
@@ -245,12 +258,13 @@ class AwqGEMVLinear(AWQuantLinear):
                 self.qzeros,
                 self.group_size,
                 fp32_output=wide_bias,
+                bias=bias if fused_bias else None,
             )
 
-        if self.bias is not None:
+        if bias is not None and not fused_bias:
             # ``out`` is the wide kernel result; add the stored bias
             # in place so only one allocation (the final cast) remains.
-            out.add_(self.bias)
+            out.add_(bias)
         out = out.to(dtype=input_dtype)
 
         if self.adapter:

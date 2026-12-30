@@ -101,7 +101,11 @@ the reduction. Those cast the exact codes to the activation dtype and divide
 them in place with the scale kept in FP32; the mixed-dtype op promotes to FP32,
 divides there and rounds once. That is the same arithmetic as
 `weight.float() / scale` followed by `.to(dtype)`, without the FP32 weight
-temporary or the transpose copy.
+temporary or the transpose copy.  Native NVIDIA block payloads instead use the
+one-pass decode and fused W8A16 product in
+[FP8 block-scale decode](fp8-block-scale-decode.md); the single-pass decode
+bounds its decoded weight and FP32 product with
+[output-column panels](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling).
 
 ```mermaid
 flowchart TD

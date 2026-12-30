@@ -279,7 +279,7 @@ class KimiMLAAttn(nn.Module):
             self.q_lora_rank = config.q_lora_rank
             self.qk_rope_head_dim = config.qk_rope_head_dim
             self.kv_lora_rank = config.kv_lora_rank
-            self.v_head_dim = config.v_head_dim
+            self.value_head_dim = config.v_head_dim
             self.qk_nope_head_dim = config.qk_nope_head_dim
             self.q_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
             self.use_nope = config.mla_use_nope
@@ -313,11 +313,11 @@ class KimiMLAAttn(nn.Module):
         self.kv_a_layernorm = KimiRMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.attn_heads * (self.q_head_dim - self.qk_rope_head_dim + self.v_head_dim),
+            self.attn_heads * (self.q_head_dim - self.qk_rope_head_dim + self.value_head_dim),
             bias=False,
         )
         self.out = nn.Linear(
-            self.attn_heads * self.v_head_dim,
+            self.attn_heads * self.value_head_dim,
             self.hidden_size,
             bias=False,
         )
@@ -326,7 +326,7 @@ class KimiMLAAttn(nn.Module):
 
         self.use_output_gate = config.mla_use_output_gate
         if self.use_output_gate:
-            projection_size = self.attn_heads * self.v_head_dim
+            projection_size = self.attn_heads * self.value_head_dim
             self.g_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
 
         self.rotary_emb = None
@@ -341,7 +341,7 @@ class KimiMLAAttn(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
         batch_size, seq_length = hidden_states.shape[:-1]
         query_shape = (batch_size, seq_length, -1, self.q_head_dim)
-        key_shape = (batch_size, seq_length, -1, self.qk_nope_head_dim + self.v_head_dim)
+        key_shape = (batch_size, seq_length, -1, self.qk_nope_head_dim + self.value_head_dim)
 
         if self.q_lora_rank is not None:
             q_states = self.q_b_proj(self.q_a_layernorm(self.q_a_proj(hidden_states)))
@@ -354,7 +354,7 @@ class KimiMLAAttn(nn.Module):
         k_pass, k_rot = torch.split(compressed_kv, [self.kv_lora_rank, self.qk_rope_head_dim], dim=-1)
 
         k_pass = self.kv_b_proj(self.kv_a_layernorm(k_pass)).view(key_shape).transpose(1, 2)
-        k_pass, value_states = torch.split(k_pass, [self.qk_nope_head_dim, self.v_head_dim], dim=-1)
+        k_pass, value_states = torch.split(k_pass, [self.qk_nope_head_dim, self.value_head_dim], dim=-1)
 
         k_rot = k_rot.view(batch_size, 1, seq_length, self.qk_rope_head_dim)
 
@@ -366,8 +366,8 @@ class KimiMLAAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.v_head_dim:
-            value_states = F.pad(value_states, [0, self.q_head_dim - self.v_head_dim])
+        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
+            value_states = F.pad(value_states, [0, self.q_head_dim - self.value_head_dim])
 
         attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
@@ -384,8 +384,8 @@ class KimiMLAAttn(nn.Module):
             **kwargs,
         )
 
-        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.v_head_dim:
-            attn_output = attn_output[:, :, :, : self.v_head_dim]
+        if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.value_head_dim:
+            attn_output = attn_output[:, :, :, : self.value_head_dim]
 
         attn_output = attn_output.reshape(batch_size, seq_length, -1).contiguous()
         if self.use_output_gate:
