@@ -176,6 +176,12 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "quik_qweight",
+    "quik_scales",
+    "quik_kept_weight",
+    "quik_perm",
+    "quik_inv_perm",
+    "quik_rows_sum",
     "squeezellm_qweight",
     "squeezellm_codebook",
     "squeezellm_rows",
@@ -190,6 +196,10 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "spqr_rows",
     "spqr_cols",
     "spqr_vals",
+    "slim_codes",
+    "slim_bits",
+    "slim_scales",
+    "slim_zeros",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -3044,6 +3054,19 @@ def ModelWriter(cls):
                     else str(quantize_config.weak_columns)
                 ),
             )
+        elif quant_method == METHOD.QUIK:
+            metadata_dict.update(
+                quant_method=METHOD.QUIK.value,
+                checkpoint_format=FORMAT.QUIK.value,
+                layout_version=quantize_config.layout_version,
+                quik_bits=str(quantize_config.bits),
+                quik_kept_columns=(
+                    "auto"
+                    if quantize_config.kept_columns is None
+                    else str(quantize_config.kept_columns)
+                ),
+                quik_activation_bits=str(quantize_config.activation_bits),
+            )
         elif quant_method == METHOD.RPTQ:
             metadata_dict.update(
                 quant_method=METHOD.RPTQ.value,
@@ -3141,6 +3164,20 @@ def ModelWriter(cls):
                 spqr_simplified_outliers=str(
                     bool(quantize_config.simplified_outliers)
                 ).lower(),
+            )
+        elif quant_method == METHOD.SLIM_LLM:
+            metadata_dict.update(
+                quant_method=METHOD.SLIM_LLM.value,
+                checkpoint_format=FORMAT.SLIM_LLM.value,
+                layout_version=quantize_config.layout_version,
+                slim_llm_bits=str(quantize_config.bits),
+                slim_llm_group_size=str(quantize_config.group_size),
+                slim_llm_use_sba=str(bool(quantize_config.use_sba)).lower(),
+                slim_llm_use_sqc=str(bool(quantize_config.use_sqc)).lower(),
+                slim_llm_salience_weight=str(quantize_config.salience_weight),
+                slim_llm_tau_radius=str(quantize_config.tau_radius),
+                slim_llm_tau_steps=str(quantize_config.tau_steps),
+                slim_llm_sba_tokens=str(quantize_config.sba_tokens),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
