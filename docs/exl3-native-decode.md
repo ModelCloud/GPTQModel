@@ -89,6 +89,10 @@ accumulation buffer is capped at 16 MiB per tile (64-1024 rows, rounded to
 expanded-weight branch above keeps one full-batch call so it does not
 reconstruct the weight once per tile, and the ROCm path is unchanged. See
 [EXL3 prefill row tiles](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release).
+The folded FP16/BF16 input-range guard uses the same row-tile budget for its
+rotated input, FP32 accumulation and per-row bound; calls below the budget or
+below 128 rows stay on the single-call path. See
+[EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles).
 
 Set `EXL3CUDAConfig(fused_gemm=True, fp16_gemv=False)` to pin Q4NX to packed
 GEMM. With `fused_gemm=True` and `fp16_gemv=True`, Q4NX can select GEMV while

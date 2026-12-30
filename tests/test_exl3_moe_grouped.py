@@ -207,6 +207,66 @@ def test_grouped_decode_graph_capture():
     assert torch.equal(captured, eager)
 
 
+def _peak_mib(fn):
+    for _ in range(2):
+        fn()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    out = fn()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - baseline) / 2**20, out
+
+
+def test_grouped_prefill_bounds_rotated_scratch():
+    """Large prefill chunks the rotated gate/up/down inputs without changing output."""
+    from gptqmodel.exllamav3.moe_grouped import build_grouped_experts, grouped_experts_forward
+
+    device = _device()
+    hidden, intermediate, experts = 2048, 2048, 8
+    generator = torch.Generator(device=device).manual_seed(441)
+    gate = _linear(_projection(hidden, intermediate, 2, "mul1", generator, device))
+    up = _linear(_projection(hidden, intermediate, 2, "mul1", generator, device))
+    down = _linear(_projection(intermediate, hidden, 2, "mul1", generator, device))
+    table = build_grouped_experts([gate] * experts, [up] * experts, [down] * experts, device)
+    assert table is not None
+
+    tokens, topk = 2048, 8
+    torch.manual_seed(442)
+    x = (torch.randn(tokens, hidden, device=device) * 0.1).bfloat16()
+    idx, w = _routes(tokens, experts, topk, 442)
+
+    def run(xx, ii, ww):
+        return grouped_experts_forward(table, xx, ii, ww, limit=LIMIT, activation_bound=BOUND)
+
+    peak_mib, out = _peak_mib(lambda: run(x, idx, w))
+    # Untiled rotated inputs hold three full routed-pair planes: 192 MiB at
+    # these shapes, plus 64 MiB BF16 down staging and 16 MiB FP32 output.
+    # Wave-aligned chunks cap the three rotated planes at ~64 MiB.
+    assert peak_mib < 200.0, f"grouped prefill kept full routed scratch: {peak_mib:.1f} MiB"
+
+    # Deterministic and independent of the chunk/group boundary and token batch.
+    assert torch.equal(out, run(x, idx, w))
+    assert torch.equal(out[:128], run(x[:128], idx[:128], w[:128]))
+
+    # The chunked launch loop stays CUDA Graph capture and replay safe.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(2):
+            run(x, idx, w)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = run(x, idx, w)
+    changed = (torch.randn(tokens, hidden, device=device) * 0.1).bfloat16()
+    x.copy_(changed)
+    graph.replay()
+    torch.cuda.synchronize()
+    assert torch.equal(captured, run(x, idx, w))
+
+
 def test_build_rejects_mixed_codebooks():
     from gptqmodel.exllamav3.moe_grouped import build_grouped_experts
 

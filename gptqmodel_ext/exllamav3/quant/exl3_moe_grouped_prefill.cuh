@@ -43,14 +43,16 @@ struct PrefillArgs
     const int* grp_expert;      // [cap] expert of group g
     const int* grp_start;       // [cap + 1]
     const int* ntiles;          // [1] live groups
+    int grp_begin;              // first group in this launch's chunk
+    int grp_end;                // exclusive end of this chunk (also clamped to *ntiles)
     int H, I;
     const int64_t* g_tr; const int64_t* g_su; const int64_t* g_sv;
     const int64_t* u_tr; const int64_t* u_su; const int64_t* u_sv;
     const int64_t* d_tr; const int64_t* d_su; const int64_t* d_sv;
     float limit, ps13, ps2;
-    half* xg;                   // [slots, H] rotated gate input
-    half* xu;                   // [slots, H] rotated up input
-    half* xr;                   // [slots, I] rotated down input
+    half* xg;                   // [chunk slots, H] rotated gate input, indexed by slot - slot_base
+    half* xu;                   // [chunk slots, H] rotated up input, indexed by slot - slot_base
+    half* xr;                   // [chunk slots, I] rotated down input, indexed by slot - slot_base
     float* yslot;               // [slots, H] probe rows only (unrounded fp32)
     __nv_bfloat16* yslot16;     // [slots, H] down output rows (BF16-rounded, half VRAM)
     // operator probe (null in normal runs): gate/up write unrounded fp32 [pairs, 2I] rows in pair
@@ -61,6 +63,24 @@ struct PrefillArgs
     const int* order;           // [slots] pair of slot s
 };
 
+// Exclusive upper bound of the groups this launch owns.  The down-projection
+// pairs two adjacent groups of the same expert, so when the next group is the
+// odd partner of the chunk's last group, include it in this chunk's rotate and
+// gate/up range.  The partner's own chunk skips its down pair through the
+// global parity, so the pairing matches the unchunked launch bit for bit.
+__device__ __forceinline__ int prefill_chunk_end(const PrefillArgs& a)
+{
+    const int total = *a.ntiles;
+    int g1 = a.grp_end < total ? a.grp_end : total;
+    if (g1 > a.grp_begin && g1 < total && a.grp_expert[g1] == a.grp_expert[g1 - 1])
+    {
+        int j = 0;
+        for (int k = g1 - 1; k > 0 && a.grp_expert[k - 1] == a.grp_expert[g1 - 1]; --k) ++j;
+        if ((j & 1) == 0) ++g1;  // the next group is this group's odd partner
+    }
+    return g1;
+}
+
 // ---------------------------------------------------------------------------------------------
 // rotate: grid (group capacity, ceil(H / 1024)), block 256; warp w owns 128-chunk blockIdx.y * 8 + w
 static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const PrefillArgs a)
@@ -69,16 +89,17 @@ static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const Prefil
     const int chunk = blockIdx.y * 8 + warp;
     if (chunk * 128 >= a.H) return;
     const int k0 = chunk * 128 + lane * 4;
-    const int total = *a.ntiles;
+    const int g1 = prefill_chunk_end(a);
+    const int slot_base = a.grp_start[a.grp_begin];
     const float rs = EXL3L_RSQRT128 * a.ps13;
-    for (int grp = blockIdx.x; grp < total; grp += gridDim.x)
+    for (int grp = a.grp_begin + blockIdx.x; grp < g1; grp += gridDim.x)
     {
         const int e = a.grp_expert[grp];
         const int p0 = a.grp_start[grp], p1 = a.grp_start[grp + 1];
         float sg[4], su[4];
         load4(reinterpret_cast<const half*>(a.g_su[e]) + k0, sg);
         load4(reinterpret_cast<const half*>(a.u_su[e]) + k0, su);
-        for (int p = p0; p < p1; ++p)
+        for (int p = p0, lp = p0 - slot_base; p < p1; ++p, ++lp)
         {
             float v[4], g[4], u[4];
             load4(a.x + (long long)a.pair_tok[p] * a.H + k0, v);
@@ -88,14 +109,14 @@ static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const Prefil
             had128(u, lane);
             #pragma unroll
             for (int j = 0; j < 4; ++j) { g[j] *= rs; u[j] *= rs; }
-            store4(a.xg + (long long)p * a.H + k0, g);
-            store4(a.xu + (long long)p * a.H + k0, u);
+            store4(a.xg + (long long)lp * a.H + k0, g);
+            store4(a.xu + (long long)lp * a.H + k0, u);
         }
         if (a.h_probe != nullptr && chunk * 128 < a.I)
         {
             float sd[4];
             load4(reinterpret_cast<const half*>(a.d_su[e]) + k0, sd);
-            for (int p = p0; p < p1; ++p)
+            for (int p = p0, lp = p0 - slot_base; p < p1; ++p, ++lp)
             {
                 float v[4];
                 load4(a.h_probe + (long long)a.order[p] * a.I + k0, v);
@@ -104,7 +125,7 @@ static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const Prefil
                 had128(v, lane);
                 #pragma unroll
                 for (int j = 0; j < 4; ++j) v[j] *= EXL3L_RSQRT128 * a.ps2;
-                store4(a.xr + (long long)p * a.I + k0, v);
+                store4(a.xr + (long long)lp * a.I + k0, v);
             }
         }
     }
@@ -266,11 +287,13 @@ __global__ void __launch_bounds__(NTHR, 2) cutlass_w13_kernel(const PrefillArgs 
     extern __shared__ __align__(128) uint8_t smem[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int nb = blockIdx.x;
-    const int total = *a.ntiles;
-    for (int grp = blockIdx.y; grp < total; grp += gridDim.y)
+    const int g1 = prefill_chunk_end(a);
+    const int slot_base = a.grp_start[a.grp_begin];
+    for (int grp = a.grp_begin + blockIdx.y; grp < g1; grp += gridDim.y)
     {
         const int e = a.grp_expert[grp];
         const int p0 = a.grp_start[grp];
+        const int p0_local = p0 - slot_base;
         const int M = min(a.grp_start[grp + 1] - p0, BM);
         if (M <= 0) continue;
         __syncthreads();  // the previous group's epilogue reads are done
@@ -278,10 +301,10 @@ __global__ void __launch_bounds__(NTHR, 2) cutlass_w13_kernel(const PrefillArgs 
         const uint16_t* tu = reinterpret_cast<const uint16_t*>(a.u_tr[e]) + (long long)nb * 8 * 16 * K;
         switch ((M + 15) >> 4)
         {
-            case 1: w13_group_mma<K, CB, 1>(smem, a, tg, tu, p0, M); break;
-            case 2: w13_group_mma<K, CB, 2>(smem, a, tg, tu, p0, M); break;
-            case 3: w13_group_mma<K, CB, 3>(smem, a, tg, tu, p0, M); break;
-            default: w13_group_mma<K, CB, 4>(smem, a, tg, tu, p0, M); break;
+            case 1: w13_group_mma<K, CB, 1>(smem, a, tg, tu, p0_local, M); break;
+            case 2: w13_group_mma<K, CB, 2>(smem, a, tg, tu, p0_local, M); break;
+            case 3: w13_group_mma<K, CB, 3>(smem, a, tg, tu, p0_local, M); break;
+            default: w13_group_mma<K, CB, 4>(smem, a, tg, tu, p0_local, M); break;
         }
         float* epi = reinterpret_cast<float*>(smem);
         __syncthreads();
@@ -319,7 +342,7 @@ __global__ void __launch_bounds__(NTHR, 2) cutlass_w13_kernel(const PrefillArgs 
             had128(v, lane);
             #pragma unroll
             for (int j = 0; j < 4; ++j) v[j] *= xrs;
-            store4(a.xr + (long long)slot * a.I + c0, v);
+            store4(a.xr + (long long)(slot - slot_base) * a.I + c0, v);
         }
     }
 }
@@ -392,6 +415,8 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
     const int al_chunk = lane >> 4;
     const int mt_live = (M + 15) >> 4;
     const int rows16 = mt_live * 16;
+    const int slot_base = a.grp_start[a.grp_begin];
+    const half* xr_base = a.xr - (long long)slot_base * ldx;
     const LaneWin<KB> lw(lane);
 
     auto load_stage = [&](int buf, int k0) {
@@ -402,7 +427,7 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
             const int r = i >> 4, c = i & 15;
             if (r >= rows16) break;
             const bool ok = r < M;
-            const half* src = ok ? a.xr + (long long)(p0 + r) * ldx + k0 + 8 * c : a.xr;
+            const half* src = ok ? xr_base + (long long)(p0 + r) * ldx + k0 + 8 * c : a.xr;
             cp_async16_zfill(smem + buf * A_BYTES + a_off(r, c), src, ok ? 16 : 0);
         }
         constexpr int CPR = T_ROW / 16;
@@ -488,7 +513,7 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
             }
             else
             {
-                store4(a.yslot + (long long)(p0 + r) * a.H + n0, v);
+                store4(a.yslot + (long long)a.order[p0 + r] * a.H + n0, v);
             }
         }
         __syncthreads();
@@ -501,15 +526,15 @@ __global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) cutlass_w2_kernel(const Pref
 {
     extern __shared__ __align__(128) uint8_t smem[];
     const int n_blk = blockIdx.x * EXL3P_W2_BN;
-    const int total = *a.ntiles;
-    for (int grp = blockIdx.y; grp < total; grp += gridDim.y)
+    const int g1 = prefill_chunk_end(a);
+    for (int grp = a.grp_begin + blockIdx.y; grp < g1; grp += gridDim.y)
     {
         const int e = a.grp_expert[grp];
         int j = 0;  // index of this group within its expert's contiguous run
         for (int k = grp; k > 0 && a.grp_expert[k - 1] == e; --k) ++j;
         if (j & 1) continue;  // the even partner owns it
         const int p0 = a.grp_start[grp];
-        const int pend = (grp + 1 < total && a.grp_expert[grp + 1] == e) ? a.grp_start[grp + 2] : a.grp_start[grp + 1];
+        const int pend = (grp + 1 < g1 && a.grp_expert[grp + 1] == e) ? a.grp_start[grp + 2] : a.grp_start[grp + 1];
         const int M = pend - p0;
         if (M <= 0) continue;
         const int16_t* te = reinterpret_cast<const int16_t*>(a.d_tr[e]);

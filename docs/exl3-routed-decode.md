@@ -98,3 +98,10 @@ DeepSeek V4.1 Flash also supports grouped routing for homogeneous `3inst`,
 `EXL3Config.kernel` before quantization to round each decoded codebook
 weight to FP16 before grouped GEMV. The option defaults to `False`.
 Grouped prefill GEMMs already use FP16 codebook weights.
+
+`exl3_moe_grouped` prefill chunks its rotated gate, up and down inputs by
+wave-aligned expert groups instead of allocating full routed-pair planes. The
+operator probe writes its unrounded FP32 down rows directly into the caller's
+buffer. The full BF16 down staging remains because combine adds each token's
+slots in route order. See
+[EXL3 grouped routed-expert prefill chunks](kernel-scratch-lifecycle.md#exl3-grouped-routed-expert-prefill-chunks).
