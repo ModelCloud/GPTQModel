@@ -77,9 +77,12 @@ constant. The module keeps `linear_mode == inference` and its packed buffers.
 Both decoders fill that local weight one bounded input-row tile at a time and
 broadcast each group's scale and zero row, instead of expanding full
 `[in, out]` metadata planes beside the output. The AVX512 decode uses an 8 MiB
-decode-dtype tile budget. The same CPU int4pack kernels also add a biased FP32
-product's bias in place on the wide plane and release the casting custom op's
-widened operands before the output cast; see
+decode-dtype tile budget, and the transformed AVX512 decode unpacks one 2 MiB
+packed-code row window at a time rather than a full `[out, in]` code plane.
+The untransformed checkpoint GPTQ fallback also decodes in bounded input-row
+tiles. The same CPU int4pack kernels add a biased FP32 product's bias in place
+on the wide plane and release the casting custom op's widened operands before
+the output cast; see
 [portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch).
 
 For `desc_act` ATen layers the runtime codes are in `ret_idx` order, so the

@@ -29,6 +29,7 @@ import functools
 
 import torch
 
+from ...utils.torch import _torch_right_shift
 from ._decode_dtype import decode_dtype_for_scales
 
 
@@ -322,6 +323,141 @@ def runtime_int4pack_dense_weight(
                     tile.add_(zero_row)
                     weight[start:stop].copy_(tile)
     return weight
+
+
+def bounded_checkpoint_gptq_weight(
+    module,
+    *,
+    num_itr: int = 1,
+    dtype: torch.dtype | None = None,
+) -> torch.Tensor | None:
+    """Decode a checkpoint-layout GPTQ weight in bounded row chunks.
+
+    ``TorchFusedLinear`` and ``TorchAtenLinear`` call their inherited
+    ``dequantize_weight`` for a grad-enabled forward before the fused layout
+    is installed (and while training). The base implementation materializes
+    the full ``[in_features, out_features]`` code plane, both gathered affine
+    planes and the difference/product planes beside the returned weight.
+    This decoder keeps the same arithmetic, dtype and autograd behaviour while
+    bounding every intermediate to one row chunk. It covers the continuous
+    4-bit checkpoint packing those kernels declare and returns ``None`` for any
+    layout it does not own so the caller falls back to the base decoder.
+    """
+
+    if int(getattr(module, "bits", 0)) != 4 or num_itr < 1:
+        return None
+    qweight = getattr(module, "qweight", None)
+    scales = getattr(module, "scales", None)
+    g_idx = getattr(module, "g_idx", None)
+    if not all(isinstance(tensor, torch.Tensor) for tensor in (qweight, scales, g_idx)):
+        return None
+    if qweight.dim() != 2 or scales.dim() != 2 or g_idx.dim() != 1:
+        return None
+    if qweight.device.type == "meta" or qweight.numel() == 0:
+        return None
+    pack_factor = int(getattr(module, "pack_factor", 0))
+    wf_neg_one = getattr(module, "wf_unsqueeze_neg_one", None)
+    dequant_dtype = getattr(module, "dequant_dtype", None)
+    maxq = getattr(module, "maxq", None)
+    if (
+        pack_factor <= 0
+        or not isinstance(wf_neg_one, torch.Tensor)
+        or dequant_dtype is None
+        or maxq is None
+    ):
+        return None
+    if dtype is None:
+        dtype = decode_dtype_for_scales(scales, module.bits)
+
+    total_rows = int(qweight.shape[0]) * pack_factor
+    total_cols = int(qweight.shape[1])
+    available_rows = min(total_rows, int(getattr(module, "in_features", total_rows)))
+    g_len = int(g_idx.shape[0])
+    if num_itr == 1:
+        if g_len != available_rows:
+            return None
+        out_rows = available_rows
+        iterations = [(0, out_rows, 0, total_cols)]
+    else:
+        if g_len % num_itr != 0:
+            return None
+        out_rows = g_len // num_itr
+        if out_rows == 0 or out_rows * num_itr > available_rows:
+            return None
+        out_dim = total_cols // num_itr
+        iterations = []
+        for index in range(num_itr):
+            src_start = index * out_rows
+            src_stop = src_start + out_rows
+            col_start = index * out_dim
+            col_stop = total_cols if index == num_itr - 1 else (index + 1) * out_dim
+            iterations.append((src_start, src_stop, col_start, col_stop))
+
+    zeros = module.unpack_zero_points()
+    wide = dtype != scales.dtype
+    scales_work = scales.to(dtype) if wide else scales
+    zeros_work = zeros.to(dtype) if wide else zeros
+    g_idx_long = g_idx.to(torch.int64) if g_idx.dtype != torch.int64 else g_idx
+    requires_grad = torch.is_grad_enabled() and any(
+        tensor.requires_grad for tensor in (qweight, scales, zeros)
+    )
+
+    dtype_bytes = _element_size(dtype)
+    # One unpacked-code byte plus at most two dtype-sized affine/product planes
+    # stay live per chunk. Autograd keeps an extra product plane per chunk.
+    scratch_per_element = 1 + (3 if requires_grad else 2) * dtype_bytes
+    out = torch.empty((out_rows, total_cols), dtype=dtype, device=qweight.device)
+
+    for src_start, src_stop, col_start, col_stop in iterations:
+        cols = col_stop - col_start
+        rows_per_tile = max(
+            1, _DENSE_DECODE_TILE_BYTES // max(1, cols * scratch_per_element)
+        )
+        rows_per_tile = max(
+            pack_factor, (rows_per_tile // pack_factor) * pack_factor
+        )
+        zeros_iter = zeros_work[:, col_start:col_stop]
+        scales_iter = scales_work[:, col_start:col_stop]
+        for start in range(src_start, src_stop, rows_per_tile):
+            stop = min(start + rows_per_tile, src_stop)
+            first_word = start // pack_factor
+            last_word = (stop + pack_factor - 1) // pack_factor
+            codes = torch.bitwise_and(
+                _torch_right_shift(
+                    qweight[first_word:last_word, col_start:col_stop]
+                    .unsqueeze(1)
+                    .expand(-1, pack_factor, -1),
+                    wf_neg_one,
+                ).to(dequant_dtype),
+                maxq,
+            ).reshape(-1, cols)
+            skip = start - first_word * pack_factor
+            codes = codes[skip : skip + (stop - start)]
+            group = g_idx_long[start:stop]
+            if wide:
+                value = codes.to(dtype)
+                del codes
+                if requires_grad:
+                    value = value - zeros_iter.index_select(0, group)
+                    value = value * scales_iter.index_select(0, group)
+                else:
+                    value.sub_(zeros_iter.index_select(0, group))
+                    value.mul_(scales_iter.index_select(0, group))
+            else:
+                diff = codes - zeros_iter.index_select(0, group)
+                del codes
+                if requires_grad:
+                    value = scales_iter.index_select(0, group) * diff
+                else:
+                    value = diff.to(dtype)
+                    del diff
+                    value.mul_(scales_iter.index_select(0, group))
+            row_start = start - src_start
+            out[row_start : row_start + (stop - start), col_start:col_stop].copy_(
+                value
+            )
+            del value
+    return out
 
 
 def rebuild_gptq_qweight(module) -> torch.Tensor:
