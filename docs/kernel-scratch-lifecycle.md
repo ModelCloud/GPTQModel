@@ -1825,6 +1825,65 @@ CPTC paths; the native FITQ and non-YAQA CPTC paths are untouched. Reproduce
 the GPU table with `PYTHONPATH=. python scripts/benchmark_cptc_fitq_forward_memory.py`.
 [Tests](../tests/kernels/test_cptc_fitq_forward_scratch.py)
 
+### CPTC native MMA split-K partial
+
+The native CPTC MMA kernel writes one FP32 partial per K-block split into a
+`[splits, rows, N]` tensor and reduces it with `output.sum(0)`. The split count
+was fixed at 16 for every shape, so the partial grew with `N`: at 11008
+outputs and 16 rows it held 11.4 MiB before the sum result. The split count is
+now bounded by an 8 MiB partial budget, with at least one and at most 16
+splits; the number of K-block groups per split is rounded up from the groups
+actually present.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["CPTCLinear.forward rows 1..17"] --> O2["cptc_mma"]
+        O2 --> O3["always 16 splits"]
+        O3 --> O4["partial: splits x rows x N FP32"]
+        O4 --> O5["output.sum(0)"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After"]
+        N1["CPTCLinear.forward rows 1..17"] --> N2["cptc_mma"]
+        N2 --> N3["max_splits = max(1, 8 MiB / rows*N*4)"]
+        N3 --> N4["splits = min(16, max_splits)"]
+        N4 --> N5["partial: splits x rows x N FP32"]
+        N5 --> N6["output.sum(0)"]
+    end
+```
+
+The kernel, launch geometry, scale application and accumulation inside a split
+are unchanged. Only the partition of K-block groups into splits changes, and
+the FP32 split reduction still runs on the same stream before the output is
+returned. Repeated calls for one shape are deterministic.
+
+| Path (RTX 4090, BF16) | Peak before | Peak after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: |
+| CPTC native 11008 x 4096, 16 rows | 11.42 MiB | 8.06 MiB | 0.296 ms | 0.292 ms |
+| CPTC native 11008 x 4096, 17 rows | 12.14 MiB | 8.57 MiB | 0.412 ms | 0.411 ms |
+| CPTC YAQA 11008 x 4096, 16 rows | 11.55 MiB | 10.38 MiB | 0.492 ms | 0.488 ms |
+| CPTC native 4096 x 4096, 16 rows (unchanged) | 4.25 MiB | 4.25 MiB | 0.124 ms | 0.124 ms |
+
+The 4096-wide rows keep 16 splits because their partial is already below the
+budget, so they exercise the unchanged control. Latency for the two direct
+rows is the interleaved 100-call median across the baseline and candidate
+extensions; the YAQA row is the 15-call script median. The measured differences
+are within run-to-run noise and no cell regresses. Peak is
+`torch.cuda.max_memory_allocated()` above the pre-call baseline.
+Reproduce with `scripts/benchmark_cptc_fitq_native_scratch.py` on each tree.
+[Tests](../tests/kernels/test_cptc_fitq_native_scratch.py)
+
+FITQ's residual native workspace was audited and left unchanged: above 64
+tokens `fitq_forward` decodes the `N x K` weight operand for the vendor GEMM
+and holds one `[M, N]` FP32 partial. Output-column tiling of that operand
+measured 0.19 -> 0.27 ms at 4096 x 4096, M=512, and capping the small-M split
+partial regressed M=64 from 0.070 to 0.086 ms on the same GPU. No bounded
+change without a latency regression was accepted for that path.
+
 ## FP8 W8A8 activation quantization scratch
 
 `TorchFP8Linear._quantize_input_for_scaled_mm` turns each activation row into
