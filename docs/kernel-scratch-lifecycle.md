@@ -9412,6 +9412,156 @@ Scratch contract:
   carriers and releases each decoded, delta and squared plane before the next
   chunk.  Non-NVFP4 modes retain the full decode.
 
+## OSTQuant training and fusion scratch
+
+OSTQuant in `gptqmodel/quantization/ost/` trains the orthogonal and scaling
+transformations with a straight-through fake-quantized student, then fuses the
+learned transforms into the source weights before the GPTQ solve. The previous
+implementation widened complete projections and outer matrices at once:
+
+- `fake_quantize_weight` converted the entire weight to FP32 and fit every
+  group in full-width chunks before allocating a second FP32 result plane and
+  casting back. With `mse > 0` on CUDA, the shrink search could also allocate
+  its default 256 MiB candidate workspace for a full-width batch.
+- `_layer_weight_tensors` held all seven FP32 effective projections together
+  before casting and fake-quantizing each one.
+- `effective_outer_parameters` widened the whole embedding and LM head
+  matrices at once, and `fuse_state` did the same while rotating them in place.
+- When the teacher cache was disabled, `train_ost_transforms` kept the full
+  teacher logits alive across the student forward before computing the
+  KL-Top loss.
+- `OstOptimizer.step` allocated out-of-place symmetrization, tangent-projection,
+  update and retraction planes on every step.
+
+Contiguous fake-quant weights are now split by complete input groups and
+bounded rows, at most 4M elements per tile, with the short tail group kept at
+its actual width. Small contiguous weights (at most the same 4M elements) keep
+the single-pass layout to avoid per-tile dispatch overhead. When `grid_budget`
+is unset, the MSE candidate workspace is capped at 32 MiB; candidate order,
+first-minimum tie breaking and the selected scale/zero are unchanged.
+Non-contiguous and strided inputs retain the previous column-major layout path
+so their reduction order stays identical.
+
+Each effective layer projection is folded, scaled, rotated, cast and
+fake-quantized in place before the next projection is widened. Outer embedding
+and head transforms tile rows at 4M elements into one output plane, and
+`fuse_state` rotates each row tile in place. Training compacts the teacher's
+top-k rows before the student forward and releases the full teacher logits;
+the cached and uncached paths share the same chunked KL loss. Optimizer
+symmetrization, Stiefel projection, update, QR retraction and orthogonality
+checks reuse or mutate owned planes instead of allocating a second full
+matrix.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-width FP32 scratch"]
+        FQ0["fake_quantize_weight"] --> FQ1["weight.float full FP32 plane"]
+        FQ1 --> FQ2["full-width group fit and FP32 result"]
+        LW0["_layer_weight_tensors"] --> LW1["all seven FP32 projections resident"]
+        LW1 --> LW2["cast all seven, then fake-quantize"]
+        OU0["effective_outer_parameters"] --> OU1["full embedding and head FP32 products"]
+        TR0["train_ost_transforms"] --> TR1["teacher logits held through student forward"]
+        OP0["OstOptimizer.step"] --> OP1["out-of-place symmetrize, project, update, retract"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row and group tiles"]
+        FQ3["fake_quantize_weight"] --> FQ4["4M-element row and group tiles<br/>32 MiB MSE candidate cap"]
+        FQ4 --> FQ5["storage-dtype output plane"]
+        LW3["_layer_weight_tensors"] --> LW4["one projection folded and rotated in place"]
+        LW4 --> LW5["cast and fake-quantize before the next"]
+        OU3["effective_outer_parameters"] --> OU4["4M-element row tiles into one output plane"]
+        OU4 --> OU5["fuse_state rotates rows in place"]
+        TR3["train_ost_transforms"] --> TR4["compact top-k, release full teacher logits"]
+        TR4 --> TR5["student forward and shared chunked KL loss"]
+        OP3["OstOptimizer.step"] --> OP4["in-place symmetrize, projection, update and retraction"]
+    end
+```
+
+### Measurement and contract
+
+Measured on 2026-12-30 on a shared host (AMD Eng Sample 100-000001458-01,
+640 logical CPUs, `/proc/loadavg` 52.5) with Python 3.14.4, Torch
+`2.15.0+cu132`, Triton 3.9.0, and an idle NVIDIA GeForce RTX 4090
+(49,140 MiB, driver 615.71.10, `CUDA_VISIBLE_DEVICES=0`). Peak live is the
+`TorchDispatchMode` storage probe over tensors created by the call, excluding
+resident inputs; CUDA peak is the `torch.cuda.max_memory_allocated` delta.
+Latency is the median from the alternating A/B protocol in
+`scripts/bench_ab.py` (5 rounds, 3 iterations, 1.5 s GPU warmup). The
+benchmark is `scripts/bench_ostquant_memory.py` with
+`--baseline-root` pointed at base commit `d80f3ba6c`.
+
+| Case | Live peak before -> after (MiB) | CUDA peak before -> after (MiB) | Latency before -> after |
+| --- | ---: | ---: | ---: |
+| `fake_quantize_weight` 4096x4096 FP16, `group_size=-1` | 256.1 -> **112.0** | 256.1 -> **112.0** | 1.43 -> 1.43 ms (within noise) |
+| `fake_quantize_weight` 2048x8192 FP16, group 128, `mse=2.4` | 383.6 -> **127.0** | 383.6 -> **127.0** | 129.8 -> **47.9 ms** (2.71x faster) |
+| `_layer_weight_tensors` 2048/8192 FP16, plain | 360.0 -> **216.0** | 360.0 -> **224.1** | 6.19 -> **5.71 ms** |
+| `_layer_weight_tensors` 2048/8192 FP16, fake-quant | 707.5 -> **232.9** | 707.5 -> **232.9** | 11.85 -> 11.93 ms (within noise) |
+| `effective_outer_parameters` 32768x2048 FP16 | 640.0 -> **288.0** | 648.1 -> **296.1** | 11.73 -> **11.37 ms** |
+| `project_stiefel` 2048x2048 FP32 | 48.0 -> **32.0** | 48.0 -> **40.1** | 0.725 -> 0.720 ms (within noise) |
+| `train_ost_transforms` 1 step, vocab 65536, seq 256, 4 layers FP16, uncached | 547.7 -> **483.7** | 547.7 -> **483.7** | 60.2 -> 67.3 ms (within 15.4% noise) |
+
+The CPU host was shared during the run (noise floors up to 300% on individual
+cases), so the CPU table reports stable peak-live numbers only. The CPU layer
+and outer cases use 1024/4096 and 16384x512 shapes:
+
+| Case | CPU live peak before -> after (MiB) |
+| --- | ---: |
+| `fake_quantize_weight` 4096x4096 FP16, plain | 256.1 -> **112.0** |
+| `fake_quantize_weight` 1024x2048 FP16, group 128, `mse=2.4` | 39.5 -> 39.5 |
+| `_layer_weight_tensors` 1024/4096 FP16, plain | 90.0 -> **54.0** |
+| `_layer_weight_tensors` 1024/4096 FP16, fake-quant | 176.9 -> **94.9** |
+| `effective_outer_parameters` 16384x512 FP16 | 80.0 -> **64.0** |
+| `project_stiefel` 1024x1024 FP32 | 12.0 -> **8.0** |
+| `train_ost_transforms` 1 step, vocab 8192, seq 128, 2 layers FP32 | 34.2 -> **30.4** |
+
+The CPU `mse=2.4` case is unchanged because the CPU default MSE budget is
+already 16 MiB; the CUDA default is 256 MiB.
+
+Scratch contract:
+
+- Contiguous fake-quant weights at most 4M elements keep the single-pass
+  layout; larger weights tile by complete input groups and bounded rows at
+  most 4M elements, with a short tail group at its actual width. Every tile
+  contains whole groups, so per-group min/max, scale/zero selection and the
+  straight-through gradient are independent of the tile boundary.
+- An unset `grid_budget` caps the fake-quant MSE candidate workspace at
+  32 MiB. Candidate order and the first-minimum tie break are unchanged;
+  outputs match explicit 0, 1 MiB, 16 MiB and 256 MiB budgets bitwise, and
+  large-weight plain and MSE outputs match the base tree bitwise.
+- Non-contiguous and strided inputs keep the previous column-major path so
+  reductions preserve their order; they still widen the full input once.
+- `_layer_weight_tensors` widens, folds, scales, rotates, casts and
+  fake-quantizes one projection at a time. The seven returned storage-dtype
+  projections match the base implementation bitwise.
+- Outer embedding and head transforms tile rows at 4M elements into one
+  storage-dtype output plane; single-tile inputs keep the direct path.
+  `fuse_state` rotates embedding and head row tiles in place. Results match
+  the FP64 oracle within 1e-5; FP16 output can differ from the untiled base by
+  a few ulps where a GEMM tile lands on the other side of a cast midpoint.
+- Teacher top-k extraction preallocates compact `[valid_tokens, top_k]` value
+  and index rows, releases full teacher logits before the student forward, and
+  both cached and uncached training share `_kl_top_cached_loss`. Masked chunks
+  and top-k ties match the independent stable-sort oracle and `kl_top_loss`.
+- `OstOptimizer.step` keeps the projection, update, QR retraction and
+  orthogonality-check math identical to the previous implementation while
+  reusing owned planes. No optimizer scratch survives the step.
+
+The regression is [tests/test_ostquant_memory.py](../tests/test_ostquant_memory.py).
+On unmodified base commit `d80f3ba6c`, 16 behavioral nodes fail: twelve
+scratch bounds (plain 256.1 MiB and MSE 191.0/383.6 MiB fake-quant against
+160 MiB; layer 90.0 MiB plain against 75 MiB and 176.9 MiB fake-quant against
+130 MiB; outer 160.0/168.1 MiB against 145 MiB; `project_stiefel` 48.0 MiB
+against 44 MiB), the teacher-logits liveness check on CPU and CUDA, the
+uncached-training CPU peak (80.0 MiB against 64.0 MiB cached), and the
+verification-logits liveness check. The remaining 26 parity and control nodes
+pass on base, except three new helper checks that require the added
+`_teacher_topk_bundle` / zero-valid-token guard. All 45 pass after the change.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -9444,6 +9594,19 @@ Scratch contract:
   reconstruction for return, and the objective is scored in 1M-element row
   chunks; exported codes, scales, zeros, replay and `avg_loss` stay bitwise
   identical.
+- OSTQuant fake quantization tiles contiguous weights at 4M elements with a
+  32 MiB default MSE candidate workspace; selected grids, quantized weights
+  and straight-through gradients stay bitwise identical to the previous
+  full-width path on large weights and explicit budgets.
+- OSTQuant effective layer projections are widened, folded, rotated, cast and
+  fake-quantized one at a time; outer embedding and head transforms tile rows
+  at 4M elements, and fusion rotates rows in place. No effective weight copy
+  survives the training or fusion step.
+- OSTQuant training compacts the teacher top-k before the student forward and
+  releases the full teacher logits; cached and uncached KL share the chunked
+  loss and no full-vocabulary teacher plane survives a micro-batch.
+- OSTQuant optimizer symmetrization, Stiefel projection, update, QR retraction
+  and orthogonality checks reuse owned planes; no scratch survives a step.
 - A QQQ reduce buffer is not part of `state_dict()`; it is non-persistent and
   rebuilt lazily.
 - A QQQ reduce buffer is owned by one `(device, stream)`: calls on that stream

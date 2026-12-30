@@ -330,6 +330,43 @@ flowchart TD
 | Cleanup | Model stays in the session | Temporary checkpoint removed after the loop |
 | Staging failure | Not applicable | Warning; the resident fused model is used |
 
+## Memory and scratch
+
+OSTQuant's training and fusion scratch is bounded without changing the
+learned transforms or the exported GPTQ checkpoint:
+
+- `fake_quantize_weight` tiles contiguous weights at 4M elements by complete
+  input groups and bounded rows; small weights (at most 4M elements) keep the
+  single-pass layout. The default MSE candidate workspace is capped at 32 MiB
+  when `grid_budget` is unset. Candidate order, tie breaking and selected
+  scale/zero are unchanged, and large-weight outputs match the previous
+  full-width path bitwise. Strided inputs retain the column-major path.
+- `_layer_weight_tensors` widens, folds, scales, rotates, casts and
+  fake-quantizes one projection at a time, so only one FP32 working plane
+  survives beside the stored projections.
+- `effective_outer_parameters` tiles embedding and head rows at 4M elements
+  into one storage-dtype output plane, and `fuse_state` rotates each row tile
+  in place. Single-tile inputs keep the direct path.
+- Training extracts compact teacher top-k rows before the student forward and
+  releases the full teacher logits; cached and uncached KL share the same
+  chunked loss. Masked padding and tie handling match an independent stable
+  sort oracle.
+- `OstOptimizer` symmetrization, Stiefel projection, update, QR retraction and
+  orthogonality checks reuse owned planes; no optimizer scratch survives a
+  step.
+
+Measured on an RTX 4090 (FP16 unless noted; peak live bytes above resident
+inputs): fake-quant plain 4096x4096 drops from 256.1 to 112.0 MiB, MSE
+2048x8192 drops from 383.6 to 127.0 MiB, one effective layer drops from 360.0
+to 216.0 MiB plain and 707.5 to 232.9 MiB fake-quant, the 32768x2048
+embedding/head transform drops from 640.0 to 288.0 MiB, `project_stiefel`
+2048x2048 drops from 48.0 to 32.0 MiB, and one uncached training step drops
+from 547.7 to 483.7 MiB. Latency is unchanged or faster for the fake-quant,
+layer, outer and projection cases; the training step's median changed from
+60.2 to 67.3 ms within a measured 15.4% noise floor. The full measurement
+table, diagrams and scratch contract are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch).
+
 ## Flow
 
 ### Before: GPTQ only
@@ -540,6 +577,8 @@ the paper targets.
   final solve; `mse=0` keeps the plain grid.
 - Effective weights are streamed one decoder layer at a time and recomputed
   during backward, trading extra layer-forward compute for a lower peak.
+  Fake-quant tiles, outer row transforms and optimizer scratch are bounded as
+  described in [memory and scratch](#memory-and-scratch).
 - The stage is incompatible with activation quantization, model-wide
   `rotation`, per-module `dynamic` rules, preprocessors, smoothers, GPTAQ,
   FOEM, G2PTQ, JointQ, MoEQuant, GSQ, `mock_quantization`, `static_groups` and
