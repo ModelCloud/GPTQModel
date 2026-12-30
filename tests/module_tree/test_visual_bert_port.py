@@ -65,3 +65,13 @@ def test_visual_bert_reload(tmp_path, recipe):
         assert result.shape == (1, 7) and result.isfinite().all()
         torch.testing.assert_close(result, loaded.model(**row).logits, rtol=0, atol=0)
         torch.testing.assert_close(packed.model.cls.weight, native.cls.weight.bfloat16())
+
+
+@pytest.mark.parametrize("mask", [[1, 0, 0], [0, 1, 1]])
+def test_question_index_never_wraps_into_region_states(mask):
+    config = VisualBertConfig(vocab_size=16, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+                              num_hidden_layers=1, visual_embedding_dim=8, num_labels=2)
+    model = VisualBertForQuestionAnswering(config).eval()
+    with pytest.raises(ValueError, match="right padding"):
+        model(input_ids=torch.ones(1, 3, dtype=torch.long), attention_mask=torch.tensor([mask]),
+              visual_embeds=torch.ones(1, 2, 8))
