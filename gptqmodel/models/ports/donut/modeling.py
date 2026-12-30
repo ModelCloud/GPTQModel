@@ -71,7 +71,7 @@ class WindowAttn(nn.Module):
         super().__init__()
         self.config = config
         self.window_size = config.window_size if window_size is None else window_size
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = width // heads
         self.kv_groups = 1
         self.is_causal = False
@@ -89,7 +89,7 @@ class WindowAttn(nn.Module):
         return (rows[:, None] - rows[None, :] + size - 1) * (2 * size - 1) + cols[:, None] - cols[None, :] + size - 1
 
     def _project(self, layer, windows):
-        return layer(windows).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        return layer(windows).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
 
 class DonutWindowAttn(WindowAttn):

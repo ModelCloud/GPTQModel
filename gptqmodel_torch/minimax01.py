@@ -31,7 +31,7 @@ class _MiniMaxLightningAttn(_Attn):
         width = heads * head_dim
         self.norm = _RMSNorm(width, 1e-6)
         self.output_gate = packed_linear(config, config["hidden_size"], width, group, False)
-        self.heads = heads
+        self.attn_heads = heads
         self.block_size = config["block_size"]
         layers = config["layers_hidden"]
         multiplier = 1 - index / (layers - 1 + 1e-5) + 1e-5
@@ -40,7 +40,7 @@ class _MiniMaxLightningAttn(_Attn):
 
     def project_heads(self, x):
         # The published rows interleave the three projections within each head.
-        fused = F.silu(self.fused_qkv(x)).unflatten(-1, (self.heads, 3 * self.head_dim))
+        fused = F.silu(self.fused_qkv(x)).unflatten(-1, (self.attn_heads, 3 * self.head_dim))
         return fused.transpose(1, 2).float().chunk(3, dim=-1)
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None, recurrent_mask=None):

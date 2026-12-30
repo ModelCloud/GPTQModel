@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 
-def _legacy_head_member(node, *, modeling=False):
+def _legacy_head_member(node, *, modeling=False, attn=False):
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         value = node.value
@@ -29,11 +29,41 @@ def _legacy_head_member(node, *, modeling=False):
         name = node.args[1].value
     else:
         return None
+    if attn and name in {"heads", "n_heads", "num_heads", "num_attention_heads"}:
+        return name
     if modeling and name in {"num_key_value_heads", "num_kv_heads"}:
         return name
     if name in {"head_size", "attention_head_size", "attn_head_size"}:
         return name
     return None
+
+
+def _attn_head_aliases(tree):
+    for cls in ast.walk(tree):
+        if isinstance(cls, ast.ClassDef) and cls.name.endswith("Attn"):
+            for node in ast.walk(cls):
+                # A local heads() helper reshapes tensors and is not a stored count.
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node not in cls.body:
+                    continue
+                if name := _legacy_head_member(node, attn=True):
+                    yield node.lineno, name
+
+
+def test_query_head_count_is_scoped_to_attn():
+    tree = ast.parse("""
+class CrossAttn:
+    def forward(self, config):
+        self.attn_heads = config.num_attention_heads
+        self.heads = config.decoder_attention_heads
+        return getattr(self, "num_heads")
+    def reshape(self):
+        def heads(tensor):
+            return tensor.view(self.attn_heads, -1)
+class Mixer:
+    def forward(self):
+        return self.heads
+""")
+    assert sorted(_attn_head_aliases(tree)) == [(5, "heads"), (6, "num_heads")]
 
 
 def test_head_dim_contract_preserves_external_config():
@@ -127,9 +157,14 @@ def test_attention_module_vocabulary():
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             modeling = path.name.startswith("modeling")
-            if not any(token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")):
+            check_query_heads = "Attn" in source and "heads" in source
+            if not check_query_heads and not any(
+                token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")
+            ):
                 continue
             tree = ast.parse(source)
+            if check_query_heads:
+                violations.extend((str(path.relative_to(root)), *item) for item in _attn_head_aliases(tree))
             external = set()
             if path == root / "gptqmodel_torch/attention_keys.py":
                 for func in tree.body:

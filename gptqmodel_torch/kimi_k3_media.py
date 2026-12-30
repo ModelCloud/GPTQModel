@@ -18,7 +18,7 @@ from .qwen2_vl import _segmented_vision_attn
 class _MoonV2Block(nn.Module):
     def __init__(self, width, heads, query_width, inner):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = query_width // heads
         self.norm0 = nn.RMSNorm(width)
         self.input_layernorm = nn.RMSNorm(width)
@@ -29,7 +29,7 @@ class _MoonV2Block(nn.Module):
         self.mlp.fc1 = nn.Linear(inner, width, bias=False)
 
     def forward(self, tokens, cos, sin, lengths):
-        shape = (tokens.size(0), 3, self.heads, self.head_dim)
+        shape = (tokens.size(0), 3, self.attn_heads, self.head_dim)
         q, k, v = self.wqkv(self.norm0(tokens)).reshape(shape).unbind(1)
         q, k = (rotate_pairs(value.float(), sin, cos).to(v.dtype) for value in (q, k))
         features = _segmented_vision_attn(q, k, v, lengths)

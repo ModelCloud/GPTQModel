@@ -35,7 +35,7 @@ def _relative(table, n):
 class SpatialAttn(nn.Module):
     def __init__(self, d, heads, side, *, attn_implementation="eager", dropout=0.0, fp32_softmax=False):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.attn_implementation = attn_implementation
         self.dropout = dropout
         self.fp32_softmax = fp32_softmax
@@ -53,7 +53,7 @@ class SpatialAttn(nn.Module):
         b, h, w, d = x.shape
         q, k, v = (
             self.fused_qkv(x.flatten(1, 2))
-            .reshape(b, h * w, 3, self.heads, -1)
+            .reshape(b, h * w, 3, self.attn_heads, -1)
             .permute(2, 0, 3, 1, 4)
             .flatten(1, 2)
             .unbind()
@@ -63,11 +63,11 @@ class SpatialAttn(nn.Module):
         cols = torch.einsum("bijc,jkc->bijk", grid, _relative(self.rel_pos_w, w))
         if self.attn_implementation == "sdpa":
             bias = (rows.unsqueeze(-1) + cols.unsqueeze(-2)).reshape(q.shape[0], h * w, h * w)
-            bias = bias.reshape(b, self.heads, h * w, h * w)
+            bias = bias.reshape(b, self.attn_heads, h * w, h * w)
             result = F.scaled_dot_product_attention(
-                q.reshape(b, self.heads, h * w, -1),
-                k.reshape(b, self.heads, h * w, -1),
-                v.reshape(b, self.heads, h * w, -1),
+                q.reshape(b, self.attn_heads, h * w, -1),
+                k.reshape(b, self.attn_heads, h * w, -1),
+                v.reshape(b, self.attn_heads, h * w, -1),
                 attn_mask=bias,
             ).reshape(q.shape)
         else:
@@ -80,7 +80,7 @@ class SpatialAttn(nn.Module):
                 weights = scores.softmax(-1)
             weights = F.dropout(weights, p=self.dropout, training=self.training)
             result = weights @ v
-        tokens = result.unflatten(0, (b, self.heads)).transpose(1, 2).flatten(2)
+        tokens = result.unflatten(0, (b, self.attn_heads)).transpose(1, 2).flatten(2)
         return self.out(tokens).reshape_as(x)
 
 
