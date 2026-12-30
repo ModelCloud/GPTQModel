@@ -413,6 +413,7 @@ from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamQModel  # noqa: E402
+from .definitions.sam2 import Sam2QModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -604,6 +605,7 @@ MODEL_MAP = {
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "sam": SamQModel,
+    "sam2_video": Sam2QModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,

@@ -219,6 +219,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -1798,6 +1799,21 @@ with `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}` on the quantization
 config. This packs only layers 10 and 11. Check binary mask overlap on
 your own prompts before packing all blocks. A small shift in logits can
 change many pixels near the threshold.
+
+### SAM 2.1 Hiera Tiny
+
+Use [SAM 2.1 Tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) for
+still-image masks. The release uses the `sam2_video` key. This port loads
+the image weights only and omits tracking and memory. Resize the RGB image
+to 1024 × 1024 with the processor. Scale each point or box along the two
+axes independently to that square, using the SAM prompt shapes above.
+Reuse the three feature maps from `model.model.get_image_embeddings(pixel_values)`
+as `image_embeddings` for repeated prompts. Resize the 256 × 256 logits to
+the original size before thresholding at zero.
+
+Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
+projections across the final two Hiera blocks. The first ten blocks,
+transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
 
 ### ViTMatte Small
 

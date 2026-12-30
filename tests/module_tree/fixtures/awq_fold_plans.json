@@ -848,6 +848,16 @@
       }
     }
   },
+  "sam2_video": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/sam2_video/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "vitmatte": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vitmatte/config.json"},
