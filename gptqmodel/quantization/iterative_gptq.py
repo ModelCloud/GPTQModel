@@ -68,15 +68,29 @@ def _bounded_solve(matrix, rhs, previous, limit):
 def _fit_scales(codes, previous, gram, weight_gram, midpoint):
     """Solve Bᵀ G B s = Bᵀ G w without forming a dense B for each row."""
     rows, groups, size = codes.shape
-    basis = codes.double()
-    rhs = (basis * weight_gram.view_as(basis)).sum(-1)
-    system = basis.new_empty(rows, groups, groups)
+    dot = None
+    if (
+        codes.device.type == "cuda" and torch.version.hip is None
+        and size == _GROUP and codes.dtype == torch.int8 and codes.stride() == (groups * size, size, 1)
+        and codes.data_ptr() % 4 == 0 and weight_gram.is_contiguous()
+        and weight_gram.dtype == torch.float64 and weight_gram.data_ptr() % 16 == 0
+    ):
+        from .gptq_cuda import iterative_group_dot_op
+
+        dot = iterative_group_dot_op()
+    # With native contraction only the left GEMM operand needs widening.
+    basis = codes if dot is not None else codes.double()
+    target = weight_gram.view_as(basis)
+    rhs = dot(target, codes) if dot is not None else (basis * target).sum(-1)
+    system = rhs.new_empty(rows, groups, groups)
     # The calibration Gram is symmetric. Project only the remaining
     # group pairs and mirror each result, reusing the GEMM scratch.
     for index, block in enumerate(gram.split(size)):
-        tail = basis[:, index:]
-        projected = (basis[:, index] @ block[:, index * size:]).view_as(tail)
-        values = projected.mul_(tail).sum(-1)
+        projected = (basis[:, index].double() @ block[:, index * size:]).view_as(codes[:, index:])
+        if dot is not None:
+            values = dot(projected, codes[:, index:])
+        else:
+            values = projected.mul_(basis[:, index:]).sum(-1)
         system[:, index, index:] = values
         system[:, index:, index] = values
         del projected

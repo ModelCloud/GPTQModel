@@ -173,3 +173,27 @@ time, peak allocated CUDA memory and calibration loss for up to three rounds.
 It includes the initial GPTQ pass. Scale fitting computes one triangle of
 the symmetric group system. After the first fit, rows whose codes did not
 change stop before another solve.
+
+### CUDA scoring and refinement
+
+On NVIDIA CUDA, the first eligible operation builds a cached extension with
+two kernels. A missing compiler or failed build leaves the eager path
+available. The initial build can outweigh savings on a single projection.
+The solver keeps its per-row stopping decisions and bounded fallback in
+Python and uses PyTorch for matrix multiplication and linear solves.
+
+`tests/test_iterative_gptq_cuda.py` checks the native operations and compares
+the complete solver against the eager path with both export modes.
+
+| Property | Iterative-GPTQ scale search |
+|---|---|
+| Inputs | NVIDIA CUDA FP32 weight rows of 128 columns, W3/W4 affine candidates, squared error, optional per-column weights and finite code bounds |
+| Output | Contiguous FP32 normalized squared residuals for one candidate chunk, on the input device and current stream |
+| Numerics | Round to nearest even, separate multiply and subtract, preserve PyTorch reduction order and first-minimum selection |
+| Fallback | Use the eager scorer on other layouts, devices, exponents or unavailable CUDA builds |
+
+During refinement, the second CUDA operation contracts each contiguous FP64
+projection with its corresponding 128 signed INT8 codes. Each warp reduces
+four adjacent products per lane in FP64, then combines lanes at offsets
+16, 8, 4, 2 and 1. The result is one FP64 number per row and group. The
+eager multiply and sum remain the reference for other layouts and devices.

@@ -701,6 +701,7 @@ def _mse_shrink_grid(
     value_limit: float | torch.Tensor | None = None,
     grid_budget: int | None = None,
     column_weights: torch.Tensor | None = None,
+    iterative: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pick each channel's best ``(scale, zero)`` candidate by ``|deq(x)-x|^mse``.
 
@@ -771,7 +772,25 @@ def _mse_shrink_grid(
     # order so the reduction walks memory identically: a 1-ULP different sum
     # would flip strict-``<`` ties and change candidate selection.
     col_major = 0 < x.stride(0) < x.stride(1)
-    if col_major:
+    scorer = None
+    if (
+        iterative and dev.type == "cuda" and torch.version.hip is None
+        and rows > 0 and cols == 128 and x.stride(1) == 1 and x.stride(0) >= cols
+        and mse == 2 and not groupwise and maxq_value in (7, 15)
+        and x.dtype == work_dtype == torch.float32
+        and (column_weights is None or (
+            column_weights.shape == (cols,) and column_weights.dtype == work_dtype
+        ))
+    ):
+        from .gptq_cuda import iterative_residuals_op
+
+        scorer = iterative_residuals_op()
+    if scorer is not None:
+        # Bound transient storage while keeping the eager sum and tie order.
+        chunk = min(chunk, max(1, (16 << 20) // (rows * cols * elem_size)))
+        if column_weights is not None:
+            column_weights = column_weights.contiguous()
+    elif col_major:
         q_phys = torch.empty((chunk, cols, rows), dtype=work_dtype, device=dev)
         q_buf = q_phys.transpose(1, 2)  # logical (n, rows, cols)
     else:
@@ -783,7 +802,7 @@ def _mse_shrink_grid(
         n = min(chunk, n_candidates - start)
         sc = scales[start:start + n]
         zc = zeros[start:start + n]
-        q = q_buf[:n]
+        q = q_buf[:n] if scorer is None else None
 
         if maxq_value < 0:
             # ``quantize`` bypasses the zero-scale guard for ``maxq < 0``;
@@ -798,27 +817,34 @@ def _mse_shrink_grid(
             else:
                 safe_scale, safe_zero = sc, zc
             s3, z3 = safe_scale.unsqueeze(-1), safe_zero.unsqueeze(-1)
-            torch.div(xr, s3, out=q)
-            q.round_()
             lo, hi = _finite_code_bounds(
                 safe_scale, safe_zero, maxq_value, groupwise, value_limit
             )
-            if groupwise:
-                lo = -maxq_value if lo is None else lo.unsqueeze(-1)
-                hi = maxq_value if hi is None else hi.unsqueeze(-1)
-                q.clamp_(lo, hi)
-                q.mul_(s3)
+            if scorer is not None:
+                q = scorer(
+                    x, safe_scale.contiguous(), safe_zero.contiguous(), normalizer.contiguous(),
+                    column_weights, lo, hi, maxq_value,
+                )
             else:
-                # Same op order as ``quantize``: +zero, clamp, -zero, *scale.
-                lo = 0 if lo is None else lo.unsqueeze(-1)
-                hi = maxq_value if hi is None else hi.unsqueeze(-1)
-                q.add_(z3).clamp_(lo, hi).sub_(z3).mul_(s3)
-        q.sub_(xr)
-        q.abs_()
-        q.div_(normalizer)
-        q.pow_(mse)
-        if column_weights is not None:
-            q.mul_(column_weights)
+                torch.div(xr, s3, out=q)
+                q.round_()
+                if groupwise:
+                    lo = -maxq_value if lo is None else lo.unsqueeze(-1)
+                    hi = maxq_value if hi is None else hi.unsqueeze(-1)
+                    q.clamp_(lo, hi)
+                    q.mul_(s3)
+                else:
+                    # Same op order as ``quantize``: +zero, clamp, -zero, *scale.
+                    lo = 0 if lo is None else lo.unsqueeze(-1)
+                    hi = maxq_value if hi is None else hi.unsqueeze(-1)
+                    q.add_(z3).clamp_(lo, hi).sub_(z3).mul_(s3)
+        if scorer is None:
+            q.sub_(xr)
+            q.abs_()
+            q.div_(normalizer)
+            q.pow_(mse)
+            if column_weights is not None:
+                q.mul_(column_weights)
         err = (
             q_phys[:n].sum(dim=1)
             if col_major
@@ -1396,6 +1422,7 @@ class Quantizer(nn.Module):
             value_limit=value_limit,
             grid_budget=mse_cfg.grid_budget if isinstance(mse_cfg, MSEConfig) else None,
             column_weights=column_weights,
+            iterative=getattr(self.qcfg, "iterative", None) is not None,
         )
 
     def quantize(self, x):
