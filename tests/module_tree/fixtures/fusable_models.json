@@ -172,6 +172,10 @@
       "definition": "HieraQModel",
       "reason": "Hiera uses pooled queries and native fused QKV. Fusion remains unqualified."
     },
+    "sam": {
+      "definition": "SamQModel",
+      "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "vitmatte": {
       "definition": "VitMatteQModel",
       "reason": "VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified."

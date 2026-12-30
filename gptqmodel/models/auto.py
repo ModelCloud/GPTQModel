@@ -412,6 +412,7 @@ from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.sam import SamQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -601,6 +602,7 @@ MODEL_MAP = {
     "swiftformer": SwiftFormerQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
+    "sam": SamQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,

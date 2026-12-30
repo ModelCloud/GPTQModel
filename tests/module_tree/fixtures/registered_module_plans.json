@@ -17,6 +17,7 @@
     "swiftformer": "SwiftFormerQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
+    "sam": "SamQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -1570,6 +1571,17 @@
       ]
     },
     "HieraQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SamQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

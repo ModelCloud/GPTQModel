@@ -129,6 +129,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "swiftformer": {"default": _released("swiftformer/config.json")},
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},
+    "sam": {"default": _released("sam/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
     "vitpose": {"default": _released("vitpose/config.json")},
     "mobilevit": {"default": _released("mobilevit/config.json")},
