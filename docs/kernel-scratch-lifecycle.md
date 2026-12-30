@@ -11295,59 +11295,57 @@ Scratch contract:
 ## DRQ refinement scratch
 
 DRQ (`gptqmodel/quantization/drq.py::refine_drq`) refines integer codes on a
-fixed grid. The solver is offline and keeps no scratch across calls, but its
-previous implementation materialized several full `[out_features, in_features]`
-planes: expanded `scale_cols` and `zero_cols`, expanded `code_lo_cols` and
-`code_hi_cols` when bounds were supplied, expanded `offset_cols`, a converted
-`weight_w`, a retained `current_weight`, `initial_codes`, and a final decode
-plane. Validation also built full-size boolean masks for finiteness, code
-integer checks, and code bounds. Solver matrices and candidate basis clones
-stayed live longer than their last use.
+fixed grid. The solver is offline and keeps no scratch across calls. Scales,
+zeros, code bounds, and offsets stay at their group shape
+`[out_features, groups]`; validation, decode, changed-code counting, and the
+final decoded-weight fill run in 8 MiB-bounded row chunks, and `current_error`
+is released before `refined_weight` is filled.
 
-The revised solver keeps scales, zeros, code bounds, and offsets at their
-group shape `[out_features, groups]` and gathers only the current row chunk.
-It copies codes in chunks, validates weight, codes and calibration rows in
-bounded chunks, decodes directly into a preallocated `current_error`, counts
-changed codes in chunks against the caller's original codes, and fills the
-returned `refined_weight` in chunks after releasing `current_error`. Row-chunk
-and update-scratch budgets are 8 MiB. The solver also releases covariance,
-Cholesky, identity, basis, `e_a`, `a_mat`, and per-prefix basis scratch as soon
-as their last consumer finishes, and bounds row-norm computation in
-`_max_singular`.
+The solver previously kept additional full-size scratch: `int64` codes, a
+retained `[columns, columns]` Hessian beside separate covariance, Cholesky,
+identity, and inverse planes, a full `[rows, columns]` `e_a` product, and a
+`base_basis` copy plus a per-prefix clone and `[prefix, columns]` update
+planes. The revised solver stores 2-4-bit codes in `int8`, builds and
+factorizes covariance in one reusable square buffer, forms the triangular
+inverse in the identity buffer, rebuilds the Hessian into each round's
+`a_mat`, computes `e_a` in 8 MiB row blocks, and applies nested prefix updates
+to one candidate basis in 8 MiB row chunks. Sparse-delta and projection updates
+reuse their working buffers in place, and projection updates are row-chunked.
 
 ### Old and new tensor lifecycle
 
 ```mermaid
 flowchart TD
-    A["refine_drq"] --> B["validate weight and codes<br/>full boolean masks"]
-    B --> C["weight_w = weight.to(work_dtype)<br/>full working copy"]
-    B --> D["codes_w.clone and initial_codes.clone<br/>two full int64 planes"]
-    B --> E["scale_cols, zero_cols, code bounds, offsets<br/>expanded full planes"]
-    E --> F["decode(current_codes)<br/>full current_weight plane"]
-    C --> G["current_error = current_weight - weight_w<br/>full plane; current_weight stays live"]
-    F --> G
-    G --> H["_choose_row_updates<br/>fixed 64-row chunk"]
-    H --> I["hessian, covariance, Cholesky, identity<br/>all full square planes live"]
-    I --> J["round loop<br/>base_basis.clone per prefix"]
-    J --> K["refined_weight = decode(current_codes)<br/>while current_error is still live"]
-    B -. "non-finite or out of bounds" .-> X["ValueError"]
+    A["refine_drq"] --> B["codes_w int64<br/>full R x C plane"]
+    A --> C["hessian<br/>full C x C plane retained"]
+    C --> D["covariance, Cholesky, identity, inverse<br/>up to four C x C planes"]
+    C --> E["a_mat = hessian + alpha outer(direction)<br/>full C x C plane"]
+    E --> F["e_a = current_error @ a_mat<br/>full R x C plane"]
+    F --> G["_choose_row_updates"]
+    A --> H["base_basis = current_error @ inverse_transpose"]
+    H --> I["per prefix: basis = base_basis.clone<br/>plus prefix x C update planes"]
+    I --> J["_max_singular"]
+    A --> K["_update_projection<br/>prefix x check-row plane"]
+    V["validate codes, rows"] -. "non-finite or out of bounds" .-> X["ValueError"]
     classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
     class X failure
 ```
 
 ```mermaid
 flowchart TD
-    A["refine_drq"] --> B["validate weight, codes, calibration rows<br/>8 MiB row chunks"]
-    B --> C["codes_w copied in row chunks<br/>no initial_codes clone"]
-    B --> D["scales_w, zeros_w, bounds, offsets<br/>group shape [out_features, groups]"]
-    C --> E["decode_chunk and refresh_error<br/>8 MiB row chunks into current_error"]
-    D --> E
-    E --> F["_choose_row_updates<br/>gather group values per chunk; score budget"]
-    F --> G["hessian.div_ and in-place covariance<br/>release covariance, Cholesky, identity"]
-    G --> H["round loop<br/>release e_a, a_mat, base_basis, basis"]
-    H --> I["changed_codes counted in row chunks<br/>against caller codes"]
-    I --> J["del current_error<br/>chunked fill of refined_weight"]
-    B -. "non-finite or out of bounds" .-> X["ValueError"]
+    A["refine_drq"] --> B["codes_w int8<br/>full R x C plane"]
+    A --> C["_fill_covariance(factor, search_rows, beta)"]
+    C --> D["_safe_cholesky_inplace(factor)<br/>reuses the covariance buffer"]
+    D --> E["solve_triangular(factor.T, identity, out=identity)"]
+    E --> F["inverse_transpose"]
+    A --> G["round loop"]
+    G --> H["_hessian_matrix -> a_mat<br/>a_mat.addr_(direction, direction, alpha)"]
+    H --> I["_choose_row_updates<br/>e_a in 8 MiB row blocks<br/>scores in 8 MiB row chunks"]
+    I --> J["_sparse_delta_loss<br/>in-place dp and term buffers"]
+    I --> K["_update_projection<br/>8 MiB row chunks"]
+    G --> L["_update_basis_rows(basis_work)<br/>incremental nested prefixes, 8 MiB row chunks"]
+    L --> M["_max_singular(basis_work)"]
+    A -. "non-finite or out of bounds" .-> X["ValueError"]
     classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
     class X failure
 ```
@@ -11356,37 +11354,45 @@ flowchart TD
 
 Peak is additional memory above the caller's inputs. CPU peaks use
 `torch.profiler` memory events; CUDA peaks use
-`torch.cuda.max_memory_allocated()`. CPU latency is the median of seven repeats
-after two warmups with four Torch threads; CUDA latency is the median of ten
-repeats after two warmups. Runs used a shared host and a shared GPU: AMD Eng
+`torch.cuda.max_memory_allocated()`. CPU latency is the median of 3-7 repeats
+after 1-3 warmups with four Torch threads; CUDA latency is the median of 3-10
+repeats after 1-3 warmups. Runs used a shared host and a shared GPU: AMD Eng
 Sample 100-000001458-01 (640 logical CPUs, 754 GiB RAM), Python 3.14.4, torch
 2.15.0+cu132, Triton 3.9.0, and GPU 2 (NVIDIA GeForce RTX 5090, 32,607 MiB,
-`CUDA_VISIBLE_DEVICES=2`), which carried 1.7 GiB of other allocations at the
-start and varied between 0% and 3% utilization during runs. Peaks are stable
-across runs; latency medians include shared-host noise.
+`CUDA_VISIBLE_DEVICES=2`), which was idle at 4 MiB and 0% utilization at
+measurement start. Shared-host load average ranged from 16 to 192 during runs;
+peaks were stable across runs, while latency medians include host noise.
 
-| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| Case (FP64, 4-bit, 128 calibration rows) | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
 | --- | --- | --- | --- | --- |
-| `refine_drq` decode-only, 4096x1024 FP64, group 64, 4-bit, alpha 0, rounds 0 | 288.0 -> 112.0 MiB | 189 -> 140 ms | 288.0 -> 112.0 MiB | 8.16 -> 7.54 ms |
-| `refine_drq` one-round refinement, 1024x1024 FP64, group 64, 4-bit, alpha 0.3, 128 calibration rows | 154.45 -> 98.95 MiB | 527 -> 553 ms | 186.7 -> 131.2 MiB | 60.2 -> 63.4 ms |
+| decode-only, 4096x1024, group 64, alpha 0, rounds 0 | 117.0 -> 81.0 MiB | 169 -> 148 ms | 117.0 -> 81.0 MiB | 8.6 -> 8.9 ms |
+| one round, 1024x1024, group 64, alpha 0.3 | 99.0 -> 52.0 MiB | 541 -> 547 ms | 131.2 -> 99.8 MiB | 63 -> 62 ms |
+| one round, 2048x2048, group 64, alpha 0.3 | 292.4 -> 128.8 MiB | 2.93 -> 3.00 s | 292.4 -> 177.0 MiB | 144 -> 147 ms |
+| one round, 4096x4096, group 64, alpha 0.3 | 1160.8 -> 432.8 MiB | 11.94 -> 12.35 s | 1160.8 -> 481.5 MiB | 672 -> 641 ms |
+| one round, 4096x11008, group 172, alpha 0.3 | not measured | not measured | 4409.0 -> 2315.4 MiB | 5.32 -> 5.25 s |
 
-The decode-only case removes the full expanded scale/zero/bounds planes, the
-full converted weight, the retained decoded weight, the initial-code clone,
-and the extra decode plane; the remaining full planes are `codes_w`,
-`current_error`, the returned `refined_weight`, and the square solver matrices.
-The one-round case exercises `_choose_row_updates`, projection updates and
-repeated error refreshes; three interleaved CUDA runs varied 60.2-62.9 ms before
-and 62.3-64.1 ms after, and its CPU latency is within 5% on the same loaded
-host. The
-regression lives in
+The largest measured reduction is the down-projection shape (4096x11008):
+CUDA peak falls 2093.6 MiB (-47.5%) because the four live square planes and
+the per-prefix full basis planes are replaced by two square planes and one
+incremental basis plane. Decode-only peak falls 36.0 MiB (-30.8%) from `int8`
+codes and the in-place solver buffers. CPU latency is within shared-host noise
+except for the decode-only case, where fewer square-plane allocations make the
+run faster; CUDA latency is within noise across the measured shapes.
+
+The regressions live in
 [tests/test_drq_memory.py](../tests/test_drq_memory.py). On the unmodified base
-commit `a0d19c22d`, its two peak cases fail at CPU and CUDA 288.0 MiB > 160 MiB;
-its two parity cases pass. After the change all four pass, as do
-`tests/test_drq.py`, `tests/test_drq_packing.py`,
-`tests/qcfg/test_drq_config.py` and `tests/test_drq_e2e.py` (206 passed).
-A separate comparison of base and fixed outputs over five configurations
-(plain, calibration rows, offsets, code bounds, `g_idx`) on CPU and CUDA in
-FP32 and FP64 found zero bitwise differences.
+commit `5d565b0f2`, the two new refinement tests fail at CPU and CUDA peak
+292.4 MiB (limits 192 and 224 MiB); after the change they pass at 128.8 and
+177.0 MiB. The jitter test in
+`tests/test_drq_memory.py::test_safe_cholesky_inplace_retries_with_jitter`
+covers the in-place Cholesky retry path. `tests/test_drq.py`,
+`tests/test_drq_memory.py`, `tests/test_drq_packing.py`,
+`tests/qcfg/test_drq_config.py`, and `tests/test_drq_e2e.py` pass (226 tests).
+A comparison of base and fixed outputs over eleven configurations (plain,
+calibration rows, offsets, code bounds, `g_idx`, FP32/FP64, 2-4 bits, shortlist
+8 and 64, one and two rounds) on CPU and CUDA found zero code or decoded-weight
+differences; diagnostics differ by at most 6.1e-7 relative in FP32 and 4.2e-15
+in FP64 because `addr_` and chunked products reassociate floating accumulation.
 
 Scratch contract:
 
@@ -11395,14 +11401,21 @@ Scratch contract:
 - Decode, error refresh, output fill, validation masks and changed-code
   comparison operate in row chunks bounded by 8 MiB; no full-size boolean mask
   or full expanded metadata plane is allocated.
-- `_choose_row_updates` bounds its score scratch by an 8 MiB per-chunk budget
-  and gathers group scales and bounds per chunk.
-- Covariance, Cholesky and identity are released before the round loop; each
-  round releases `e_a`, `a_mat`, `base_basis` and per-prefix `basis` after use.
+- `codes_w` stores 2-4-bit codes in `int8`; index arithmetic widens to `int64`.
+- Covariance is built in one square buffer, Cholesky is factorized in place,
+  and the triangular inverse reuses the identity buffer; the factor buffer is
+  released before the round loop.
+- Each round builds `a_mat` from `search_rows` (or identity) and adds the
+  rank-one direction in place; no Hessian plane is retained across rounds.
+- `_choose_row_updates` computes `e_a` in 8 MiB row blocks and bounds its score
+  scratch by an 8 MiB per-chunk budget, reusing the delta plane for scores.
+- One `basis_work` plane serves all nested prefixes in a round; prefix updates
+  are applied incrementally in 8 MiB-bounded row chunks. `_update_projection`
+  and `_sparse_delta_loss` reuse their working buffers in place.
 - `current_error` is released before the returned `refined_weight` is filled.
 - Validation order, error messages, public API, dtype handling and deterministic
-  ordering are unchanged; CPU and CUDA results are bitwise identical to the
-  previous full-plane implementation.
+  ordering are unchanged.
+
 ## Norm-tuning distillation scratch
 
 `tune_norm_params` in [norm_tuning.py](../gptqmodel/quantization/norm_tuning.py)

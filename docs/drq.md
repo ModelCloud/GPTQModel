@@ -289,8 +289,12 @@ stay at their group shape `[out_features, groups]`; the solver expands them
 only inside an 8 MiB-bounded row chunk when decoding, refreshing the error
 plane, validating inputs or scoring candidate updates. Code copies, changed
 code counting, finiteness checks and the final decoded weight fill also run in
-row chunks, and solver matrices such as covariance, Cholesky, `e_a` and
-candidate basis planes are released after their last use.
+row chunks. Codes are stored in `int8`; covariance is built and factorized in
+one reusable square buffer, the triangular inverse reuses the identity buffer,
+and each round rebuilds `a_mat` from the search rows instead of retaining a
+Hessian plane. `e_a` is computed in 8 MiB row blocks, one candidate basis is
+updated incrementally across nested prefixes in 8 MiB row chunks, and
+projection and sparse-delta updates reuse their working buffers in place.
 
 The measured before/after peaks, flowcharts, contract and regression test are
 documented in [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch).
