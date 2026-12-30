@@ -717,15 +717,25 @@ def _gqa_dims(
         # view. Guessing ``hidden_size // heads`` here is what made Gemma 4
         # report 210 KiB/token, so report unknown instead.
         return None
-    kv_heads = kv_heads or heads
-    if not head_dim and heads and hidden:
+    declared_head_dim = head_dim
+    heads = _positive_int(heads)
+    hidden = _positive_int(hidden)
+    head_dim = _positive_int(head_dim)
+    if declared_head_dim and head_dim is None:
+        return None
+    if heads is None:
+        return None
+    if kv_heads:
+        kv_heads = _positive_int(kv_heads)
+        if kv_heads is None:
+            return None
+    else:
+        kv_heads = heads
+    if not head_dim and hidden:
         head_dim = hidden // heads
-    if not (heads and kv_heads and head_dim):
+    if not (kv_heads and head_dim):
         return None
-    try:
-        return 2 * int(kv_heads) * int(head_dim)
-    except (TypeError, ValueError):
-        return None
+    return 2 * kv_heads * head_dim
 
 
 _HYBRID_TYPES = frozenset({"hybrid"})

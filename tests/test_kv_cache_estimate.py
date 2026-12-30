@@ -17,7 +17,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel.utils.kv_cache import KVCacheEstimate, LayerCache, estimate_kv_cache
+from gptqmodel.utils.kv_cache import (
+    KVCacheEstimate,
+    LayerCache,
+    estimate_kv_cache,
+    kv_cache_unavailable_reason,
+)
 
 
 def _gqa(**overrides):
@@ -191,6 +196,13 @@ def test_missing_shapes_return_none():
     assert estimate_kv_cache(None) is None
     assert estimate_kv_cache(SimpleNamespace(hidden_size=4096)) is None
     assert estimate_kv_cache(SimpleNamespace(num_hidden_layers=4, num_attention_heads=8)) is None
+
+
+@pytest.mark.parametrize("heads", [(3, 6, 12, 24), [3, 6, 12, 24]])
+def test_stage_head_counts_are_not_treated_as_scalar_attention_heads(heads):
+    config = _gqa(num_attention_heads=heads)
+    assert estimate_kv_cache(config, dtype=torch.float16) is None
+    assert kv_cache_unavailable_reason(config) == "attention head shapes not declared"
 
 
 def test_unsupported_dtype_returns_none():
