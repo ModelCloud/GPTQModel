@@ -144,8 +144,11 @@ def test_whisper_classifier_without_tokenizer(tmp_path, recipe):
     config = WhisperConfig(
         d_model=32, num_mel_bins=16, encoder_layers=2, encoder_attention_heads=4,
         encoder_ffn_dim=64, max_source_positions=50, classifier_proj_size=32, num_labels=5,
+        attn_implementation="eager",
     )
-    dense = WhisperForAudioClassification(config).eval()
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(1234)
+        dense = WhisperForAudioClassification(config).eval().float()
     state = dense.state_dict()
     state["encoder.layers.0.fc1.weight"] = state.pop("encoder.layers.0.up.weight")
     dense.save(tmp_path, state_dict=state)
@@ -157,10 +160,11 @@ def test_whisper_classifier_without_tokenizer(tmp_path, recipe):
     quant = recipe(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
     wrapped = GPTQModel.load(tmp_path, quant=quant, **options)
     rows = [dict(wrapped.processor(audio(f), sampling_rate=16000, return_tensors="pt")) for f in (300, 500)]
-    original = GPTQModel.load(tmp_path, device="cpu", **options)
+    dense_options = {**options, "dtypes": DtypeConfig(compute=torch.float32)}
+    original = GPTQModel.load(tmp_path, device="cpu", **dense_options)
     with torch.inference_mode():
-        features = rows[0]["input_features"].bfloat16()
-        torch.testing.assert_close(original.model(input_features=features).logits, dense.bfloat16()(features).logits)
+        features = rows[0]["input_features"].float()
+        torch.testing.assert_close(original.model(input_features=features).logits, dense(features).logits, atol=0, rtol=0)
     wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     wrapped.save(dst)
