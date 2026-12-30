@@ -13,7 +13,7 @@ from gptqmodel.models.definitions.blip import BlipQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
 from gptqmodel.models.ports.blip.configuration import BlipConfig
-from gptqmodel.models.ports.blip.modeling import BlipForConditionalGeneration
+from gptqmodel.models.ports.blip.modeling import BlipForConditionalGeneration, BlipForImageTextRetrieval
 from gptqmodel.models.ports.blip.processing import BlipImageProcessor
 from gptqmodel.models.ports.runtime import EncoderDecoderCache
 
@@ -35,9 +35,9 @@ def tiny_config(**kwargs):
 
 
 @pytest.mark.parametrize(("vision", "count", "digest"), [
-    ({}, 472, "d969665d8bb96406af0f92b005bebce7823c35f6d954c659f230a0aa55832c71"),
+    ({}, 472, "a5c91677d7405a68c5508ddb65832f8f5fc784978c9fefbec325b1435e98a157"),
     ({"hidden_size": 1024, "intermediate_size": 4096, "num_hidden_layers": 24, "num_attention_heads": 16},
-     616, "332a6b3fa546aafcaee7bc2523f34a7e6df1c927e5f511561115c1be1ebd5e4a"),
+     616, "e3d7bebe03a32a5cdc7822cc7424c069dd19775f4b524324eaff67f9710f42f2"),
 ])
 def test_released_keys_and_plan(vision, count, digest):
     config = BlipConfig(vision_config=vision, text_config={"encoder_hidden_size": vision.get("hidden_size", 768)})
@@ -239,3 +239,54 @@ def test_caption_cross_padding_shares_one_row_and_ignores_padded_features(backen
     for row, length in enumerate((5, 7)):
         trimmed = decoder(tokens[row:row + 1], encoder_hidden_states=features[row:row + 1, :length]).logits
         torch.testing.assert_close(padded[row], trimmed[0])
+
+
+def retrieval_config():
+    return tiny_config(architectures=["BlipForImageTextRetrieval"], image_text_hidden_size=16,
+                       attn_implementation="eager")
+
+
+@torch.no_grad()
+def test_retrieval_scores_with_padding_and_independent_queries():
+    transformers = pytest.importorskip("transformers")
+    reference = transformers.BlipForImageTextRetrieval(transformers.BlipConfig(**retrieval_config())).eval()
+    model = BlipForImageTextRetrieval(BlipConfig(**retrieval_config())).eval()
+    model.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
+    pixels = torch.randn(2, 3, 16, 16)
+    ids = torch.tensor([[2, 7, 8, 3], [2, 11, 3, 0]])
+    for paired in (True, False):
+        inputs = {"input_ids": ids, "attention_mask": ids.ne(0), "pixel_values": pixels if paired else pixels[:1],
+                      "use_itm_head": paired}
+        expected = reference(**inputs)
+        actual = model(**inputs)
+        for key in ("itm_score", "last_hidden_state", "question_embeds"):
+            torch.testing.assert_close(actual[key], expected[key])
+
+
+@pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
+def test_retrieval_packed_reload(checkpoint, tmp_path, quantizer):
+    from gptqmodel import DtypeConfig, HubConfig
+
+    source, _ = checkpoint
+    model = BlipForImageTextRetrieval(BlipConfig(**retrieval_config())).eval()
+    weights = model.state_dict()
+    weights["text_encoder.encoder.layer.0.crossattention.self.key.weight"] = weights.pop(
+        "text_encoder.layers.0.cross_attn.self.k.weight"
+    )
+    model.save(source, state_dict=weights)
+    options = {"backend": BACKEND.TORCH, "hub": HubConfig(offline=True), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    config = quantizer(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=quantizer is GPTQConfig)
+    wrapper = GPTQModel.load(source, quant=config, **options)
+    rows = [{"pixel_values": torch.randn(1, 3, 16, 16)} for _ in range(2)]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapper.save(tmp_path / "packed")
+    loaded = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    assert sum(hasattr(layer, "qweight") for layer in loaded.model.vision_model.modules()) == 8
+    assert not any(hasattr(layer, "qweight") for layer in loaded.model.text_encoder.modules())
+    with torch.no_grad():
+        for paired in (True, False):
+            inputs = {"input_ids": torch.tensor([[2, 7, 3]]), "pixel_values": rows[0]["pixel_values"].bfloat16(),
+                          "use_itm_head": paired}
+            actual = loaded.model(**inputs).itm_score
+            assert torch.isfinite(actual).all()
+            torch.testing.assert_close(actual, wrapper.model(**inputs).itm_score, atol=0, rtol=0)

@@ -493,7 +493,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
-| [BLIP image captioning](docs/supported-models.md#blip-image-captioning) | `blip` |
+| [BLIP captioning and retrieval](docs/supported-models.md#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](docs/supported-models.md#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](docs/supported-models.md#florence-2) | `florence2` |
 | [UDOP](docs/supported-models.md#udop) | `udop` |
