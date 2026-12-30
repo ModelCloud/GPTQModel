@@ -34,7 +34,7 @@ An unsupported model must fail explicitly or have a tested specialized dispatche
 
 ### Fused CUDA decode
 
-One Triton program per query head consumes unmasked single-token FP16 or
+One native CUDA block per query head consumes unmasked single-token FP16 or
 BF16 queries on NVIDIA SM80+ with contiguous 16-token pages of width 64
 or 128 and a dense final page. Earlier pages are uniformly dense or SealKV
 K4V4 with shared rotation and codebook. The pointer table belongs to this

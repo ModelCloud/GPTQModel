@@ -207,7 +207,7 @@ def test_failed_step_never_publishes_partly_written_page():
 @pytest.mark.parametrize("width", [64, 128])
 @pytest.mark.parametrize("packed", [False, True])
 def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
-    pytest.importorskip("triton")
+    pytest.importorskip("cuda.bindings.nvrtc")
     if torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("SM80 required")
     torch.manual_seed(11)
@@ -239,6 +239,10 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
     cache.native = True
     monkeypatch.setattr("gptqmodel_torch.dispatch.paged_attn", lambda *a: pytest.fail("unfused fallback"))
     monkeypatch.setattr(SealedRows, "read", lambda *a: pytest.fail("materialized page"))
-    result = cache.attend(q, *current, 0, None, 0.11)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        result = cache.attend(q, *current, 0, None, 0.11)
+    torch.cuda.current_stream().wait_stream(stream)
     tol = 0.002 if dtype == torch.float16 else 0.016
     torch.testing.assert_close(result.float(), torch.stack(expected), atol=tol, rtol=tol)

@@ -463,7 +463,7 @@ class _BatchCache(CompressedCacheMixin):
                 and query.dtype in (torch.float16, torch.bfloat16) and query.size(-1) in (64, 128)
                 and torch.cuda.get_device_capability(query.device)[0] >= 8):
             try:
-                from .paged_kv_triton import decode
+                from .paged_kv_cuda import decode
             except ImportError:
                 pass
 

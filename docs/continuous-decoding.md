@@ -111,8 +111,9 @@ flowchart TD
 
 The direct path supports ordinary grouped-query softmax in the shared
 standalone decoder and integrated Llama and Qwen3 hooks. It folds query
-groups into the query dimension without repeating KV. On NVIDIA SM80+ with Triton, unmasked FP16 and BF16 queries with
-head width 64 or 128 can use one fused kernel per request per layer. It
+groups into the query dimension without repeating KV. On NVIDIA SM80+ with
+`cuda.bindings` and NVRTC, unmasked FP16 and BF16 queries with
+head width 64 or 128 can use one fused CUDA kernel per request per layer. It
 reads complete 16-token pages and a dense tail. For K4V4 the kernel
 unpacks codes in registers and rotates the query and weighted result once.
 It does not reconstruct full pages in device memory.
