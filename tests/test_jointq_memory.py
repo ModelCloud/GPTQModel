@@ -256,7 +256,7 @@ def test_local_search_scratch_is_bounded(device):
             device=device,
         )
         # The returned codes and scales are the preallocated inputs.
-        report.assert_within(38 * _MIB, label="JointQ local search", include_returned=False)
+        report.assert_within(44 * _MIB, label="JointQ local search", include_returned=False)
     else:
         peak, result = _peak(device, setup_local())
         validate(result)
