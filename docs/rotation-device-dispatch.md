@@ -252,6 +252,53 @@ Regression coverage lives in `tests/test_rotation_persistence.py`
 `test_exact_hadamard_fuses_on_the_weight_device`,
 `test_exact_hadamard_head_dim_uses_the_weight_device`).
 
+## Bounded dense rotation and folded-Hadamard weights
+
+`rotate_model` still computes each weight rotation in FP64 on the configured
+rotation device and stores the result in the source dtype on the CPU, but it no
+longer materializes the whole FP64 input and product. `_rotate_weight_tiles`
+slices the independent output rows (for `W @ Q`) or output columns (for
+`Q.T @ W`) into at most 32 MiB of FP64 tile storage. `fold_online_hadamard_weight`
+likewise streams output columns through at most 8 MiB of FP32/FP64 work plane
+for dense export and the Torch fallback. Both preserve the reduction axis and
+the row-independent transform order.
+
+```mermaid
+flowchart TD
+    A["rotate_embeddings, rotate_attn_inputs, rotate_attn_output, rotate_mlp_input, rotate_mlp_output, rotate_head"] --> B["_rotate_weight_tiles"]
+    B --> C{"left (Q.T @ W)?"}
+    C -- "yes" --> D["column tile <= 32 MiB FP64"]
+    C -- "no" --> E["row tile <= 32 MiB FP64"]
+    D --> F["matmul with Q on rotation device"]
+    E --> F
+    F --> G["cast tile to stored dtype on CPU"]
+    G --> H["copy into preallocated output"]
+    H --> I{"more tiles?"}
+    I -- "yes" --> C
+    I -- "no" --> J["assign weight data"]
+    B -. "empty weight" .-> K["return empty CPU tensor"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class K failure
+```
+
+The detailed old/new flows, before/after table and measurements are in
+[dense rotation and folded-Hadamard weight tiles](kernel-scratch-lifecycle.md#dense-rotation-and-folded-hadamard-weight-tiles).
+The `fold_online_hadamard_weight` partial-width validation still raises before
+writing any output column, and no work plane or dense weight copy is retained.
+
+| Field | Value |
+| --- | --- |
+| Operation | Dense FP64 weight rotation `W @ Q` or `Q.T @ W`; folding an online Hadamard transform into a dense `[in, out]` weight |
+| Regimes | Quantization-time model rotation (`rotate_model`); explicit dense export/dequantization and Torch fallback `effective_weight` |
+| Dispatch domain | Unchanged: rotation device from the caller, FP64 `Q`, stored weight dtype on CPU; online-Hadamard backend selection unchanged |
+| Layouts | Unchanged `[out, in]` linear weight and `[in, out]` folded weight; bias transforms remain vector operations |
+| Numerics | FP16/BF16 bitwise equal to the full-plane formulation; FP32/FP64 within one GEMM accumulation rounding step (`<= 1e-6` for rotation, `<= 1e-5` for FP32 fold), verified against a full FP64/dense Walsh oracle |
+| Determinism | Row/column tiles are independent; no cross-tile reduction, atomics or ordering change |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 5090 (sm_120) exercised; other CUDA architectures, ROCm and MPS not rerun here |
+| Resources | 32 MiB rotation tile budget (two FP64 planes), 8 MiB fold work plane; no new cache or persistent tensor |
+| Runtime contract | Quantization and dense-export helpers only; quantized inference forward unchanged; no env switch or monkeypatching |
+| Selectability | No new backend/config field; existing rotation mode and `backend=` selections unchanged |
+
 ## Not in scope
 
 `apply_exact_had_to_linear` rewrites `module.bias` at rank 2 when the bias is not
