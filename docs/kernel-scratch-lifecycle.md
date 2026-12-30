@@ -7809,9 +7809,9 @@ flowchart LR
         S1["small select: original direct path"] --> R1["indices and min distance"]
         S2["large select: per-coordinate accumulation and int32 candidate"] --> R1
         P1["pack: aminmax validation then 2 Mi element chunks"] --> BY1["packed bytes"]
-        U1["row-block chunk at most 4 Mi unpack"] --> G1["chunk gather"]
+        U1["row-block chunk bounded by index and value planes"] --> G1["chunk gather"]
         G1 --> D1["copy permuted chunk into weight view"]
-        T1["forward tile at most 1 Mi elements"] --> D2["direct single-pass decode"]
+        T1["forward tile at most 1 Mi elements"] --> U1
         P1 -.->|"index out of range"| ERR2["ValueError before return"]
         S2 -.->|"non-broadcastable"| ERR2
     end
@@ -7819,14 +7819,13 @@ flowchart LR
     style P1 fill:#d9f7be,stroke:#237804
     style U1 fill:#d9f7be,stroke:#237804
     style D1 fill:#d9f7be,stroke:#237804
-    style D2 fill:#d9f7be,stroke:#237804
     style ERR2 fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
 ```
 
-The decode split is deliberate: `GPTVQLinear` tiles are at most
-`DECODE_TILE_VALUES = 2^20` decoded values, so they stay on the original
-single-pass path and keep their latency.  Full-projection decode calls above
-that budget use row-block chunks; the returned weight is the only full plane.
+Every decode, including `GPTVQLinear` tiles at most
+`DECODE_TILE_VALUES = 2^20` decoded values, uses the row-block chunk path; the
+returned weight is the only full plane.  The inference decode update is
+documented in [AQLM and GPTVQ inference scratch](#aqlm-and-gptvq-inference-scratch).
 
 | Tensor / plane | Before | After |
 | --- | --- | --- |
@@ -7836,7 +7835,7 @@ that budget use row-block chunks; the returned weight is the only full plane.
 | Pack validation | Full comparison planes plus full `int64` conversion | `aminmax` scalar validation plus 2 Mi element packing chunks |
 | Selection | Full `[..., N, K, d]` weighted difference and `int64` candidate | Direct path below 262,144 elements; per-coordinate accumulation and `int32` candidate above it |
 | Distance weights | Full `u_factor * u_factor` square plane | Column chunks bounded to 2 Mi elements |
-| Decode | Full `int64` unpack, full gather and a second contiguous weight copy | Direct path for forward tiles; row-block chunks above 1 Mi values copying a permuted view directly into the output |
+| Decode | Full `int64` unpack, full gather and a second contiguous weight copy | Row-block chunks copying a permuted view directly into the output; inference decode bounds both index and value planes |
 | Hessian merge | `raw_new` plus `combined` beside the old Hessian | Single chunk becomes the merged plane; existing Hessian merge uses one combined copy |
 | Loss | Full FP64 residual, weight, decoded, Hessian and product planes | Row/column chunks of 2 Mi FP64 elements; identical oracle result within FP64 rounding |
 | Retained state | No quantization scratch retained | Unchanged: none |
@@ -7884,10 +7883,10 @@ CUDA, RTX 4090 device 1:
 The CUDA solve and task latencies are interleaved base/candidate medians of
 four and five paired rounds on a shared host; their ranges overlap
 (solve 0.140-0.168 ms before, 0.151-0.217 ms after; task 0.063-0.071 ms before,
-0.074-0.088 ms after).  The standalone 2048x2048 decode trades two extra
-chunk launches for half the peak.  `GPTVQLinear.forward` uses the direct path
-for its tiles: measured 4096x4096 FP16 at M=128 was 4.305 ms before and
-4.306 ms after, and 1024x2048 at M=1 was 0.599 ms before and 0.598 ms after.
+0.074-0.088 ms after).  The standalone 2048x2048 decode trades extra chunk
+launches for a smaller peak.  `GPTVQLinear.forward` now uses the same bounded
+chunked decode for its tiles; its updated measurements are in
+[AQLM and GPTVQ inference scratch](#aqlm-and-gptvq-inference-scratch).
 The merge CUDA peak is unchanged because the caching allocator's existing
 cuBLAS workspace dominates the live probe delta.
 
@@ -7935,9 +7934,202 @@ rounding.
 | Numerics | Discrete payloads and decoded weights bitwise identical on CPU and CUDA; FP64 loss uses bounded chunks and matches the independent FP64 oracle within `1e-10` relative; `GPTVQLinear` forward keeps its FP32 decode/reduce/bias epilogue |
 | Determinism | Stable tie selection, sorted device-chunk reduction and unchanged arithmetic order; no new sort, top-k or atomics |
 | Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (`sm_89`, CUDA) exercised; ROCm, other GPU architectures and MPS were not run |
-| Resources | Decode chunks bound the int64 unpack plane to 4 MiB above the 1 Mi forward-tile threshold; selection direct path <= 262,144 elements; pack chunks 2 Mi elements; loss chunks 2 Mi FP64 elements; distance-weight chunks 2 Mi elements; no persistent scratch |
+| Resources | Inference decode bounds index and value chunk planes separately; selection direct path <= 262,144 elements; pack chunks 2 Mi elements; loss chunks 2 Mi FP64 elements; distance-weight chunks 2 Mi elements; no persistent scratch |
 | Runtime contract | Quantization-only changes; no graph capture, compile, training or environment switch; `owns_hessian=True` is an explicit caller ownership argument and restores the diagonal before returning |
-| Selectability | n/a: no backend or config switch added; direct decode remains selected by shape size |
+| Selectability | n/a: no backend or config switch added; decode chunk geometry is derived from tensor dtype and device |
+
+## AQLM and GPTVQ inference scratch
+
+`AQLMLinear.forward` and `GPTVQLinear.forward` decode bounded output-row tiles
+and keep only packed codebooks, indices, scales and bias.  Their decode helpers
+and output assembly still materialized whole-tile duplicates:
+
+1. `decode_aqlm_weight` copied the codebook into FP32 work dtype on every call
+   and retained the selected codebook plane while allocating the next one.
+2. `AQLMLinear.forward` retained every tile output and then materialized a
+   second full-size concatenation.
+3. `decode_gptvq_weight` validated the codebook twice, used a whole-tile direct
+   path for forward tiles, and copied the permuted gather result into a second
+   contiguous weight plane.  Large standalone decodes unpacked INT64 indices
+   and gathered a full-size value plane before the output copy.
+
+The bounded paths keep the same arithmetic order and public dispatch:
+`decode_aqlm_weight` keeps the stored codebook dtype on accelerators whenever
+promotion into the FP32/FP64 work dtype is exact and releases each selected
+plane immediately after accumulation; scales stay one FP32 copy per call.  CPU
+keeps the FP32 codebook work copy because mixed-dtype additions are slower.
+`AQLMLinear.forward` keeps a one-kernel concatenation for outputs up to 1 MiB;
+larger outputs fill one preallocated tensor in two-tile concatenation batches,
+with the adapter still applied once in wide precision.
+
+`decode_gptvq_weight` validates once and always gathers bounded row-block
+chunks directly into the preallocated output, so forward tiles and standalone
+decodes share one bounded path.  Each chunk independently bounds its index
+plane (2 MiB) and value plane (2 MiB on CPU, 3 MiB on accelerators).  CPU
+unpacks with vectorized byte operations and INT64 indices; accelerators write
+INT32 indices in place through even/odd views.  No second contiguous weight
+copy survives the call.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_AQLM["Before: AQLM decode and forward"]
+        direction TB
+        CB0["codebooks"] --> CPY0["full FP32 codebook copy"]
+        SC0["scales"] --> SCPY0["FP32 scale copy per call"]
+        T0["row tile codes"] --> IDX0["int64 index tile"]
+        IDX0 --> SEL0["selected plane"]
+        SEL0 --> DEC0["FP32 decoded tile"]
+        CPY0 --> DEC0
+        DEC0 --> W0["cast tile weight"]
+        W0 --> L0["append tile output"]
+        L0 --> CAT0["full-output torch.cat copy"]
+    end
+    style CPY0 fill:#ffccc7,stroke:#cf1322
+    style SEL0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+    style CAT0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_AQLM["After: bounded AQLM decode and staged forward"]
+        direction TB
+        CB1["codebooks"] --> CBW1["stored dtype on accelerators<br/>FP32 work copy on CPU"]
+        SC1["scales"] --> SCW1["FP32 scale copy per call"]
+        T1["row tile codes"] --> IDX1["tile int64 indices"]
+        IDX1 --> SEL1["selected plane"]
+        CBW1 --> SEL1
+        SEL1 --> DEC1["decoded slice"]
+        DEC1 --> REL1["release selected<br/>before next codebook"]
+        DEC1 --> W1["cast tile weight"]
+        W1 --> MORE1{"output <= 1 MiB?"}
+        MORE1 -- yes --> CAT1["torch.cat tiles"]
+        MORE1 -- no --> STAGE1["preallocated output<br/>two-tile cat batches"]
+    end
+    style CBW1 fill:#d9f7be,stroke:#237804
+    style SEL1 fill:#d9f7be,stroke:#237804
+    style CAT1 fill:#d9f7be,stroke:#237804
+    style STAGE1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_GPTVQ["Before: GPTVQ decode and forward"]
+        direction TB
+        V0["validate packed, table, scale"] --> V1["validate table and scale again"]
+        P0["packed indices"] --> U0["full-chunk int64 unpack"]
+        U0 --> G0["full-chunk gather"]
+        G0 --> C0["permute then contiguous copy"]
+        C0 --> W0["decoded tile or weight"]
+        F0["forward tile direct path"] --> U0
+    end
+    style V1 fill:#ffccc7,stroke:#cf1322
+    style U0 fill:#ffccc7,stroke:#cf1322
+    style G0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_GPTVQ["After: one bounded GPTVQ decode path"]
+        direction TB
+        V1["validate once"] --> DT1["decode table once"]
+        P1["packed row-block chunk"] --> U1["index plane <= 2 MiB"]
+        U1 --> G1["value plane <= 2 MiB CPU<br/><= 3 MiB accelerator"]
+        DT1 --> G1
+        G1 --> W1["copy permuted chunk<br/>into weight view"]
+        W1 --> OUT1["preallocated output"]
+        F1["forward tile <= 1 Mi elements"] --> P1
+    end
+    style V1 fill:#d9f7be,stroke:#237804
+    style DT1 fill:#d9f7be,stroke:#237804
+    style U1 fill:#d9f7be,stroke:#237804
+    style G1 fill:#d9f7be,stroke:#237804
+    style W1 fill:#d9f7be,stroke:#237804
+```
+
+### Measured impact
+
+Measured with `tests/benchmark/bench_aqlm_gptvq_forward_memory.py` against
+base `62410f223` on an RTX 4090 (physical GPU 0, `CUDA_VISIBLE_DEVICES=0`,
+Torch `2.15.0+cu132`, Python 3.14.4, Torch CUDA 13.2).  The host was shared
+(`320` CPUs, load average 3-19 during the runs), so CPU timings were collected
+single-threaded (`torch.set_num_threads(1)`) and CUDA timings use the default
+threads.  Each scenario ran one warm-up and five timed calls.  Peak live is the
+Torch dispatch probe peak excluding prepared inputs and module buffers; CUDA
+peak is the allocator delta around one call.  All saved outputs matched the
+base tree bit for bit on CPU and CUDA.
+
+CPU, one thread, shared host:
+
+| Scenario | Live peak before | Live peak after | Change | Median latency before | Median latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AQLM decode 2048x2048, FP32 | 26.02 MiB | **22.02 MiB** | -15.4% | 8.67 ms | 8.75 ms |
+| AQLM forward 4096x4096, M=1, FP16 | 16.26 MiB | **12.26 MiB** | -24.6% | 37.46 ms | 37.25 ms |
+| AQLM forward 4096x4096, M=2048, FP16 | 32.00 MiB | **29.25 MiB** | -8.6% | 2546.79 ms | 2539.36 ms |
+| GPTVQ decode 1024x1024, FP32 | 12.06 MiB | **8.06 MiB** | -33.2% | 1.98 ms | 1.91 ms |
+| GPTVQ decode 2048x2048, FP32 | 24.25 MiB | **20.25 MiB** | -16.5% | 7.71 ms | 7.51 ms |
+| GPTVQ forward 4096x4096, M=1, FP16 | 12.09 MiB | **8.09 MiB** | -33.1% | 32.36 ms | 31.04 ms |
+| GPTVQ forward 4096x4096, M=2048, FP16 | 60.06 MiB | **56.06 MiB** | -6.7% | 762.87 ms | 772.39 ms |
+
+The final GPTVQ M=2048 CPU median moved within the shared-host variance range
+(an earlier interleaved run measured 755-767 ms on both sides).
+
+CUDA, RTX 4090:
+
+| Scenario | Live peak before | Live peak after | CUDA peak before | CUDA peak after | Median latency before | Median latency after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AQLM decode 2048x2048, FP32 | 26.02 MiB | **20.01 MiB** | 26.02 MiB | **20.01 MiB** | 0.199 ms | 0.197 ms |
+| AQLM forward 4096x4096, M=1, FP16 | 16.26 MiB | **10.01 MiB** | 16.26 MiB | **10.13 MiB** | 1.374 ms | 1.331 ms |
+| AQLM forward 4096x4096, M=2048, FP16 | 32.00 MiB | **27.00 MiB** | 32.00 MiB | **29.13 MiB** | 1.401 ms | 1.367 ms |
+| GPTVQ decode 1024x1024, FP32 | 12.06 MiB | **8.56 MiB** | 12.06 MiB | **8.56 MiB** | 0.252 ms | 0.191 ms |
+| GPTVQ decode 2048x2048, FP32 | 24.25 MiB | **20.75 MiB** | 24.25 MiB | **20.75 MiB** | 0.397 ms | 0.340 ms |
+| GPTVQ forward 4096x4096, M=1, FP16 | 12.09 MiB | **8.59 MiB** | 12.15 MiB | 12.15 MiB | 4.242 ms | 3.208 ms |
+| GPTVQ forward 4096x4096, M=2048, FP16 | 60.06 MiB | **56.56 MiB** | 62.13 MiB | 62.13 MiB | 6.351 ms | 5.124 ms |
+
+The GPTVQ CUDA allocator delta is unchanged on forward because the caching
+allocator's existing cuBLAS workspace dominates the probe floor; the live
+scratch peak still drops.  A same-process paired AQLM M=2048 check puts the
+staged two-tile concatenation within about 5% of the legacy single-cat path;
+the recorded base comparison above is within shared-host variance.
+
+```bash
+# Base worktree then branch worktree:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_gptvq_forward_memory.py \
+  --device cuda --save /tmp/aqlm_gptvq_cuda_base.pt
+
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_gptvq_forward_memory.py \
+  --device cuda --load /tmp/aqlm_gptvq_cuda_base.pt
+
+PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_gptvq_forward_memory.py \
+  --device cpu --threads 1 --save /tmp/aqlm_gptvq_cpu_base.pt
+```
+
+The regression suite is
+[tests/test_aqlm_gptvq_forward_memory.py](../tests/test_aqlm_gptvq_forward_memory.py).
+On base `62410f223`, all 12 memory-bound nodes fail at their peak assertions
+while all 24 bitwise/oracle nodes pass; after the change all 36 nodes pass on
+CPU and CUDA.
+
+### Inference scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | AQLM and GPTVQ portable inference decode and linear forward |
+| Regimes | Any positive batch or sequence length; AQLM FP16/BF16/FP32 activations and codebook storage dtypes; GPTVQ FP16/BF16/FP32 activations; FP32/FP64 explicit decode |
+| Dispatch domain | Unchanged: `AQLMLinear` / `BACKEND.AQLM_TORCH` and `GPTVQLinear` / `BACKEND.GPTVQ_TORCH`; no AUTO, backend or kernel selection change |
+| Layouts | Unchanged AQLM `[M, K, 1, g]` codebooks, signed `[O, J, M]` codes, `[O, 1, 1, 1]` scales and `gptvq-d2-v1` packed bytes, `[G, 16, 2]` INT8 codebooks and FP32 scales |
+| Numerics | Outputs bitwise equal to base on CPU and CUDA across all benchmark scenarios; AQLM forward dtype, single rounding, wide reduction and adapter epilogue unchanged; GPTVQ FP32 decode/reduce/bias epilogue unchanged |
+| Determinism | No sort, top-k or atomics; chunk and tile traversal is fixed row order; selected planes are released without reordering accumulation |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (`sm_89`, CUDA 13.2) exercised; ROCm, MPS and other CUDA architectures were not run |
+| Resources | AQLM decode tiles <= 1M FP32 values, selected plane released per codebook, forward staging bounded by two tiles; GPTVQ chunks bound index plane 2 MiB and value plane 2 MiB CPU / 3 MiB accelerator; no persistent dense/dequantized cache |
+| Runtime contract | Eager Torch only; forward dtype contract and no graph capture/compile/training claims unchanged; no environment switches |
+| Selectability | n/a: no new backend or config switch; small-output AQLM cat path is selected by output byte size, GPTVQ index dtype by device |
 
 ## Rotation and Hadamard scratch
 

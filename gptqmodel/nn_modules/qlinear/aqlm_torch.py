@@ -57,6 +57,11 @@ class AQLMLinear(WeightOnlyQuantLinear):
 
     # Bound the transient decoded weight to about 4 MiB of FP32 values.
     DECODE_TILE_VALUES = 1 << 20
+    # Small activations keep the one-kernel concatenation path; larger ones
+    # stage each tile directly into one preallocated output.
+    DIRECT_CAT_BYTES = 1 << 20
+    # Concatenate this many tile results at a time into the preallocated output.
+    STAGE_BATCH_TILES = 2
 
     def __init__(
         self,
@@ -418,7 +423,8 @@ class AQLMLinear(WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.input_rows(x) == 0:
+        rows = self.input_rows(x)
+        if rows == 0:
             return self.empty_linear_output(
                 x,
                 operands=(
@@ -435,9 +441,9 @@ class AQLMLinear(WeightOnlyQuantLinear):
         if self.adapter is not None:
             wide_output = torch.float32 if bias is None else torch.promote_types(torch.float32, bias.dtype)
         use_wide = wide_output is not None or rounding_dtype != x.dtype or autocast_active(x.device.type)
-        tiles = []
-        for start in range(0, self.out_features, tile_rows):
-            end = min(self.out_features, start + tile_rows)
+        stage_dtype = x.dtype if self.adapter is None else wide_output
+
+        def compute_tile(start: int, end: int) -> torch.Tensor:
             weight = decode_aqlm_weight(
                 self.codebooks,
                 self.codes[start:end],
@@ -446,12 +452,51 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 device=x.device,
             )
             tile_bias = None if bias is None else bias[start:end]
-            if use_wide:
-                tiles.append(linear_wide_bias(x, weight, tile_bias, out_dtype=wide_output))
-            else:
-                tiles.append(linear_fp32_reduce(x, weight, tile_bias))
-            del weight
-        out = tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
+            try:
+                if use_wide:
+                    return linear_wide_bias(x, weight, tile_bias, out_dtype=wide_output)
+                return linear_fp32_reduce(x, weight, tile_bias)
+            finally:
+                del weight
+
+        tile_count = (self.out_features + tile_rows - 1) // tile_rows
+        if tile_count == 1:
+            out = compute_tile(0, self.out_features).reshape(rows, self.out_features)
+        elif (
+            rows
+            * self.out_features
+            * torch.empty(0, dtype=stage_dtype).element_size()
+            <= self.DIRECT_CAT_BYTES
+        ):
+            tiles = []
+            for start in range(0, self.out_features, tile_rows):
+                end = min(self.out_features, start + tile_rows)
+                tiles.append(compute_tile(start, end))
+            out = torch.cat(tiles, dim=-1)
+            del tiles
+        else:
+            # Fill one preallocated output instead of retaining every tile and
+            # then materializing a second full-size concatenation copy.
+            out = torch.empty(
+                (rows, self.out_features), dtype=stage_dtype, device=x.device
+            )
+            pending = []
+            batch_start = 0
+            for start in range(0, self.out_features, tile_rows):
+                end = min(self.out_features, start + tile_rows)
+                tile = compute_tile(start, end)
+                pending.append(tile.reshape(rows, end - start))
+                del tile
+                if len(pending) == self.STAGE_BATCH_TILES or end == self.out_features:
+                    torch.cat(
+                        pending,
+                        dim=-1,
+                        out=out[:, batch_start:end],
+                    )
+                    pending.clear()
+                    batch_start = end
+            del pending
+        out = out.reshape(*x.shape[:-1], self.out_features)
 
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
