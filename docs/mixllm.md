@@ -2,10 +2,15 @@
 
 MixLLM assigns mixed precision across **output channels** of a linear layer.
 GPT-QModel uses the global precision search from [MixLLM §3.2](https://arxiv.org/html/2412.14590v2#S3.SS2)
-with its own `mixllm-v1` checkpoint layout. The [reference implementation](https://github.com/microsoft/MixLLM/tree/00263510f9760d3a1d958a388e0e7c25961a7d59)
+with its own `mixllm-v1` checkpoint layout. The reference implementation
 uses hardware-specific packing and supports quantized activations. GPT-QModel
 uses weight-only quantization, a weight-space clipping objective, and a
 portable Torch forward. The released checkpoints use a separate format.
+
+* [MixLLM: LLM Quantization with Global Mixed-precision between Output-features and Highly-efficient System Design](https://arxiv.org/abs/2412.14590v2)
+  by Zhen Zheng, Xiaonan Song, and Chuanjie Liu. [Citation and BibTeX](citations.md#citations)
+* Reference implementation [microsoft/MixLLM](https://github.com/microsoft/MixLLM)
+  ([commit 0026351](https://github.com/microsoft/MixLLM/tree/00263510f9760d3a1d958a388e0e7c25961a7d59)).
 
 ## Method
 
