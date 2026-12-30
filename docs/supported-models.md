@@ -24,7 +24,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
-| [BLIP captioning and retrieval](#blip-image-captioning) | `blip` |
+| [BLIP captioning, VQA and retrieval](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
 | [UDOP](#udop) | `udop` |
@@ -832,6 +832,17 @@ every caption using cosine similarity. The two batch sizes can then differ.
 For this checkpoint, calibrate with image batches. GPTQ and plain AWQ pack
 48 vision projections across 12 blocks. Text attention, both feature
 projections and the matching head remain dense.
+
+#### BLIP visual question answering
+
+Load [BLIP VQA Base](https://huggingface.co/Salesforce/blip-vqa-base/tree/787b3d35d57e49572baabd22884b3d5a05acf072)
+with `model = GPTQModel.load("Salesforce/blip-vqa-base", device="cpu")`.
+Pair each image with a question using
+`inputs = model.processor(images=images, text=questions, padding=True, return_tensors="pt")`.
+Generate answers with `ids = model.model.generate(**inputs, max_new_tokens=12)`
+and decode with `model.tokenizer.batch_decode(ids, skip_special_tokens=True)`.
+Calibrate with image batches. GPTQ and plain AWQ pack 48 vision projections
+across 12 blocks and keep the question encoder and answer decoder dense.
 
 ### DeepSeek-VL Hybrid
 

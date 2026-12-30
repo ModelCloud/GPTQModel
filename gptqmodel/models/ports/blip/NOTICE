@@ -1,7 +1,7 @@
 SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0
 
-Independent implementation of BLIP captioning and retrieval using the model described
+Independent implementation of BLIP captioning, VQA and retrieval using the model described
 by Li et al., BLIP: Bootstrapping Language-Image Pre-training for Unified
 Vision-Language Understanding and Generation (ICML 2022).
 
@@ -10,3 +10,4 @@ Base checkpoint: Salesforce/blip-image-captioning-base, 82a37760796d32b1411fe092
 Large checkpoint: Salesforce/blip-image-captioning-large, 353689b859fcf0523410b1806dace5fb46ecdf41
 Test oracle: Transformers 5.26.0, transformers.models.blip modeling and processing APIs.
 Retrieval checkpoint: Salesforce/blip-itm-base-coco, bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c
+VQA checkpoint: Salesforce/blip-vqa-base, 787b3d35d57e49572baabd22884b3d5a05acf072

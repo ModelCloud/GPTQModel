@@ -73,3 +73,8 @@ class BlipRetrievalQModel(ViTQModel):
 
     def run_input_capture(self, example, use_cache, data_device):
         return self.model.vision_model(example["pixel_values"])
+
+
+class BlipVQAQModel(BlipRetrievalQModel):
+    loader = replace(BlipQModel.loader, model_class="gptqmodel.models.ports.blip.modeling.BlipForQuestionAnswering")
+    lm_head = "text_decoder.lm_head"
