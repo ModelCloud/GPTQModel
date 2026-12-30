@@ -377,7 +377,9 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family):
     torch.testing.assert_close(calls[-1], expected.flip(0), rtol=1e-4, atol=1e-5)
     assert engine.cache_stats().reused_tokens == 8
     assert len(engine.step()) == 4
-    assert len(calls) == 5
+    stats = engine.cache_stats()
+    assert stats.text_forwards == stats.mixed_adapter_forwards == len(calls) == 5
+    assert stats.mixed_adapter_rows == 5 * len(selections)
     hook.remove()
     for row, selection in enumerate(reversed(selections)):
         with manager.use(selection):
@@ -392,3 +394,6 @@ def test_mixed_adapter_opt_in_unverified_model_falls_back_to_registration_groups
         engine.submit(name, [1], adapters=name, max_new_tokens=1)
     assert engine.step() == [("left", 2, True), ("right", 3, True)]
     assert calls == [(1, 1), (1, 1)]
+    stats = engine.cache_stats()
+    assert stats.text_forwards == len(calls)
+    assert stats.mixed_adapter_forwards == stats.mixed_adapter_rows == 0

@@ -140,6 +140,14 @@ Call `cache_stats()` on the dispatcher or worker. The immutable snapshot
 counts eligible text admissions (`requests`), requests reusing at least one
 token (`hits`), `hit_rate`, `partial_hits`, `reused_tokens`, `evictions`,
 `prefix_pages`, `prefix_state_bytes` and direct layer calls (`native_calls`).
+`text_forwards` counts completed text model calls, excluding exact prompt
+cache restores. `mixed_adapter_forwards` counts successful single-token
+forwards combining distinct adapter selections. `mixed_adapter_rows` counts
+all rows in those forwards, including unadapted rows. For example, four
+different selections advancing together through three steps add three
+mixed forwards and twelve rows. The counters store no request identifiers
+or adapter names.
+
 A partial hit also counts as a hit. With no admissions the hit rate is zero.
 
 `kv_bytes` counts unique live and indexed KV tensor payloads. Compare it with
