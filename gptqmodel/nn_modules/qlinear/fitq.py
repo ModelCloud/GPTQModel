@@ -36,7 +36,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import fitq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
-from ._pack_validation import validate_pack_tensor
+from ._pack_validation import prepare_pack_bias, validate_pack_tensor
 from ._runtime_cache import tensor_cache_key
 
 
@@ -380,21 +380,8 @@ class FITQLinear(WeightOnlyQuantLinear):
         if bias is not None:
             if hasattr(self, "fitq_streams") and getattr(self, "bias", None) is None:
                 raise ValueError(f"{context}: received a bias but was built without one.")
-            if not isinstance(bias, torch.Tensor):
-                raise ValueError(f"{context}: bias must be a torch.Tensor.")
-            if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"{context}: bias must have shape {(self.out_features,)}, "
-                    f"got {tuple(bias.shape)}."
-                )
-            source = bias.detach().to(device="cpu")
-            stored_bias = source.to(dtype=torch.float32)
-            if not torch.equal(stored_bias.to(torch.float64), source.to(torch.float64)):
-                raise ValueError(
-                    f"{context}: bias values cannot be stored exactly as float32."
-                )
-            if not bool(torch.isfinite(stored_bias).all()):
-                raise ValueError(f"{context}: bias must be finite.")
+            stored_bias = prepare_pack_bias(bias, context=context, out_features=self.out_features)
+
         allocate = not hasattr(self, "fitq_streams")
         device = torch.get_default_device() if allocate else self.fitq_streams.device
         streams = fitq_result.streams.to(device=device)

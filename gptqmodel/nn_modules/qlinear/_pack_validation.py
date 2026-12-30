@@ -38,3 +38,22 @@ def validate_pack_tensor(
             f"got {value.dtype}."
         )
     return value
+
+
+def prepare_pack_bias(bias: torch.Tensor, *, context: str, out_features: int) -> torch.Tensor:
+    """Validate before narrowing so the comparison cannot discard source values."""
+    if not isinstance(bias, torch.Tensor):
+        raise ValueError(f"{context}: bias must be a torch.Tensor.")
+    if bias.is_meta or bias.layout != torch.strided or not bias.is_floating_point():
+        raise ValueError(f"{context}: bias must be a materialized strided floating-point tensor.")
+    if tuple(bias.shape) != (out_features,):
+        raise ValueError(
+            f"{context}: bias must have shape {(out_features,)}, got {tuple(bias.shape)}."
+        )
+    source = bias.detach().cpu()
+    stored = source.float()
+    if not torch.equal(stored.double(), source.double()):
+        raise ValueError(f"{context}: bias values cannot be stored exactly as float32.")
+    if not bool(torch.isfinite(stored).all()):
+        raise ValueError(f"{context}: bias must be finite.")
+    return stored

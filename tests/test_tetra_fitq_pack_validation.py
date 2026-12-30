@@ -297,3 +297,20 @@ def test_llvq_pack_rejects_invalid_indices_before_writing(tetra_fixture):
     module.pack(linear, tetra_result=replace(result, codes=codes))
     module.post_init()
     assert torch.equal(module.shell_codes, codes)
+
+
+@pytest.mark.parametrize("kind", ["complex", "meta", "integer"])
+@pytest.mark.parametrize("codec", ["tetra", "fitq"])
+def test_pack_rejects_invalid_bias_before_allocation(request, codec, kind):
+    linear, result = request.getfixturevalue(f"{codec}_fixture")
+    module = (_tetra_module if codec == "tetra" else _fitq_module)(linear)
+    if kind == "complex":
+        bias = linear.bias.detach() + 1j
+    elif kind == "meta":
+        bias = linear.bias.detach().to("meta")
+    else:
+        bias = torch.full_like(linear.bias, 2**54 + 1, dtype=torch.int64)
+    before = _snapshot(module)
+    with pytest.raises(ValueError, match="bias"):
+        module.pack(SimpleNamespace(bias=bias), **{f"{codec}_result": result})
+    _assert_unchanged(module, before)

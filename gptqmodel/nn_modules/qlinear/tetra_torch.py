@@ -24,7 +24,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context
-from ._pack_validation import validate_pack_tensor
+from ._pack_validation import prepare_pack_bias, validate_pack_tensor
 
 
 def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
@@ -510,22 +510,7 @@ class TetraLinear(WeightOnlyQuantLinear):
                 raise ValueError(
                     f"{context}: received a bias but the module was built without one."
                 )
-            if not isinstance(bias, torch.Tensor):
-                raise ValueError(f"{context}: bias must be a torch.Tensor.")
-            if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"{context}: bias must have shape {(self.out_features,)}, "
-                    f"got {tuple(bias.shape)}."
-                )
-            source = bias.detach().to(device="cpu")
-            stored = source.to(torch.float32)
-            if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
-                raise ValueError(
-                    f"{context}: bias values cannot be stored exactly as float32."
-                )
-            if not bool(torch.isfinite(stored).all()):
-                raise ValueError(f"{context}: bias must be finite.")
-            stored_bias = stored
+            stored_bias = prepare_pack_bias(bias, context=context, out_features=self.out_features)
 
         allocate = not hasattr(self, "codes")
         device = torch.get_default_device() if allocate else self.codes.device
