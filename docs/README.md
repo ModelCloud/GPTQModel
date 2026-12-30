@@ -281,6 +281,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [TritonV2 dense fallback scratch](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch)
 - [BitsAndBytes Triton 4-bit GEMM scratch](kernel-scratch-lifecycle.md#bitsandbytes-triton-4-bit-gemm-scratch)
 - [VPTQ CUDA dense decode scratch](kernel-scratch-lifecycle.md#vptq-cuda-dense-decode-scratch)
+- [AAAC solver, capture and linear scratch](kernel-scratch-lifecycle.md#aaac-solver-capture-and-linear-scratch)
 - [BitsAndBytes CUDA 4-bit decode scratch](kernel-scratch-lifecycle.md#bitsandbytes-cuda-4-bit-decode-scratch)
 - [Swordfish wide-bias column tiling](kernel-scratch-lifecycle.md#swordfish-wide-bias-column-tiling)
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
