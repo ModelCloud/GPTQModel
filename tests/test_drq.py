@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization import drq
 from gptqmodel.quantization.drq import DRQCapture, refine_drq
@@ -1232,6 +1233,108 @@ def test_drq_capture_cpu_cuda_parity():
     assert final_cpu is not None and final_gpu is not None
     assert torch.equal(final_cpu, final_gpu)
     assert final_gpu.device.type == "cpu"
+
+
+class _CpuCopyRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.copied_shapes = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        out = func(*args, **kwargs)
+        if func is torch.ops.aten._to_copy.default and out.device.type == "cpu":
+            self.copied_shapes.append(tuple(args[0].shape))
+        return out
+
+
+def _row_copy_shapes(shapes, columns):
+    return [shape[0] for shape in shapes if len(shape) == 2 and shape[-1] == columns]
+
+
+def test_drq_capture_copies_only_selected_rows_to_cpu():
+    columns = 256
+    rows = torch.arange(4096 * columns, dtype=torch.float32).reshape(4096, columns).to(torch.float16)
+    capture = DRQCapture(columns, capacity=32, seed=42)
+    recorder = _CpuCopyRecorder()
+    with recorder:
+        capture.add(rows)
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (32, columns)
+    assert final.dtype == torch.float32
+    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
+    assert copied_rows, "expected the retained rows to be copied to CPU"
+    assert max(copied_rows) <= 32
+
+
+def test_drq_capture_copies_only_new_survivors_when_reservoir_is_full():
+    columns = 64
+    rows = torch.arange(4096 * columns, dtype=torch.float32).reshape(4096, columns).to(torch.float16)
+    capture = DRQCapture(columns, capacity=32, seed=42)
+    capture.add(rows[:2048])
+    recorder = _CpuCopyRecorder()
+    with recorder:
+        capture.add(rows[2048:])
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (32, columns)
+    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
+    assert copied_rows
+    assert max(copied_rows) <= 32
+    whole = DRQCapture(columns, capacity=32, seed=42)
+    whole.add(rows)
+    assert torch.equal(final, whole.finalize())
+
+
+def test_drq_capture_low_eviction_and_below_capacity_controls():
+    columns = 8
+    rows = torch.arange(64 * columns, dtype=torch.float32).reshape(64, columns)
+    capture = DRQCapture(columns, capacity=64, seed=42)
+    capture.add(rows)
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (64, columns)
+    assert sorted(map(tuple, final.tolist())) == sorted(map(tuple, rows.tolist()))
+
+    low_eviction = torch.arange(1100 * columns, dtype=torch.float32).reshape(1100, columns)
+    whole = DRQCapture(columns, capacity=1024, seed=7)
+    whole.add(low_eviction)
+    split = DRQCapture(columns, capacity=1024, seed=7)
+    split.add(low_eviction[:1000])
+    split.add(low_eviction[1000:])
+    assert torch.equal(whole.finalize(), split.finalize())
+    assert whole.finalize().shape == (1024, columns)
+
+
+def test_drq_capture_cpu_isolation_and_float64_storage():
+    rows = torch.arange(10 * 2, dtype=torch.float32).reshape(10, 2)
+    capture = DRQCapture(2, capacity=4, seed=42)
+    capture.add(rows)
+    expected = capture.finalize().clone()
+    rows.fill_(-1)
+    assert torch.equal(capture.finalize(), expected)
+
+    double_rows = torch.arange(10 * 2, dtype=torch.float64).reshape(10, 2)
+    double_capture = DRQCapture(2, capacity=4, seed=42)
+    double_capture.add(double_rows)
+    assert double_capture.finalize().dtype == torch.float64
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
+def test_drq_capture_gpu_copies_only_selected_rows_to_cpu():
+    columns = 256
+    rows = torch.arange(4096 * columns, dtype=torch.float32, device="cuda").reshape(4096, columns).to(torch.float16)
+    capture = DRQCapture(columns, capacity=32, seed=42)
+    recorder = _CpuCopyRecorder()
+    with recorder:
+        capture.add(rows)
+    final = capture.finalize()
+    assert final is not None
+    assert final.shape == (32, columns)
+    assert final.device.type == "cpu"
+    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
+    assert copied_rows
+    assert max(copied_rows) <= 32
 
 
 # ---------------------------------------------------------------------------
