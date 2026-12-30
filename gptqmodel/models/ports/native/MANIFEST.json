@@ -424,7 +424,7 @@
   "status": "patched"
  },
  "gemma4/image_processing_pil_gemma4.py": {
-  "sha256": "5fd904ff5f37a9c54026b8829dafc6738e1ed07d22d1e02a4d012e181c1ca874",
+  "sha256": "46a5e237f411787b2d3488850f52c765f02959ad0fa65751efa95bba6d8e8b0f",
   "status": "patched"
  },
  "gemma4/processing_gemma4.py": {
@@ -432,7 +432,7 @@
   "status": "patched"
  },
  "gemma4/video_processing_gemma4.py": {
-  "sha256": "28b9f89cc91cde7e114272204e63a44bf0bfd1487ccc7b509ac59da9a4007c7e",
+  "sha256": "bf6d710817f21b9a0c5055fb2e20bd1e34618583c04ee643e4f0b911d3e9102c",
   "status": "patched"
  },
  "gemma4_unified/__init__.py": {

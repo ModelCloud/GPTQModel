@@ -24,14 +24,11 @@ from ...runtime import resize
 from ...runtime import ImageInput
 from ...runtime import ImagesKwargs
 from ...runtime import Unpack
-from ...runtime import is_vision_available
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
-
-
-if is_vision_available():
-    from ...runtime import PILImageResampling
+# GPT-QModel: always defined (a Pillow-free fallback enum), so the class body resolves.
+from ...runtime import PILImageResampling
 
 
 logger = logging.get_logger(__name__)
