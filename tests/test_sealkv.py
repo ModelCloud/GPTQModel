@@ -1616,6 +1616,26 @@ def test_cuda_codec_matches_torch(bits, width, dtype, codebook):
         torch.testing.assert_close(output, expected, atol=0, rtol=0)
 
 
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_standalone_trellis_without_triton(width, bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _codec_tables, _encode
+
+    monkeypatch.setattr(sealkv_cuda, "tl", None)
+    rows = torch.randn(2, 5, width * 2, device="cuda")[..., ::2]
+    if not sealkv_cuda.standalone_encode_supported(rows):
+        pytest.skip("requires native CUDA and SM80+")
+    rows[0].zero_()
+    _, book = _codec_tables(width, 0, "cptc")
+    book = book.cuda()
+    expected = _encode(rows, bits, book)
+    actual = sealkv_cuda.encode(rows, bits, book)
+    assert torch.equal(actual, expected)
+    assert sealkv_cuda.encode(rows[:0], bits, book).shape == (0, 5, width * bits // 8)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize(
     "kb,vb,dtype,mask_kind,codebook",

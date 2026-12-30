@@ -205,7 +205,7 @@ class CustomizedTritonAutoTuner(triton.KernelInterface):
         try:
             # In testings using only 40 reps seems to be close enough and it appears to be what PyTorch uses
             # PyTorch also sets fast_flush to True, but I didn't see any speedup so I'll leave the default
-            return triton.testing.do_bench(kernel_call, quantiles=(0.5, 0.2, 0.8), rep=40)
+            return tuple(triton.testing.do_bench(kernel_call, quantiles=(0.5, 0.2, 0.8), rep=40))
         except triton.OutOfResources:
             return (float("inf"), float("inf"), float("inf"))
 
@@ -310,57 +310,6 @@ def autotune(configs, key, prune_configs_by=None, reset_to_zero=None, nearest_po
         )
 
     return decorator
-
-
-def matmul248_kernel_config_pruner(configs, nargs):
-    """
-    The main purpose of this function is to shrink BLOCK_SIZE_* when the corresponding dimension is smaller.
-    """
-    m = max(2 ** int(math.ceil(math.log2(nargs["M"]))), 16)
-    n = max(2 ** int(math.ceil(math.log2(nargs["N"]))), 16)
-    # The kernel tiles the K axis without a predicate, so BLOCK_SIZE_K must
-    # divide K exactly. Use the largest power-of-two divisor of K (and never
-    # below tl.dot's minimum K tile of 16) instead of rounding K up, which
-    # would let a 128-wide tile run against K=1088 and read the next row.
-    k = max(nargs["K"] & -nargs["K"], 16)
-
-    used = set()
-    for config in configs:
-        block_size_m = min(m, config.kwargs["BLOCK_SIZE_M"])
-        block_size_n = min(n, config.kwargs["BLOCK_SIZE_N"])
-        block_size_k = min(k, config.kwargs["BLOCK_SIZE_K"])
-        group_size_m = config.kwargs["GROUP_SIZE_M"]
-
-        if (
-            block_size_m,
-            block_size_n,
-            block_size_k,
-            group_size_m,
-            config.num_stages,
-            config.num_warps,
-        ) in used:
-            continue
-
-        used.add(
-            (
-                block_size_m,
-                block_size_n,
-                block_size_k,
-                group_size_m,
-                config.num_stages,
-                config.num_warps,
-            )
-        )
-        yield triton.Config(
-            {
-                "BLOCK_SIZE_M": block_size_m,
-                "BLOCK_SIZE_N": block_size_n,
-                "BLOCK_SIZE_K": block_size_k,
-                "GROUP_SIZE_M": group_size_m,
-            },
-            num_stages=config.num_stages,
-            num_warps=config.num_warps,
-        )
 
 
 __all__ = ["autotune"]

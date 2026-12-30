@@ -149,7 +149,7 @@ def _clip_oracle(weight, max_val):
 @pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @requires_cuda
-def test_awq_clip_triton_matches_oracle_without_weight_plane(dtype):
+def test_awq_clip_matches_oracle_without_weight_plane(dtype):
     rows, in_features, groups = 4096, 4096, 32
     max_val = (torch.rand(rows, groups, 1) * 2).to(dtype).cuda()
     weight = (torch.randn(rows, in_features) * 4).to(dtype).cuda()

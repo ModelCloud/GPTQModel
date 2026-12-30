@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 #
-# Fused W*A16 Triton GEMMs for fine-grained checkpoint formats.
+# Fused W*A16 CUDA and Triton GEMMs for fine-grained checkpoint formats.
 #
 # Both kernels decode the weight tile inside the K loop and never materialize a
 # dense weight: a 4-bit NVFP4 expert stays 4 bits wide in VRAM, and an MXFP8
@@ -65,34 +65,42 @@ _DEQUANT_SCRATCH_BYTES = 16 * 1024 * 1024
 def scaled_wxa16_available(device=None) -> bool:
     """Whether the fused decode GEMM can run on ``device``.
 
-    The kernels only need a BF16/FP16 ``tl.dot`` with FP32 accumulation, so any
+    The Triton kernels only need a BF16/FP16 ``tl.dot`` with FP32 accumulation, so any
     CUDA or ROCm device Triton can target qualifies. Both families are measured
     against the Torch decode on their target hardware; the Torch path remains
-    the reference for CPU, FP32 and runtimes without Triton.
+    the reference for CPU and FP32. Check nvfp4_w4a16_available for the
+    separate native CUDA dispatch.
     """
 
-    if not TRITON_AVAILABLE or not torch.cuda.is_available():
-        return False
+    return TRITON_AVAILABLE and _cuda_target(device) is not None
+
+
+def _cuda_target(device):
+    if not torch.cuda.is_available():
+        return None
     try:
         target = torch.device("cuda" if device is None else device)
     except (TypeError, ValueError, RuntimeError):
-        return False
+        return None
     if target.type != "cuda":
-        return False
+        return None
     # Dynamo cannot trace the non-Tensor ``device_count()`` result. Only an
     # indexed device needs that bounds check, and a CUDA tensor's own device is
     # already valid while tracing. Keep the check for direct eager callers that
     # may pass an invalid device index explicitly.
     if target.index is not None and not torch.compiler.is_compiling():
         if not 0 <= target.index < torch.cuda.device_count():
-            return False
-    return True
+            return None
+    return target
 
 
 def nvfp4_w4a16_available(device=None) -> bool:
     """Whether the fused NVFP4 W4A16 GEMM can run on ``device``."""
 
-    return scaled_wxa16_available(device)
+    if TRITON_AVAILABLE or torch.compiler.is_compiling():
+        return scaled_wxa16_available(device)
+    target = _cuda_target(device)
+    return target is not None and nvfp4_cuda.gemm_supported(target)
 
 
 def mxfp8_w8a16_available(device=None) -> bool:
@@ -526,16 +534,26 @@ def nvfp4_w4a16_linear(
     decode scale byte 0 as byte 1. ModelOpt callers use raw E4M3 semantics.
     """
 
+    rows = x.numel() // x.shape[-1]
     wide_bias = bias is not None and bias.dtype == torch.float64
-    native = (
+    native_wide = (
         wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16, torch.float32)
         and not torch.compiler.is_compiling() and nvfp4_cuda.supported(x.device)
     )
-    if not TRITON_AVAILABLE and not native:
+    # One warp handles a 16x16 output tile. Larger prefills benefit from
+    # Triton's multi-warp weight reuse when that backend is installed.
+    gemm = (
+        not wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
+        and not torch.compiler.is_compiling()
+        and (not TRITON_AVAILABLE or (
+            rows <= 16 and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+        ))
+        and nvfp4_cuda.gemm_supported(x.device)
+    )
+    if not TRITON_AVAILABLE and not (native_wide or gemm):
         raise RuntimeError("NVFP4: Triton is not available.")
     if w_packed.dtype != torch.uint8 or w_packed.ndim != 2:
         raise ValueError("NVFP4: packed weights must be a 2-D uint8 tensor.")
-    rows = x.numel() // x.shape[-1]
     k = w_packed.shape[1] * 2
     if x.shape[-1] != k:
         raise ValueError(f"NVFP4: activation width {x.shape[-1]} does not match K={k}.")
@@ -603,10 +621,10 @@ def nvfp4_w4a16_linear(
         bias_tensor = bias
     else:
         bias_tensor = bias.contiguous()
-    if native:
-        nvfp4_cuda.wide(
-            x2, weight, scales, global_scale_tensor, bias_tensor, out,
-            repair=False, clamp=clamp_zero_block_scales,
+    if native_wide or gemm:
+        nvfp4_cuda.linear(
+            x2, weight, scales, global_scale_tensor, bias_tensor if bias is not None else None, out,
+            repair=False, gemm=gemm, clamp=clamp_zero_block_scales,
         )
     else:
         if wide_bias:

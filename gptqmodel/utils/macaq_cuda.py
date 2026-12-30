@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""MACaQ MXFP4 decoding directly into the consuming matrix dtype."""
+"""MACaQ CUDA activation packing, fused rotation and weight decoding."""
 
 import ctypes
 import functools
@@ -55,3 +55,46 @@ def decode(packed, scales, dtype):
         blocks = (count // vec + 255) // 256
         _check(driver.cuLaunchKernel(kernel, blocks, 1, 1, 256, 1, 1, 0, stream, (args, _TYPES), 0))
     return out
+
+
+_QUANT_TYPES = (ctypes.c_void_p,) * 5 + (ctypes.c_longlong,) * 2 + (ctypes.c_int,)
+
+
+@functools.cache
+def _quant_kernel(device, dtype, scale, bh, rne, rounded, vector):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_SOURCE.with_name("quant.cu"), b"cutlass_macaq_quant", [
+        f"-arch=sm_{major}{minor}", f"-DTYPE={_DTYPES.index(dtype)}",
+        f"-DSCALE={_DTYPES.index(scale) if scale is not None else -1}",
+        f"-DBH={_DTYPES.index(bh) if bh is not None else -1}", f"-DROTATE={int(bh is not None)}",
+        f"-DVECTOR={int(vector)}", f"-DRNE={int(rne)}", f"-DROUND={int(rounded)}", "--ftz=false",
+    ])
+
+
+def quantize(x, packed, scales, rounding, round_bf16=False, pre_scale=None, bh=None):
+    """Pack contiguous output buffers, optionally rotating 32-wide activation groups."""
+    if not x.numel():
+        return
+    if bh is not None:
+        if bh.device != x.device or bh.shape != (32, 32):
+            raise ValueError("MACaQ expects a 32x32 rotation on the activation device.")
+        bh = bh.contiguous()
+        if pre_scale is not None:
+            if pre_scale.device != x.device or pre_scale.numel() != x.shape[1]:
+                raise ValueError("MACaQ expects one pre-scale per activation column on the activation device.")
+            pre_scale = pre_scale.contiguous()
+    with torch.cuda.device(x.device):
+        _, kernel = _quant_kernel(
+            x.device, x.dtype, pre_scale.dtype if pre_scale is not None else None,
+            bh.dtype if bh is not None else None, rounding == "rne", round_bf16 or bh is not None,
+            bh is None and x.data_ptr() % 16 == 0 and x.stride(0) * x.element_size() % 16 == 0,
+        )
+        args = (
+            x.data_ptr(), pre_scale.data_ptr() if pre_scale is not None else 0,
+            bh.data_ptr() if bh is not None else 0, packed.data_ptr(), scales.data_ptr(),
+            x.stride(0), scales.numel(), x.shape[1] // 32,
+        )
+        groups = 64 if bh is not None else 32
+        blocks = (scales.numel() + groups - 1) // groups
+        stream = torch.cuda.current_stream(x.device).cuda_stream
+        _check(driver.cuLaunchKernel(kernel, blocks, 1, 1, 128, 1, 1, 0, stream, (args, _QUANT_TYPES), 0))

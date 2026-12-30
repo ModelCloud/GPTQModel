@@ -3,8 +3,7 @@
 """The autotuner cache key must separate dtype, strides and K divisibility.
 
 A config benchmarked for one dtype or one K alignment must never be reused
-for another: the reused tile can be slower, and a non-dividing BLOCK_SIZE_K is
-illegal for the unmasked K loop in ``quant_matmul_248_kernel``.
+for another because the tile may be incompatible with the new shape.
 """
 
 import threading
@@ -15,10 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from gptqmodel.nn_modules.triton_utils.custom_autotune import (  # noqa: E402
-    CustomizedTritonAutoTuner,
-    matmul248_kernel_config_pruner,
-)
+from gptqmodel.nn_modules.triton_utils.custom_autotune import CustomizedTritonAutoTuner  # noqa: E402
 
 
 class _Config:
@@ -58,8 +54,8 @@ def test_dtype_change_is_a_new_cache_entry(monkeypatch):
 
     monkeypatch.setattr(CustomizedTritonAutoTuner, "_bench", bench)
 
-    fp16 = torch.empty(1, dtype=torch.float16, device="cuda")
-    bf16 = torch.empty(1, dtype=torch.bfloat16, device="cuda")
+    fp16 = torch.empty(1, dtype=torch.float16)
+    bf16 = torch.empty(1, dtype=torch.bfloat16)
     tuner.run(fp16, 1, 128, 1024)
     assert tuner.best_config is fp16_cfg
     tuner.run(bf16, 1, 128, 1024)
@@ -82,7 +78,7 @@ def test_rounded_k_collision_keeps_divisibility_classes_apart(monkeypatch):
 
     monkeypatch.setattr(CustomizedTritonAutoTuner, "_bench", bench)
 
-    x = torch.empty(1, dtype=torch.float16, device="cuda")
+    x = torch.empty(1, dtype=torch.float16)
     # Both round to key 1024, but only K=1024 is divisible by BLOCK_SIZE_K=128.
     tuner.run(x, 1, 128, 1024)
     assert tuner.best_config is bk128
@@ -110,19 +106,21 @@ def test_best_config_and_timings_are_thread_local():
     assert tuner.configs_timings is None
 
 
-@pytest.mark.parametrize("k", [48, 896, 1088, 4096])
-def test_pruner_only_emits_tiles_that_divide_k(k):
+def test_resource_limit_and_successful_timings_are_comparable(monkeypatch):
     import triton
 
-    configs = [
-        triton.Config(
-            {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": block, "GROUP_SIZE_M": 8},
-            num_warps=4,
-            num_stages=4,
-        )
-        for block in (32, 64, 128, 256)
-    ]
-    pruned = list(matmul248_kernel_config_pruner(configs, {"M": 64, "N": 128, "K": k}))
-    assert pruned
-    for config in pruned:
-        assert k % config.kwargs["BLOCK_SIZE_K"] == 0, (k, config)
+    large, small = _Config("large", 128), _Config("small", 64)
+    tuner = _tuner([large, small])
+
+    def benchmark(kernel, **kwargs):
+        kernel()
+        return [1.0, 0.9, 1.1]
+
+    def run(*args, BLOCK_SIZE_K, **kwargs):
+        if BLOCK_SIZE_K == 128:
+            raise triton.OutOfResources(128, 64, "shared memory")
+
+    monkeypatch.setattr(triton.testing, "do_bench", benchmark)
+    monkeypatch.setattr(tuner.fn, "run", run)
+    tuner.run(torch.empty(1), 1, 128, 1024)
+    assert tuner.best_config is small
