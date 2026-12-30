@@ -160,7 +160,7 @@ class _XmodLayer(_Layer):
 
 
 class _LMHead(nn.Module):
-    def __init__(self, config, transform, activation, embedding_width, *, tied_weights):
+    def __init__(self, config, transform, activation, embedding_width, *, separate_bias):
         super().__init__()
         width, vocab = config["hidden_size"], config["vocab"]
         self.has_dense = config["model_type"] in _ROBERTA_HEADS
@@ -170,24 +170,29 @@ class _LMHead(nn.Module):
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         elif self.has_transform:
             self.transform = BertPredictionTransform(width, embedding_width, config["layer_norm_eps"], activation)
-        separate_bias = self.has_dense and not tied_weights
         self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
-        if self.has_dense and not separate_bias:
-            self.decoder.bias = self.bias
 
     def forward(self, x):
         if self.has_dense:
-            return self.decoder(self.layer_norm(F.gelu(self.dense(x))))
-        if self.has_transform:
+            x = self.layer_norm(F.gelu(self.dense(x)))
+        elif self.has_transform:
             x = self.transform(x)
-        return F.linear(x, self.decoder.weight, self.bias)
+        bias = self.decoder.bias if self.decoder.bias is not None else self.bias
+        return F.linear(x, self.decoder.weight, bias)
 
 
 class StandaloneBert(_StandaloneDecoder):
     """BERT-family decoder with checkpoint-specific heads and norm placement."""
 
-    def __init__(self, config):
+    @classmethod
+    def from_packed_index(cls, config, index):
+        has_both_biases = "lm_head.bias" in index.refs and "lm_head.decoder.bias" in index.refs
+        return cls(config, has_both_biases=has_both_biases)
+
+    from_dense_index = from_packed_index
+
+    def __init__(self, config, *, has_both_biases=False):
         nn.Module.__init__(self)
         family = config.get("model_type")
         architectures = config.get("architectures")
@@ -296,7 +301,8 @@ class StandaloneBert(_StandaloneDecoder):
                 output_width = _positive_int(config.get("output_embedding_size", 1664), "output_embedding_size")
                 head = RemBertPredictionHead(width, output_width, eps, activation, config["vocab"])
             else:
-                head = _LMHead(config, not generation, activation, embedding_width, tied_weights=self.tied_weights)
+                separate_bias = self.relative_to_pad and (has_both_biases or not self.tied_weights)
+                head = _LMHead(config, not generation, activation, embedding_width, separate_bias=separate_bias)
             if self.head_path == "lm_head":
                 self.lm_head = head
             else:
@@ -313,9 +319,8 @@ class StandaloneBert(_StandaloneDecoder):
         canonical = self.head_path + ".bias"
         alias = self.head_path + ".decoder.bias"
         refs = dict(index.refs)
-        if self.relative_to_pad:
-            # A checkpoint can store distinct biases independently of the embedding tie.
-            # Writers can also keep either name when the biases share a tensor.
+        if self.relative_to_pad and self.lm_head.decoder.bias is not None:
+            # Keep independent checkpoint values and restore either missing bias alias.
             if canonical in refs:
                 refs.setdefault(alias, refs[canonical])
             elif alias in refs:

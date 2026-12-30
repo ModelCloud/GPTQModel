@@ -290,5 +290,7 @@ def test_roberta_checkpoint_uses_projection_bias(tmp_path, family, tied, bias_ke
     assert (model.lm_head.decoder.weight is embedding.weight) == tied
     if bias_keys == "both":
         torch.testing.assert_close(model.lm_head.bias, -expected, atol=0, rtol=0)
+    else:
+        assert model.lm_head.decoder.bias is None
     logits = model(input_ids=torch.tensor([[3, 4]])).logits
     torch.testing.assert_close(logits, expected.expand(1, 2, vocab), atol=0, rtol=0)
