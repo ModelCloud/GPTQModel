@@ -2543,6 +2543,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if cached is not None and cached[0]() is feature:
                 return cached[1]
 
+        source = feature
         host = self._apply_active_keep_mask_to_feature(
             self._drop_padding_only_rows(feature)
         )
@@ -2553,7 +2554,14 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if host.device.type != "cpu":
             host = host.detach().cpu()
         else:
-            host = host.detach()
+            keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+            if torch.is_tensor(keep_mask) and host.untyped_storage().data_ptr() == source.untyped_storage().data_ptr():
+                # The all-kept fast path returns a view; an AWQ capture stored
+                # in tasks must own its storage instead of pinning a live
+                # activation.  GPU captures already copy at ``.cpu()``.
+                host = host.detach().clone()
+            else:
+                host = host.detach()
 
         if key is not None:
             with self.lock:
@@ -2593,7 +2601,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if not padding_present:
             return feature
 
-        keep_rows = (feature != 0).any(dim=-1)
+        # ``torch.any`` reduces directly on the rows instead of first
+        # materializing a full ``feature != 0`` boolean plane.
+        keep_rows = torch.any(feature, dim=-1)
         if bool(keep_rows.all()):
             return feature
         return feature[keep_rows].contiguous()
@@ -2608,17 +2618,25 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         mask retain their existing behavior.
         """
 
-        keep_mask = getattr(getattr(self, "_mask_tls", None), "value", None)
+        tls = getattr(self, "_mask_tls", None)
+        keep_mask = getattr(tls, "value", None)
         if not torch.is_tensor(feature) or not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
             return feature
 
         feature = align_single_head_capture(feature, keep_mask)
+        all_kept = getattr(tls, "all_kept", None)
+        if all_kept is None:
+            all_kept = bool(keep_mask.all())
         keep_mask = keep_mask.to(device=feature.device, dtype=torch.bool)
         if feature.dim() >= 3 and tuple(feature.shape[:2]) == tuple(keep_mask.shape):
             flattened = feature.reshape(-1, *feature.shape[2:])
+            if all_kept:
+                return flattened
             return flattened[keep_mask.reshape(-1)].contiguous()
 
         if feature.dim() == 2 and feature.shape[0] == keep_mask.numel():
+            if all_kept:
+                return feature
             return feature[keep_mask.reshape(-1)].contiguous()
 
         return feature

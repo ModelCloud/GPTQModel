@@ -814,17 +814,27 @@ def bind_processor_masks(processor, mask, padding_mask=None):
     mask_tls.value = mask
     mask_tls.padding_value = padding_mask
     # ``mask`` is [batch, seq] on the execution device. Derive the per-sample
-    # emptiness flags once per batch; every module's forward hook would
-    # otherwise synchronize once per sample.
-    mask_tls.sample_has_tokens = (
-        mask.any(dim=1).tolist()
-        if torch.is_tensor(mask) and mask.ndim == 2
-        else None
-    )
+    # emptiness and fully-kept flags once per batch; every module's forward
+    # hook would otherwise synchronize once per sample.  A single row-count
+    # reduction yields both flags without materializing a masked activation.
+    mask_counts = None
+    if torch.is_tensor(mask) and mask.ndim == 2:
+        seq_len = int(mask.shape[1])
+        mask_counts = mask.sum(dim=1).tolist()
+        mask_tls.sample_has_tokens = [count > 0 for count in mask_counts]
+        mask_tls.sample_all_kept = [count == seq_len for count in mask_counts]
+        mask_tls.all_kept = all(count == seq_len for count in mask_counts)
+    else:
+        mask_tls.sample_has_tokens = None
+        mask_tls.sample_all_kept = None
+        mask_tls.all_kept = None
     # Routed-expert hooks need to know whether this batch contains padding
     # before they scan a `[routed_rows, H]` activation for all-zero rows.
     if torch.is_tensor(padding_mask) and padding_mask.ndim == 2:
-        mask_tls.mask_has_padding = not bool(padding_mask.all())
+        if mask_counts is not None and padding_mask is mask:
+            mask_tls.mask_has_padding = not all(count == int(mask.shape[1]) for count in mask_counts)
+        else:
+            mask_tls.mask_has_padding = not bool(padding_mask.all())
     elif padding_mask is None and torch.is_tensor(mask):
         # Only sink tokens are masked; there is no padding to scan for.
         mask_tls.mask_has_padding = False

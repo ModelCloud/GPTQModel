@@ -7971,6 +7971,116 @@ CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
   --seq 512 --hidden 2048 --batches 4 --mode both
 ```
 
+## Looper capture all-kept scratch
+
+Calibration hooks filter padded positions with the `[B, S]` keep mask before
+capturing an activation.  Even when every position was kept, the generic masked
+hook, GPTQ's per-sample capture, NativeProcessor's per-sample split and AWQ's
+host staging all ran a boolean gather (`x[keep_mask]`) and materialized a full
+copy.  For a `[1, 2048, 4096]` FP16 activation that is 16 MiB per captured
+module, and for a routed `[8192, 4096]` expert input the AWQ padding check
+`(feature != 0).any(dim=-1)` also materialized a full 32 MiB boolean plane.
+`LoopProcessor.calibration_rows` similarly gathered a flattened `[B*S, H]`
+grid even when every row was kept.
+
+`bind_processor_masks` now computes one `mask.sum(dim=1).tolist()` row-count
+reduction per batch and publishes `sample_has_tokens`, `sample_all_kept` and
+`all_kept`.  The masked hook passes `all_kept` to `apply_keep_mask_bt`, which
+returns a reshaped view instead of a gather.  GPTQ uses per-sample slice views
+for fully kept samples and gathers only padded samples; its embedding capture
+and `calibration_rows` also reuse the input view.  NativeProcessor copies a
+fully kept sample directly to the consumer device while still owning storage,
+and AWQ's host capture clones only a CPU all-kept view so cached captures never
+pin a live activation.  Routed padding scans reduce directly with
+`torch.any(feature, dim=-1)`.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: every fully kept capture gathered a full copy"]
+        direction TB
+        M0["bind_processor_masks(mask)"] --> F0["mask.any(dim=1)<br/>sample_has_tokens only"]
+        F0 --> H0["masked hook / GPTQ capture /<br/>AWQ host / Native split"]
+        H0 --> G0["x[keep_mask] or sample[mask]"]
+        G0 --> C0["full [N_kept, H] scratch copy<br/>16-32 MiB per capture"]
+        R0["routed-expert feature"] --> N0["(feature != 0).any(dim=-1)"]
+        N0 --> B0["full boolean plane<br/>32 MiB for [8192, 4096]"]
+        B0 --> K0["feature[keep_rows].contiguous()"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style B0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one count reduction publishes keep flags"]
+        direction TB
+        M1["bind_processor_masks(mask)"] --> F1["mask.sum(dim=1).tolist()<br/>sample_has_tokens / sample_all_kept / all_kept"]
+        F1 --> Q1{"all kept?"}
+        Q1 -- "yes" --> V1["reshape or slice view<br/>zero scratch"]
+        Q1 -- "no" --> G1["boolean gather only padded samples"]
+        F1 --> R1{"routed padding present?"}
+        R1 -- "yes" --> A1["torch.any(feature, dim=-1)<br/>direct row reduction"]
+        R1 -- "no" --> Z1["return feature unchanged"]
+        A1 --> K1["compact kept rows"]
+        V1 --> O1["owned capture copy where a task<br/>stores the tensor: AWQ CPU clone,<br/>Native target-device copy"]
+    end
+    style V1 fill:#d9f7be,stroke:#237804
+    style A1 fill:#d9f7be,stroke:#237804
+    style O1 fill:#d9f7be,stroke:#237804
+```
+
+The forward dtype contract is unchanged: views and direct copies preserve the
+activation dtype, and only padded rows still allocate a compact gather.  The
+NativeProcessor and AWQ host paths keep owned storage for tensors retained in
+tasks; the all-kept view is never cached as a live-activation alias.
+
+Measured with
+[scripts/bench_looper_capture_scratch.py](../scripts/bench_looper_capture_scratch.py)
+on an NVIDIA GeForce RTX 4090 (SM89, `CUDA_VISIBLE_DEVICES=4`, CUDA 13.2,
+Torch 2.15.0+cu132).  The host was shared: load average was 107 and GPU 4 was
+idle at 1 MiB used and 0% utilization when the run started.  CUDA peaks are
+`max_memory_allocated - baseline` deltas over five synchronized calls after one
+warmup; latencies are median synchronized wall times with observed min-max
+ranges.  Both arms ran interleaved in one process.
+
+| Case (FP16, CUDA) | Shape / condition | Before peak | After peak | Peak change | Before median | After median |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Generic masked hook, all kept | `[1, 2048, 4096]` | 16.03 MiB | **0.00 MiB** | -16.03 MiB (-100%) | 0.612 ms (0.607-0.721) | **0.079 ms (0.058-0.083)** |
+| GPTQ per-sample capture, all kept | `[1, 2048, 4096]` | 16.02 MiB | **0.00 MiB** | -16.02 MiB (-100%) | 0.681 ms (0.644-0.722) | **0.083 ms (0.079-0.132)** |
+| AWQ host capture, all kept | `[1, 2048, 4096]` | 16.02 MiB | **0.00 MiB** | -16.02 MiB (-100%) | 2.031 ms (1.986-2.145) | **1.468 ms (1.457-1.505)** |
+| AWQ routed padding scan, all kept | `[8192, 4096]` | 32.01 MiB | **0.01 MiB** | -32.00 MiB (-100%) | 0.764 ms (0.690-0.859) | **0.255 ms (0.224-0.299)** |
+| AWQ routed padding scan, 6144 padded rows | `[8192, 4096]` | 32.01 MiB | **16.02 MiB** | -15.99 MiB (-50%) | 0.857 ms (0.787-0.902) | **0.354 ms (0.307-0.421)** |
+| NativeProcessor per-sample split, all kept | `[1, 2048, 4096]` | 16.02 MiB | **0.02 MiB** | -16.00 MiB (-99.9%) | 1.624 ms (1.614-3.806) | **1.623 ms (1.562-1.659)** |
+
+The NativeProcessor split is dominated by the device-to-host copy in both arms,
+so its latency is unchanged while the intermediate GPU gather disappears.  The
+AWQ routed-padding case keeps its compact 16.02 MiB output allocation for real
+kept rows; only the full boolean plane and fully-kept staging copies are gone.
+A separate run on the base tree (`e066986ab70fad4a6f0730b110b9a1086d48f7b6`)
+with `--mode baseline` reproduced the same peaks within 0.01 MiB; its medians
+were 0.634 ms (masked), 0.634 ms (GPTQ), 2.751 ms (AWQ host, range
+1.995-7.934), 0.699 ms (AWQ routed), 0.862 ms (AWQ routed padded) and 1.568 ms
+(Native), under the same shared-host load.
+
+```bash
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_looper_capture_scratch.py --device cuda --dtype float16 \
+  --case all --batch 1 --seq 2048 --hidden 4096 --rows 8192 \
+  --rounds 5 --warmup 1 --mode both
+# base-tree cross-check: same command with --mode baseline
+```
+
+The regression tests are
+[tests/test_looper_capture_scratch.py](../tests/test_looper_capture_scratch.py).
+They pin the mask flags, all-kept views for `apply_keep_mask_bt`, the masked
+hook wrapper, GPTQ per-sample/embedding/flattened/routed captures, AWQ
+all-kept/masked/routed captures, owned AWQ CPU host storage, and
+`calibration_rows`; mixed masks and the AWQ masked control also assert the
+legacy filtering behavior.  On the base commit, 18 of the 21 cases fail; on the
+candidate, all 21 pass.  The wider affected looper suite reports 145 passed and
+2 skipped on GPU 4.  Only SM89 CUDA and CPU unit paths were exercised here;
+ROCm, Blackwell and end-to-end quantization peak memory were not measured.
+
 ## RTN row-streamed quantization scratch
 
 Plain RTN used to widen the whole module weight into an FP32 clone and
