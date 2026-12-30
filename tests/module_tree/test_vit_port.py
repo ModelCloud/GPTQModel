@@ -10,7 +10,7 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.beit import BeitQModel
-from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionQModel
+from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionFeaturesQModel, Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTQModel
 from gptqmodel.models.definitions.ijepa import IJepaQModel
 from gptqmodel.models.definitions.vit import ViTQModel
@@ -21,7 +21,7 @@ from gptqmodel.models.ports.beit.configuration import BeitConfig
 from gptqmodel.models.ports.beit.modeling import BeitForImageClassification
 from gptqmodel.models.ports.data2vec_vision.checkpoint import checkpoint_key as data2vec_vision_key
 from gptqmodel.models.ports.data2vec_vision.configuration import Data2VecVisionConfig
-from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForImageClassification
+from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForImageClassification, Data2VecVisionModel
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
 from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher
@@ -48,17 +48,26 @@ _TINY = {
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
+_FEATURES = {
+    "architectures": ["Data2VecVisionModel"],
+    "use_relative_position_bias": False,
+    "use_shared_relative_position_bias": True,
+    "use_mean_pooling": False,
+}
+
+
 _VARIANTS = pytest.mark.parametrize(
     "config_cls,model_cls,key_fn,prefix,field",
     [
         (BeitConfig, BeitForImageClassification, beit_key, "beit.", "logits"),
         (Data2VecVisionConfig, Data2VecVisionForImageClassification, data2vec_vision_key, "data2vec_vision.", "logits"),
+        (Data2VecVisionConfig, Data2VecVisionModel, data2vec_vision_key, "", "last_hidden_state"),
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "vit", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "deit", "ijepa", "vit_msn"],
 )
 
 
@@ -144,15 +153,19 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
     opts = dict(**_TINY, attn_implementation="eager")
     if prefix in {"beit.", "data2vec_vision."}:
         opts["use_relative_position_bias"] = True
+    if model_cls is Data2VecVisionModel:
+        opts.update(_FEATURES)
     reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
     native = model_cls(config_cls(**opts)).eval()
     assert (prefix + "embeddings.cls_token" in reference.state_dict()) == (model_cls is not IJepaModel)
+    if model_cls is Data2VecVisionModel:
+        reference.encoder.relative_position_bias.relative_position_bias_table.normal_()
     weights = {key_fn(key): value for key, value in reference.state_dict().items()}
-    if prefix in {"beit.", "data2vec_vision."}:
+    if issubclass(config_cls, BeitConfig):
         # Newer checkpoints omit the deterministic patch-offset indices.
         weights.update({k: v for k, v in native.state_dict().items() if k.endswith(".relative_position_index")})
     native.load_state_dict(weights, strict=True)
-    for width in ((16,) if prefix in {"beit.", "data2vec_vision."} else (16, 24)):
+    for width in ((16,) if issubclass(config_cls, BeitConfig) else (16, 24)):
         inputs = {
             "pixel_values": torch.linspace(-1, 1, 96 * width).reshape(2, 3, 16, width),
             "interpolate_pos_encoding": width != 16,
@@ -171,8 +184,15 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
 @_VARIANTS
 def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
     source = tmp_path / "variants/base"
-    dense = model_cls(config_cls(**_TINY)).eval().bfloat16()
+    options = _FEATURES if model_cls is Data2VecVisionModel else {}
+    dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
+    if model_cls is Data2VecVisionModel:
+        with torch.no_grad():
+            dense.position_bias.relative_position_bias.normal_()
     state = dense.state_dict()
+    if model_cls is Data2VecVisionModel:
+        state["encoder.relative_position_bias.relative_position_bias_table"] = state.pop("position_bias.relative_position_bias")
+        state["encoder.relative_position_bias.relative_position_index"] = state.pop("position_bias.relative_position_index")
     if model_cls is IJepaModel:
         state["embeddings.position_embeddings"] = state.pop("embedder.position_embedding")
     else:
@@ -216,6 +236,30 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
         torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)
 
 
+def test_data2vec_features_released_projection_plan():
+    config = Data2VecVisionConfig.load(Path(__file__).parents[1] / "fixtures/ports/data2vec_vision/base")
+    with torch.device("meta"):
+        model = Data2VecVisionModel(config)
+    assert model.position_bias.relative_position_bias.shape == (732, 12)
+    assert model.position_bias.relative_position_index.shape == (197, 197)
+    assert len(model.encoder.layers) == 12
+    plan = ModulePlan.from_tree(Data2VecVisionFeaturesQModel.module_tree)
+    for layer in model.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
+    with pytest.raises(ValueError, match="shared relative position bias"):
+        Data2VecVisionConfig(architectures=["Data2VecVisionModel"])
+    released = {
+        "embeddings.cls_token": model.embedder.class_embedding.shape,
+        "encoder.relative_position_bias.relative_position_bias_table": model.position_bias.relative_position_bias.shape,
+        "encoder.relative_position_bias.relative_position_index": model.position_bias.relative_position_index.shape,
+    }
+    for i, layer in enumerate(model.encoder.layers):
+        released[f"encoder.layer.{i}.lambda_1"] = layer.attn_scale.weight.shape
+        released[f"encoder.layer.{i}.lambda_2"] = layer.mlp_scale.weight.shape
+    _check_encoder_inventory(model, released, data2vec_vision_key, "93b3aa170c6c5c79b29b53423a6ce61d1d6a7413399cc7633eeda25f3cd29c26")
+
+
 def test_ijepa_released_projection_plan():
     config = IJepaConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "ijepa")
     with torch.device("meta"):
@@ -223,9 +267,21 @@ def test_ijepa_released_projection_plan():
     # Pin names and shapes from facebook/ijepa_vith14_1k at f157467e.
     released = {
         "embeddings.position_embeddings": model.embedder.position_embedding.shape,
-        "embeddings.patch_embeddings.projection.weight": model.embedder.patch_embedding.weight.shape,
-        "embeddings.patch_embeddings.projection.bias": model.embedder.patch_embedding.bias.shape,
     }
+    _check_encoder_inventory(model, released, msn_key, "6bca71e7fd83e5fd20b689c5b7555a35f8d031bd0c29e778246cc7431dea08d2")
+    with pytest.raises(ValueError, match="feature encoder"):
+        IJepaConfig(architectures=["IJepaForImageClassification"])
+    assert model.embedder.position_embedding.shape == (1, 256, 1280)
+    assert len(model.encoder.layers) == 32
+    plan = ModulePlan.from_tree(IJepaQModel.module_tree)
+    for layer in model.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+
+
+def _check_encoder_inventory(model, released, key_fn, expected_digest):
+    for leaf in ("weight", "bias"):
+        released[f"embeddings.patch_embeddings.projection.{leaf}"] = model.embedder.patch_embedding.get_parameter(leaf).shape
     slots = {
         "attention.attention.query": "self_attn.q",
         "attention.attention.key": "self_attn.k",
@@ -240,15 +296,9 @@ def test_ijepa_released_projection_plan():
         released[f"layernorm.{leaf}"] = getattr(model.final_layernorm, leaf).shape
         for i, layer in enumerate(model.encoder.layers):
             for old, new in slots.items():
+                if leaf == "bias" and new == "self_attn.k" and layer.self_attn.k.bias is None:
+                    continue
                 released[f"encoder.layer.{i}.{old}.{leaf}"] = layer.get_parameter(f"{new}.{leaf}").shape
-    assert {msn_key(k): shape for k, shape in released.items()} == {k: t.shape for k, t in model.state_dict().items()}
+    assert {key_fn(k): shape for k, shape in released.items()} == {k: t.shape for k, t in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "6bca71e7fd83e5fd20b689c5b7555a35f8d031bd0c29e778246cc7431dea08d2"
-    with pytest.raises(ValueError, match="feature encoder"):
-        IJepaConfig(architectures=["IJepaForImageClassification"])
-    assert model.embedder.position_embedding.shape == (1, 256, 1280)
-    assert len(model.encoder.layers) == 32
-    plan = ModulePlan.from_tree(IJepaQModel.module_tree)
-    for layer in model.encoder.layers:
-        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
-        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+    assert digest == expected_digest

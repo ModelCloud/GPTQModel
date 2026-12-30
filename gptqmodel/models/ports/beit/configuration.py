@@ -21,6 +21,7 @@ class BeitConfig(ViTConfig):
     use_auxiliary_head: bool = True
 
     classifier_architecture = "BeitForImageClassification"
+    feature_architecture = None
 
     @property
     def layerscale_value(self):
@@ -28,6 +29,7 @@ class BeitConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
+        features = self.feature_architecture is not None and self.architectures == [self.feature_architecture]
         if self.model_type == "beit" and self.architectures == ["BeitForSemanticSegmentation"]:
             if min(self.pool_scales, default=0) < 1 or self.image_size < 2 * self.patch_size:
                 raise ValueError("BEiT segmentation requires positive pooling scales and at least a 2x2 grid")
@@ -40,11 +42,17 @@ class BeitConfig(ViTConfig):
                 raise ValueError("BEiT segmentation requires four ordered, one-based hidden state indices")
             if self.use_auxiliary_head and (self.auxiliary_num_convs != 1 or self.auxiliary_concat_input):
                 raise ValueError("BEiT segmentation requires a single auxiliary convolution")
-        elif self.architectures and self.classifier_architecture not in self.architectures:
+        elif not features and self.architectures and self.classifier_architecture not in self.architectures:
             raise ValueError(f"{self.model_type} requires an image classification checkpoint")
-        if self.use_mask_token or self.use_absolute_position_embeddings or not self.use_mean_pooling:
-            raise ValueError(f"{self.model_type} requires mean pooling without absolute positions or a mask token")
-        if not self.use_relative_position_bias or self.use_shared_relative_position_bias:
-            raise ValueError(f"{self.model_type} requires per-layer relative position bias")
+        if features:
+            if self.use_mean_pooling or self.use_relative_position_bias or not self.use_shared_relative_position_bias:
+                raise ValueError(f"{self.model_type} features require shared relative position bias without mean pooling")
+        else:
+            if not self.use_mean_pooling:
+                raise ValueError(f"{self.model_type} requires mean pooling")
+            if not self.use_relative_position_bias or self.use_shared_relative_position_bias:
+                raise ValueError(f"{self.model_type} requires per-layer relative position bias")
+        if self.use_mask_token or self.use_absolute_position_embeddings:
+            raise ValueError(f"{self.model_type} requires no absolute positions or mask token")
         if self.layer_scale_init_value <= 0 or not self.qkv_bias:
             raise ValueError(f"{self.model_type} requires residual scales and query/value biases")

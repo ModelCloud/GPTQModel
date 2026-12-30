@@ -1253,6 +1253,13 @@ stages, norms, relative positions and pixel shuffle decoder remain dense.
 
 ### Data2Vec Vision Base
 
+[Data2Vec Vision Base](https://huggingface.co/facebook/data2vec-vision-base/tree/72a7bdadab41d0e9a2c8d6887b9f8a50eebb8e0f)
+extracts features from 224 × 224 RGB images. Load the encoder with
+`model = GPTQModel.load("facebook/data2vec-vision-base", device="cpu", convert_bin=True)`.
+Call `model(**model.processor(image, return_tensors="pt")).last_hidden_state`
+for 197 normalized tokens of width 768. The class token comes first, followed
+by a 14 × 14 patch grid. All 12 blocks share one relative position bias table.
+
 [Data2Vec Vision Base FT1K](https://huggingface.co/facebook/data2vec-vision-base-ft1k/tree/9c7678bab4dcde1342510d62f201db7f8e98e6ff)
 classifies 224 × 224 RGB images into 1,000 ImageNet classes. The release
 provides legacy PyTorch ZIP weights. Use
@@ -1263,8 +1270,8 @@ Call `inputs = model.processor(image, return_tensors="pt")` and
 `model(**inputs).logits.argmax(-1)` for class IDs. Use dictionaries of
 `pixel_values` for calibration. GPTQ and AWQ pack 72 attention and MLP
 projections in 12 encoder blocks. Patch embeddings, relative position biases,
-residual scales, normalization and the classifier stay dense. This port covers
-image classification only.
+residual scales, normalization and the FT1K classifier stay dense. Both
+releases use the same calibration inputs and support plain AWQ without folding.
 
 ### BEiT Base
 
