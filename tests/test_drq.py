@@ -1269,7 +1269,7 @@ def test_drq_capture_copies_only_selected_rows_to_cpu():
 
 def test_drq_capture_copies_only_new_survivors_when_reservoir_is_full():
     columns = 64
-    rows = torch.arange(4096 * columns, dtype=torch.float32).reshape(4096, columns).to(torch.float16)
+    rows = torch.arange(-2048, 2048, dtype=torch.float16).unsqueeze(1).expand(-1, columns).contiguous()
     capture = DRQCapture(columns, capacity=32, seed=42)
     capture.add(rows[:2048])
     recorder = _CpuCopyRecorder()
@@ -1279,8 +1279,9 @@ def test_drq_capture_copies_only_new_survivors_when_reservoir_is_full():
     assert final is not None
     assert final.shape == (32, columns)
     copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
-    assert copied_rows
-    assert max(copied_rows) <= 32
+    new_survivors = int((final[:, 0] >= 0).sum())
+    assert 0 < new_survivors < 32
+    assert sum(copied_rows) == new_survivors
     whole = DRQCapture(columns, capacity=32, seed=42)
     whole.add(rows)
     assert torch.equal(final, whole.finalize())
@@ -1318,6 +1319,30 @@ def test_drq_capture_cpu_isolation_and_float64_storage():
     double_capture = DRQCapture(2, capacity=4, seed=42)
     double_capture.add(double_rows)
     assert double_capture.finalize().dtype == torch.float64
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="No accelerator"))],
+)
+@pytest.mark.parametrize("first_dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "priorities, retained",
+    [([0, 1, 1, 2], [0, 1]), ([1, 1, 0, 1], [2, 0]), ([2, 3, 0, 1], [2, 3])],
+    ids=["old-only-tie", "mixed-tie", "new-only"],
+)
+def test_drq_capture_promotes_mixed_batches(monkeypatch, device, first_dtype, priorities, retained):
+    priorities = torch.tensor(priorities)
+    monkeypatch.setattr(drq, "_row_priority", lambda indices, seed: priorities[indices])
+    second_dtype = torch.float64 if first_dtype == torch.float32 else torch.float32
+    rows = torch.arange(1, 5, dtype=torch.float64).unsqueeze(1) + 2**-40
+    first = rows[:2].to(device=device, dtype=first_dtype)
+    second = rows[2:].to(device=device, dtype=second_dtype)
+    expected = torch.cat((first.cpu(), second.cpu()))[retained]
+    capture = DRQCapture(1, capacity=2)
+    capture.add(first)
+    capture.add(second)
+    torch.testing.assert_close(capture.finalize(), expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")

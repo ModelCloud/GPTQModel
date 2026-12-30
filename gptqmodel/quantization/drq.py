@@ -108,8 +108,9 @@ class DRQCapture:
                 start = (batch_index << 32) + offset
             indices = torch.arange(start, start + count, device="cpu", dtype=torch.int64)
             priorities = _row_priority(indices, self.seed)
-            existing_count = 0 if self.rows is None else self.rows.shape[0]
-            if self.rows is None:
+            existing_rows = self.rows
+            existing_count = 0 if existing_rows is None else existing_rows.shape[0]
+            if existing_rows is None:
                 combined_priorities = priorities
             else:
                 combined_priorities = torch.cat((self.priorities, priorities))
@@ -122,25 +123,26 @@ class DRQCapture:
                 # Every incoming row survives; copy them before the caller can
                 # reuse its input storage.
                 new_rows = rows.to(device="cpu", dtype=storage_dtype, copy=True)
-                if self.rows is None:
-                    selected_rows = new_rows
-                    selected_priorities = combined_priorities
-                else:
-                    selected_rows = torch.cat((self.rows, new_rows), dim=0)
-                    selected_priorities = combined_priorities
+                selected_rows = new_rows if existing_rows is None else torch.cat((existing_rows, new_rows), dim=0)
+                selected_priorities = combined_priorities
             else:
                 is_new = keep >= existing_count
+                # Preserve the promotion from concatenating both batches
+                # before selection, even if one batch has no surviving rows.
+                selected_dtype = (
+                    storage_dtype if existing_rows is None else torch.promote_types(existing_rows.dtype, storage_dtype)
+                )
                 selected_rows = torch.empty(
-                    (keep.numel(), self.columns), dtype=storage_dtype, device="cpu"
+                    (keep.numel(), self.columns), dtype=selected_dtype, device="cpu"
                 )
                 if is_new.any():
                     new_positions = keep[is_new] - existing_count
                     selected_rows[is_new] = rows.index_select(
                         0, new_positions.to(rows.device)
-                    ).to(device="cpu", dtype=storage_dtype, copy=True)
-                if not is_new.all():
+                    ).to(device="cpu", dtype=storage_dtype).to(dtype=selected_dtype)
+                if existing_rows is not None and not is_new.all():
                     old_positions = keep[~is_new]
-                    selected_rows[~is_new] = self.rows.index_select(0, old_positions)
+                    selected_rows[~is_new] = existing_rows.index_select(0, old_positions).to(dtype=selected_dtype)
                 selected_priorities = combined_priorities.index_select(0, keep)
 
             self.rows = selected_rows
