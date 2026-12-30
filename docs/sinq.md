@@ -538,6 +538,17 @@ step. Previously the proxy expanded each step back to every input column.
 The grouped reduction keeps the original per-element normalization and uses
 the actual width of a partial final group.
 
+#### A-SINQ search scratch
+
+The A-SINQ proxy and weight-mean helpers bound their weight planes.
+`_candidate_step_error_tensor` folds bounded row tiles and retains only the
+per-(row, group) maxima and minima, and `_awq_weight_mean` delegates bounded
+row chunks to `weight_mean`. CPU and MPS half-precision weights use the same
+row tiling, while CUDA FP16/BF16 keeps `weight_mean`'s FP64-accumulating tile
+path. The score, group normalization and selected scale are unchanged;
+measurements and diagrams are in [Residual quantizer encode and solver
+scratch](kernel-scratch-lifecycle.md#residual-quantizer-encode-and-solver-scratch).
+
 The scale is folded before the affine fit:
 
 ```text

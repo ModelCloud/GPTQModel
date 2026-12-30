@@ -194,6 +194,19 @@ all selected projections. A temporary packed child then supplies the W4A4
 forward for block replay. `prepare_layer_post_quantize` removes that child
 before the final checkpoint module is created.
 
+## Quantization-time scratch
+
+`macaq_quantize_weight` releases the pre-scaled weight before rotating the
+Hessian and releases the intermediate rotated Hessian before the second
+rotation. The exponent screen walks bounded output-row tiles, keeps only the
+winning index/exponent and materializes the selected scale once from the
+winning exponent. The greedy flip sweep processes independent output-row
+tiles, so each tile owns its Hessian products and sweep planes. The FP64
+reconstruction metric accumulates error and reference energies in bounded row
+chunks. Per-row arithmetic, candidate tie order and packed bytes are
+unchanged; measurements and limits are in [Residual quantizer encode and
+solver scratch](kernel-scratch-lifecycle.md#residual-quantizer-encode-and-solver-scratch).
+
 ## Runtime and edge-case contracts
 
 ### W4A4 activation packing
