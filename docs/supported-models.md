@@ -198,7 +198,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BEiT Base](#beit-base) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
-| [Hiera Tiny](#hiera-tiny) | `hiera` |
+| [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
 | [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
@@ -1324,6 +1324,22 @@ Use processed 640 × 640 pixel batches for calibration. GPTQ and plain AWQ
 pack the 72 attention and MLP projections across all 12 BEiT blocks. Relative
 position biases, residual scales, the feature pyramid, segmentation decoder
 and auxiliary training head stay dense.
+
+### Hiera Tiny MAE
+
+[Hiera Tiny MAE](https://huggingface.co/facebook/hiera-tiny-224-mae-hf/tree/69fe13599be39d20119ed5e03a7ba7f2d83a0830)
+reconstructs masked regions of 224 × 224 RGB images. Load it with
+`model = GPTQModel.load("facebook/hiera-tiny-224-mae-hf", device="cpu")`
+and prepare `inputs = model.processor(image, return_tensors="pt")`.
+For repeatable masking, pass the same random scores to
+`model(**inputs, noise=noise)`, where `noise = torch.rand(1, 49)` for one image.
+The lowest 19 scores select visible 32 × 32 regions. The returned
+`bool_masked_pos` marks visible patches with true. Each of the 196 rows
+of `logits` predicts a normalized 16 × 16 patch in channel-first order.
+
+Calibrate with batches of `pixel_values`. GPTQ and plain AWQ at 4 bits
+with group size 32 pack the 48 encoder projections. The multiscale
+fusion convolutions and eight decoder blocks stay dense.
 
 ### Hiera Tiny
 

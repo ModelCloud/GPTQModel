@@ -16,6 +16,10 @@ _FIELDS = {
 
 
 def checkpoint_key(name):
+    if name.startswith("decoder.decoder_block.layers."):
+        index, tail = name.removeprefix("decoder.decoder_block.layers.").split(".", 1)
+        owner, _, leaf = tail.rpartition(".")
+        return f"decoder.layers.{index}.{_FIELDS.get(owner, owner)}.{leaf}"
     if name.startswith("hiera.encoder.stages."):
         stage, layers, index, tail = name.removeprefix("hiera.encoder.stages.").split(".", 3)
         stage, index = int(stage), int(index)
