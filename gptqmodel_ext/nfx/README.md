@@ -575,6 +575,26 @@ PYTHONPATH=. python scripts/bench_nfx_memory.py cpu --checkpoint-dir /tmp/nfx-cp
 python scripts/bench_nfx_mlx_memory.py --shape 512 4096 4096
 ```
 
+## Native CPU prefill scratch
+
+The AVX-512 VBMI CPU prefill in `nfx_cpu.cpp` processes output-column panels
+in `1024`-row batch tiles.  Each worker reuses one `[tile_rows, width]`
+partial instead of a full `[M, width]` plane, so transient host scratch is
+bounded by the tile and no longer grows with the prefill batch.  The tiled
+loop keeps the same K-block accumulation order and adds bias once per output
+element; results remain bitwise identical to the previous full-batch path.
+The full lifecycle diagrams and measurements are in [Native NFX CPU prefill
+scratch](../../docs/kernel-scratch-lifecycle.md#native-nfx-cpu-prefill-scratch).
+
+```sh
+python scripts/bench_nfx_native_scratch.py --rows 1 4096 8192
+```
+
+The benchmark runs one fresh worker per row count, reports the peak RSS
+increment above the resident layer and input, and times warm forwards.  See
+[`tests/test_nfx_cpu_prefill_scratch.py`](../../tests/test_nfx_cpu_prefill_scratch.py)
+for the bounded-scratch and FP64-oracle regressions.
+
 ## Credits and prior work
 
 - **NF28 and NF57.** [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)) contributed the GPT-QModel FP32 and FP64 formats and inference kernels. The formats preserve every mantissa bit and pack a sign and four-bit exponent offset per weight, with a raw escape for an eight-weight group. This attribution covers the named formats and implementation in this repository. [Introducing PR](https://github.com/ModelCloud/GPTQModel/pull/7639)

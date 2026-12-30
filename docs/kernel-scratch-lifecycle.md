@@ -12394,6 +12394,63 @@ and replay are covered by
 single-pass nodes fail on the pre-change tree and pass after the change. The full kernel
 contract and numerics are in [VPTQ CUDA dense decode tiling](vptq.md#cuda-dense-decode-tiling).
 
+## Native NFX CPU prefill scratch
+
+`gptqmodel_ext/nfx/nfx_cpu.cpp` runs the AVX-512 VBMI prefill kernel over
+output-column panels.  Each worker used to allocate a `[m, width]` partial
+buffer sized by the complete batch, so the transient host scratch grew
+linearly with M even though only a bounded output panel is live at once.
+The prefill loop now walks the batch in `1024`-row tiles, keeps one
+`[tile_rows, width]` partial per worker, and adds each tile's bias while
+copying it to the output.  Full-size decode and small-M prefill keep their
+previous paths; every row still follows the same K-block accumulation order,
+so outputs are bitwise identical to the untiled implementation.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: partial sized by the full batch"]
+        A["prefill_vbmi<br/>one output-panel range per worker"] --> B["partial = m * width"]
+        B --> C["for each panel: decode K block"]
+        C --> D["multiply_panel writes full m rows"]
+        D --> E["copy partial + bias to output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded 1024-row tiles"]
+        A["prefill_vbmi<br/>one output-panel range per worker"] --> B["tile_rows = min(m, 1024)"]
+        B --> C["partial = tile_rows * width"]
+        C --> D["for each tile: decode K block per panel"]
+        D --> E["multiply_panel writes tile rows"]
+        E --> F["copy tile partial + bias to output"]
+        F -->|"next tile"| D
+    end
+```
+
+`scripts/bench_nfx_native_scratch.py` runs each measurement in a fresh CPU
+worker after `malloc_trim(0)`.  `Peak Δ` is the `VmHWM` increment during the
+first forward above resident layer and input bytes; it includes the output
+and call-local scratch.  The 16-thread run below measured `4096 × 4096`
+projections on the shared AMD EPYC host, Torch `2.15.0+cu132`, and reports
+the default harness for `M=1` and the median of three alternating
+before/after rounds for `M=4096` and `M=8192`.
+
+| Format | M | Peak Δ before (MiB) | Peak Δ after (MiB) | Median before (ms) | Median after (ms) |
+|---|---:|---:|---:|---:|---:|
+| NF28 | 1 | 0.03 | 0.01 | 0.15 | 0.14 |
+| NF28 | 4096 | 80.97 | 69.01 | 91.67 | 85.70 |
+| NF28 | 8192 | 160.97 | 133.00 | 197.44 | 167.27 |
+| NF57 | 1 | 0.01 | 0.01 | 0.20 | 0.21 |
+| NF57 | 4096 | 146.01 | 134.01 | 166.18 | 140.01 |
+| NF57 | 8192 | 290.00 | 262.00 | 372.00 | 275.13 |
+
+The row tile caps the per-worker partial at 256 KiB for both precisions; the
+decoded weight panel is 64 KiB (NF28) or 128 KiB (NF57).  The regression
+`tests/test_nfx_cpu_prefill_scratch.py` fails the bounded-peak assertion on
+the previous `m * width` allocation and checks tiled output against an
+independent FP64 oracle plus bitwise row-tile invariance.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
