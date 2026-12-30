@@ -329,6 +329,9 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cpu", False, False, BACKEND.GPTVQ_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "cpu", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "cuda:0", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "rocm", True, False, BACKEND.AAAC_TORCH),
 ]
 
 

@@ -130,6 +130,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)
+- [AAAC adaptive two-codebook quantization](aaac.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

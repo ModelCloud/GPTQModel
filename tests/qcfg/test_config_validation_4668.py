@@ -19,6 +19,7 @@ import pytest
 
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.quantization.config import (
+    AAACConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
@@ -57,6 +58,7 @@ _CONFIG_FACTORIES = (
     (ReCastConfig, {"bits": 2, "group_size": 128}),
     (RPTQConfig, {}),
     (GPTVQConfig, {"bits": 2}),
+    (AAACConfig, {"bits": 4, "group_size": 16, "selection_group_size": 16}),
 )
 
 

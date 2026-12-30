@@ -39,6 +39,7 @@ reference inventories, not a promise that every combination works on every devic
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
+| [AAAC](aaac.md)            | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
 | NVFP4 (W4A16)             | ✅          | x | x | x | x             |
 | NF12                      | ✅          | x | x | x | x             |
@@ -193,6 +194,7 @@ which can mix precisions inside a merged module.
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.AAAC` (`aaac`) | `FORMAT.AAAC` (`aaac`) | `BACKEND.AAAC_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |
 | `METHOD.FP8` | `FORMAT.FP8` | `BACKEND.FP8_TORCH` |
 | `METHOD.BITSANDBYTES` | `FORMAT.BITSANDBYTES` | `BACKEND.BITSANDBYTES` |

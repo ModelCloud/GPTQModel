@@ -97,6 +97,7 @@ REFUSED_HF_QUANT_METHODS = {
     "squeezellm": "SqueezeLLM",
     "recast": "ReCast",
     "gptvq": "GPTVQ",
+    "aaac": "AAAC",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
@@ -130,6 +131,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "squeezellm": "`GPTQModel.load`",
     "recast": "`GPTQModel.load`",
     "gptvq": "`GPTQModel.load`",
+    "aaac": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
@@ -158,6 +160,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "squeezellm": "[SqueezeLLM](squeezellm.md)",
     "recast": "[ReCast](recast.md)",
     "gptvq": "[GPTVQ](gptvq.md)",
+    "aaac": "[AAAC](aaac.md)",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 

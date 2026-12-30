@@ -26,6 +26,7 @@ CONFIG_CLASSES = [
     config_module.QQQConfig,
     config_module.ReCastConfig,
     config_module.RPTQConfig,
+    config_module.AAACConfig,
 ]
 
 BAD_THRESHOLDS = [

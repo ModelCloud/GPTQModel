@@ -39,6 +39,7 @@ from ..utils.kernel import KernelConfig, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
+from .aaac_codec import AAAC_BITS, AAAC_GROUP_SIZES, AAAC_LAYOUT_VERSION, scale_type_for_group_size
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .exl3_solver import (
@@ -234,6 +235,8 @@ class FORMAT(str, Enum):
     RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
     GPTVQ = "gptvq"
+    # AAAC activation-aware adaptive codebook layout (aaac-v1).
+    AAAC = "aaac"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -325,6 +328,8 @@ class METHOD(str, Enum):
     RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
     GPTVQ = "gptvq"
+    # AAAC: activation-aware alternating two-codebook quantization.
+    AAAC = "aaac"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -444,6 +449,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
     METHOD.GPTVQ: (2,),
+    # AAAC stores 4-bit indices into one of two BF16 codebooks.
+    METHOD.AAAC: (4,),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1631,6 +1638,8 @@ def resolve_quant_format(
         return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
         return FORMAT.GPTVQ
+    if method == METHOD.AAAC:
+        return FORMAT.AAAC
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -4044,6 +4053,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.GPTVQ: {
         FORMAT.GPTVQ,
     },
+    METHOD.AAAC: {
+        FORMAT.AAAC,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -4149,6 +4161,9 @@ RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GPTVQ,
 )
+AAAC_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AAAC,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -4218,6 +4233,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
+    FORMAT.AAAC: METHOD.AAAC,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -7799,6 +7815,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
         METHOD.GPTVQ,
+        METHOD.AAAC,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
         METHOD.MACAQ,
@@ -8685,6 +8702,24 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "GPTVQ does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.AAAC,
+        "desc_act",
+        lambda value: value is True,
+        "AAAC uses fixed input-column groups; leave `desc_act=False` (the default).",
+    ),
+    (
+        METHOD.AAAC,
+        "sym",
+        lambda value: value is True,
+        "AAAC stores asymmetric positive group scales; leave `sym=False` (the default).",
+    ),
+    (
+        METHOD.AAAC,
+        "activation",
+        lambda value: value is not None,
+        "AAAC is weight-only; remove `activation`.",
     ),
     (
         METHOD.QESC,
@@ -14169,6 +14204,194 @@ class SqueezeLLMConfig(PreProcessorConfig):
 
 
 @dataclass
+class AAACConfig(PreProcessorConfig):
+    """Configuration for AAAC activation-aware adaptive codebook quantization.
+
+    Each weight group carries a positive scale, a 4-bit code, and a per
+    selection-group choice between two shared BF16 codebooks.  The ``aaac-v1``
+    layout packs indices, scales, tables and an optional selection bitmap.
+    """
+
+    method: METHOD = field(default=METHOD.AAAC)
+    format: FORMAT = field(default=FORMAT.AAAC)
+    bits: int = field(default=4, metadata={"choices": [AAAC_BITS]})
+    group_size: int = field(default=128)
+    selection_group_size: int = field(default=16)
+    outer_iters: int = field(default=3)
+    inner_iters: int = field(default=10)
+    scale_type: str = field(default="auto")
+    layout_version: str = field(default=AAAC_LAYOUT_VERSION)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+
+    _METHOD = METHOD.AAAC
+    _EXPORT_FORMATS = AAAC_EXPORT_FORMATS
+    _FACTORY_FORMATS = AAAC_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "sym",
+        "selection_group_size",
+        "outer_iters",
+        "inner_iters",
+        "scale_type",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        owner = type(self).__name__
+        self.bits = _normalize_quant_bits(
+            self.bits,
+            self.format,
+            field="bits",
+            valid_bit_widths=(AAAC_BITS,),
+            method=METHOD.AAAC,
+        )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise TypeError(f"{owner}: `group_size` must be an integer, got {self.group_size!r}.")
+        if self.group_size not in AAAC_GROUP_SIZES:
+            raise ValueError(
+                f"{owner}: `group_size` must be one of {list(AAAC_GROUP_SIZES)}, "
+                f"got {self.group_size!r}."
+            )
+        if isinstance(self.selection_group_size, bool) or not isinstance(self.selection_group_size, int):
+            raise TypeError(
+                f"{owner}: `selection_group_size` must be an integer, "
+                f"got {self.selection_group_size!r}."
+            )
+        if self.selection_group_size <= 0 or self.group_size % self.selection_group_size != 0:
+            raise ValueError(
+                f"{owner}: `selection_group_size` must be a positive divisor of "
+                f"group_size {self.group_size}, got {self.selection_group_size!r}."
+            )
+        for name in ("outer_iters", "inner_iters"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{owner}: `{name}` must be an integer, got {value!r}.")
+            if value <= 0:
+                raise ValueError(f"{owner}: `{name}` must be positive, got {value!r}.")
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        expected_scale_type = scale_type_for_group_size(self.group_size)
+        if not isinstance(self.scale_type, str):
+            raise TypeError(f"{owner}: `scale_type` must be a string, got {self.scale_type!r}.")
+        if self.scale_type not in ("auto", expected_scale_type):
+            raise ValueError(
+                f"{owner}: `scale_type` must be 'auto' or {expected_scale_type!r} for "
+                f"group_size {self.group_size}, got {self.scale_type!r}."
+            )
+        self.scale_type = expected_scale_type
+        if self.layout_version != AAAC_LAYOUT_VERSION:
+            raise ValueError(
+                f"{owner}: `layout_version` must be {AAAC_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return (AAAC_BITS,)
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        return _normalize_quant_bits(
+            bits_value,
+            FORMAT.AAAC,
+            field=field,
+            valid_bit_widths=(AAAC_BITS,),
+            method=METHOD.AAAC,
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        allowed = {
+            "bits",
+            "group_size",
+            "selection_group_size",
+            "outer_iters",
+            "inner_iters",
+            "scale_type",
+        }
+        unsupported = sorted(key for key in layer_dict if key not in allowed)
+        if unsupported:
+            raise ValueError(
+                f"AAACConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"{sorted(allowed)} (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], checkpoint_format, field=f"dynamic['{layer_name}'].bits"
+            )
+        group_size = layer_dict.get("group_size", self.group_size)
+        if isinstance(group_size, bool) or not isinstance(group_size, int):
+            raise TypeError(
+                f"AAACConfig: dynamic['{layer_name}'].group_size must be an integer, "
+                f"got {group_size!r}."
+            )
+        if group_size not in AAAC_GROUP_SIZES:
+            raise ValueError(
+                f"AAACConfig: dynamic['{layer_name}'].group_size must be one of "
+                f"{list(AAAC_GROUP_SIZES)}, got {group_size!r}."
+            )
+        selection_group_size = layer_dict.get(
+            "selection_group_size", self.selection_group_size
+        )
+        if isinstance(selection_group_size, bool) or not isinstance(selection_group_size, int):
+            raise TypeError(
+                f"AAACConfig: dynamic['{layer_name}'].selection_group_size must be an integer, "
+                f"got {selection_group_size!r}."
+            )
+        if selection_group_size <= 0 or group_size % selection_group_size != 0:
+            raise ValueError(
+                f"AAACConfig: dynamic['{layer_name}'].selection_group_size must be a "
+                f"positive divisor of group_size {group_size}, got {selection_group_size!r}."
+            )
+        for name in ("outer_iters", "inner_iters"):
+            if name in layer_dict:
+                value = layer_dict[name]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise TypeError(
+                        f"AAACConfig: dynamic['{layer_name}'].{name} must be an integer, "
+                        f"got {value!r}."
+                    )
+                if value <= 0:
+                    raise ValueError(
+                        f"AAACConfig: dynamic['{layer_name}'].{name} must be positive, "
+                        f"got {value!r}."
+                    )
+        if "scale_type" in layer_dict:
+            expected_scale_type = scale_type_for_group_size(group_size)
+            scale_type = layer_dict["scale_type"]
+            if scale_type not in ("auto", expected_scale_type):
+                raise ValueError(
+                    f"AAACConfig: dynamic['{layer_name}'].scale_type must be 'auto' or "
+                    f"{expected_scale_type!r}, got {scale_type!r}."
+                )
+            layer_dict["scale_type"] = expected_scale_type
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "selection_group_size": self.selection_group_size,
+            "scale_type": self.scale_type,
+            "layout_version": self.layout_version,
+        }
+
+
+@dataclass
 class KronQConfig(GPTQConfig):
     """Configuration for KronQ bidirectional incoherence quantization.
 
@@ -17716,6 +17939,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
+    (METHOD.AAAC, FORMAT.AAAC, AAACConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -17828,7 +18052,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

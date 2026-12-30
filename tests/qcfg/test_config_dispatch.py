@@ -488,6 +488,7 @@ _FACTORY_CONTRACT = {
     "KronQConfig": (METHOD.KRONQ, FORMAT.KRONQ, (), None),
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
     "GPTVQConfig": (METHOD.GPTVQ, FORMAT.GPTVQ, (), None),
+    "AAACConfig": (METHOD.AAAC, FORMAT.AAAC, (), None),
     "OmniQuantConfig": (
         METHOD.OMNIQUANT,
         FORMAT.GPTQ,
@@ -582,6 +583,7 @@ _DECLARED_CONTRACT = {
     "SqueezeLLMConfig": (METHOD.SQUEEZELLM, (FORMAT.SQUEEZELLM,), False, False, False),
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
+    "AAACConfig": (METHOD.AAAC, (FORMAT.AAAC,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
@@ -668,6 +670,7 @@ _RESOLUTION_ORDER = (
     ("kronq", "kronq", "KronQConfig"),
     ("recast", "recast", "ReCastConfig"),
     ("gptvq", "gptvq", "GPTVQConfig"),
+    ("aaac", "aaac", "AAACConfig"),
     ("mdbf", "mdbf_v1", "MDBFConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
     ("nf12", "nf12", "NF12Config"),
@@ -734,6 +737,7 @@ _SUBCLASS_CONSTRUCTOR_KWARGS = {
     "FP8Config": {"format": "float8_e5m2"},
     "BitsAndBytesConfig": {"format": "nf4"},
     "GGUFConfig": {"bits": "q4_k_m"},
+    "AAACConfig": {"group_size": 16, "selection_group_size": 4, "outer_iters": 2, "inner_iters": 3},
 }
 
 # Legacy payloads without `sym` that go through each class's

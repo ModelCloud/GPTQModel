@@ -192,6 +192,10 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "gptvq_indices",
     "gptvq_codebook",
     "gptvq_codebook_scale",
+    "aaac_indices",
+    "aaac_scales",
+    "aaac_tables",
+    "aaac_selection",
 )
 
 
@@ -3068,6 +3072,18 @@ def ModelWriter(cls):
                 gptvq_vector_size=str(quantize_config.vector_size),
                 gptvq_index_bits=str(quantize_config.index_bits),
                 gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
+            )
+        elif quant_method == METHOD.AAAC:
+            metadata_dict.update(
+                quant_method=METHOD.AAAC.value,
+                checkpoint_format=FORMAT.AAAC.value,
+                layout_version=quantize_config.layout_version,
+                aaac_bits=str(quantize_config.bits),
+                aaac_group_size=str(quantize_config.group_size),
+                aaac_selection_group_size=str(quantize_config.selection_group_size),
+                aaac_scale_type=str(quantize_config.scale_type),
+                aaac_outer_iters=str(quantize_config.outer_iters),
+                aaac_inner_iters=str(quantize_config.inner_iters),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

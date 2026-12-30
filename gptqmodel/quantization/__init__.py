@@ -17,6 +17,7 @@ from .config import (
                      QUANT_CONFIG_FILENAME,
                      QUANT_METHOD_FIELD,
                      ADMMQConfig,
+                     AAACConfig,
                      AutoDtypeCast,
                      SinkTokenPolicy,
                      AutoModuleDecoderConfig,

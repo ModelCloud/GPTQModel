@@ -40,6 +40,7 @@ class ProcessorStep(str, Enum):
     SQUEEZELLM = "squeezellm"
     RECAST = "recast"
     GPTVQ = "gptvq"
+    AAAC = "aaac"
     TESSERAQ = "tesseraq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
@@ -81,6 +82,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.GPTVQ: ProcessorStep.GPTVQ,
+    METHOD.AAAC: ProcessorStep.AAAC,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -134,6 +136,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.GPTVQ: ("gptvq_processor", "GPTVQProcessor"),
+    ProcessorStep.AAAC: ("aaac_processor", "AAACProcessor"),
     ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),

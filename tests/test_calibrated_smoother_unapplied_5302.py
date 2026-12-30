@@ -55,6 +55,7 @@ CALIBRATED_UNSUPPORTED = [
     ("exl3", EXL3Config),
     ("recast", C.ReCastConfig),
     ("rptq", C.RPTQConfig),
+    ("aaac", partial(C.AAACConfig, group_size=16, selection_group_size=16)),
 ]
 
 
@@ -335,6 +336,7 @@ SMOOTHER_MATRIX = {
     "TTBlockfloatConfig": (True, True),
     "CPTCConfig": (True, True),
     "ReCastConfig": (True, True),
+    "AAACConfig": (True, True),
 }
 
 

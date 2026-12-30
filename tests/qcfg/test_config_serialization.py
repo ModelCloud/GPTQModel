@@ -14,6 +14,7 @@ import torch
 
 from gptqmodel.quantization.config import (
     FORMAT,
+    AAACConfig,
     ADMMQConfig,
     AutoDtypeCast,
     AutoModuleDecoderConfig,
@@ -66,6 +67,7 @@ CONFIG_CLASSES = (
     ReCastConfig,
     RPTQConfig,
     GPTVQConfig,
+    AAACConfig,
     VQRoundConfig,
     QescConfig,
     TesseraQConfig,

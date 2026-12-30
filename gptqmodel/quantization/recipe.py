@@ -58,6 +58,7 @@ _INTEGER_METHODS: Dict[str, str] = {
 #: Methods that a string can only select with their default format.
 _OTHER_METHODS: Dict[str, str] = {
     "bitsandbytes": "BitsAndBytesConfig",
+    "aaac": "AAACConfig",
     "cdquant": "CDQuantConfig",
     "cptc": "CPTCConfig",
     "exl3": "EXL3Config",

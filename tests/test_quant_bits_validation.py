@@ -10,6 +10,7 @@ import pytest
 
 from gptqmodel.quantization.config import (
     METHOD,
+    AAACConfig,
     ADMMQConfig,
     AWQConfig,
     BitsAndBytesConfig,
@@ -47,6 +48,7 @@ SUPPORTED_BITS = {
     QQQConfig: (4,),
     ReCastConfig: (2, 3, 4),
     GPTVQConfig: (2,),
+    AAACConfig: (4,),
     ParoConfig: (4,),
     FP8Config: (8,),
     BitsAndBytesConfig: (4, 8),
