@@ -11,6 +11,7 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.ports.rf_detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.rf_detr.configuration import RfBackboneConfig, RfDetrConfig
 from gptqmodel.models.ports.rf_detr.modeling import RfDetrForObjectDetection, refine
+from gptqmodel.models.ports.rf_detr.segmentation import RfDetrForInstanceSegmentation
 
 
 ROOT = Path(__file__).parents[1] / "fixtures/ports/rf_detr"
@@ -30,7 +31,8 @@ def test_release_and_box_updates():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_windowed_encoder_reload(tmp_path, method):
+@pytest.mark.parametrize("detector", [RfDetrForObjectDetection, RfDetrForInstanceSegmentation])
+def test_windowed_encoder_reload(tmp_path, method, detector):
     backbone = RfBackboneConfig(
         image_size=64,
         patch_size=8,
@@ -43,7 +45,7 @@ def test_windowed_encoder_reload(tmp_path, method):
     c = RfDetrConfig(
         backbone_config=backbone, num_queries=8, group_detr=2, hidden_size=64, decoder_ffn_dim=128, num_labels=4
     )
-    dense = RfDetrForObjectDetection(c).eval()
+    dense = detector(c).eval()
     src = tmp_path / "src"
     state = dense.state_dict()
     for key in [
@@ -52,6 +54,12 @@ def test_windowed_encoder_reload(tmp_path, method):
         "backbone.0.projector.stages.0.0.m.0.cv1.conv.weight",
     ]:
         state[key] = state.pop(checkpoint_key(key))
+    if detector is RfDetrForInstanceSegmentation:
+        for key in (
+            "segmentation_head.blocks.0.norm.weight",
+            "segmentation_head.query_features_block.layers.0.weight",
+        ):
+            state[key] = state.pop(checkpoint_key(key))
     dense.save(src, state_dict=state)
     shutil.copy(ROOT / "preprocessor_config.json", src)
     opts = {
@@ -78,6 +86,10 @@ def test_windowed_encoder_reload(tmp_path, method):
         x = torch.randn(2, 3, 64, 64, dtype=torch.bfloat16)
         before = wrapper(pixel_values=x)
         after = loaded(pixel_values=x)
+        assert type(loaded.model) is detector
+        if detector is RfDetrForInstanceSegmentation:
+            assert after.pred_masks.shape == (2, 8, 16, 16)
+            torch.testing.assert_close(after.pred_masks, before.pred_masks)
         assert after.logits.shape == (2, 8, 4)
         torch.testing.assert_close(after.pred_boxes, before.pred_boxes)
         torch.testing.assert_close(after.logits, before.logits)
@@ -92,3 +104,40 @@ def test_fractional_resize_before_normalization():
     expected = torch.nn.functional.interpolate(image[None].float(), size=(3, 4), mode="bilinear", align_corners=False)
     torch.testing.assert_close(batch.pixel_values, expected)
     assert batch.pixel_mask.all()
+
+
+def test_segmentation_layout_and_pixel_order():
+    from gptqmodel.models.ports.rf_detr.processing import RfDetrProcessor
+
+    release = ROOT / "segmentation"
+    config = RfDetrConfig.load(release)
+    with torch.device("meta"):
+        model = RfDetrForInstanceSegmentation(config)
+    assert model.segmentation_head.size == 78
+    assert len(model.segmentation_head.blocks) == 4
+    assert model.query_feat.weight.shape == (1300, 256)
+    image = torch.arange(3 * 5 * 7).reshape(3, 5, 7).byte()
+    pixels = RfDetrProcessor.load(release)(image, size={"height": 3, "width": 4}, do_normalize=False).pixel_values
+    expected = torch.nn.functional.interpolate(
+        image[None].float() * (1 / 255), size=(3, 4), mode="bilinear", align_corners=False
+    )
+    torch.testing.assert_close(pixels, expected, atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_masks_follow_query_order_and_spatial_residuals():
+    from gptqmodel.models.ports.rf_detr.segmentation import MaskHead
+
+    config = RfDetrConfig(hidden_size=4, mask_downsample_ratio=128)
+    head = MaskHead(config)
+    for parameter in head.parameters():
+        parameter.zero_()
+    head.query_features_proj.weight.copy_(torch.eye(4))
+    head.spatial_features_proj.weight[:, :, 0, 0].copy_(torch.eye(4))
+    head.bias.fill_(-0.25)
+    features = torch.arange(16, dtype=torch.float32).reshape(1, 4, 2, 2)
+    queries = torch.eye(4)[[3, 0, 2]][None]
+    expected = torch.nn.functional.interpolate(
+        features[:, [3, 0, 2]], size=(3, 3), mode="bilinear", align_corners=False
+    )
+    torch.testing.assert_close(head(features, queries), expected - 0.25)
