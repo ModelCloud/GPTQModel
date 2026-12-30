@@ -126,7 +126,7 @@ class _HyV4Attn(_IndexedAttn):
 
     def _sink_context(self, query, latent, rotary, mask):
         key, value = expand_mla_key_value(
-            self.kv_b_proj(latent), rotary, self.heads, self.key_width, self.value_width,
+            self.kv_b_proj(latent), rotary, self.attn_heads, self.key_width, self.value_width,
         )
         sink_dtype = query.dtype if mask.dtype == torch.bool else torch.promote_types(query.dtype, mask.dtype)
         context, _ = eager_gqa(
@@ -147,7 +147,7 @@ class _HyV4Attn(_IndexedAttn):
         if mask is not None:
             mask = mask[None, None] if mask.ndim == 2 else mask
             mask = mask.expand(batch, -1, queries, capacity)
-        elements = batch * selected * self.heads * (2 * self.key_width + self.value_width + self.rope_width)
+        elements = batch * selected * self.attn_heads * (2 * self.key_width + self.value_width + self.rope_width)
         stride = max(1, 32 * 1024**2 // elements)
         rows = torch.arange(batch, device=query.device)[:, None, None]
         output = []
@@ -156,7 +156,7 @@ class _HyV4Attn(_IndexedAttn):
             tokens = indices[:, start:stop].sort(dim=-1, stable=True).values.long()
             allowed = tokens < capacity
             tokens.clamp_max_(capacity - 1)
-            query_chunk = query[:, :, start:stop].transpose(1, 2).reshape(-1, self.heads, 1, query.size(-1))
+            query_chunk = query[:, :, start:stop].transpose(1, 2).reshape(-1, self.attn_heads, 1, query.size(-1))
             cached_latent = latent[:, 0][rows, tokens].flatten(0, 1)
             cached_rope = kr[:, 0][rows, tokens].flatten(0, 1).unsqueeze(1)
             selected_mask = None
@@ -165,7 +165,7 @@ class _HyV4Attn(_IndexedAttn):
                 selected_mask = mask[:, :, start:stop].gather(-1, columns).transpose(1, 2).flatten(0, 1).unsqueeze(-2)
             active = self._masked_selection(selected_mask, allowed.reshape(-1, 1, 1, selected))
             context = self._sink_context(query_chunk, cached_latent, cached_rope, active)
-            output.append(context.reshape(batch, stop - start, self.heads, self.value_width))
+            output.append(context.reshape(batch, stop - start, self.attn_heads, self.value_width))
         return output[0] if len(output) == 1 else torch.cat(output, dim=1)
 
     def project_context(self, x, context):

@@ -170,40 +170,24 @@ def apply_clip(module, clip_list: Tuple[str, torch.Tensor]):
         # Clamp the live weight in place instead of allocating a full-weight
         # result plane beside it.
         weight = layer.weight.data
-        if _can_use_triton_clip(weight, max_val):
-            try:
-                from ..modules.triton.gemm import awq_clip_triton
-            except ImportError:
-                _clip_in_place(weight, max_val)
-            else:
-                awq_clip_triton(weight, max_val)
-        else:
-            _clip_in_place(weight, max_val)
+        _clip_in_place(weight, max_val)
         move_to(layer, device=original_device)
 
 
-def _can_use_triton_clip(weight: torch.Tensor, max_val: torch.Tensor) -> bool:
-    """Use the Triton clamp only for large contiguous CUDA weights with bounds."""
-
-    if weight.device.type != "cuda" or weight.numel() < (1 << 20):
-        return False
-    if weight.dtype != max_val.dtype or weight.dtype not in (
-        torch.float16, torch.bfloat16, torch.float32,
-    ):
-        return False
-    if weight.ndim != 2 or max_val.ndim != 3 or max_val.shape[2] != 1:
-        return False
-    if not weight.is_contiguous() or not max_val.is_contiguous():
-        return False
-    rows, groups = max_val.shape[:2]
-    return rows * groups > 0 and weight.numel() % (rows * groups) == 0
-
-
 def _clip_in_place(weight: torch.Tensor, max_val: torch.Tensor) -> None:
-    """Torch fallback: clamp the live weight without a full result plane."""
+    """Clamp the live weight without a full result plane."""
+    if weight.is_cuda and torch.version.hip is None and weight.numel() >= (1 << 20):
+        from .clip_cuda import try_clip_cuda
+
+        if try_clip_cuda(weight, max_val):
+            return
 
     weight_view = weight.reshape(*max_val.shape[:2], -1)
-    weight_view.clamp_(-max_val, max_val)
+    # Keep the temporary negative bounds bounded even on large ROCm layers.
+    chunk = max(1, (1 << 20) // max(1, max_val.shape[1] * max_val.element_size()))
+    for start in range(0, weight_view.shape[0], chunk):
+        bounds = max_val[start:start + chunk]
+        weight_view[start:start + chunk].clamp_(-bounds, bounds)
     if weight_view.data_ptr() != weight.data_ptr():
         weight.copy_(weight_view.reshape(weight.shape))
 

@@ -110,6 +110,20 @@ if torch.cuda.is_available() and torch.version.hip is None:
     y = matmul_hadU_cuda(x, factor, 2, portable=True)
     torch.testing.assert_close(y.view(2, 8)[:, 0], x.new_full((2,), 2))
     if torch.cuda.get_device_capability() >= (8, 9):
+        from gptqmodel.quantization.awq.quantize.clip_cuda import try_clip_cuda
+        from gptqmodel.utils.macaq_triton import dequantize_mxfp4, quantize_mxfp4
+        from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_linear
+
+        row = x.new_ones((1, 128), dtype=torch.float16)
+        clipped = row.clone()
+        assert try_clip_cuda(clipped, row.new_full((1, 1, 1), 0.5))
+        torch.testing.assert_close(clipped, row * 0.5)
+        packed, exponents = quantize_mxfp4(row)
+        torch.testing.assert_close(dequantize_mxfp4(packed, exponents, 128), row.float())
+        # E2M1 code 2 and E4M3 code 56 both represent one.
+        weights = row.new_full((16, 64), 0x22, dtype=torch.uint8)
+        factors = weights.new_full((16, 8), 56)
+        torch.testing.assert_close(nvfp4_w4a16_linear(row, weights, factors), row.new_full((1, 16), 128))
         q, scales = fp8_pack(x.half())
         torch.testing.assert_close(q.float() * scales[:, None], x)
         words = torch.full((1, 16), 0x11111111, device=x.device, dtype=torch.int32)

@@ -22,7 +22,7 @@ class ConditionalDetrAttn(nn.Module):
     def __init__(self, config, *, cross=False, first=False):
         super().__init__()
         self.config = config
-        self.heads = config.decoder_attention_heads
+        self.attn_heads = config.decoder_attention_heads
         width = config.hidden_size
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
@@ -35,7 +35,7 @@ class ConditionalDetrAttn(nn.Module):
 
     def forward(self, state, memory, queries, positions, sine=None, mask=None):
         def split(x):
-            return x.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+            return x.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
         q, k = self.q(state), self.k(memory)
         spatial = self.key_position(positions)

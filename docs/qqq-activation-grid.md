@@ -63,13 +63,19 @@ to a normal FP32 value.
 
 ## CUDA activation quantization
 
-On NVIDIA SM80+ with CUDA Python bindings and NVRTC, QQQ dispatches contiguous
-FP16, BF16 and FP32 rows of width 1–32768 to one block per row. The kernel
-uses the input device's current stream and 64-bit row offsets. Aligned rows
-with width divisible by four use vector loads and stores. Other rows use
+On NVIDIA SM80+ with CUDA Python bindings and NVRTC, QQQ dispatches FP16, BF16
+and FP32 rows of width 1–32768 to one block per row. The kernel uses the input
+device's current stream and 64-bit row offsets. Contiguous rows, and 1-D or 2-D
+strided views with uniform row and column strides, are read directly from the
+caller's storage; higher-rank non-contiguous views take one input-dtype
+contiguous copy first. The INT8 codes are always contiguous. Aligned contiguous
+rows with width divisible by four use vector loads and stores; other rows use
 scalar accesses. Each row produces INT8 codes and one FP32 scale, which
 propagates NaNs. A custom operator keeps pointer handling outside compiled graphs.
 ROCm, older GPUs, missing bindings and unsupported layouts use the Torch path.
+The portable helper bounds its FP32 work plane to a 16 MiB row chunk and takes
+one input-dtype copy for large non-contiguous N-D inputs; see
+[QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch).
 
 On NVIDIA GB10, the CUDA quantizer matched Torch exactly and reduced median
 latency across 36 combinations of 1, 16, 512 and 2048 rows, widths 4096,
@@ -143,7 +149,7 @@ FP32 scale and the moments, and the FP64 oracle in
 ```mermaid
 flowchart TD
     X["activation rows, last axis = in_features"] --> H{"QQQLinear.dynamic_quant"}
-    H -- "CUDA, contiguous, NVRTC available" --> T["qqq_cuda.dynamic_quant<br/>INT8 codes + FP32 scale"]
+    H -- "CUDA, supported width and dtype, native kernel available" --> T["qqq_cuda.dynamic_quant<br/>INT8 codes + FP32 scale"]
     H -- "otherwise" --> S["qqq_activation_quantize<br/>INT8 codes + FP32 scale"]
     X --> C["qqq_calibration_moments"]
     C --> S
@@ -159,6 +165,10 @@ they are qualified by their own tests rather than by routing through the Torch
 helper. `tests/test_gsq_qqq_activation_contract.py::test_cuda_quantizer_matches_the_torch_grid`
 compares their codes and scales for supported dtypes; `tests/test_nan_activation_quantizers_4220.py`
 covers nonfinite rows, where the scale is poisoned instead of folded into a code.
+`tests/kernels/test_qqq_native_activation_scratch.py` pins the strided native
+views and their bounded scratch, and `tests/test_qqq_activation_scratch.py`
+pins the portable work-plane bound and its bitwise parity with the full-plane
+formula.
 
 ## Failure contract
 
@@ -175,7 +185,7 @@ covers nonfinite rows, where the scale is poisoned instead of folded into a code
 | Consumer | Location | Guarantee |
 | --- | --- | --- |
 | Portable kernel | `gptqmodel/nn_modules/qlinear/qqq.py::QQQLinear.dynamic_quant` | uses the shared helper |
-| CUDA kernel | `gptqmodel/nn_modules/qlinear/qqq_cuda.py::dynamic_quant` | matches codes/scale |
+| CUDA kernel | `gptqmodel/nn_modules/qlinear/qqq_cuda.py::dynamic_quant` | matches codes/scale; reads 1-D/2-D strides directly and returns contiguous codes |
 | GSQ moments | `gptqmodel/quantization/gsq_qqq.py::qqq_calibration_moments` | uses the shared helper |
 | GSQ fitter | `gptqmodel/quantization/gsq_qqq.py::refine_qqq_codes` | consumes the moments unchanged |
 

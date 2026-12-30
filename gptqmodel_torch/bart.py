@@ -35,7 +35,7 @@ class _CrossAttn(nn.Module):
         attn=F.scaled_dot_product_attention,
     ):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.index = index
         self.attend = attn
         # Production BART retains cross_attn in checkpoint precision.
@@ -45,7 +45,7 @@ class _CrossAttn(nn.Module):
         self.out = linear(width, width, bias=bias)
 
     def split(self, tensor):
-        return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+        return tensor.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
     def forward(self, x, source, mask, cache):
         q = self.split(self.q(x))

@@ -1203,7 +1203,7 @@ class Step5VisionAttn(nn.Module):
     def __init__(self, width: int, heads: int):
         super().__init__()
         self.width = width
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = width // heads
         self.fused_qkv = nn.Linear(width, 3 * width, bias=True)
         self.out = nn.Linear(width, width, bias=True)
@@ -1237,7 +1237,7 @@ class Step5VisionBlock(nn.Module):
         residual = hidden_states
         normed = self.input_layernorm(hidden_states)
         batch, tokens, width = normed.shape
-        heads = self.self_attn.heads
+        heads = self.self_attn.attn_heads
         head_dim = self.self_attn.head_dim
         qkv = self.self_attn.fused_qkv(normed)
         q, k, v = qkv.chunk(3, dim=-1)

@@ -37,7 +37,7 @@ def test_release_geometry():
     inventory = {k: list(v.shape) for k, v in model.state_dict().items()}
     assert len(inventory) == 1648
     assert hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest() == (
-        "c180ed6ff54e889a46d2aec502f0efa706745538c4709c3126bd43af2e34cf57"
+        "136f272aab34eb3c28bd654eb0353624d66f9bd2c4106b4b95111b4444701edf"
     )
 
 

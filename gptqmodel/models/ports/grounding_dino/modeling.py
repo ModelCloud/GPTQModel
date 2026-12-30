@@ -103,8 +103,8 @@ class GroundingDinoBert(nn.Module):
 class _Attn(nn.Module):
     def __init__(self, width, heads, dropout):
         super().__init__()
-        self.heads = heads
-        self.depth = width // heads
+        self.attn_heads = heads
+        self.head_dim = width // heads
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
         self.v = nn.Linear(width, width)
@@ -112,11 +112,11 @@ class _Attn(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def _heads(self, projections):
-        return projections.unflatten(-1, (self.heads, self.depth)).transpose(1, 2)
+        return projections.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def forward(self, queries, keys, values, allowed=None):
         query, key, value = self._heads(self.q(queries)), self._heads(self.k(keys)), self._heads(self.v(values))
-        logits = (query @ key.transpose(-1, -2)) / sqrt(self.depth)
+        logits = (query @ key.transpose(-1, -2)) / sqrt(self.head_dim)
         if allowed is not None:
             logits = logits.masked_fill(~allowed, torch.finfo(logits.dtype).min)
         output = self.dropout(logits.softmax(-1)) @ value
@@ -151,9 +151,9 @@ class _BidirectionalAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, intermediate = config.hidden_size, config.encoder_intermediate_size // 2
-        self.heads = config.encoder_attention_heads // 2
-        self.depth = intermediate // self.heads
-        self.scale = self.depth ** -0.5
+        self.attn_heads = config.encoder_attention_heads // 2
+        self.head_dim = intermediate // self.attn_heads
+        self.scale = self.head_dim ** -0.5
         self.q_vision = nn.Linear(width, intermediate)
         self.k_text = nn.Linear(width, intermediate)
         self.v_vision = nn.Linear(width, intermediate)
@@ -163,7 +163,7 @@ class _BidirectionalAttn(nn.Module):
         self.dropout = nn.Dropout(config.fusion_dropout)
 
     def _heads(self, projections):
-        return projections.unflatten(-1, (self.heads, self.depth)).transpose(1, 2)
+        return projections.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def _mix(self, logits, values, visible):
         weights = logits.masked_fill(~visible[:, None, None, :], -torch.inf).softmax(-1)

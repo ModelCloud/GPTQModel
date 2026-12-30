@@ -524,3 +524,20 @@ def test_triton_w4a4_linear_and_module_honor_rounding(rounding):
     triton_out = triton_module(x)
     assert not triton_module._triton_disabled
     assert torch.equal(triton_out, torch_out)
+
+
+@pytest.mark.parametrize("rounding", ["rne", "reference"])
+def test_cuda_activation_pack_without_triton(monkeypatch, rounding):
+    if not torch.cuda.is_available() or not macaq_triton.macaq_cuda.supported(torch.device("cuda"), torch.bfloat16):
+        pytest.skip("Native MACaQ activation packing requires CUDA SM80+ and NVRTC")
+    monkeypatch.setattr(macaq_triton, "TRITON_AVAILABLE", False)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        x = torch.randn(17, 97, device="cuda", dtype=torch.bfloat16)[:, 1:]
+        x[0].zero_()
+        identity = torch.eye(32, device=x.device, dtype=x.dtype)
+        direct = macaq_triton.quantize_mxfp4(x, rounding=rounding)
+        rotated = macaq_triton.rot_scale_quantize_mxfp4(x, None, identity, rounding=rounding)
+        for actual, expected in zip(rotated, direct):
+            assert torch.equal(actual, expected)
+        decoded = macaq_triton.dequantize_mxfp4(*direct, x.shape[1])
+        assert torch.equal(decoded, macaq.macaq_quantize_activations(x, rounding=rounding))

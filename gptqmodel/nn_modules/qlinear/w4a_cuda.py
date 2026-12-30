@@ -24,7 +24,11 @@ except ImportError:
 
 
 _EXT = Path(__file__).resolve().parents[3] / "gptqmodel_ext"
-_PACK_TYPES = (ctypes.c_void_p,) * 3 + (ctypes.c_int,)
+_PACK_TYPES = (ctypes.c_void_p,) * 3 + (
+    ctypes.c_int,
+    ctypes.c_longlong,
+    ctypes.c_longlong,
+)
 _UNPACK_TYPES = (ctypes.c_void_p,) * 2 + (ctypes.c_longlong,) * 5
 _DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
@@ -139,7 +143,7 @@ def fp8_pack(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         items = ((k + threads * vec - 1) // (threads * vec)) * vec
         with torch.cuda.device(x.device):
             _, kernel = _kernel(x.device, x.dtype, threads, items, vec)
-            args = (x.data_ptr(), q.data_ptr(), row_scale.data_ptr(), k)
+            args = (x.data_ptr(), q.data_ptr(), row_scale.data_ptr(), k, k, 1)
             stream = torch.cuda.current_stream(x.device).cuda_stream
             _check(driver.cuLaunchKernel(kernel, rows, 1, 1, threads, 1, 1, 0, stream, (args, _PACK_TYPES), 0))
     elif rows:

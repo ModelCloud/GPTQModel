@@ -31,7 +31,7 @@ class _LatentAttn(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.heads = heads
+        self.attn_heads = heads
         projection = config["latent_projection"]
         self.rope_width = projection.rotary_dim
         self.key_width = projection.content_dim
@@ -103,7 +103,7 @@ class _LatentAttn(nn.Module):
     def attend(self, query, latent, kr, mask, index_selection):
         # Cache one latent vector and one position key per token; only expand for attention.
         key, value = expand_mla_key_value(
-            self.kv_b_proj(latent.squeeze(1)), kr, self.heads, self.key_width, self.value_width
+            self.kv_b_proj(latent.squeeze(1)), kr, self.attn_heads, self.key_width, self.value_width
         )
         if self.indexed_attention:
             context, _ = eager_gqa(query, key, value, mask, self.scale, 1, 0.0, False)

@@ -345,64 +345,6 @@ def awq_dense_range_flag(x: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
     return flag
 
 
-@triton_jit
-def cutlass_awq_clip_kernel(
-    weight_ptr,
-    max_ptr,
-    num_rows,
-    num_groups,
-    group_width,
-    BLOCK_SIZE: tl.constexpr,
-):
-    """Clamp a contiguous AWQ weight in place to per-(row, group) bounds."""
-
-    pid = tl.program_id(axis=0)
-    offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
-    total = num_rows * num_groups * group_width
-    mask = offsets < total
-    row_stride = num_groups * group_width
-    row = offsets // row_stride
-    group = (offsets % row_stride) // group_width
-    weight = tl.load(weight_ptr + offsets, mask=mask, other=0.0)
-    bound = tl.load(max_ptr + row * num_groups + group, mask=mask, other=0.0)
-    lower = -bound
-    # Comparisons leave NaN unchanged, matching torch.clamp.
-    clamped = tl.where(
-        bound != bound,
-        bound,
-        tl.where(weight > bound, bound, tl.where(weight < lower, lower, weight)),
-    )
-    tl.store(weight_ptr + offsets, clamped, mask=mask)
-
-
-def awq_clip_triton(weight: torch.Tensor, max_val: torch.Tensor) -> None:
-    """Clamp ``weight`` in place on a CUDA/ROCm device with no result plane."""
-
-    if weight.ndim != 2 or max_val.ndim != 3 or max_val.shape[2] != 1:
-        raise ValueError("AWQ Triton clip requires a 2-D weight and [rows, groups, 1] bounds")
-    if weight.device != max_val.device:
-        raise ValueError("AWQ Triton clip operands must be on the same device")
-    if not weight.is_contiguous() or not max_val.is_contiguous():
-        raise ValueError("AWQ Triton clip operands must be contiguous")
-    rows, groups = max_val.shape[:2]
-    total = weight.numel()
-    if rows * groups == 0 or total % (rows * groups):
-        raise ValueError("AWQ Triton clip bounds do not divide the weight elements")
-    group_width = total // (rows * groups)
-    block_size = 4096
-    grid = (triton.cdiv(total, block_size),)
-    with get_same_device_cm(weight):
-        cutlass_awq_clip_kernel[grid](
-            weight,
-            max_val,
-            rows,
-            groups,
-            group_width,
-            BLOCK_SIZE=block_size,
-            num_warps=8,
-        )
-
-
 def repair_awq_dense_output(x, qweight, scales, qzeros, group_size, dense, flag, bias):
     """Run the dense epilogue or recompute the product in the packed kernel."""
 

@@ -9,6 +9,18 @@ from einops import rearrange, repeat
 from gptqmodel.hf_kernels.causal_conv1d import causal_conv1d_fn
 
 
+_SCAN_CHUNK_ELEMENTS = 4 * 1024 * 1024
+
+
+def _complex_chunk(t, start, end):
+    part = rearrange(
+        t[..., 2 * start : 2 * end].float().contiguous(),
+        "... (l two) -> ... l two",
+        two=2,
+    )
+    return torch.view_as_complex(part)
+
+
 def selective_scan_ref(
     u,
     delta,
@@ -22,59 +34,95 @@ def selective_scan_ref(
     return_last_state=False,
 ):
     dtype_in = u.dtype
-    u = u.float()
-    delta = delta.float()
-    if delta_bias is not None:
-        delta = delta + delta_bias[..., None].float()
-    if delta_softplus:
-        delta = F.softplus(delta)
-
-    batch, dim, dstate = u.shape[0], A.shape[0], A.shape[1]
+    batch, dim, seqlen = u.shape
+    dstate = A.shape[1]
     is_variable_B = B.dim() >= 3
     is_variable_C = C.dim() >= 3
+    is_complex = A.is_complex()
+    delta_bias_work = None if delta_bias is None else delta_bias.float()
 
-    if A.is_complex():
-        if is_variable_B:
-            B = torch.view_as_complex(rearrange(B.float(), "... (l two) -> ... l two", two=2))
-        if is_variable_C:
-            C = torch.view_as_complex(rearrange(C.float(), "... (l two) -> ... l two", two=2))
-    else:
+    if not is_variable_B and not is_complex:
         B = B.float()
+    if not is_variable_C and not is_complex:
         C = C.float()
 
     state = A.new_zeros((batch, dim, dstate))
     outputs = []
-    deltaA = torch.exp(torch.einsum("bdl,dn->bdln", delta, A))
-
-    if not is_variable_B:
-        deltaB_u = torch.einsum("bdl,dn,bdl->bdln", delta, B, u)
-    elif B.dim() == 3:
-        deltaB_u = torch.einsum("bdl,bnl,bdl->bdln", delta, B, u)
-    else:
-        B = repeat(B, "b g n l -> b (g h) n l", h=dim // B.shape[1])
-        deltaB_u = torch.einsum("bdl,bdnl,bdl->bdln", delta, B, u)
-
-    if is_variable_C and C.dim() == 4:
-        C = repeat(C, "b g n l -> b (g h) n l", h=dim // C.shape[1])
 
     last_state = None
-    for i in range(u.shape[2]):
-        state = deltaA[:, :, i] * state + deltaB_u[:, :, i]
-        if not is_variable_C:
-            y = torch.einsum("bdn,dn->bd", state, C)
-        elif C.dim() == 3:
-            y = torch.einsum("bdn,bn->bd", state, C[:, :, i])
+
+    # Bound the [batch, dim, seqlen, dstate] intermediates by scanning
+    # bounded time chunks instead of materializing them for the full sequence.
+    per_step = max(1, batch * dim * dstate)
+    chunk_len = max(1, min(seqlen, _SCAN_CHUNK_ELEMENTS // per_step))
+    for start in range(0, seqlen, chunk_len):
+        end = min(seqlen, start + chunk_len)
+        delta_chunk = delta[:, :, start:end].float().contiguous()
+        if delta_bias_work is not None:
+            delta_chunk = delta_chunk + delta_bias_work[..., None]
+        if delta_softplus:
+            delta_chunk = F.softplus(delta_chunk)
+        u_chunk = u[:, :, start:end].float().contiguous()
+
+        deltaA_chunk = torch.exp(torch.einsum("bdc,dn->bdcn", delta_chunk, A))
+
+        b_chunk = None
+        if not is_variable_B:
+            deltaB_u_chunk = torch.einsum("bdc,dn,bdc->bdcn", delta_chunk, B, u_chunk)
+        elif B.dim() == 3:
+            if is_complex:
+                b_chunk = _complex_chunk(B, start, end)
+            else:
+                b_chunk = B[:, :, start:end].float().contiguous()
+            deltaB_u_chunk = torch.einsum("bdc,bnc,bdc->bdcn", delta_chunk, b_chunk, u_chunk)
         else:
-            y = torch.einsum("bdn,bdn->bd", state, C[:, :, :, i])
+            if is_complex:
+                b_chunk = _complex_chunk(B, start, end)
+            else:
+                b_chunk = B[:, :, :, start:end].float().contiguous()
+            b_chunk = repeat(
+                b_chunk, "b g n c -> b (g h) n c", h=dim // B.shape[1]
+            )
+            deltaB_u_chunk = torch.einsum("bdc,bdnc,bdc->bdcn", delta_chunk, b_chunk, u_chunk)
 
-        if i == u.shape[2] - 1:
-            last_state = state
-        if y.is_complex():
-            y = y.real * 2
-        outputs.append(y)
+        if is_variable_C:
+            if C.dim() == 3:
+                if is_complex:
+                    c_chunk = _complex_chunk(C, start, end)
+                else:
+                    c_chunk = C[:, :, start:end].float().contiguous()
+            else:
+                if is_complex:
+                    c_chunk = _complex_chunk(C, start, end)
+                else:
+                    c_chunk = C[:, :, :, start:end].float().contiguous()
+                c_chunk = repeat(
+                    c_chunk, "b g n c -> b (g h) n c", h=dim // C.shape[1]
+                )
+        else:
+            c_chunk = C
 
-    y = torch.stack(outputs, dim=2)
-    out = y if D is None else y + u * rearrange(D, "d -> d 1")
+        for offset in range(end - start):
+            i = start + offset
+            if is_complex:
+                state = deltaA_chunk[:, :, offset] * state + deltaB_u_chunk[:, :, offset]
+            else:
+                state.mul_(deltaA_chunk[:, :, offset]).add_(deltaB_u_chunk[:, :, offset])
+            if not is_variable_C:
+                y = torch.einsum("bdn,dn->bd", state, c_chunk)
+            elif C.dim() == 3:
+                y = torch.einsum("bdn,bn->bd", state, c_chunk[:, :, offset])
+            else:
+                y = torch.einsum("bdn,bdn->bd", state, c_chunk[:, :, :, offset])
+
+            if i == seqlen - 1:
+                last_state = state
+            if y.is_complex():
+                y = y.real * 2
+            outputs.append(y)
+        del delta_chunk, u_chunk, deltaA_chunk, deltaB_u_chunk, b_chunk, c_chunk
+    out = torch.stack(outputs, dim=2)
+    out = out if D is None else out + u.float() * rearrange(D, "d -> d 1")
     if z is not None:
         out = out * F.silu(z)
     out = out.to(dtype=dtype_in)

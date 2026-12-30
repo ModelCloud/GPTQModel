@@ -123,8 +123,8 @@ class Gemma3nAudioAttn(nn.Module):
         # the init-only ``q_scale``/``softcap``/mask buffers on a shell.
         self.config = config
         attn = config.conformer_attention
-        self.heads = attn.heads
-        self.head_dim = config.hidden_size // self.heads
+        self.attn_heads = attn.heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.chunk = attn.chunk_size
         self.left = attn.context_left - 1
         self.right = attn.context_right
@@ -161,15 +161,15 @@ class Gemma3nAudioAttn(nn.Module):
 
     def forward(self, x, mask):
         batch, time, _ = x.shape
-        q = self.q(x).unflatten(-1, (self.heads, self.head_dim))
+        q = self.q(x).unflatten(-1, (self.attn_heads, self.head_dim))
         q = q * self.q_scale * F.softplus(self.per_dim_scale)
         q = F.pad(q, (0, 0, 0, 0, 0, -time % self.chunk))
         q = q.unflatten(1, (-1, self.chunk)).permute(0, 3, 1, 2, 4)
-        k = self.windows(self.k(x).unflatten(-1, (self.heads, self.head_dim)))
-        v = self.windows(self.v(x).unflatten(-1, (self.heads, self.head_dim)))
+        k = self.windows(self.k(x).unflatten(-1, (self.attn_heads, self.head_dim)))
+        v = self.windows(self.v(x).unflatten(-1, (self.attn_heads, self.head_dim)))
         content = q @ k.permute(0, 3, 1, 4, 2)
         offsets = torch.arange(self.left, -self.right - 1, -1, device=x.device)
-        relative = self.relative_position_embedding(offsets).reshape(-1, self.heads, self.head_dim)
+        relative = self.relative_position_embedding(offsets).reshape(-1, self.attn_heads, self.head_dim)
         positional = (q.flatten(2, 3) @ relative.permute(1, 2, 0)).unflatten(2, q.shape[2:4])
         shifted = F.pad(positional, (0, self.chunk)).flatten(-2)[..., : self.chunk * k.shape[2]]
         logits = (content + shifted.reshape_as(content)) / self.softcap
@@ -177,7 +177,7 @@ class Gemma3nAudioAttn(nn.Module):
         valid = self.windows(~mask)[:, None, :, None, :] & self.local_causal_valid_mask
         probs = logits.masked_fill(~valid, torch.finfo(logits.dtype).min).softmax(-1)
         context = probs.transpose(1, 2) @ v.permute(0, 1, 3, 2, 4)
-        return context.transpose(2, 3).reshape(batch, -1, self.heads * self.head_dim)[:, :time]
+        return context.transpose(2, 3).reshape(batch, -1, self.attn_heads * self.head_dim)[:, :time]
 
 
 class Gemma3nAudioConformerAttn(_ClippedAudioModule):

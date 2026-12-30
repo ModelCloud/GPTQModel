@@ -39,17 +39,10 @@ __device__ float e4m3(unsigned code) {
     return code & 128u ? -value : value;
 }
 
-extern "C" __global__ void cutlass_nvfp4_wide(
+__device__ double wide_dot(
     const Input* x, const unsigned char* weight, const unsigned char* scales,
-    const float* global, const void* bias, Output* out,
-    Index n, Index k, Index scale_stride, Index bias_stride) {
-    Index row = blockIdx.x;
-    Index col = (Index(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x;
-    if (col >= n) return;
-    Index index = row * n + col;
-#if REPAIR
-    if (isfinite(out[index])) return;
-#endif
+    const float* global, const void* bias, Index row, Index col, Index k,
+    Index scale_stride, Index bias_stride) {
     double dot = 0.;
     for (Index base = 0; base < k; base += 16) {
         unsigned raw = scales[col * scale_stride + base / 16];
@@ -67,6 +60,21 @@ extern "C" __global__ void cutlass_nvfp4_wide(
 #elif BIAS == 2
     y += ((const double*)bias)[col * bias_stride];
 #endif
+    return y;
+}
+
+extern "C" __global__ void cutlass_nvfp4_wide(
+    const Input* x, const unsigned char* weight, const unsigned char* scales,
+    const float* global, const void* bias, Output* out,
+    Index n, Index k, Index scale_stride, Index bias_stride) {
+    Index row = blockIdx.x;
+    Index col = (Index(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x;
+    if (col >= n) return;
+    Index index = row * n + col;
+#if REPAIR
+    if (isfinite(out[index])) return;
+#endif
+    double y = wide_dot(x, weight, scales, global, bias, row, col, k, scale_stride, bias_stride);
 #if REPAIR || INPUT == 0
     out[index] = float(y);
 #elif INPUT == 1
@@ -78,3 +86,78 @@ extern "C" __global__ void cutlass_nvfp4_wide(
     asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(out[index]) : "f"(t));
 #endif
 }
+
+#if GEMM
+// The E2M1 magnitudes are exact high bytes of halfs. PRMT looks up both
+// nibbles, then inserts a zero low byte for each half.
+__device__ unsigned decode_pair(unsigned pair, unsigned scale) {
+    unsigned hi = __byte_perm(0x3e3c3800, 0x46444240, pair)
+                  | ((pair & 8) << 4) | ((pair & 128) << 8);
+    unsigned w = __byte_perm(hi, 0, 0x1404);
+    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(w) : "r"(w), "r"(scale));
+#if INPUT == 2
+    // All finite E2M1 * E4M3 products fit exactly in both formats.
+    float lo, upper;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(lo) : "h"((unsigned short)w));
+    asm("cvt.f32.f16 %0, %1;" : "=f"(upper) : "h"((unsigned short)(w >> 16)));
+    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(w) : "f"(upper), "f"(lo));
+#endif
+    return w;
+}
+
+extern "C" __global__ void cutlass_nvfp4_mma(
+    const Input* x, const unsigned char* weight, const unsigned char* scales,
+    const float* global, const float* bias, Output* out,
+    Index n, Index k, Index scale_stride, Index rows) {
+    int lane = threadIdx.x % 32;
+    Index m = blockIdx.x * 16LL;
+    Index col = (Index(blockIdx.z) * gridDim.y + blockIdx.y) * 16;
+    if (col >= n) return;
+    float acc[2][4] = {};
+    #pragma unroll 4
+    for (Index base = 0; base < k; base += 16) {
+        unsigned a[4];
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            Index row = m + lane / 4 + i % 2 * 8;
+            a[i] = ((const unsigned*)x)[((row < rows ? row : m) * k + base) / 2 + lane % 4 + i / 2 * 4];
+        }
+        #pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            Index c = col + j * 8 + lane / 4;
+            if (c >= n) c = col;
+            unsigned raw = scales[c * scale_stride + base / 16];
+            unsigned scale;
+            unsigned short dup = (CLAMP && !raw ? 1u : raw) * 257;
+            asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(scale) : "h"(dup));
+            auto p = weight + (c * k + base) / 2 + lane % 4;
+            unsigned b0 = decode_pair(p[0], scale), b1 = decode_pair(p[4], scale);
+#if INPUT == 1
+            asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+#else
+            asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+#endif
+                "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                : "+f"(acc[j][0]), "+f"(acc[j][1]), "+f"(acc[j][2]), "+f"(acc[j][3])
+                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+        }
+    }
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            Index row = m + lane / 4 + i / 2 * 8;
+            Index c = col + j * 8 + lane % 4 * 2 + i % 2;
+            if (row >= rows || c >= n) continue;
+            float v = acc[j][i] * *global;
+#if BIAS
+            v += bias[c];
+#endif
+            if (!isfinite(v)) v = float(wide_dot(x, weight, scales, global, bias, row, c, k, scale_stride, 1));
+#if INPUT == 1
+            asm("cvt.rn.f16.f32 %0, %1;" : "=h"(out[row * n + c]) : "f"(v));
+#else
+            asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(out[row * n + c]) : "f"(v));
+#endif
+        }
+    }
+}
+#endif

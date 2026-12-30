@@ -107,8 +107,8 @@ class QueryAttn(nn.Module):
         super().__init__()
         self.config = c
         d = c.hidden_size
-        self.heads = c.decoder_self_attention_heads
-        self.head_dim = d // self.heads
+        self.attn_heads = c.decoder_self_attention_heads
+        self.head_dim = d // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = c.attention_dropout
         self.is_causal = False
@@ -124,7 +124,7 @@ class QueryAttn(nn.Module):
         b_qk, b_v = bias.split((2 * width, width)) if bias is not None else (None, None)
         q, k = F.linear(x + p, w_qk, b_qk).chunk(2, -1)
         v = F.linear(x, w_v, b_v)
-        q, k, v = (a.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2) for a in (q, k, v))
+        q, k, v = (a.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2) for a in (q, k, v))
         attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         attended, _ = attend(
             self,

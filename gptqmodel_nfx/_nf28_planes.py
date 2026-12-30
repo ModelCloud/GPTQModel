@@ -118,7 +118,7 @@ def prepare_nf28_planes(
         return None
 
     device = packed.device
-    if packed.is_cuda and n % 64 == 0 and k % 64 == 0 and n * k < 2**31 and importlib.util.find_spec("triton"):
+    if packed.is_cuda and n % 64 == 0 and k % 64 == 0 and n * k < 2**31:
         if torch.version.hip:
             tiled = ((k, n) == (8192, 4096) and
                      torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201"))

@@ -175,8 +175,26 @@ def _check_book(book, device):
         raise ValueError("SealKV CUDA requires a contiguous 1024-entry FP32 codebook on the input device")
 
 
+_ENCODE_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/encode.cu"
+_ENCODE_ARGS = (ctypes.c_void_p,) * 3
+_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 2048, 64: 2048, 128: 128, 256: 0}
+
+
+@functools.cache
+def _trellis_kernel(device, width, bits):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_ENCODE_SOURCE, b"cutlass_sealkv_encode", [
+        f"-arch=sm_{major}{minor}", f"-DB={bits}", f"-DD={width}", "--fmad=false",
+    ])
+
+
+def standalone_encode_supported(rows):
+    """Standalone embedding encoding does not require the fused KV cache kernels."""
+    return (driver is not None or tl is not None) and _cuda_rows_supported(rows)
+
+
 def encode(rows, bits, book):
-    if bits not in (2, 3, 4) or rows.dtype != torch.float32 or not supported(rows):
+    if bits not in (2, 3, 4) or rows.dtype != torch.float32 or not standalone_encode_supported(rows):
         raise ValueError("SealKV CUDA encode requires FP32 rows with supported geometry and 2, 3 or 4 bits")
     _check_book(book, rows.device)
     width = rows.shape[-1]
@@ -184,6 +202,17 @@ def encode(rows, bits, book):
     payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
     if not rows.numel():
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
+    # Warp-local trace storage helps short rows but reduces occupancy at
+    # larger widths. Keep the faster persistent launcher when available.
+    if driver is not None and (tl is None or len(flat) <= _NATIVE_ENCODE_MAX_ROWS[width]):
+        device = rows.device.index
+        with _device_context(device):
+            _, kernel = _trellis_kernel(device, width, bits)
+            args = (flat.data_ptr(), book.data_ptr(), payload.data_ptr())
+            _check(driver.cuLaunchKernel(
+                kernel, len(flat), 1, 1, 32, 1, 1, 0, _current_stream(device), (args, _ENCODE_ARGS), 0,
+            ))
+        return payload.view(*rows.shape[:-1], -1)
     states = 1 << (10 - bits)
     trace_states = states // (4 if bits == 2 else 2)
     programs = _encode_programs(len(flat), rows.device, width, trace_states)

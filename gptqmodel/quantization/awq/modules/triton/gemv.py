@@ -226,8 +226,6 @@ def awq_gemv_triton(
         raise ValueError("AWQ GEMV Triton qzeros/scales must be [N, *]")
     if qzeros.shape[1] * 8 < groups or scales.shape[1] < groups:
         raise ValueError("AWQ GEMV Triton qzeros/scales group axis is too short")
-    if qzeros.shape[1] * 8 < groups:
-        raise ValueError("AWQ GEMV Triton qzeros group axis is too short")
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("AWQ GEMV Triton requires int32 packed weights and zeros")
     if scales.dtype != torch.float16:

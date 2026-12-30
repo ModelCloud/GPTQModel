@@ -48,7 +48,7 @@ class PackedEngramEmbedding(nn.Module):
         if signs.is_cuda:
             from . import sealkv_cuda
 
-            if sealkv_cuda.supported(signs):
+            if sealkv_cuda.standalone_encode_supported(signs):
                 encode = sealkv_cuda.encode
         row_count = source.shape[0] if isinstance(source, torch.Tensor) else source.get_shape()[0]
         for start in range(0, row_count, chunk_rows):

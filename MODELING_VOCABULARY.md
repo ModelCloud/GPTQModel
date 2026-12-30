@@ -137,7 +137,8 @@ container is split or rebuilt.
 Normalize head counts before deriving head width, repeating keys and values or
 constructing a nested attention group. Duplicate spellings must agree. Save the
 family's wire field, including `attention_heads` for XGLM. The model and its
-attention modules read `attn_heads`. Keep `kv_heads` independent even
+attention modules read `attn_heads` and store the query count as `self.attn_heads`,
+including in vision and audio layers. Keep `kv_heads` independent even
 when both counts are equal. A router, MoE block or causal LM that stores
 a separate routed population count uses `routed_experts`. Expert banks retain `num_experts` where
 the defusion or distributed runtime reads that interface.
