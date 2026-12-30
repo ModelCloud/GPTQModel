@@ -13,7 +13,7 @@ remains `gptq` or `awq`.
 
 Reference: Zhikai Li, Zhen Dong, Xuewen Liu, Jing Zhang, and Qingyi Gu, *OSAQ:
 Outlier Self-Absorption for Accurate Low-bit LLM Quantization*,
-[arXiv:2605.04738v2](https://arxiv.org/abs/2605.04738v2).
+[ICML 2026](https://proceedings.mlr.press/v306/li26aj.html), [arXiv:2605.04738v2](https://arxiv.org/abs/2605.04738v2).
 GPT-QModel implements the published algorithm clean-room. No author reference
 repository, revision, license, or released byte stream was located; byte
 compatibility with an author implementation is UNKNOWN. See
