@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     base_x.fill_(args.activation)
     original = fp8_module.fp8_lean_epilogue_supported
     if not original(base_x.device, args.size):
-        raise RuntimeError("The Triton lean path is unavailable for this layer.")
+        raise RuntimeError("The CUDA lean path is unavailable for this layer.")
     use_new = {"value": False}
     fp8_module.fp8_lean_epilogue_supported = lambda device, width: use_new["value"] and original(device, width)
     try:

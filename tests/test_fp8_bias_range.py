@@ -418,7 +418,7 @@ def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, metho
     assert torch.equal(output, expected)
 
     if device == "cuda":
-        # Exercise the Torch fallback even when Triton handles the first call.
+        # Exercise the Torch fallback even when native CUDA handles the first call.
         monkeypatch.setattr(fp8_module, "fp8_lean_epilogue_supported", lambda *_: False)
         with torch.inference_mode():
             assert torch.equal(module(x), expected)

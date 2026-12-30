@@ -32,7 +32,7 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
-from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported
+from ...utils.fp8_lean_cuda import fp8_lean_epilogue, fp8_lean_epilogue_supported
 from ...utils.fp8_prescale import fp8_lean_prescale
 from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
@@ -1565,7 +1565,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                 x_flat.requires_grad
                 or self.weight.requires_grad
                 or self.weight_scale_inv.requires_grad
-                # The bias is added inside the opaque Triton epilogue, so a
+                # The bias is added inside the opaque CUDA epilogue, so a
                 # trainable bias needs the differentiable decode path too
                 # (#5402). A frozen bias is a constant and keeps the fused
                 # product.
@@ -1649,9 +1649,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         the packed payload (and observes any mutation of it).
 
         For BF16 row/tensor scales, an ordinary single-GEMM path applies the
-        scale in a Triton epilogue that widens nonfinite results and near bias
+        scale in a CUDA epilogue that widens nonfinite results and near bias
         cancellation. The Torch prescale split stays the fallback for
-        compilation, unavailable Triton, and trainable bias.
+        compilation, unavailable CUDA kernels, and trainable bias.
         """
 
         device = x_flat.device
@@ -1697,7 +1697,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         if bias is not None:
             bias_fp32 = bias.to(device=device, dtype=torch.float32)
 
-        # Ordinary BF16 ranges take one M-row GEMM; the Triton epilogue applies
+        # Ordinary BF16 ranges take one M-row GEMM; the CUDA epilogue applies
         # the scale and bias and repairs exceptional elements in FP64.
         # During a torch.compile trace the opaque kernel is not traceable, so
         # the Torch prescale path below keeps the full graph. That path also
@@ -1707,6 +1707,8 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             and x_flat.numel() > 0
             and not _is_compiling()
             and fp8_lean_epilogue_supported(device, x_flat.shape[1])
+            # CUDA grid.y indexes output tiles and is limited to 65535 blocks.
+            and codes.shape[0] <= 65535 * (64 if x_flat.shape[0] <= 16 else 256)
             and (bias is None or bias.dim() <= 1)
             and not (bias is not None and bias.requires_grad and torch.is_grad_enabled())
         ):
@@ -1766,7 +1768,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     ) -> tuple[torch.Tensor, Optional[torch.Tensor]]:
         """Traceable Torch fallback for extreme BF16 rows.
 
-        Used on CPU, when Triton is unavailable, and inside torch.compile
+        Used on CPU, when native prescaling is unavailable, and inside torch.compile
         traces. Feed both parts to one GEMM so no device value controls launch
         or allocation. The second part keeps small activations from vanishing
         when an outlier in the same row forces the first part to shrink.
