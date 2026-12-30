@@ -55,7 +55,7 @@ class Backbone(ViTBackbone):
         self.pooler = nn.ModuleDict({"dense": nn.Linear(config.hidden_size, config.hidden_size)})
 
 
-class ViltForQuestionAnswering(TypedModelBase):
+class ViltTask(TypedModelBase):
     image_count = 1
     config_class = ViltConfig
     base_model_prefix = "vilt"
@@ -68,9 +68,6 @@ class ViltForQuestionAnswering(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vilt = Backbone(config)
-        d = config.hidden_size
-        self.classifier = nn.Sequential(nn.Linear(d * self.image_count, 2*d), nn.LayerNorm(2*d), nn.GELU(), nn.Linear(2*d, config.num_labels))
-        self.post_init()
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -85,9 +82,9 @@ class ViltForQuestionAnswering(TypedModelBase):
 
     def forward(self, input_ids, pixel_values, attention_mask=None, token_type_ids=None, pixel_mask=None, **kwargs):
         if input_ids.size(1) > self.config.max_position_embeddings:
-            raise ValueError("ViLT question exceeds the configured token limit")
+            raise ValueError("ViLT text exceeds the configured token limit")
         if pixel_values.size(0) != input_ids.size(0):
-            raise ValueError("ViLT requires one image per question")
+            raise ValueError("ViLT requires one image per text")
         if pixel_mask is not None and not pixel_mask.all():
             raise ValueError("ViLT requires unpadded images")
         types = torch.zeros_like(input_ids) if token_type_ids is None else token_type_ids
@@ -108,7 +105,28 @@ class ViltForQuestionAnswering(TypedModelBase):
             mask = (1 - valid.to(hidden))[:, None, None, :] * torch.finfo(hidden.dtype).min
         encoded = self.vilt.encoder(hidden, attention_mask=mask).last_hidden_state
         pooled = self.vilt.pooler.dense(self.vilt.final_layernorm(encoded[:, 0])).tanh()
-        return ImageClassifierOutput(logits=self.classifier(pooled.reshape(batch, -1)))
+        return ImageClassifierOutput(logits=self._score(pooled.reshape(batch, -1)))
+
+
+class ViltForImageAndTextRetrieval(ViltTask):
+    def __init__(self, config):
+        super().__init__(config)
+        self.rank_output = nn.Linear(config.hidden_size, 1)
+        self.post_init()
+
+    def _score(self, pooled):
+        return self.rank_output(pooled)
+
+
+class ViltForQuestionAnswering(ViltTask):
+    def __init__(self, config):
+        super().__init__(config)
+        d = config.hidden_size
+        self.classifier = nn.Sequential(nn.Linear(d * self.image_count, 2*d), nn.LayerNorm(2*d), nn.GELU(), nn.Linear(2*d, config.num_labels))
+        self.post_init()
+
+    def _score(self, pooled):
+        return self.classifier(pooled)
 
 
 class ViltForImagesAndTextClassification(ViltForQuestionAnswering):
