@@ -7473,6 +7473,115 @@ at most 1.5e-5 (two output ulps) because the shared scratch is contiguous;
 all symmetric and FP16/BF16 cases are bitwise equal, and every case meets the
 independent FP64 oracle bound.
 
+## Torch INT8 repack and symmetric group scratch
+
+The checkpoint-to-INT8 repack and the symmetric Torch INT8 forward are the two
+remaining full-layer scratch sites in `torch_int8.py`.  `transform_cpu` used to
+widen the whole packed checkpoint into an INT32 shift plane, cast it to INT16,
+mask it, reorder every channel through a full `index_select`, and then
+subtract the zero point into a second full INT8 plane.  A 4096x14336 layer
+therefore held several 8-bit-equivalent planes while the final runtime layout
+was still being assembled.  Symmetric `Int8PackedModule.forward` called
+`aten::_weight_int8pack_mm` over every output column at once, holding one full
+`[rows, out_features]` FP32 group product beside the FP32 accumulator.  The
+asymmetric path also materialized a `[rows, tile]` product before adding it
+into the accumulator.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-layer repack planes"]
+        Q0["packed qweight"] --> R0["bitwise shift to full INT32 plane"]
+        R0 --> C0["cast and mask to full INT16 plane"]
+        C0 --> S0["index_select full ordered INT16 plane"]
+        S0 --> G0["group panels and subtract 128 to INT8"]
+    end
+```
+
+```mermaid
+flowchart TD
+    A["transform_cpu"] --> B["allocate ordered signed-INT8 rows"]
+    B --> C["slice packed rows under 8 MiB"]
+    C --> D["decode chunk to signed INT8 residual"]
+    D --> E["index_copy_ into inverse permutation rows"]
+    E --> F{"more packed rows?"}
+    F -- yes --> C
+    F -- no --> G["assemble dense or flat group panels"]
+    G --> H["_write_group_buffers, release ordered plane"]
+    H --> I["verify checkpoint inverse in bounded column tiles"]
+```
+
+The ordered buffer is preallocated once and each packed-row chunk is scattered
+through the inverse channel permutation, so no second full-layer INT16 plane is
+materialized.  Padding slots keep the previous `-128` sentinel so the stored
+bytes are bitwise identical to the old full-plane formula.  The symmetric
+group product is now reduced in output-column tiles bounded by
+`_INT8_GROUP_PRODUCT_BYTES` (16 MiB) and copied or added straight into the
+single FP32 accumulator; the asymmetric tile writes through `torch.mm(...,
+out=...)` / `Tensor.addmm_` instead of allocating a temporary product.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: full group product"]
+        A0["group activations"] --> B0["_weight_int8pack_mm rows x N FP32"]
+        B0 --> C0["add to rows x N FP32 accumulator"]
+        D0["asymmetric decoded tile"] --> E0["matmul rows x tile FP32"]
+        E0 --> F0["add into accumulator slice"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: bounded column tiles and in-place accumulation"]
+        A1["group activations"] --> B1{"rows x N x 4 over 16 MiB?"}
+        B1 -- no --> C1["one full product, add in place"]
+        B1 -- yes --> D1["slice output columns to budget"]
+        D1 --> E1["_weight_int8pack_mm per column tile"]
+        E1 --> F1["copy or add into shared FP32 output"]
+        G1["asymmetric decoded tile"] --> H1["mm out= or addmm_ into output slice"]
+    end
+```
+
+Measured on the shared host CPU (AMD sample, 8 Torch intra-op threads, torch
+2.15.0+cu132).  Peak is live tensor bytes allocated during one call, with
+pre-existing checkpoint buffers excluded, and includes the resulting layout or
+output.  Latency is the median of five alternating baseline/candidate rounds
+(four for `M=2048`) in one process, FP16 input and bias, group size 128.
+
+| Operation | Shape | Before (MiB) | After (MiB) | Saved (MiB) |
+| --- | --- | ---: | ---: | ---: |
+| `transform_cpu` | 4096 x 4096 | 112.31 | 43.38 | 68.93 (61.4%) |
+| `transform_cpu` | 4096 x 14336 | 392.94 | 118.22 | 274.72 (69.9%) |
+| symmetric forward, M=2048 | 4096 x 4096 | 65.00 | 49.00 | 16.00 (24.6%) |
+| symmetric forward, M=2048 | 4096 x 14336 | 225.00 | 169.00 | 56.00 (24.9%) |
+| asymmetric forward, M=2048 | 4096 x 4096 | 49.00 | 49.00 | 0.00 |
+| symmetric forward, M=1 | 4096 x 4096 | 0.05 | 0.05 | 0.00 |
+| asymmetric forward, M=1 | 4096 x 4096 | 0.16 | 0.16 | 0.00 |
+
+| Regime | M | Symmetric before | Symmetric after | Asymmetric before | Asymmetric after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Decode | 1 | 1.66 ms | 1.67 ms | 9.13 ms | 8.76 ms |
+| Decode | 16 | 25.97 ms | 25.37 ms | 37.42 ms | 32.55 ms |
+| Prefill | 512 | 861.39 ms | 861.63 ms | 81.02 ms | 64.09 ms |
+| Prefill | 2048 | 3614.08 ms | 3538.87 ms | 167.63 ms | 159.65 ms |
+
+The checkpoint repack also ran faster at the measured size (73.43 ms before,
+56.82 ms after).  Decode is structurally unchanged: its `rows x N x 4` product
+stays under the 16 MiB budget, and the symmetric cells are within the shared
+host's run-to-run spread.  The asymmetric cells are 4-21% faster because the
+temporary tile product and separate accumulation pass are gone.  The remaining
+symmetric peak is the FP32 accumulator plus the final FP16 output cast; both
+are required for one rounding across the per-group reduction.
+
+The regression tests live in
+[tests/kernels/test_torch_int8_repack_scratch.py](../tests/kernels/test_torch_int8_repack_scratch.py).
+On unmodified base `origin/main` 9 of 11 cases fail at their intended
+assertions: the four repack cases exceed the 55 MiB budget (56.19 to 90.36
+MiB), the symmetric prefill exceeds 56 MiB (65.00 MiB), and four odd-width
+cases show only two kernel launches instead of the column-tiled count.  The
+width-one control cases pass on both.  After the change all 11 pass, including
+bitwise equality between tiled and single-call products and FP64 oracle
+bounds.
+
 ## Portable CPU int4pack forward and decode scratch
 
 The portable CPU GPTQ/AWQ linears (`TorchFusedLinear`, `TorchAtenLinear`,
