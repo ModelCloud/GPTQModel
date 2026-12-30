@@ -29,7 +29,11 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv,
     fp8_block_gemv_payload_supported,
 )
-from ...utils.fp8_lean_cuda import fp8_lean_epilogue, fp8_lean_epilogue_supported
+from ...utils.fp8_lean_cuda import (
+    fp8_lean_epilogue,
+    fp8_lean_epilogue_supported,
+    fp8_lean_epilogue_tiled,
+)
 from ...utils.fp8_prescale import fp8_lean_prescale
 from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
@@ -84,6 +88,23 @@ _FP8_DECODE_SCRATCH_BYTES = 8 * 1024 * 1024
 #: the token count; the returned two-part operand still holds every row.
 _FP8_PRESCALE_SCRATCH_BYTES = 8 * 1024 * 1024
 
+#: Per-call budgets for the BF16 lean W8A16 output-column tile: the cast code
+#: panel and its FP32 product together.  The activation operand and the final
+#: output stay whole because output columns are independent in the GEMM
+#: reduction.  Decode and short prefill batches keep a tighter 48 MiB budget
+#: so a wide reduction row stays cache-resident; longer prefills use 64 MiB
+#: to amortise the GEMM tiles.
+_FP8_LEAN_TILE_ROWS = 256
+_FP8_LEAN_TILE_SMALL_ROW_BYTES = 48 * 1024 * 1024
+_FP8_LEAN_TILE_BYTES = 64 * 1024 * 1024
+_FP8_LEAN_CODE_SMALL_ROW_BYTES = 32 * 1024 * 1024
+_FP8_LEAN_CODE_BYTES = 64 * 1024 * 1024
+
+#: Candidate output-column tile widths.  GEMM throughput on the measured
+#: Ada/Blackwell shapes favours power-of-two widths; 512 is the normal floor,
+#: with 256 and 128 only reached for very large panels.
+_FP8_LEAN_TILE_WIDTHS = (4096, 2048, 1024, 512, 256, 128)
+
 #: Upper bound on the FP64 working weight plane used by the wide fallbacks.
 #: Output columns are independent; larger chunks amortise GEMM launches while
 #: staying far below a full ``N x K`` FP64 plane.
@@ -102,6 +123,40 @@ _SCALED_MM_ROW_SCALE_SUPPORT: dict = {}
 #: ``(device index, fp8 dtype, output dtype) -> bool`` answers for the native
 #: FP8 cast contract, measured once per process on HIP devices (#5429).
 _NATIVE_FP8_CAST_SUPPORT: dict = {}
+
+
+def _lean_tile_columns(
+    out_features: int,
+    in_features: int,
+    rows: int,
+    budget_bytes: int,
+    code_budget_bytes: int,
+) -> int:
+    """Width of one bounded BF16 lean output-column tile.
+
+    One tile holds the activation-dtype code panel (2 bytes per weight) and
+    the FP32 GEMM product (4 bytes per output element).  Output columns are
+    independent in the reduction, so splitting them does not change the
+    operands.  The code panel is also capped so a memory-bound decode tile
+    stays cache-resident instead of streaming a wider panel than the GEMM can
+    reuse.
+    """
+
+    if out_features <= 0:
+        return 0
+    per_column = 2 * in_features + 4 * rows
+    total_bytes = out_features * per_column
+    if total_bytes < budget_bytes:
+        return out_features
+    for width in _FP8_LEAN_TILE_WIDTHS:
+        if (
+            width < out_features
+            and width * per_column < budget_bytes
+            and width * 2 * in_features <= code_budget_bytes
+        ):
+            return width
+    fallback = _FP8_LEAN_TILE_WIDTHS[-1]
+    return min(out_features, fallback)
 
 #: ``KernelConfig.fp8_scaled_mm``: ``None`` (default) measures the contract,
 #: ``True``/``False`` skip the measurement and force the answer. ``False``
@@ -1630,12 +1685,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         weight = self.weight
         if weight.device != device:
             weight = weight.to(device=device)
-        # FP8 -> FP16/BF16 is exact (both hold more mantissa bits than E4M3 or
-        # E5M2), so this pass does not lose weight precision. The scale is not
-        # applied yet.
-        codes = weight.to(dtype=x_flat.dtype)
 
         if self.weight_scale_method == "block":
+            # FP8 -> FP16/BF16 is exact (both hold more mantissa bits than
+            # E4M3 or E5M2), so this pass does not lose weight precision. The
+            # scale is not applied yet.
+            codes = weight.to(dtype=x_flat.dtype)
             block_rows, block_cols = self.weight_block_size
             rows, cols = codes.shape
             scale = self.weight_scale_inv
@@ -1680,7 +1735,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             and not _is_compiling()
             and fp8_lean_epilogue_supported(device, x_flat.shape[1])
             # CUDA grid.y indexes output tiles and is limited to 65535 blocks.
-            and codes.shape[0] <= 65535 * (64 if x_flat.shape[0] <= 16 else 256)
+            and weight.shape[0] <= 65535 * (64 if x_flat.shape[0] <= 16 else 256)
             and (bias is None or bias.dim() <= 1)
             and not (bias is not None and bias.requires_grad and torch.is_grad_enabled())
         ):
@@ -1688,19 +1743,52 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             activations, restore = fp8_lean_prescale(
                 x_flat, safe_exponent=safe_exponent, min_activation=min_activation
             )
-            product = torch.mm(activations, codes.t(), out_dtype=torch.float32)
-            del activations
-            return fp8_lean_epilogue(
-                product,
+            rows, in_features = x_flat.shape
+            out_features = weight.shape[0]
+            tile_budget = (
+                _FP8_LEAN_TILE_SMALL_ROW_BYTES
+                if rows <= _FP8_LEAN_TILE_ROWS
+                else _FP8_LEAN_TILE_BYTES
+            )
+            code_budget = (
+                _FP8_LEAN_CODE_SMALL_ROW_BYTES
+                if rows <= _FP8_LEAN_TILE_ROWS
+                else _FP8_LEAN_CODE_BYTES
+            )
+            tile_columns = _lean_tile_columns(
+                out_features, in_features, rows, tile_budget, code_budget
+            )
+            if tile_columns >= out_features:
+                codes = weight.to(dtype=x_flat.dtype)
+                product = torch.mm(activations, codes.t(), out_dtype=torch.float32)
+                del activations
+                return fp8_lean_epilogue(
+                    product,
+                    x_flat,
+                    codes,
+                    scale,
+                    bias_fp32,
+                    restore,
+                    inverse=inverse,
+                    min_activation=min_activation,
+                )
+            out = torch.empty(
+                (rows, out_features), dtype=x_flat.dtype, device=device
+            )
+            return fp8_lean_epilogue_tiled(
+                activations,
+                weight,
                 x_flat,
-                codes,
                 scale,
                 bias_fp32,
                 restore,
+                out,
                 inverse=inverse,
                 min_activation=min_activation,
+                tile_columns=tile_columns,
             )
 
+        codes = weight.to(dtype=x_flat.dtype)
         activations, restore = self._prescale_lean_activations(x_flat)
         output = torch.mm(activations, codes.t(), out_dtype=torch.float32)
         if restore is not None:
