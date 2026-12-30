@@ -55,6 +55,9 @@ class CacheStats:
     dense_equivalent_bytes: int
     shared_bytes: int
     native_calls: int
+    text_forwards: int = 0
+    mixed_adapter_forwards: int = 0
+    mixed_adapter_rows: int = 0
 
     @property
     def hit_rate(self):

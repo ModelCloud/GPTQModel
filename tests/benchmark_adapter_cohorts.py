@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure mixed LoRA requests on a resident, quantized native Llama decoder."""
+"""Measure mixed LoRA requests on a resident, quantized native Llama, Qwen2 or Qwen3 decoder."""
 
 import argparse
 import json
@@ -38,15 +38,6 @@ def benchmark(checkpoint, repeats):
 
     def run(grouped):
         dispatch = model.continuous_dispatch(max_prefix_pages=0, group_adapters=grouped)
-        calls = 0
-        forward = dispatch.forward
-
-        def counted(**kwargs):
-            nonlocal calls
-            calls += 1
-            return forward(**kwargs)
-
-        dispatch.forward = counted
         results = [[] for _ in selections]
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -60,7 +51,12 @@ def benchmark(checkpoint, repeats):
         elapsed = time.perf_counter() - start
         if any(len(output) != tokens for output in results):
             raise RuntimeError("Incomplete generation")
-        return results, calls, elapsed, torch.cuda.max_memory_allocated()
+        peak = torch.cuda.max_memory_allocated()
+        stats = dispatch.cache_stats()
+        expected = len(prompt) + tokens - 1 if grouped else 0
+        if stats.mixed_adapter_forwards != expected or stats.mixed_adapter_rows != expected * len(selections):
+            raise RuntimeError(f"Unexpected mixed selection counts: {stats}")
+        return results, stats.text_forwards, elapsed, peak
 
     baseline, direct_calls, *_ = run(False)
     mixed, mixed_calls, *_ = run(True)

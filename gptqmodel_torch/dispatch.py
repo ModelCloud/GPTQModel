@@ -685,6 +685,7 @@ class ContinuousDispatch:
                 raise ValueError("Paged SealKV requires token-wise full attention")
             self._codec = PageCodec(self.kv_cache, self.device)
         self._partial = self.kv_cache.partial_prefix and not (sliding_window or self.layer_windows)
+        self._text_forwards = self._mixed_adapter_forwards = self._mixed_adapter_rows = 0
         self._requests = self._hits = self._partial_hits = self._reused = self._native_calls = 0
         self._prefix = _PrefixPageIndex(max_prefix_pages, max_prefix_state_bytes)
         self._exact_prefix = (
@@ -720,7 +721,8 @@ class ContinuousDispatch:
                         shared += max(0, refs - 1) * rows.nbytes
             return CacheStats(self._requests, self._hits, self._partial_hits, self._reused,
                               self._prefix.evictions, len(self._prefix), self._prefix.state_bytes,
-                              physical, logical, shared, self._native_calls)
+                              physical, logical, shared, self._native_calls,
+                              self._text_forwards, self._mixed_adapter_forwards, self._mixed_adapter_rows)
 
     @property
     def conditional(self):
@@ -857,6 +859,7 @@ class ContinuousDispatch:
         if self.replay_prefix and requests[0].context is None:
             ids = torch.tensor([r.tokens[: r.position + length] for r in requests], device=device)
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
+            self._text_forwards += 1
             return self._text_choices(logits[:, -1])
         cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
         cache.native = self.kv_cache.attn == "native" and requests[0].context is None and not self.full_prefill
@@ -896,6 +899,7 @@ class ContinuousDispatch:
             logits = self.forward(
                 input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
+        self._text_forwards += 1
         self._native_calls += cache.native_calls
         if self._codec:
             for req in requests:
@@ -957,12 +961,16 @@ class ContinuousDispatch:
                         # A dispatcher retains one CUDA stream for its entire lifetime.
                         selection.prepare_stream()
                         self._prepared_adapters.add(selection)
-                if first.group_rows and any(s.cache_key != first.selection.cache_key for s in selections):
+                mixed = first.group_rows and any(s.cache_key != first.selection.cache_key for s in selections)
+                if mixed:
                     scope = self.adapter_manager._use_rows(selections)
                 else:
                     scope = first.selection.use() if first.selection is not None else nullcontext()
                 with scope:
                     tokens = self._forward_tokens(requests, length)
+                if mixed:
+                    self._mixed_adapter_forwards += 1
+                    self._mixed_adapter_rows += len(requests)
             except Exception as error:
                 # A partially written page belongs only to these rows. Leave
                 # other cohorts and reusable, previously committed pages intact.
