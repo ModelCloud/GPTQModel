@@ -3123,6 +3123,115 @@ Regression tests:
 on base commit `9b473d5e6` (16 failures, 10 controls pass) and pass after the
 change.
 
+## AWQ Triton dense fallback scratch
+
+The non-fused AWQ Triton plan (`AwqTritonPlan(path="dense")`, and the default
+for prefill rows above 128) decodes packed weights in Torch. The old dense
+fallback chunked decoded weights along the input axis, but still allocated the
+full FP32/FP64 `[M, N]` product plane plus a second `[M, N]` activation-dtype
+output while casting. Wide layers therefore peaked with the full output plane
+and a 32 MiB weight chunk co-resident. The FP16-scale full-weight path also
+held its decoded `[K, N]` weight through the output cast, even though the
+output cast only needs the FP32 product.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full output plane and full-weight cast"]
+        Q0["packed qweight / qzeros / scales"] --> W0["decode K chunks<br/>[chunk_K, N]"]
+        X0["x [M, K]"] --> M0["torch.mm / addmm<br/>FP32 or FP64 [M, N]"]
+        W0 --> M0
+        M0 --> B0["bias add and cast<br/>second [M, N] plane"]
+        Q1["packed buffers"] --> W1["fast FP16: decode full [K, N] weight"]
+        W1 --> M1["full FP32 product [M, N]"]
+        M1 --> C1["cast while decoded weight stays live"]
+    end
+```
+
+The tiled path now preallocates the activation-dtype output once, decodes one
+bounded output-column panel, and reduces bounded input-row chunks into that
+output. The wide epilogue keeps bias before the single output rounding; the
+range-repair path is invoked per bounded tile with the same packed slices.
+When the fast FP16 full-weight path applies, the decoded weight is released
+before the product is cast to the activation dtype.
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: bounded panels and row chunks"]
+        P1{"dense plan, tiled domain?"} -- "no" --> U1["legacy K-chunk or full-weight path"]
+        P1 -- "yes" --> O1["torch.empty output [M, N]<br/>activation dtype"]
+        O1 --> L1["for output-column panel:<br/>decode [K, panel] and keep packed slices"]
+        L1 --> R1["for input-row chunk:<br/>wide GEMM [chunk, panel]"]
+        R1 --> E1{"range repair needed?"}
+        E1 -- "unsafe FP32 range" --> F1["repair_awq_dense_output<br/>FP64 kernel on this tile"]
+        E1 -- "safe" --> B1["wide bias epilogue"]
+        F1 --> C1["copy into output slice<br/>release product"]
+        B1 --> C1
+        C1 --> R1
+        R1 --> L1
+        Q2["fast FP16 full-weight bias"] --> A2["torch.addmm FP32 product"]
+        A2 --> D2["release decoded weight before cast"]
+    end
+```
+
+Measured with `torch.cuda.max_memory_allocated` deltas after warm-up and the
+interleaved A/B protocol in `scripts/bench_ab.py`, using
+`scripts/bench_awq_triton_dense_scratch.py`. The A/A self-check was 13.2 µs on
+RTX 4090 and 14.5 µs on RTX 5090, both 1.00x within the 3% noise floor.
+
+RTX 4090 (SM89, `torch 2.15.0+cu132`, Triton 3.9.0):
+
+| Case | Before peak | After peak | Before median | After median | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Decode FP16 scales, 1x4096x11008 | 37.77 MiB | 37.77 MiB | 0.227 ms | 0.216 ms | 1.05x (noise) |
+| Fast narrow 2048x4096x8192 | 168.12 MiB | 96.31 MiB | 1.457 ms | 1.130 ms | 1.29x |
+| Fast wide 2048x4096x11008 | 209.69 MiB | 75.16 MiB | 2.553 ms | 1.303 ms | 1.96x |
+| Fast wide 4096x4096x11008 | 381.69 MiB | 118.16 MiB | 4.613 ms | 2.492 ms | 1.85x |
+| Full-weight biased 2048x4096x4096 | 80.00 MiB | 65.00 MiB | 0.490 ms | 0.482 ms | 1.02x (noise) |
+| FP32-scale 2048x4096x11008 | 129.00 MiB | 111.41 MiB | 4.546 ms | 3.999 ms | 1.14x |
+| FP32-scale 4096x4096x11008 | 258.00 MiB | 154.41 MiB | 8.373 ms | 7.963 ms | 1.05x |
+
+RTX 5090 (SM120, `torch 2.15.0+cu132`, Triton 3.9.0):
+
+| Case | Before peak | After peak | Before median | After median | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Decode FP16 scales, 1x4096x11008 | 61.65 MiB | 61.65 MiB | 0.112 ms | 0.112 ms | 1.00x |
+| Fast narrow 2048x4096x8192 | 192.00 MiB | 96.31 MiB | 0.998 ms | 0.888 ms | 1.12x |
+| Fast wide 2048x4096x11008 | 233.56 MiB | 75.16 MiB | 1.696 ms | 1.324 ms | 1.28x |
+| Fast wide 4096x4096x11008 | 405.56 MiB | 118.16 MiB | 3.358 ms | 2.511 ms | 1.34x |
+| Full-weight biased 2048x4096x4096 | 80.00 MiB | 65.00 MiB | 0.415 ms | 0.415 ms | 1.00x |
+| FP32-scale 2048x4096x11008 | 149.88 MiB | 135.28 MiB | 3.641 ms | 3.197 ms | 1.14x |
+| FP32-scale 4096x4096x11008 | 258.00 MiB | 178.28 MiB | 7.187 ms | 6.418 ms | 1.12x |
+
+The RTX 4090 decode row showed 19.2% per-round spread on the shared host, so
+its 1.05x latency ratio is within noise; the decode path is unchanged.
+
+Decode rows stay on the legacy path; the prefill cases above tile from 1024
+rows for FP16 scales and from 2048 rows for FP32 scales. The largest sampled
+peaks dropped from 381.69 to 118.16 MiB on RTX 4090 and from 405.56 to
+118.16 MiB on RTX 5090.
+
+### Dense fallback contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Non-fused AWQ dequantize-and-GEMM fallback, with optional bias and FP32-range repair |
+| Regimes | FP16-scale tiling from `M >= 1024` when the full weight exceeds 32 MiB; wide panels (16/8 MiB) above `N > 8192`, narrow panels (32/16 MiB) otherwise. FP32/FP64-scale tiling from `M >= 2048` and `N > 8192` (32/16 MiB). Decode rows, narrow FP32/FP64 widths and non-tileable biases retain the legacy path |
+| Dispatch domain | `_dense_awq_forward` selects a bounded output-column panel and input-row chunk only when the bias broadcasts per output column; per-row, batched or non-broadcastable biases keep the legacy path |
+| Layouts | Packed `qweight [K, N/8]`, `qzeros [K/G, N/8]` and `scales [K/G, N]` are sliced per panel; only the panel's packed slices are kept for range repair |
+| Numerics | One full-K wide GEMM per panel/row chunk replaces K-chunk accumulation; bias is added in FP32/FP64 before the single output rounding. Range-unsafe FP32 inputs use the existing FP64 repair kernel per tile. Validated against an independent FP64 Torch oracle and bitwise against untiled repair |
+| Determinism | Fixed output-column then input-row traversal, no atomics, and identical results across repeated calls; no dense weight cache is retained |
+| Arch coverage | NVIDIA SM89 (RTX 4090) and SM120 (RTX 5090) run; ROCm and SM90 were not run here |
+| Resources | No persistent scratch; one decoded weight panel plus one product tile overlap the preallocated activation-dtype output. Fast full-weight biased calls release the decoded weight before casting |
+| Runtime contract | No host sync or data-dependent branch; CUDA graph capture/replay verified with a changed input. Autocast and FP64-bias paths retain their existing wide rounding behavior |
+| Selectability | `AwqTritonPlan(path="dense")` and the auto/legacy scheduler select the dense fallback; no new backend or environment switch |
+
+Regression tests:
+`tests/kernels/test_awq_triton_dense_scratch.py` and
+`tests/kernels/test_awq_triton_gemm_scratch.py`. The new peak-memory ceilings
+fail on the pre-change dense path and pass after this change.
+[Benchmark](../scripts/bench_awq_triton_dense_scratch.py) ·
+[Tests](../tests/kernels/test_awq_triton_dense_scratch.py)
+
 ## Portable AWQ GEMV and GEMV_FAST decode scratch
 
 The portable readers decode packed weights on every call. The old GEMV reader
