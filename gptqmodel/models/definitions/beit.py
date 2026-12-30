@@ -32,7 +32,21 @@ class BeitSegmentationQModel(BeitQModel):
     lm_head = "decode_head.classifier"
 
 
+class BeitMaskedQModel(BeitQModel):
+    loader = LocalModelLoader(
+        config_class=BeitQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.beit.masked.BeitForMaskedImageModeling",
+        processor_class=BeitQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    modality = []
+    calibration_device_modules = ("beit.embedder", "beit.position_bias")
+    lm_head = "lm_head"
+
+
 def beit_definition(architectures):
+    if architectures == ["BeitForMaskedImageModeling"]:
+        return BeitMaskedQModel
     if architectures == ["BeitForSemanticSegmentation"]:
         return BeitSegmentationQModel
     return BeitQModel

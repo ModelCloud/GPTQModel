@@ -6,3 +6,5 @@ References for checkpoint geometry and validation:
 - BEiT: BERT Pre-Training of Image Transformers, arXiv:2106.08254
 - Transformers 5.26.0 BEiT classifier for external numerical validation
 - microsoft/beit-base-finetuned-ade-640-640 at a8b6f5ef4acb2ea55d882989deaa02d39401e2b2
+- microsoft/beit-base-patch16-224-pt22k at 49128b46539bd7dfad519b5e1014b050edabd9f6
+- Transformers 5.26.0 masked image logits for external numerical validation

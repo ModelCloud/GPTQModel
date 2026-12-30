@@ -195,7 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
-| [BEiT Base](#beit-base) | `beit` |
+| [BEiT Base](#beit-base), [masked BEiT](#masked-beit) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
@@ -1373,6 +1373,29 @@ For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
 Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
 normalization and the classifier stay dense.
+
+### Masked BEiT
+
+[BEiT Base Patch16 224 PT22K](https://huggingface.co/microsoft/beit-base-patch16-224-pt22k/tree/49128b46539bd7dfad519b5e1014b050edabd9f6)
+predicts 8,192 visual vocabulary scores for each of 196 patches. Load with
+`model = GPTQModel.load("microsoft/beit-base-patch16-224-pt22k", device="cpu")`.
+For one RGB PIL image, use `batch = model.processor(image)` and
+`mask = (torch.arange(196) % 4 == 0).unsqueeze(0)`. Read the masked scores
+with `model(**batch, bool_masked_pos=mask).logits[mask]`. Each mask row
+follows the 14 × 14 patch grid in row-major order. Omit the mask to use
+every patch as input.
+
+GPTQ and plain AWQ pack 72 attention and feed-forward projections.
+Calibration rows can include both `pixel_values` and `bool_masked_pos`.
+The patch embedder, mask token, shared relative bias, residual scales,
+normalization and vocabulary head stay dense. AWQ uses no scale folding.
+For higher patch agreement on this release, try `group_size=16` and
+`dynamic={r"-:^beit\.encoder\.layers\.[0-9]\.": {}}` in the four-bit recipe.
+This keeps the first ten blocks dense. On three held-out photos and a
+screenshot, the final-two-block recipe preserved 166 of 196 FP32 masked
+patch winners with GPTQ and 167 with AWQ. Quantizing all blocks at group
+size 32 preserved 107 and 113 respectively. These are small CPU probes
+with two calibration photos and their horizontal flips.
 
 ### BEiT Base ADE20K
 
