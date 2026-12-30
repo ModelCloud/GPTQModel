@@ -46,6 +46,26 @@ def _activation_chunk_rows(width: int) -> int:
     return max(1, _ACTIVATION_CHUNK_ELEMENTS // max(1, width))
 
 
+def _row_amax(x: torch.Tensor) -> torch.Tensor:
+    """Return ``max(|x|)`` per row without materializing an abs plane.
+
+    The infinity norm is the fastest reduction on CUDA, while CPU executes two
+    native reductions faster than ``linalg.vector_norm``.  Both expressions are
+    bit-identical to ``x.abs().amax(dim=-1, keepdim=True)``, including rows with
+    NaN, infinity, signed zero and subnormals.
+    """
+    if x.device.type == "cuda":
+        return torch.linalg.vector_norm(
+            x, ord=float("inf"), dim=-1, keepdim=True
+        )
+    upper = x.amax(dim=-1, keepdim=True)
+    lower = x.amin(dim=-1, keepdim=True)
+    result = torch.maximum(upper, -lower)
+    # A batched CPU reduction can return a canonical NaN; restore the
+    # sign-cleared payload selected by abs().amax().
+    return torch.where(result != result, upper.abs(), result)
+
+
 def qqq_activation_scale(row_max: torch.Tensor) -> torch.Tensor:
     """Return the deployed FP32 row scale for ``row_max`` values.
 
@@ -81,23 +101,30 @@ def qqq_activation_quantize(x: torch.Tensor):
     if x.shape[-1] == 0:
         raise ValueError("QQQ activation quantization requires a nonempty last axis")
     # The deployed grid is row-local.  Activations that fit in one chunk keep
-    # the direct full-plane expression; larger activations are processed in
-    # bounded row chunks.  Each chunk widens to FP32 before the reduction and
-    # the division because the deployed scale is FP32 and computing it in the
-    # storage dtype loses both range and precision.  A whole-activation FP32
-    # plane would pin several full-size temporaries on CPU and on the
-    # non-contiguous CUDA fallback.
+    # the direct path; larger activations are processed in bounded row chunks.
+    # Each path uses one FP32 work plane: the row-maximum reduction reads the
+    # source directly, and the scale, division, rounding and clamp reuse that
+    # plane instead of materializing full-size FP32 temporaries.  The reduction
+    # equals ``abs().amax()`` for finite, infinite and NaN rows while avoiding
+    # an absolute-value plane.  A whole-activation FP32 plane would pin several
+    # full-size temporaries on CPU and on the non-contiguous CUDA fallback.
     width = x.shape[-1]
     rows = x.numel() // width
-    # A non-contiguous tensor with more than two dimensions cannot be sliced
-    # into row chunks without a full copy; keep its direct path.
-    if rows * width <= _ACTIVATION_CHUNK_ELEMENTS or (
-        x.ndim > 2 and not x.is_contiguous()
-    ):
-        wide = x.float()
-        scale = qqq_activation_scale(wide.abs().amax(dim=-1, keepdim=True))
-        codes = (wide / scale).round().clamp(-128, 127).to(torch.int8)
-        return codes.contiguous(), scale
+    if rows * width <= _ACTIVATION_CHUNK_ELEMENTS:
+        # One contiguous FP32 work plane holds the widened values.  An FP32
+        # input is copied into a fresh plane so the caller's tensor is never
+        # mutated.
+        if x.dtype == torch.float32:
+            work = torch.empty(x.shape, dtype=torch.float32, device=x.device)
+            work.copy_(x)
+        else:
+            work = x.to(
+                dtype=torch.float32, memory_format=torch.contiguous_format
+            )
+        row_max = _row_amax(work)
+        scale = qqq_activation_scale(row_max)
+        work.div_(scale).round_().clamp_(-128, 127)
+        return work.to(torch.int8).contiguous(), scale
     codes = torch.empty(x.shape, dtype=torch.int8, device=x.device)
     scale = torch.empty(
         (*x.shape[:-1], 1), dtype=torch.float32, device=x.device
@@ -105,17 +132,26 @@ def qqq_activation_quantize(x: torch.Tensor):
     if rows == 0:
         return codes, scale
 
+    # A non-contiguous tensor with more than two dimensions cannot be sliced
+    # into row chunks without a contiguous copy; take one input-dtype copy so
+    # the FP32 work plane stays bounded to one row chunk.
+    if x.ndim > 2 and not x.is_contiguous():
+        x = x.contiguous()
     x_rows = x.reshape(rows, width)
     codes_rows = codes.reshape(rows, width)
     scale_rows = scale.reshape(rows, 1)
     chunk = _activation_chunk_rows(width)
+    # One reusable FP32 work plane bounds the transient widening to 16 MiB and
+    # avoids allocating a second chunk while the previous one is still live.
+    work = torch.empty(
+        (min(chunk, rows), width), dtype=torch.float32, device=x.device
+    )
     for start in range(0, rows, chunk):
         end = min(start + chunk, rows)
-        # ``copy=True`` keeps the in-place normalization below off the caller's
-        # storage, including a contiguous FP32 input where ``.float()`` is a
-        # no-op view.
-        wide = x_rows[start:end].to(dtype=torch.float32, copy=True)
-        row_scale = qqq_activation_scale(wide.abs().amax(dim=-1, keepdim=True))
+        wide = work[: end - start]
+        wide.copy_(x_rows[start:end])
+        row_max = _row_amax(wide)
+        row_scale = qqq_activation_scale(row_max)
         wide.div_(row_scale).round_().clamp_(-128, 127)
         codes_rows[start:end].copy_(wide)
         scale_rows[start:end].copy_(row_scale)
