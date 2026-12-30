@@ -223,7 +223,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLAP fused and unfused](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
-| [ViT Base](#vit-image-classification) | `vit` |
+| [ViT Base](#vit-image-classification), [ViT Base features](#vit-base-features) | `vit` |
 | [ViT Hybrid](#vit-hybrid) | `vit-hybrid` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -1986,6 +1986,16 @@ For calibration, supply rows containing `pixel_values` from the image
 processor. GPTQ and plain AWQ pack the six attention and feed-forward
 projections in each of the 12 vision blocks. The text encoder, projection
 heads and mask decoder stay dense. AWQ applies no scale folds.
+
+### ViT Base features
+
+[ViT Base Patch16 224 ImageNet-21k](https://huggingface.co/google/vit-base-patch16-224-in21k/tree/b4569560a39a0f1af58e3ddaf17facf20ab919b0)
+returns normalized class and patch tokens in `last_hidden_state` and a
+768-dimensional class vector in `pooler_output`. Load it with
+`model = GPTQModel.load("google/vit-base-patch16-224-in21k", device="cpu")`
+and pass a PIL image to `model(**model.processor(image))`. GPTQ and plain
+AWQ pack 72 encoder projections. The patch embedding, layer norms and
+pooler's linear projection remain dense.
 
 ### ViT image classification
 
