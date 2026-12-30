@@ -326,3 +326,22 @@ flowchart LR
     B -- "No" --> D["Choose decode dtype"]
     D --> E["Decode weights for this projection"]
 ```
+
+## Bias-free CPU product
+
+The portable AWQ backend previously sent every untiled half-precision product
+through the shared bias and device dispatcher. At initialization, an exact
+`AwqTorchLinear` with a resolved bias-free source and no adapter can select
+a direct CPU product. It uses the same `torch.matmul` operands as the shared
+path. FP16 and BF16 require matching decoded weights and inactive CPU autocast.
+Other cases keep the existing epilogue, including the wide bias checks.
+
+```mermaid
+flowchart TD
+    A["Resolve projection at post_init"] --> B["Decode call-local weight"]
+    B --> C{"Eligible CPU product with matching half operands?"}
+    C -->|Yes| D["Direct matmul"]
+    C -->|No| E["Existing reduction and bias dispatch"]
+    D --> F["Restore output shape"]
+    E --> F
+```

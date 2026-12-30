@@ -9,6 +9,7 @@ from typing import Optional
 import torch
 
 from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.projection_bias import ProjectionBias
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
@@ -213,12 +214,21 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         module._decode_exact_fits_by_dtype = {}
         module._decode_exact_fits_by_dtype_key = None
 
+    _direct_cpu_product = False
+
     def post_init(self):
         # `scales` and `bias` keep the precision they were loaded with. The
         # activation dtype is applied to temporary operands inside `forward`,
         # never written back to the stored buffers.
         self.clear_weight_cache()
         super().post_init()
+        # Only a resolved source projection can opt into direct CPU mm.
+        # Converted shells and subclasses retain the generic epilogue.
+        self._direct_cpu_product = (
+            type(self) is AwqTorchLinear
+            and getattr(self, "projection_bias", None) is ProjectionBias.FORBIDDEN
+            and self.adapter is None
+        )
 
     def train(self, mode: bool = True):
         # A training transition never touches the scales; keep their range
@@ -572,7 +582,15 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
             wide_autocast_bias = (
                 bias is not None and half_compute and autocast_active(device.type)
             )
-            if half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
+            if (
+                self._direct_cpu_product and bias is None and device.type == "cpu"
+                and half_compute and compute_dtype == weight.dtype
+                and not autocast_active("cpu")
+            ):
+                # CPU half and BF16 use the same product as matmul_fp32_reduce.
+                # Skip its device and bias dispatch for this resolved projection.
+                output = torch.matmul(x_flat, weight)
+            elif half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
                 output = matmul_fp32_reduce(x_flat, weight, bias=bias)
             else:
                 # Reduce in FP32 or FP64 with the stored bias before rounding to
