@@ -3644,6 +3644,116 @@ The conversion loop's source-module lifetime is covered in
 [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch).
 [Tests](../tests/test_bitblas_repack_memory.py)
 
+## BitBLAS affine pack and weight-transform fallback scratch
+
+Two BitBLAS conversion paths still materialized whole-layer intermediate planes
+after the direct repack was bounded.  `AWQBitBlasKernel.pack` computed the
+entire AWQ affine code plane in FP32 and then narrowed a second full INT8 copy.
+The `weight_transform` fallback of `repack_from_awq` and `repack_from_gptq`
+decoded the whole weight into an INT32 or INT8 plane, cloned it again for the
+symmetric sign-bit remap, and kept the transposed GPTQ packed copy alive until
+the transformed weight was ready.  The transposed scales also took two copies
+when the stored dtype differed from the compute dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-layer affine and transform scratch"]
+        W["dense weight"] --> F["awq_affine_codes<br/>full FP32 code plane"]
+        F --> I["to INT8<br/>second full plane"]
+        I --> P["_pack_bitblas_codes<br/>packed qweight"]
+        Q["AWQ INT32 words"] --> U["_unpack_columnwise<br/>full INT32 code plane"]
+        U --> T["transpose copy<br/>INT8 codes"]
+        G["GPTQ INT32 words"] --> C["transposed packed copy"]
+        C --> V["unpack_gptq_qweight<br/>per-column ops"]
+        V --> R["symmetric remap clone"]
+        T --> X["weight_transform"]
+        R --> X
+        S["source scales"] --> SC["transpose copy<br/>then dtype copy"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row tiles and single copies"]
+        W2["dense weight"] --> F2["_awq_affine_codes_tiled<br/>8 MiB FP32 row tiles"]
+        F2 --> I2["preallocated INT8 codes"]
+        I2 --> P2["_pack_bitblas_codes<br/>1 MiB row chunks"]
+        Q2["AWQ INT32 words"] --> U2["_unpack_awq_codes_chunked<br/>8 MiB INT32 row chunks"]
+        U2 --> T2["INT8 weight plane"]
+        G2["GPTQ INT32 words"] --> C2["transposed packed copy"]
+        C2 --> V2["unpack_gptq_qweight<br/>256 KiB row chunks"]
+        V2 --> R2["in-place sign-bit remap"]
+        R2 --> D2["release packed copy"]
+        T2 --> X2["weight_transform"]
+        R2 --> X2
+        S2["source scales"] --> SC2["single contiguous cast"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| AWQ `pack` affine codes | One full FP32 code plane, then a full INT8 copy | 8 MiB FP32 output-row tiles narrow directly into one preallocated INT8 plane |
+| AWQ `pack` zero points | Transposed `round()` copy plus a full INT8 cast | Integer tables narrow in one contiguous copy; floating tables round in bounded group-row tiles |
+| AWQ fallback weight decode | Full INT32 `_unpack_columnwise` plane (4 bytes per code) plus an INT8 transpose | 8 MiB INT32 input-row chunks narrow directly into the `(out, in)` INT8 plane |
+| AWQ fallback zero decode | Full INT32 zero-point plane | 256 KiB INT32 group-row chunks narrow directly into INT8 |
+| GPTQ fallback unpack | One GPU op per output column, then `.contiguous()` | Bounded 256 KiB row chunks with per-lane vectorized unpack |
+| GPTQ fallback symmetric remap | Cloned the full INT8 plane | Flips the fresh local INT8 plane in place |
+| GPTQ fallback transposed copy | Held alive through unpack and transform | Released immediately after unpack |
+| Transposed scales | Contiguous transpose, then dtype cast and another contiguous copy | One `to(device, dtype, memory_format=contiguous)` copy |
+| Retained state | Packed qweight, qzeros, scales and bias | Unchanged; no scratch survives the call |
+
+`_awq_affine_codes_tiled` evaluates `awq_affine_codes` over output-row slices
+whose FP32 plane is bounded by `BITBLAS_AWQ_CODE_TILE_BYTES` (8 MiB).  The
+rounding path is unchanged for every element, so the packed bytes stay bitwise
+identical to the untiled call.  `_unpack_awq_codes_chunked` narrows each
+`_unpack_columnwise` row chunk before the next, and `unpack_gptq_qweight`
+replaces the per-column loop with bounded row chunks.  The fallback transforms
+still receive the same INT8 code tensors and the module still retains only the
+packed weight, zero points, scales and bias.
+
+Measured on a shared host with an idle RTX 4090 (CUDA index 3, SM89) and torch
+2.15.0+cu132; another process occupied GPU 4 during the runs.  BitBLAS itself
+cannot load on this CUDA 13 host (`libnvrtc.so.12` is absent), so the
+`weight_transform` and forward benchmarks use identity stand-ins that isolate
+the repository staging code.  Peak is the `torch.cuda.max_memory_allocated`
+delta around one call; latency is the median of 5-7 synchronized rounds.
+
+| Shape | Path | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4096 x 4096, g128, fp16 | AWQ `pack` | 80.00 | 25.13 | 1.77 | 1.46 |
+| 4096 x 4096, g128, fp16 | AWQ fallback repack | 97.00 | 32.25 | 4.66 | 3.68 |
+| 4096 x 4096, g128, fp16 | GPTQ fallback repack | 40.50 | 32.25 | 76.09 | 4.02 |
+| 4096 x 4096, g128, fp16 | AWQ direct repack | 10.00 | 10.00 | 3.81 | 3.35 |
+| 4096 x 4096, g128, fp16 | GPTQ direct repack | 8.88 | 8.88 | 1.07 | 1.01 |
+| 4096 x 14336, g128, fp16 | AWQ `pack` | 280.00 | 85.44 | 4.56 | 3.62 |
+| 4096 x 14336, g128, fp16 | AWQ fallback repack | 339.50 | 112.88 | 34.34 | 33.05 |
+| 4096 x 14336, g128, fp16 | GPTQ fallback repack | 141.75 | 112.88 | 82.64 | 29.37 |
+| 4096 x 14336, g32, fp16 | AWQ `pack` | 280.00 | 87.50 | 4.51 | 2.92 |
+| 4096 x 14336, g32, fp16 | AWQ fallback repack | 350.00 | 115.50 | 26.42 | 26.67 |
+| 4096 x 14336, g32, fp16 | GPTQ fallback repack | 147.00 | 115.50 | 86.22 | 28.38 |
+| 4096 -> 4096, M=1, bf16 strided | forward decode | 0.02 | 0.02 | 0.020 | 0.018 |
+| 4096 -> 4096, M=2048, bf16 strided | forward prefill | 32.00 | 32.00 | 0.049 | 0.049 |
+
+The remaining 32.25 MiB fallback peak on 4096 x 4096 is the minimum for an
+identity `weight_transform`: the 16 MiB decoded INT8 input and the 16 MiB
+transformed output coexist during the call.  Direct repack peaks are unchanged
+and already bounded by the final packed buffer.  Forward decode and prefill
+staging was not changed; the M=1 timings vary within the shared-host noise
+floor, while prefill latency and peak are unchanged.
+
+The peak regressions are
+`tests/test_bitblas_repack_memory.py::test_bitblas_awq_pack_peak_memory_bounded`
+(40 MiB gate; origin/main measured 80.00 MiB, this branch 25.13 MiB),
+`test_bitblas_awq_repack_fallback_peak_memory_bounded` (48 MiB gate;
+origin/main 97.00 MiB, this branch 32.25 MiB), and
+`test_bitblas_gptq_repack_fallback_peak_memory_bounded` (36 MiB gate;
+origin/main 40.50 MiB, this branch 32.25 MiB).  The bitwise/oracle tests are
+`test_bitblas_awq_pack_matches_oracle_across_tiles`,
+`test_bitblas_awq_repack_fallback_matches_oracle`, and
+`test_bitblas_gptq_repack_fallback_matches_oracle` (bits 2/4/8, plain and
+symmetric remap).
+[Tests](../tests/test_bitblas_repack_memory.py)
+
 ## BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch
 
 Two utility paths held transient memory longer than the work that needed it:
@@ -14692,6 +14802,13 @@ cached between calls.
 - BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
   buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
   on the module.
+- BitBLAS AWQ `pack` rounds affine codes in 8 MiB FP32 output-row tiles into
+  one INT8 plane, narrows integer zero points in one contiguous copy, and
+  rounds floating zero points in bounded group-row tiles.
+- BitBLAS `weight_transform` fallbacks decode AWQ weights in 8 MiB INT32 row
+  chunks, unpack GPTQ codes in bounded row chunks with an in-place symmetric
+  remap, release the transposed GPTQ copy before transforming, and materialize
+  transposed scales in one contiguous cast.
 - Humming conversion releases checkpoint source tensors before padding and
   drops converted operands before repacking; only transformed operands,
   bias, and the per-layer Stream-K locks buffer remain retained.
