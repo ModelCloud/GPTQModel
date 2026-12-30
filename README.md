@@ -72,6 +72,7 @@
   | Audio classification | [Audio Spectrogram Transformer](docs/supported-models.md#audio-spectrogram-transformer), [Wav2Vec2 keyword spotting](docs/supported-models.md#wav2vec2-keyword-spotting), [HuBERT emotion recognition](docs/supported-models.md#hubert-audio-classification) |
   | [Audio understanding](docs/supported-models.md#music-flamingo) | NVIDIA Music Flamingo 2601 |
   | CTC speech encoders | Data2Vec Audio, Granite Speech 5.0 TurboCTC, HuBERT, LASR, OmniASR, SEW, SEW-D, UniSpeech, UniSpeech-SAT, Wav2Vec2, Wav2Vec2-BERT, Wav2Vec2-Conformer, WavLM |
+  | Speaker verification | [WavLM Base Plus SV](docs/supported-models.md#wavlm-xvector) |
   | Speech synthesis | [MMS VITS English](docs/supported-models.md#mms-vits-speech-synthesis) |
   | Music generation | MusicGen and MusicGen Melody composite checkpoints |
 
@@ -740,7 +741,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Granite Speech 5.0 TurboCTC](docs/supported-models.md#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](docs/supported-models.md#sew-ctc) | `sew` |
 | [SEW-D CTC](docs/supported-models.md#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](docs/supported-models.md#wavlm-ctc) | `wavlm` |
+| [WavLM CTC](docs/supported-models.md#wavlm-ctc), [WavLM XVector](docs/supported-models.md#wavlm-xvector) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |

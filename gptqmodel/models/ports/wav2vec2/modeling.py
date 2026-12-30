@@ -300,7 +300,7 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
         )
 
 
-class Wav2Vec2ForSequenceClassification(TypedModelBase):
+class Wav2Vec2UtteranceModel(TypedModelBase):
     config_class = Wav2Vec2Config
     base_model_prefix = "wav2vec2"
     acoustic_model_class = Wav2Vec2Model
@@ -316,16 +316,11 @@ class Wav2Vec2ForSequenceClassification(TypedModelBase):
         if config.use_weighted_layer_sum:
             count = config.layers_hidden + 1
             self.layer_weights = nn.Parameter(torch.full((count,), 1 / count))
-        self.projector = nn.Linear(config.hidden_size, config.classifier_proj_size)
-        self.classifier = nn.Linear(config.classifier_proj_size, config.num_labels)
-        self.post_init()
 
     def get_input_embeddings(self):
         return None
 
-    @can_return_tuple
-    @merge_with_config_defaults
-    def forward(self, input_values, attention_mask=None, labels=None, **kwargs):
+    def encode_utterance(self, input_values, attention_mask, **kwargs):
         if self.layer_weights is not None:
             kwargs["output_hidden_states"] = True
         output = self.base_model(input_values, attention_mask=attention_mask, **kwargs)
@@ -333,6 +328,20 @@ class Wav2Vec2ForSequenceClassification(TypedModelBase):
         if self.layer_weights is not None:
             weights = self.layer_weights.softmax(0)
             state = (torch.stack(output.hidden_states) * weights[:, None, None, None]).sum(0)
+        return state, output
+
+
+class Wav2Vec2ForSequenceClassification(Wav2Vec2UtteranceModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.projector = nn.Linear(config.hidden_size, config.classifier_proj_size)
+        self.classifier = nn.Linear(config.classifier_proj_size, config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_values, attention_mask=None, labels=None, **kwargs):
+        state, output = self.encode_utterance(input_values, attention_mask, **kwargs)
         frames = self.projector(state)
         if attention_mask is None:
             pooled = frames.mean(1)

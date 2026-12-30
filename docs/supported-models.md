@@ -298,7 +298,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc) | `wavlm` |
+| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -3492,6 +3492,20 @@ waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
 linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
+
+### WavLM XVector
+
+Load [WavLM Base Plus SV](https://huggingface.co/microsoft/wavlm-base-plus-sv/tree/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e)
+with `GPTQModel.load("microsoft/wavlm-base-plus-sv", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass 16 kHz mono waveforms to
+`model.processor(waveforms, sampling_rate=16000)` and keep the padding mask
+when batching clips of different lengths. Compare the 512-dimensional
+vectors in `model(**inputs).embeddings` with cosine similarity.
+
+For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
+the 72 attention and MLP projections in the acoustic encoder. The relative
+position gates, learned layer mixture, time-delay network, statistics
+pooling and speaker projections stay dense.
 
 ### Whisper
 

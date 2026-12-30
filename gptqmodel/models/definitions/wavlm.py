@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""GPTQ and plain AWQ for the WavLM CTC encoder."""
+"""GPTQ and plain AWQ for the WavLM acoustic encoder."""
 
-from ..local import DecoderCheckpointLoader
+from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wavlm.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
 
@@ -24,3 +24,21 @@ class WavLMCTCQModel(Wav2Vec2CTCQModel):
         "final_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
     }]
+
+
+class WavLMXVectorQModel(WavLMCTCQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.wavlm.configuration.WavLMConfig",
+        model_class="gptqmodel.models.ports.wavlm.modeling.WavLMForXVector",
+        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2AudioProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = []
+    lm_head = "classifier"
+
+
+def wavlm_definition(architectures):
+    if "WavLMForXVector" in (architectures or ()):
+        return WavLMXVectorQModel
+    return WavLMCTCQModel
