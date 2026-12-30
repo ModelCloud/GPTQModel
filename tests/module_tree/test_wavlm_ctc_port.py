@@ -134,6 +134,18 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert len(packed.processor.batch_decode(output.sequences)) == 2
 
 
+def test_base_plus_speaker_checkpoint_inventory():
+    config = WavLMConfig(num_labels=1211, use_weighted_layer_sum=True)
+    with torch.device("meta"):
+        model = WavLMForXVector(config)
+    # Translated microsoft/wavlm-base-plus-sv tensor inventory at feb593a6.
+    shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
+    assert len(shapes) == 266
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "5d57cba37c8e1fde40f642c836441886bffb238afe25841ea849f433e2e0e544"
+    )
+
+
 def speaker_config(**kwargs):
     return WavLMConfig(**settings(
         architectures=["WavLMForXVector"], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
