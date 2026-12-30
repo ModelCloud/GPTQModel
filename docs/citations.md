@@ -29,6 +29,7 @@
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **AAAC** by Beshr IslamBouli and David Jin introduced activation-aware adaptive codebook quantization with two shared codebooks selected per weight group. GPT-QModel independently implements the published algorithm and defines its own `aaac-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2605.08692v2) · [GPT-QModel guide](aaac.md)
 * **AffineQuant** by Yuexiao Ma, Huixia Li, Xiawu Zheng, Feng Ling, Xuefeng Xiao, Rui Wang, Shilei Wen, Fei Chao, and Rongrong Ji introduced equivalent affine transformation quantization with a gradual mask for invertible transforms. GPT-QModel independently implements the published algorithm and its own `affinequant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2403.12544v1) · [Reference implementation](https://github.com/bytedance/AffineQuant) · [GPT-QModel guide](affinequant.md)
+* **FlatQuant** by Yuxuan Sun, Ruikang Liu, Haoli Bai, Han Bao, Kang Zhao, Yuening Li, Jiaxin Hu, Xianzhi Yu, Lu Hou, Chun Yuan, Xin Jiang, Wulong Liu, and Jun Yao introduced learnable Kronecker-factored affine transformations and clipping for block-wise weight and activation quantization. GPT-QModel independently implements the published algorithm and its own `flatquant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2410.09426v4) · [Reference implementation](https://github.com/ruikangliu/FlatQuant) · [GPT-QModel guide](flatquant.md)
 * **GPTVQ** by Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough introduced an extension of GPTQ to vector quantization of LLM weights. GPT-QModel independently implements the two-dimensional variant and defines its own `gptvq-d2-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2402.15319v2) · [Reference implementation](https://github.com/Qualcomm-AI-research/gptvq) · [GPT-QModel guide](gptvq.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
@@ -176,6 +177,17 @@
   booktitle={The Twelfth International Conference on Learning Representations},
   year={2024},
   url={https://arxiv.org/abs/2403.12544v1}
+}
+
+# FlatQuant
+@misc{sun2024flatquant,
+  title        = {{FlatQuant}: Flatness Matters for {LLM} Quantization},
+  author       = {Sun, Yuxuan and Liu, Ruikang and Bai, Haoli and Bao, Han and Zhao, Kang and Li, Yuening and Hu, Jiaxin and Yu, Xianzhi and Hou, Lu and Yuan, Chun and Jiang, Xin and Liu, Wulong and Yao, Jun},
+  year         = {2024},
+  eprint       = {2410.09426},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.CL},
+  url          = {https://arxiv.org/abs/2410.09426v4}
 }
 
 # GPTVQ

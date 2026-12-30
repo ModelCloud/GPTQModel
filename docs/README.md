@@ -133,6 +133,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [AffineQuant equivalent affine transformation](affinequant.md)
+- [FlatQuant Kronecker-factored affine transformation](flatquant.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)
 - [AAAC adaptive two-codebook quantization](aaac.md)
 - [SpQR two-level affine and sparse outlier quantization](spqr.md)

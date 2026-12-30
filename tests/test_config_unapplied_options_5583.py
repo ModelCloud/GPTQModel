@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
     BitsAndBytesConfig,
     CDQuantConfig,
     FITQConfig,
+    FlatQuantConfig,
     GGUFConfig,
     GPTAQConfig,
     GPTQConfig,
@@ -135,6 +136,36 @@ REJECTED = [
     (
         "affinequant-gsq",
         lambda: AffineQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
+    ),
+    (
+        "flatquant-foem",
+        lambda: FlatQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "flatquant-g2ptq",
+        lambda: FlatQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "flatquant-jointq",
+        lambda: FlatQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "flatquant-moequant",
+        lambda: FlatQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "flatquant-gsq",
+        lambda: FlatQuantConfig(gsq={"enabled": True}),
         "gsq",
         "remove `gsq`",
     ),
@@ -483,6 +514,13 @@ OPTION_MATRIX = [
     (AffineQuantConfig, "foem", True, None),
     (AffineQuantConfig, "g2ptq", True, None),
     (AffineQuantConfig, "gsq", {"enabled": True}, None),
+    (FlatQuantConfig, "static_groups", True, False),
+    (FlatQuantConfig, "act_group_aware", True, False),
+    (FlatQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (FlatQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (FlatQuantConfig, "foem", True, None),
+    (FlatQuantConfig, "g2ptq", True, None),
+    (FlatQuantConfig, "gsq", {"enabled": True}, None),
 ]
 
 

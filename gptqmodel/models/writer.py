@@ -199,6 +199,12 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "aq_inverse",
     "aq_shift",
     "aq_bias",
+    "fq_codes",
+    "fq_scales",
+    "fq_left",
+    "fq_right",
+    "fq_diag",
+    "fq_act_clip",
     "rptq_codes",
     "rptq_scales",
     "rptq_zeros",
@@ -3101,6 +3107,16 @@ def ModelWriter(cls):
                 affinequant_bits=str(quantize_config.bits),
                 affinequant_group_size=str(quantize_config.group_size),
                 affinequant_sym=str(bool(quantize_config.sym)).lower(),
+            )
+        elif quant_method == METHOD.FLATQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.FLATQUANT.value,
+                checkpoint_format=FORMAT.FLATQUANT.value,
+                layout_version=quantize_config.layout_version,
+                flatquant_bits=str(quantize_config.bits),
+                flatquant_act_bits=str(quantize_config.a_bits),
+                flatquant_group_size=str(quantize_config.group_size),
+                flatquant_sym=str(bool(quantize_config.sym)).lower(),
             )
         elif quant_method == METHOD.GPTVQ:
             metadata_dict.update(

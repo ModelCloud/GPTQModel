@@ -500,6 +500,7 @@ from .quantization import (
     EXL3Config,
     FeedConfig,
     FITQConfig,
+    FlatQuantConfig,
     FOEMConfig,
     FP8Config,
     FTQConfig,

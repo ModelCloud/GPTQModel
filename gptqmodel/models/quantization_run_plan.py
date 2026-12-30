@@ -40,6 +40,7 @@ class ProcessorStep(str, Enum):
     SQUEEZELLM = "squeezellm"
     RECAST = "recast"
     AFFINEQUANT = "affinequant"
+    FLATQUANT = "flatquant"
     GPTVQ = "gptvq"
     AAAC = "aaac"
     SPQR = "spqr"
@@ -84,6 +85,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.AFFINEQUANT: ProcessorStep.AFFINEQUANT,
+    METHOD.FLATQUANT: ProcessorStep.FLATQUANT,
     METHOD.GPTVQ: ProcessorStep.GPTVQ,
     METHOD.AAAC: ProcessorStep.AAAC,
     METHOD.SPQR: ProcessorStep.SPQR,
@@ -140,6 +142,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.AFFINEQUANT: ("affinequant_processor", "AffineQuantProcessor"),
+    ProcessorStep.FLATQUANT: ("flatquant_processor", "FlatQuantProcessor"),
     ProcessorStep.GPTVQ: ("gptvq_processor", "GPTVQProcessor"),
     ProcessorStep.AAAC: ("aaac_processor", "AAACProcessor"),
     ProcessorStep.SPQR: ("spqr_processor", "SpQRProcessor"),

@@ -502,6 +502,35 @@ def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def flatquant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the FlatQuant Kronecker-transform module."""
+
+    from ...quantization.flatquant import factor_dims
+    from ...quantization.flatquant_codec import group_count, packed_bytes
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    groups = group_count(in_features, group_size)
+    left_size, right_size = factor_dims(in_features)
+    rules = {
+        "fq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "fq_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "fq_left": TensorRule.fixed((left_size, left_size), (torch.float16,)),
+        "fq_right": TensorRule.fixed((right_size, right_size), (torch.float16,)),
+        "fq_diag": TensorRule.fixed((in_features,), (torch.float16,)),
+        "fq_act_clip": TensorRule.fixed((2,), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def gptvq_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the GPTVQ 2D codebook module."""
 
@@ -806,6 +835,7 @@ __all__ = [
     "TensorRule",
     "awq_gemm_tensor_rules",
     "affinequant_tensor_rules",
+    "flatquant_tensor_rules",
     "cdquant_tensor_rules",
     "kronq_tensor_rules",
     "cptc_tensor_rules",

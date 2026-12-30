@@ -115,6 +115,8 @@ class BACKEND(str, Enum):
     RECAST_TORCH = "recast_torch"
     # AffineQuant equivalent affine-transform decoder
     AFFINEQUANT_TORCH = "affinequant_torch"
+    # FlatQuant learnable Kronecker affine-transform decoder
+    FLATQUANT_TORCH = "flatquant_torch"
     # RPTQ channel-cluster affine decoder
     RPTQ_TORCH = "rptq_torch"
     # GPTVQ 2D codebook decoder
@@ -253,6 +255,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "affinequant": {
         BACKEND.TORCH: BACKEND.AFFINEQUANT_TORCH,
+    },
+    "flatquant": {
+        BACKEND.TORCH: BACKEND.FLATQUANT_TORCH,
     },
     "rptq": {
         BACKEND.TORCH: BACKEND.RPTQ_TORCH,
