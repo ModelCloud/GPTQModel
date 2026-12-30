@@ -117,6 +117,8 @@ class BACKEND(str, Enum):
     RPTQ_TORCH = "rptq_torch"
     # GPTVQ 2D codebook decoder
     GPTVQ_TORCH = "gptvq_torch"
+    # SpQR two-level sparse decoder
+    SPQR_TORCH = "spqr_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -250,6 +252,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "gptvq": {
         BACKEND.TORCH: BACKEND.GPTVQ_TORCH,
+    },
+    "spqr": {
+        BACKEND.TORCH: BACKEND.SPQR_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

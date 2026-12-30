@@ -46,6 +46,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
 | [AQLM](aqlm.md) | Shared additive codebooks with 1, 2, or 3 nominal bits per weight; stored payload depends on the recipe and layer size | Floating-point activations; portable Torch decode | Required |
 | GPTVQ | 2D vector indices plus per-group codebooks | Floating-point model activations; 2.140625 stored bits per weight for the default layout | Required |
+| [SpQR](spqr.md) | 3-bit two-level affine codes plus FP16 sparse outliers | FP16/BF16; portable Torch decode with FP32 accumulation | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |
 
@@ -570,6 +571,31 @@ native AQLM checkpoints are not claimed to load directly in plain Transformers.
 No dense export is provided: `model_dequant` treats AQLM as undecodable. See
 the [AQLM guide](aqlm.md) for the full layout, solver, and compatibility
 contract.
+
+### SpQR two-level affine
+
+```python
+from gptqmodel import BACKEND
+from gptqmodel.quantization import SpQRConfig
+
+qcfg = SpQRConfig(
+    bits=3,
+    group_size=16,
+    row_group_size=16,
+    outlier_relative_threshold=0.2,
+    simplified_outliers=False,
+)
+backend = BACKEND.SPQR_TORCH
+```
+
+SpQR stores 3-bit first-level affine codes in fixed 16×16 tiles, quantizes the
+tile scale and zero grids with a second 3-bit level plus FP16 parameters, and
+keeps sparse outliers as absolute FP16 weights. `outlier_relative_threshold`
+must be non-negative or `inf` (which disables sparse outliers). `desc_act` and
+`sym` must be false, and dynamic overrides may only set `bits=3`. Load
+`spqr-v1` checkpoints with
+`GPTQModel.load`; Transformers, vLLM and SGLang do not read the layout. See
+[SpQR](spqr.md).
 
 ### MACaQ MXFP4 W4A4
 

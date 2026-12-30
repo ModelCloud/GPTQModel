@@ -180,6 +180,15 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "squeezellm_rows",
     "squeezellm_cols",
     "squeezellm_vals",
+    "spqr_qweight",
+    "spqr_group_codes",
+    "spqr_ss",
+    "spqr_zs",
+    "spqr_sz",
+    "spqr_zz",
+    "spqr_rows",
+    "spqr_cols",
+    "spqr_vals",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -3075,6 +3084,21 @@ def ModelWriter(cls):
                 gptvq_vector_size=str(quantize_config.vector_size),
                 gptvq_index_bits=str(quantize_config.index_bits),
                 gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
+            )
+        elif quant_method == METHOD.SPQR:
+            metadata_dict.update(
+                quant_method=METHOD.SPQR.value,
+                checkpoint_format=FORMAT.SPQR.value,
+                layout_version=quantize_config.layout_version,
+                spqr_bits=str(quantize_config.bits),
+                spqr_group_size=str(quantize_config.group_size),
+                spqr_row_group_size=str(quantize_config.row_group_size),
+                spqr_outlier_relative_threshold=str(
+                    quantize_config.outlier_relative_threshold
+                ),
+                spqr_simplified_outliers=str(
+                    bool(quantize_config.simplified_outliers)
+                ).lower(),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

@@ -139,6 +139,7 @@ python -m tests.kernels.gen_compile_matrix
 | `NF12MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `NVFP4Linear` | `nvfp4` | `EAGER` | `EAGER` | no | no | - |
 | `NVFP4MlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `OWQLinear` | `owq` | `EAGER` | `EAGER` | no | no | OWQ decodes packed codes per tile inside forward. |
 | `ParoLinear` | `paro` | `EAGER` | `INDUCTOR` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `ParoMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `ParoTritonLinear` | `paro_triton` | `CUDAGRAPH` | `CUDAGRAPH` | yes | no | single-layer trace is clean, but static-cache generate recompiles per step and is 1.3-8x slower than eager (#4984) |
@@ -149,6 +150,7 @@ python -m tests.kernels.gen_compile_matrix
 | `ReCastLinear` | `recast` | `EAGER` | `EAGER` | no | no | ReCast decodes uniform tiles inside forward. |
 | `SINQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
+| `SpQRLinear` | `spqr` | `EAGER` | `EAGER` | no | no | SpQR decodes two-level packed tiles and sparse CSR entries inside forward. |
 | `SqueezeLLMLinear` | `squeezellm` | `EAGER` | `EAGER` | no | no | SqueezeLLM decodes codebook rows and sparse residuals per output tile inside forward. |
 | `SwordfishLinear` | `swordfish` | `EAGER` | `EAGER` | no | no | - |
 | `TTBlockfloatLinear` | `tt_blockfloat` | `EAGER` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: the portable CPU block-float decode has no measured static-cache win (#4984). |

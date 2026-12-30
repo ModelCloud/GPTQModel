@@ -235,6 +235,8 @@ class FORMAT(str, Enum):
     RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
     GPTVQ = "gptvq"
+    # SpQR two-level 3-bit affine grids with sparse FP16 outliers.
+    SPQR = "spqr"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -326,6 +328,9 @@ class METHOD(str, Enum):
     RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
     GPTVQ = "gptvq"
+    # SpQR: GPTQ-style error compensation with two-level 3-bit grids and
+    # sparse FP16 outlier storage.
+    SPQR = "spqr"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -445,6 +450,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
     METHOD.GPTVQ: (2,),
+    # SpQR v1 stores 3-bit two-level affine codes plus sparse FP16 outliers.
+    METHOD.SPQR: (3,),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1632,6 +1639,8 @@ def resolve_quant_format(
         return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
         return FORMAT.GPTVQ
+    if method == METHOD.SPQR:
+        return FORMAT.SPQR
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -4103,6 +4112,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.GPTVQ: {
         FORMAT.GPTVQ,
     },
+    METHOD.SPQR: {
+        FORMAT.SPQR,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -4208,6 +4220,9 @@ RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GPTVQ,
 )
+SPQR_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SPQR,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -4277,6 +4292,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
+    FORMAT.SPQR: METHOD.SPQR,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -7155,7 +7171,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ, METHOD.SPQR):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7188,6 +7204,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.RECAST,
         METHOD.OWQ,
         METHOD.GPTVQ,
+        METHOD.SPQR,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -7881,6 +7898,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
         METHOD.GPTVQ,
+        METHOD.SPQR,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
         METHOD.MACAQ,
@@ -15597,6 +15615,186 @@ class GPTVQConfig(GPTQConfig):
         }
 
 
+SPQR_VALID_BITS: Tuple[int, ...] = (3,)
+
+
+@dataclass
+class SpQRConfig(GPTQConfig):
+    """Configuration for SpQR two-level sparse weight quantization.
+
+    The ``spqr-v1`` layout stores 3-bit first-level codes in groups of 16
+    input columns, 3-bit second-level affine grids over groups of 16 output
+    rows, and a sparse FP16 CSR table for outliers.
+    """
+
+    method: METHOD = field(default=METHOD.SPQR)
+    format: FORMAT = field(default=FORMAT.SPQR)
+    bits: int = field(default=3, metadata={"choices": list(SPQR_VALID_BITS)})
+    group_size: int = field(default=16)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    row_group_size: int = field(default=16)
+    outlier_relative_threshold: float = field(default=0.2)
+    simplified_outliers: bool = field(default=False)
+    layout_version: str = field(default="spqr-v1")
+
+    _METHOD = METHOD.SPQR
+    _EXPORT_FORMATS = SPQR_EXPORT_FORMATS
+    _FACTORY_FORMATS = SPQR_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "row_group_size",
+        "outlier_relative_threshold",
+        "simplified_outliers",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        if self.desc_act not in (False, None):
+            raise ValueError("SpQRConfig: `desc_act` must be False for SpQR.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError("SpQRConfig: SpQR uses asymmetric affine grids; `sym` must be False.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits != 3:
+            raise ValueError(
+                f"SpQRConfig: `bits` must be one of {list(SPQR_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or self.group_size != 16:
+            raise ValueError(
+                f"SpQRConfig: `group_size` must be 16, got {self.group_size!r}."
+            )
+        if isinstance(self.row_group_size, bool) or not isinstance(self.row_group_size, int):
+            raise ValueError("SpQRConfig: `row_group_size` must be an integer.")
+        if self.row_group_size != 16:
+            raise ValueError(
+                f"SpQRConfig: `row_group_size` must be 16, got {self.row_group_size!r}."
+            )
+        threshold = self.outlier_relative_threshold
+        if isinstance(threshold, str):
+            if threshold.strip().lower() in ("inf", "+inf", "infinity"):
+                threshold = float("inf")
+            else:
+                raise ValueError(
+                    "SpQRConfig: `outlier_relative_threshold` must be a non-negative "
+                    f"number, `inf`, or the string 'inf', got {threshold!r}."
+                )
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float))
+            or math.isnan(float(threshold))
+            or float(threshold) < 0.0
+        ):
+            raise ValueError(
+                "SpQRConfig: `outlier_relative_threshold` must be a non-negative "
+                f"number or infinity, got {threshold!r}."
+            )
+        self.outlier_relative_threshold = float(threshold)
+        if not isinstance(self.simplified_outliers, bool):
+            raise TypeError("SpQRConfig: `simplified_outliers` must be a bool.")
+        if self.layout_version != "spqr-v1":
+            raise ValueError(
+                f"SpQRConfig: `layout_version` must be 'spqr-v1', got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "SpQRConfig: unsupported option(s) for SpQR: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("SpQRConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "SpQRConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return SPQR_VALID_BITS
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        threshold = out.get("outlier_relative_threshold")
+        if isinstance(threshold, float) and math.isinf(threshold):
+            out["outlier_relative_threshold"] = "inf"
+        super()._update_output_payload(out)
+
+    def calculate_bits_per_weight(self):
+        from .spqr_codec import spqr_stored_bpw
+
+        bpw = spqr_stored_bpw(4096, 4096, 0)
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw "
+            "for a large projection without sparse outliers "
+            "(3-bit first level + 6/16 bits second level + 64/256 bits FP16 grid parameters)"
+        )
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                f"SpQRConfig: `{field}` must be one of {list(SPQR_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in SPQR_VALID_BITS:
+            raise ValueError(
+                f"SpQRConfig: `{field}` must be one of {list(SPQR_VALID_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SpQRConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"], FORMAT.SPQR, field=f"dynamic['{layer_name}'].bits"
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "row_group_size": self.row_group_size,
+            "layout_version": self.layout_version,
+        }
+
+
 OMNIQUANT_VALID_BITS: Tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
 
 
@@ -17881,6 +18079,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
+    (METHOD.SPQR, FORMAT.SPQR, SpQRConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -17993,7 +18192,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, SpQRConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
