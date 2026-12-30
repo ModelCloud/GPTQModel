@@ -22,6 +22,7 @@ from ...quantization.awq.utils.packing_utils import (
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from . import AWQuantLinear
+from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -597,12 +598,7 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 # the activation dtype. The reconstructed weight stays call-local.
                 output = linear_wide_bias(x_flat, weight.t(), bias)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        if output.dtype != input_dtype:
-            output = output.to(dtype=input_dtype)
-
+        output = finish_adapter(x_flat, output, self.adapter, output_dtype=input_dtype)
         output = output.reshape(original_shape)
 
         return output

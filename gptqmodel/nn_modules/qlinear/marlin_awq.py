@@ -40,6 +40,7 @@ from ...utils.marlin import (
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -538,7 +539,7 @@ class AwqMarlinLinear(AWQuantLinear):
                         self.group_size,
                     )
                 out = linear_wide_bias(x, weight.t(), self.bias)
-            return self.adapter.apply(x=x, out=out) if self.adapter else out
+            return finish_adapter(x, out, self.adapter)
 
         assert self.workspace.numel() > 0, (
             "module.post_init() must be called before module.forward(). "
@@ -586,10 +587,7 @@ class AwqMarlinLinear(AWQuantLinear):
                 use_fp32_reduce=self.fp32,
             )
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["AwqMarlinLinear"]

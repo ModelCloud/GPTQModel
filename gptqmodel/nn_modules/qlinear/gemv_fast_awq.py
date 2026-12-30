@@ -24,6 +24,7 @@ from ...utils.backend import BACKEND
 from ...utils.gemv import calculate_zeros_width
 from ...utils.model_dequant import _dequantize_awq_gemv_fast
 from ...utils.packing_math import scale_to_storage_dtype, scaled_zero_offset
+from ._adapter_output import finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 
@@ -284,15 +285,7 @@ class AwqGEMVFastLinear(AWQuantLinear):
                 inputs, self.qweight, scales, zeros, fp32_output=wide_bias
             )
 
-        if self.bias is not None:
-            # ``out`` is the wide kernel result; add the stored bias
-            # in place so only one allocation (the final cast) remains.
-            out.add_(self.bias)
-        out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
+        out = finish_awq_output(x, out, self.adapter, input_dtype, pending_bias=self.bias)
         return out
 
     def _ensure_runtime_buffers(self, *, device: torch.device, dtype: torch.dtype):
@@ -611,10 +604,7 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
                         del product
                     del weight, weight_t
 
-        if self.adapter:
-            output = self.adapter.apply(x=inputs, out=output)
-
-        return output.reshape(out_shape)
+        return finish_adapter(inputs, output, self.adapter).reshape(out_shape)
 
     def _packed_for(self, device: torch.device):
         """Return ``(qweight, zeros, scales)`` on ``device`` for one forward.

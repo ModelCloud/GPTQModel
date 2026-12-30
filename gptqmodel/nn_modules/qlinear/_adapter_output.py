@@ -32,10 +32,29 @@ def apply_adapter_output(x: torch.Tensor, out: torch.Tensor, adapter: Adapter, *
         result = lora16_decode(x, out, adapter)
         if result is not None:
             return result
-    out = adapter.apply(x=x, out=out)
-    if out.dtype != x.dtype:
-        out = out.to(dtype=x.dtype)
+    return finish_adapter(x, out, adapter, output_dtype=x.dtype)
+
+
+def finish_adapter(x, out, adapter, *, output_dtype=None):
+    """Apply the binding once to the backend's chosen base precision."""
+    if adapter is not None:
+        out = adapter.apply(x=x, out=out)
+    if output_dtype is not None and out.dtype != output_dtype:
+        out = out.to(dtype=output_dtype)
     return out
+
+
+def finish_awq_output(x, out, adapter, input_dtype, *, pending_bias=None):
+    """Round AWQ's base before applying the adapter to the original input.
+
+    Only GEMV passes a pending bias. Its kernel returns an owned wide
+    accumulator for biased calls, so the addition needs no extra buffer.
+    """
+    if pending_bias is not None:
+        out.add_(pending_bias)
+    if out.dtype != input_dtype:
+        out = out.to(dtype=input_dtype)
+    return finish_adapter(x, out, adapter)
 
 
 def adapter_base_dtype(x: torch.Tensor, bias: torch.Tensor | None, adapter: Adapter | None) -> torch.dtype:

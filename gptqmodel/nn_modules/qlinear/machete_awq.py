@@ -31,6 +31,7 @@ from ...utils.packed_repack import (
 from ...utils.packing_math import zero_points_in_scale_dtype
 from ...utils.rocm import IS_ROCM
 from ._activation import pack_activation
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand
 
@@ -273,10 +274,7 @@ class AwqMacheteLinear(AWQuantLinear):
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
 
-        if self.adapter:
-            result = self.adapter.apply(x=x, out=result)
-
-        return result
+        return finish_adapter(x, result, self.adapter)
 
 
 __all__ = ["AwqMacheteLinear"]
