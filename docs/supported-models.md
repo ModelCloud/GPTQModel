@@ -2241,7 +2241,14 @@ patches also receives a query-independent score in `outputs.objectness_logits`.
 Use image-only calibration rows. GPTQ and plain AWQ quantize the 72 linear
 projections in the vision encoder. The text encoder, embeddings, normalization,
 CLIP output projections, box head, class head and objectness head remain dense.
-This profile covers text-guided detection with square padding.
+For image-guided detection, pass one exemplar crop per target image, as in
+[OWL-ViT](#owl-vit-base-patch32). OWLv2 selects the query patch with the
+highest objectness score. Both models support
+`detector.processor.post_process_image_guided_detection(result, threshold=0.5, target_sizes=[(image.height, image.width)])`.
+The threshold applies to sigmoid probabilities. Non-maximum suppression
+removes overlapping boxes at an IoU threshold of 0.3 by default. Returned
+scores are scaled for display relative to the image peak. Use the original
+logits for comparisons across images.
 
 ### YOLOS Tiny
 

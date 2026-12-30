@@ -115,7 +115,7 @@ class OwlViTForObjectDetection(TypedModelBase):
         return (boxes + _box_bias(grid, boxes.device).to(boxes.dtype)).sigmoid()
 
     @staticmethod
-    def _query_patch(boxes, embeddings):
+    def _query_patch(boxes, embeddings, features):
         # Among boxes covering most of the exemplar, favor unusual patch content.
         center, size = boxes.float().chunk(2, dim=-1)
         start, end = center - size / 2, center + size / 2
@@ -132,7 +132,7 @@ class OwlViTForObjectDetection(TypedModelBase):
             raise ValueError("Provide one query image per target image")
         query, query_grid, _ = self._image_grid(query_pixel_values, interpolate_pos_encoding)
         query_boxes = self._boxes(query, query_grid)
-        prompts = self._query_patch(query_boxes, self.class_head.dense0(query))
+        prompts = self._query_patch(query_boxes, self.class_head.dense0(query), query)
         features, grid, vision = self._image_grid(pixel_values, interpolate_pos_encoding)
         mask = torch.ones(prompts.shape[:2], dtype=torch.bool, device=prompts.device)
         logits, classes = self.class_head(features, prompts, mask)
