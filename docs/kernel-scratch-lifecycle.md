@@ -9984,6 +9984,84 @@ verification-logits liveness check. The remaining 26 parity and control nodes
 pass on base, except three new helper checks that require the added
 `_teacher_topk_bundle` / zero-valid-token guard. All 45 pass after the change.
 
+## Vendored Mamba and causal-conv1d reference scratch
+
+The Torch reference implementations in `gptqmodel/hf_kernels/` used to
+materialize sequence-wide intermediate planes.  The selective scan built
+`deltaA` and `deltaB_u` over `[batch, dim, seqlen, dstate]` and repeated
+grouped `B`/`C` over the full sequence; the `seq_idx` causal-convolution path
+built `[batch, dim, seqlen, width]` windows, masks and products; chunk scan
+and selective state update held full output/state copies beside their working
+temporaries; and RMSNorm materialized several FP32 activation-sized products.
+These paths now bound their transient scratch while keeping bitwise results.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-sequence scratch"]
+        S1["selective_scan_ref"] --> S2["deltaA and deltaB_u<br/>[B, D, L, N] FP32"]
+        S1 --> S3["repeat B and C<br/>over the full L"]
+        S1 --> S4["outputs list + torch.stack"]
+        C1["_causal_conv1d_seq_idx_ref"] --> C2["x_windows, mask and product<br/>[B, D, L, W]"]
+        M1["mamba_chunk_scan_combined"] --> M2["outputs list + torch.stack"]
+        R1["rmsnorm_fn"] --> R2["out-of-place FP32 products"]
+        U1["selective_state_update"] --> U2["dA, dB and updated_state copies"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded call-local scratch"]
+        S1["selective_scan_ref"] --> S2["_SCAN_CHUNK_ELEMENTS<br/>4M elements per plane"]
+        S2 --> S3["scan chunk deltaA/deltaB_u<br/>released after each chunk"]
+        C1["_causal_conv1d_seq_idx_ref"] --> C2["_SEQ_IDX_CHUNK_ELEMENTS<br/>4M elements or single-chunk path"]
+        M1["mamba_chunk_scan_combined"] --> M2["preallocated out<br/>_OUTPUT_CHUNK_ELEMENTS staging"]
+        R1["rmsnorm_fn"] --> R2["owned FP32 plane<br/>mutated in place"]
+        U1["selective_state_update"] --> U2["dA released before dB;<br/>dB multiplied and added in place"]
+    end
+```
+
+The `_causal_conv1d_seq_idx_ref` path uses `F.pad`/`unfold` windows only over
+one bounded time chunk at a time and writes into one preallocated output.  The
+selective scan casts and processes one bounded time chunk of `delta`, `u`, and
+grouped `B`/`C` at a time, accumulates `state` in place for real inputs, and
+keeps complex inputs on the out-of-place path that matches the complex
+multiply rounding.  `mamba_chunk_scan_combined` preallocates the output and
+stages at most `_OUTPUT_CHUNK_ELEMENTS` values per copy for large prefill
+outputs; small outputs write each step directly.  `rmsnorm_fn` clones only the
+caller's FP32 tensor, then mutates its owned plane for the square, scale,
+bias and gate stages.  `selective_state_update` drops `dA` before allocating
+`dB`, multiplies `dB` by `x` in place, and adds into `updated_state`.
+
+All of these paths remain bitwise identical to the previous full-plane
+implementation for the measured CPU and CUDA cases, including complex
+selective scan and indexed state updates.  The scratch limits are covered by
+`tests/test_hf_kernels_scratch.py` (16 nodes on CPU and CUDA; 14 memory-bound
+nodes fail on the base commit and all 16 pass after the change).
+
+Measured with `scripts/bench_hf_kernels_scratch.py` on an NVIDIA GeForce RTX
+4090 (48 GiB, idle shared host), torch 2.15.0+cu132, FP32, `--length 1024
+--iters 10`, median of three runs; peak is
+`torch.cuda.max_memory_allocated` above the inputs and latency is median
+CUDA-event time.  Every output digest matches between the base and candidate
+runs.
+
+| Case | Shape | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `seq_idx_64` | B=1, D=2048, L=64, W=4 | 4.52 | 4.52 | 0.068 | 0.065 |
+| `seq_idx` | B=1, D=2048, L=1024, W=4 | 72.04 | 44.03 | 0.154 | 0.160 |
+| `conv_update` | B=16, D=2048, state_len=8, seqlen=1 | 3.00 | 2.00 | 0.096 | 0.091 |
+| `scan_1` | B=1, D=2048, N=16, L=1 | 8.51 | 8.51 | 0.109 | 0.114 |
+| `scan_16` | B=1, D=2048, N=16, L=16 | 12.38 | 12.38 | 0.666 | 0.635 |
+| `scan` | B=1, D=2048, N=16, L=1024 | 384.12 | 57.13 | 36.280 | 33.735 |
+| `chunk_1` | B=1, H=64, P=64, N=16, L=1 | 1.26 | 1.27 | 0.104 | 0.103 |
+| `chunk` | B=1, H=64, P=64, N=16, L=1024 | 32.76 | 18.76 | 76.935 | 76.316 |
+| `state_update_1` | B=1, H=64, P=64, N=16 | 8.91 | 8.41 | 0.125 | 0.117 |
+| `state_update_16` | B=16, H=64, P=64, N=16 | 20.75 | 12.75 | 0.119 | 0.117 |
+| `rmsnorm` | B=1, L=1024, D=2048 | 24.00 | 16.00 | 0.054 | 0.059 |
+
+The contract and selectability details for these reference kernels are in
+[Vendored Mamba and causal-conv1d kernels](hf-kernels.md).
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -10207,3 +10285,8 @@ pass on base, except three new helper checks that require the added
   log-probability, probability or difference plane is saved for backward, and
   forward values, gradients and multi-step tuning results remain bitwise
   identical to the full-plane path.
+- Vendored `hf_kernels` scratch is call-local and bounded by
+  `_SEQ_IDX_CHUNK_ELEMENTS` (4M elements), `_SCAN_CHUNK_ELEMENTS` (4M
+  elements), and `_OUTPUT_CHUNK_ELEMENTS` (256k elements); no window,
+  scan-history or output-staging cache survives a call, and CPU/CUDA results
+  stay bitwise identical to the full-plane paths.
