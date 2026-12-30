@@ -16,7 +16,7 @@ class FlavaTextEncoder(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.embeddings = nn.Module()
-        self.embeddings.token_embedding = nn.Embedding(config.vocab_size, width)
+        self.embeddings.token_embedding = nn.Embedding(config.vocab, width)
         self.embeddings.position_embeddings = nn.Embedding(config.max_position_embeddings, width)
         self.embeddings.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
         self.embeddings.LayerNorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
