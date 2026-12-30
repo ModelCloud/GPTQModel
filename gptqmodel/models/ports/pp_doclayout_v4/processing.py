@@ -8,6 +8,29 @@ from ..d_fine.processing import DFineProcessor
 from ..pp_doclayout_v2.processing import PPDocLayoutV2ImageProcessor
 
 
+def _reading_ranks(relative, successor):
+    """Join confident successor links, then place each chain by its mean pairwise rank."""
+    count = len(relative)
+    if count < 2:
+        return torch.zeros(count, dtype=torch.long, device=relative.device)
+    predecessors = relative.float().sigmoid().sum(0).tolist()
+    confidence, target = successor.max(-1)
+    sources = (confidence > 0).nonzero().flatten()
+    sources = sources[confidence[sources].argsort(descending=True, stable=True)]
+    chains = [[index] for index in range(count)]
+    for source, destination in torch.stack((sources, target[sources]), dim=1).tolist():
+        left, right = chains[source], chains[destination]
+        if left is right or left[-1] != source or right[0] != destination:
+            continue
+        left.extend(right)
+        for index in right:
+            chains[index] = left
+    groups = [chain for index, chain in enumerate(chains) if chain[0] == index]
+    groups.sort(key=lambda chain: sum(predecessors[i] for i in chain) / len(chain))
+    sequence = [index for chain in groups for index in chain]
+    return torch.tensor(sequence, device=relative.device).argsort()
+
+
 class PPDocLayoutV4ImageProcessor(PPDocLayoutV2ImageProcessor):
     def resize(self, image, size, resample=None, **kwargs):
         # Round once after bicubic interpolation. The accelerated uint8 path can
@@ -36,7 +59,8 @@ class PPDocLayoutV4ImageProcessor(PPDocLayoutV2ImageProcessor):
             # A region may have multiple labels, but contributes only once to the page order.
             unique, inverse = regions[index, keep].unique(return_inverse=True)
             order = outputs.relative_order_logits[index][unique][:, unique]
-            sequence = order.sigmoid().sum(0).argsort(stable=True).argsort(stable=True)[inverse]
+            successor = outputs.successor_order_logits[index][unique][:, unique]
+            sequence = _reading_ranks(order, successor)[inverse]
             ranks, permutation = sequence.sort(stable=True)
             selected = keep[permutation]
             vertices = polygons[index, regions[index, selected]]

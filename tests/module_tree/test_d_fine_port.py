@@ -283,7 +283,7 @@ def test_layout_v4_quadrilaterals_and_reading_order():
     fusion = OrderFusion(SimpleNamespace(s2r_a_init=1.0, s2r_b_init=1.0, s2r_steps=3, s2r_damping=0.5))
     order = fusion(torch.zeros(1, 2, 2), torch.tensor([[[-10000., -100.], [100., -10000.]]]))
     torch.testing.assert_close(order, torch.tensor([[[0., -1.], [1., 0.]]]))
-    output = SimpleNamespace(pred_boxes=boxes, relative_order_logits=order,
+    output = SimpleNamespace(pred_boxes=boxes, relative_order_logits=order, successor_order_logits=order,
                              logits=torch.tensor([[[4., -1.], [-1., 1.]]]), warp_params=torch.ones(1, 5))
     process = PPDocLayoutV4ImageProcessor().post_process_object_detection
     page, = process(output, target_sizes=[(80, 200)])
@@ -321,3 +321,15 @@ def test_layout_v4_successor_chain_decays_over_three_hops():
     order = fusion(relative, successors)
     torch.testing.assert_close(order[0, 0], torch.tensor([0., 2., 1., 0.25]))
     torch.testing.assert_close(order, -order.transpose(-1, -2))
+
+
+def test_layout_v4_successor_links_keep_chains_together_and_break_cycles():
+    from gptqmodel.models.ports.pp_doclayout_v4.processing import _reading_ranks
+
+    relative = torch.full((5, 5), 10.).triu(1)
+    relative = relative - relative.T
+    successor = torch.full_like(relative, -10.)
+    successor[3, 1] = 8
+    successor[1, 4] = 6
+    successor[4, 3] = 2
+    assert _reading_ranks(relative, successor).argsort().tolist() == [0, 2, 3, 1, 4]
