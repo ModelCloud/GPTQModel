@@ -113,6 +113,11 @@ sizes is bandwidth-bound at ~120 GB/s in torch; MLX's CPU reduction is 5-9x
 slower. The 4x4 calls all come from `run_torch_linalg_warmup`, which exists
 to pay one-time library init, not to do work.
 
+`fp64_cholesky` walks the trailing submatrix iteratively and copies each
+diagonal block and panel straight into the torch output, so it keeps one
+shrinking MLX workspace instead of a recursive tree of assembled factors. See
+[Host FP64 Cholesky scratch](../../docs/kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch).
+
 ## Testing
 
 Use `tests/metal_linalg_helpers.py` (`requires_metal`, `spd`, `rel`). Compare
