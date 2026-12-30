@@ -274,6 +274,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
+- [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
 - [OSTQuant training and fusion scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)

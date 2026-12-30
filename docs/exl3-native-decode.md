@@ -450,6 +450,12 @@ scale search. It uses the reference's FP32 cost order and its smallest-state
 tie break, so on the same GPU it returns the reference's fields bit for bit.
 CPU tiles and hosts without the extension keep the Torch encoder.
 
+The portable Q4NX/R4NX helpers (`unpack_q4nx_states`, `decode_q4nx_states`,
+`decode_r4nx_states`, `pack_r4nx_states` and `encode_r4nx_states`) bound their
+transient state, nibble and bitstream planes to tile-row slices and retain no
+decoded weight cache.  [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
+lists the chunk constants and measured peaks.
+
 ### AUTO selection on RDNA4
 
 Before #5836, `ExllamaV3Linear.SUPPORTS_DEVICES` was `[DEVICE.CUDA]`, so

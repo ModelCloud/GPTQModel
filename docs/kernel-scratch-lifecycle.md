@@ -1405,6 +1405,106 @@ flowchart TD
 - `DevCtx::get_num_sms` is called on every kernel launch; after the first query
   per device it reads an atomic instead of taking the `DevCtx` mutex.
 
+## EXL3 Python codebook scratch
+
+The portable Q4NX/R4NX codebook helpers in `gptqmodel/exllamav3/q4nx.py` and
+`r4nx.py` are used by `ExllamaV3TorchLinear`, `reconstruct_*_inner` replay and
+the CPU/ROCm fallback R4NX encoder.  They used to materialize whole-tensor
+state, nibble and bitstream planes for every call.  The native CUDA/HIP kernels
+and their `cutlass_` entries are unchanged; only the Python intermediate
+lifetimes changed, and every helper returns the same shape, dtype and bitwise
+values as before.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: whole-tensor intermediate planes"]
+        P0["packed trellis"] --> U0["unpack<br/>halves + words + previous + window"]
+        U0 --> S0["states<br/>tiles x 64 int64"]
+        S0 --> D0["decode<br/>product + octets + levels<br/>tiles x 64 x 4 int64"]
+        D0 --> W0["weights<br/>tiles x 256 fp32"]
+        E0["R4NX encode tiles"] --> V0["Viterbi chunk 32<br/>beam x suffix x tiles<br/>int64 states + cost planes"]
+        V0 --> O0["values, suffixes"]
+        F0["state suffixes"] --> K0["pack<br/>bits + words x 32 weights"]
+        K0 --> P1["packed int16 words"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded chunk planes"]
+        P1["packed trellis"] --> U1["unpack slice <= 1,048,576 states<br/>in-place shifts, one slice at a time"]
+        U1 --> S1["states"]
+        S1 --> D1["decode slice <= 1,048,576 states<br/>int64 levels written into output"]
+        D1 --> W1["weights"]
+        E1["R4NX encode tiles"] --> V1["Viterbi slice <= 4,000,000 candidates<br/>int32 product, in-place fp32 cost"]
+        V1 --> O1["values, suffixes"]
+        F1["state suffixes"] --> K1["pack slice 512 tiles<br/>in-place word weights"]
+        K1 --> P2["packed int16 words"]
+        F1 -.->|"invalid shape or rate"| X1["ValueError"]
+        style X1 fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| `unpack_q4nx_states` / `unpack_r4nx_states` | Four whole-tensor planes beside the output: `halves`, `words`, `previous`, `window` | One leading-row slice at a time, at most 1,048,576 states; shift/or/and reuse the slice in place |
+| `decode_q4nx_states` / `decode_r4nx_states` | Whole `(tiles, 64, 4)` int64 octet and level planes, plus an FP32 copy | Same arithmetic over at most 1,048,576 states; octets are updated in place and copied directly into the FP32 output slice |
+| `pack_r4nx_states` | Whole-tensor bit and 32-weight word planes for every tile | 512-tile row slices; bit planes are reused in place before the int16 output copy |
+| `encode_r4nx_states` | Every tile in the caller's chunk shared live `beam x suffix` candidate planes | At most 4,000,000 live candidate states per slice; the wrapped int32 product and in-place FP32 cost replace the wider planes |
+| Persistent state | None | None: chunk constants only; no cache, module buffer or closure retains scratch |
+
+The chunk sizes are fixed constants in `q4nx.py` and `r4nx.py`; there is no
+environment switch or public option.  Chunking splits independent leading rows
+and tiles, so the per-tile Viterbi order, tie breaks and `torch.topk` selection
+are identical to the unchunked code.  No dense or dequantized weight cache is
+created: the returned states and weights are the only tensors that outlive the
+call, and the existing output dtypes (int64 states, int16 packed words, FP32
+weights) are preserved.
+
+Measured on an RTX 4090 (SM89) with PyTorch 2.15.0+cu132 and
+`CUDA_VISIBLE_DEVICES=0`, on a shared host.  The GPU was idle during the timed
+runs; other agents used the host CPU.  The helper shapes are a 4096 x 4096
+layer (4096 pack tiles, 32 encode tiles), and `ExllamaV3TorchLinear` forward
+uses a 1024 x 1024 projection.  CPU rows use a 1024 x 1024 layer with 1024
+pack tiles and 4 encode tiles.  Latency is the median of the configured
+repeats (5 on GPU, 3 on CPU); peak is the extra live allocation
+(`torch.cuda.max_memory_allocated` for CUDA, profiler memory timeline for CPU).
+Reproduce with
+`scripts/bench_exl3_python_scratch.py` on the base and change checkouts:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+    scripts/bench_exl3_python_scratch.py --device cuda:0 --label after
+PYTHONPATH=. /root/venv/bin/python scripts/bench_exl3_python_scratch.py \
+    --device cpu --dim 1024 --pack-tiles 1024 --encode-tiles 4 \
+    --mode functions --threads 8 --label after
+```
+
+| Case | GPU peak before -> after (MiB) | GPU latency before -> after (ms) | CPU peak before -> after (MiB) | CPU latency before -> after (ms) |
+| --- | --- | --- | --- | --- |
+| `q4nx` unpack | 170.0 -> 51.5 | 0.421 -> 0.377 | 10.6 -> 4.9 | 0.528 -> 0.465 |
+| `q4nx` decode | 544.0 -> 128.0 | 2.182 -> 0.726 | 34.0 -> 20.0 | 4.502 -> 2.227 |
+| `r4nx` unpack | 170.0 -> 51.5 | 0.419 -> 0.371 | 10.6 -> 4.9 | 0.541 -> 0.471 |
+| `r4nx` decode | 464.0 -> 104.0 | 1.851 -> 0.404 | 29.0 -> 14.0 | 0.902 -> 0.202 |
+| `r4nx` pack | 67.0 -> 8.7 | 0.119 -> 0.456 | 16.8 -> 8.3 | 0.274 -> 0.320 |
+| `r4nx` encode kv=10 | 313.0 -> 83.5 | 102.1 -> 58.0 | 39.1 -> 11.1 | 268.6 -> 63.9 |
+| `r4nx` encode kv=12 | 1236.1 -> 74.5 | 753.5 -> 219.5 | 154.5 -> 42.5 | 1621.8 -> 555.9 |
+| `r4nx` encode kv=14 | 616.7 -> 79.2 | 473.9 -> 304.6 | 77.2 -> 21.1 | 157.6 -> 87.8 |
+| `r4nx` encode kv=16 | 154.6 -> 42.4 | 161.3 -> 142.9 | 19.8 -> 5.5 | 81.2 -> 66.4 |
+| `ExllamaV3TorchLinear` q4nx M=1 | 20.0 -> 13.0 | 0.643 -> 0.632 | n/a | n/a |
+| `ExllamaV3TorchLinear` q4nx M=512 | 27.0 -> 20.0 | 0.626 -> 0.597 | n/a | n/a |
+| `ExllamaV3TorchLinear` r4nx M=1 | 17.5 -> 10.2 | 0.644 -> 0.606 | n/a | n/a |
+| `ExllamaV3TorchLinear` r4nx M=512 | 24.5 -> 19.1 | 0.640 -> 0.583 | n/a | n/a |
+
+`r4nx` packing trades about 0.3 ms for its 8x smaller temporary plane; the
+encode path, which dominates quantization time, is faster at every rate.
+`tests/test_exl3_python_scratch.py` pins the peak bounds, forced multi-chunk
+parity with the whole-tensor formulas, non-contiguous slices, empty shapes and
+Viterbi chunk invariance.  Existing codebook/encoder suites
+(`tests/test_exl3_r4nx_codebook.py`, `tests/kernels/test_exl3_r4nx_quant.py`
+and `tests/kernels/test_exl3_q4nx_encode_reference.py`) keep the native and
+oracle bit-exact checks.
+
 ## CPTC and FITQ encoder scratch
 
 CPTC and FITQ encode independent blocks or rings and write only the final
