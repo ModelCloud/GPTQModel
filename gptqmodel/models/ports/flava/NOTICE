@@ -1,0 +1,4 @@
+Native FLAVA paired scoring with GPT-QModel's ViT building blocks.
+Design reference: Singh et al., FLAVA (arXiv:2112.04482).
+Behavioral reference: Transformers 5.26 FlavaModel.
+Release: facebook/flava-full at 51e2b5fac49169959b01da7f3708d8e0d8d7304a.

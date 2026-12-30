@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..vit.checkpoint import checkpoint_key as vit_key
+
+
+def checkpoint_key(name):
+    name = name.removeprefix("flava.")
+    tower, _, field = name.partition(".")
+    if tower == "text_model" and field.startswith("embeddings."):
+        return name.replace(".word_embeddings.", ".token_embedding.")
+    if tower in ("text_model", "image_model"):
+        return tower + "." + vit_key("vit." + field).removeprefix("vit.")
+    return name
