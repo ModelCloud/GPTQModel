@@ -240,7 +240,7 @@ Keep model topology, dtype and device placement fixed while serving.
 
 Use `model.continuous_dispatch(group_adapters=True)` or
 `model.continuous_batcher(group_adapters=True)` to let compatible requests
-share a single base forward. This opt-in path supports native dense Llama,
+share a single base forward. This opt-in path supports native dense Gemma, Llama, Mistral,
 Qwen2 and Qwen3 causal decoders in evaluation mode. Every selected adapter
 must target ordinary TorchLinear attention or MLP projections that preserve row order. A one-token
 step then runs each base projection once for the batch and adds each low-rank

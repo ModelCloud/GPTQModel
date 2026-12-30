@@ -209,6 +209,16 @@ class AdapterManager:
 
             head, decoder, layer = llama.LlamaForCausalLM, llama.LlamaModel, llama.LlamaDecoderLayer
             attn, mlp = llama.LlamaAttn, llama.LlamaMLP
+        elif forward.family == "gemma":
+            from ..models.ports.native.gemma import modeling_gemma as gemma
+
+            head, decoder, layer = gemma.GemmaForCausalLM, gemma.GemmaModel, gemma.GemmaDecoderLayer
+            attn, mlp = gemma.GemmaAttn, gemma.GemmaMLP
+        elif forward.family == "mistral":
+            from ..models.ports.native.mistral import modeling_mistral as mistral
+
+            head, decoder, layer = mistral.MistralForCausalLM, mistral.MistralModel, mistral.MistralDecoderLayer
+            attn, mlp = mistral.MistralAttn, mistral.MistralMLP
         elif forward.family == "qwen2":
             from ..models.ports.native.qwen2 import modeling_qwen2 as qwen2
 

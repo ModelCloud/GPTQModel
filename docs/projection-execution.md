@@ -65,7 +65,7 @@ Omission selects the base model even inside a named scope. The worker groups
 requests by captured registration and keeps prefix pages separate. Unloading
 and registering the same name creates a new cache identity. Requests using
 different adapters normally execute in separate batches. On a resident
-native dense Llama, Qwen2 or Qwen3 decoder, `model.continuous_dispatch(group_adapters=True)` can
+native dense Gemma, Llama, Mistral, Qwen2 or Qwen3 decoder, `model.continuous_dispatch(group_adapters=True)` can
 share single-token forwards across eligible TorchLinear attention and MLP
 targets. The same option works with `model.continuous_batcher`. Ineligible
 requests keep separate execution.
@@ -99,7 +99,7 @@ coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
 | Klear, Bailing MoE, Xing4.0 and LLaDA2 routed experts | Expert projections were excluded | The `expert_gate_up` override supports frozen static, named or weighted Torch GPTQ LoRA pairs |
 | Scan precision | Autocast could narrow FP32 contractions | Shared scan precision guards protect recurrence and pre-norm residual handling |
 | Output operations | Each backend selected bias and adapter rounding separately | [Shared helpers](adapter-output.md) own the generic adapter call and wide AWQ GEMV bias |
-| Mixed requests | Each adapter selection required a separate forward | Eligible Llama, Qwen2 and Qwen3 requests can share a forward while retaining distinct prefix keys |
+| Mixed requests | Each adapter selection required a separate forward | Eligible Gemma, Llama, Mistral, Qwen2 and Qwen3 requests can share a forward while retaining distinct prefix keys |
 | Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
 
 ```mermaid
@@ -190,7 +190,7 @@ These GB10 measurements do not exercise the SM89 or gfx1201 prefill kernels.
 ## Mixed adapter benchmark
 
 Run `python -m tests.benchmark_adapter_cohorts /path/to/checkpoint` with the
-same Llama checkpoint or a local dense Qwen2 or Qwen3 Torch GPTQ checkpoint.
+same Llama checkpoint or a local dense Gemma, Mistral, Qwen2 or Qwen3 Torch GPTQ checkpoint.
 The benchmark reads `text_forwards`, `mixed_adapter_forwards` and
 `mixed_adapter_rows` from `dispatch.cache_stats()`. It checks that all
 four rows participate in every grouped step. The benchmark registers rank-eight and rank-16 updates

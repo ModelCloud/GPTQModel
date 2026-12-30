@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure mixed LoRA requests on a resident, quantized native Llama, Qwen2 or Qwen3 decoder."""
+"""Measure mixed LoRA requests on a resident, quantized native Gemma, Llama, Mistral, Qwen2 or Qwen3 decoder."""
 
 import argparse
 import json

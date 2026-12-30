@@ -15,7 +15,7 @@ The binding owns scaling and request selection.
 | --- | --- | --- |
 | `finish_adapter` | The base already includes any bias. | Preserve the adapter result unless the backend requests a final `output_dtype`. |
 | `finish_flat_adapter` | Empty or meta outputs where the adapter expects matrices. | Supply the row count explicitly so zero rows and zero feature widths remain unambiguous. Restore the original output shape afterwards. |
-| `finish_awq_output` | AWQ projections that round before adapter application. | Only GEMV supplies a pending bias. Add it once to its owned wide accumulator before rounding. |
+| `finish_awq_output` | AWQ projections that round before adapter application. | GEMV and GEMV_FAST pass a pending bias only when the native kernel did not fuse the addition. Add it once before rounding. |
 | `apply_adapter_output` | Torch linear with optional native LoRA decode. | Request an activation-dtype result. Fall back to `finish_adapter` when the specialized implementation declines. |
 
 ## What remains backend-specific

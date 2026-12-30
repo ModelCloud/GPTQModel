@@ -317,18 +317,22 @@ def test_weighted_worker_pins_each_registration(device):
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"))])
-@pytest.mark.parametrize("family", ["llama", "qwen2", "qwen3"])
+@pytest.mark.parametrize("family", ["gemma", "llama", "mistral", "qwen2", "qwen3"])
 @torch.no_grad()
 def test_mixed_lora_single_forward_and_independent_radix_roots(device, family):
     from types import SimpleNamespace
 
+    from gptqmodel.models.ports.native.gemma.modeling_gemma import GemmaConfig, GemmaForCausalLM
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.models.ports.native.mistral.modeling_mistral import MistralConfig, MistralForCausalLM
     from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2Config, Qwen2ForCausalLM
     from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3Config, Qwen3ForCausalLM
 
     torch.manual_seed(77)
     config_cls, model_cls = {
+        "gemma": (GemmaConfig, GemmaForCausalLM),
         "llama": (LlamaConfig, LlamaForCausalLM),
+        "mistral": (MistralConfig, MistralForCausalLM),
         "qwen2": (Qwen2Config, Qwen2ForCausalLM),
         "qwen3": (Qwen3Config, Qwen3ForCausalLM),
     }[family]

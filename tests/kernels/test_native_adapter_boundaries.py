@@ -75,3 +75,20 @@ def test_qqq_adapter_sees_original_strided_activations():
     with torch.inference_mode():
         base = layer(x.contiguous())
     _check(layer, x, base, narrow=True)
+
+
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize("rows", [1, 32])
+@torch.inference_mode()
+def test_awq_gemv_fused_and_pending_bias_precede_adapter_once(fast, rows):
+    from tests.kernels.test_awq_native_bias_scratch import _gemv_fast_module, _gemv_module, _require_runtime
+
+    _require_runtime()
+    build = _gemv_fast_module if fast else _gemv_module
+    layer, *_ = build(1024, 1024, torch.float32)
+    x = torch.zeros(1, rows, 1024, dtype=torch.float16, device="cuda")
+    # Exactly halfway between FP16 values. The adapter must see the rounded base.
+    storage = torch.full((1024, 2), 130.0625, device=x.device, dtype=torch.float32)
+    for bias in (storage[:, 0].contiguous(), storage[:, 0].double(), None):
+        layer.bias = bias
+        _check(layer, x, torch.full_like(x, 0 if bias is None else 130))
