@@ -89,3 +89,31 @@ def test_marlin_checkpoint_tiles_without_triton(monkeypatch, bits, sym):
         reference = expected if columns is None else expected[:, slice(*columns)]
         assert actual.is_contiguous()
         torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_packed_matmul_forward_backward_and_tiles(monkeypatch, bits):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.triton_utils import dequant as backend
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("eligible packed product reached Triton")
+
+    mask = (1 << bits) - 1
+    codes = torch.randint(mask + 1, (128, 320), device="cuda")
+    zeros = torch.randint(mask + 1, (4, 320), device="cuda")
+    groups = torch.arange(128, device="cuda", dtype=torch.int32) % 4
+    scales = torch.full((4, 320), 0.25, device="cuda")
+    weight = pack_cols(codes.t().contiguous(), bits, pack_dtype=torch.int32).t().contiguous()
+    packed = pack_cols(zeros, bits, pack_dtype=torch.int32)
+    args = weight, scales, packed, groups, bits, 32, mask
+    dense = (codes - zeros[groups]) * scales[groups]
+    x = torch.ones(3, 128, device="cuda", requires_grad=True)
+    y = backend.QuantLinearFunction.apply(x, *args)
+    torch.testing.assert_close(y, x @ dense, rtol=0, atol=0)
+    y.sum().backward()
+    torch.testing.assert_close(x.grad, torch.ones_like(y) @ dense.t(), rtol=0, atol=0)
+    monkeypatch.setattr(backend, "dequant", unexpected)
+    with torch.no_grad():
+        tiled = backend._tiled_quant_matmul(x, *args, None, 128, 2, 320)
+        torch.testing.assert_close(tiled, y, rtol=0, atol=0)
