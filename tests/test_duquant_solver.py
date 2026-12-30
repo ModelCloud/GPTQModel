@@ -253,7 +253,7 @@ def test_fit_and_reference_forward_ignore_ambient_autocast(device):
     weight = torch.randn((8, 16), generator=generator).to(device)
     activations = torch.randn((32, 16), generator=generator).to(device)
     activations[0, 3] *= 30
-    settings = dict(block_size=8, max_rotation_steps=5)
+    settings = {"block_size": 8, "max_rotation_steps": 5}
     expected = fit_duquant(weight, activations, **settings)
     expected_weight = duquant_effective_weight(expected)
     expected_output = duquant_forward(activations, expected)
