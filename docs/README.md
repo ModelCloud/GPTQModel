@@ -292,6 +292,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
 - [Vendored Mamba and causal-conv1d reference scratch](kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch)
 - [Cholesky inverse in-place workspace](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace)
+- [Mixed Hadamard repair scratch](kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch)
 - [CUDA and HIP linear algebra](gpu-linalg.md)
 - [ROCm default process environment](rocm-default-environment.md)
 - [ROCm JIT toolkit path resolution](rocm-jit-toolkit-paths.md)

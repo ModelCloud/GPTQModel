@@ -23,6 +23,10 @@ log = setup_logger()
 # only the number of rows processed at once is capped.
 _BUTTERFLY_SCRATCH_BYTES = 4 * 1024 * 1024
 _WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+# Bound the transient scratch of the non-native FP64 repair fallback.  The
+# per-row arithmetic order stays intact; only the number of rows processed at
+# once is capped.
+_REPAIR_TILE_ELEMENTS = 2 * 1024 * 1024
 
 
 def _inplace_walsh_butterfly(buf: torch.Tensor, rows: int, width: int, limit: int) -> None:
@@ -425,6 +429,53 @@ def _online_hadamard_scale(width: int, dtype: torch.dtype) -> float:
     return torch.tensor(width, dtype=dtype, device="cpu").sqrt().reciprocal().item()
 
 
+def _repair_mixed_fallback(
+    original: torch.Tensor,
+    factor: torch.Tensor,
+    result: torch.Tensor,
+    scale: float,
+) -> torch.Tensor:
+    """Recompute only nonfinite mixed-width outputs in bounded FP64 tiles.
+
+    The native CUDA repair kernel already edits ``result`` in place and does
+    not allocate scratch.  This path covers CPU, non-native CUDA devices and
+    tracing; each tile keeps its FP64 butterfly and factor product bounded.
+    """
+    rows = result.shape[0]
+    if rows == 0:
+        return result
+    width = original.shape[1] * original.shape[2]
+    tile_rows = max(1, _REPAIR_TILE_ELEMENTS // max(1, width))
+    compiling = torch.compiler.is_compiling()
+    if result.device.type == "cuda":
+        # One device-side scan avoids a host synchronization per tile.  The
+        # FP64 recovery itself stays row-tiled.
+        finite = torch.isfinite(result)
+        if not compiling and bool(finite.all()):
+            return result
+        for start in range(0, rows, tile_rows):
+            stop = min(rows, start + tile_rows)
+            tile = result[start:stop]
+            wide = _TorchHadamardTransform.hadamard_transform(
+                original[start:stop].double(), scale
+            )
+            recovered = (factor.to(wide) @ wide).to(result.dtype)
+            tile.copy_(torch.where(finite[start:stop], tile, recovered))
+        return result
+    for start in range(0, rows, tile_rows):
+        stop = min(rows, start + tile_rows)
+        tile = result[start:stop]
+        finite = torch.isfinite(tile)
+        if not compiling and bool(finite.all()):
+            continue
+        wide = _TorchHadamardTransform.hadamard_transform(
+            original[start:stop].double(), scale
+        )
+        recovered = (factor.to(wide) @ wide).to(result.dtype)
+        tile.copy_(torch.where(finite, tile, recovered))
+    return result
+
+
 def matmul_hadU_cuda(X, hadK, K, *, portable=False):
     n = X.shape[-1]
     scale = _online_hadamard_scale(n, torch.get_default_dtype())
@@ -437,6 +488,7 @@ def matmul_hadU_cuda(X, hadK, K, *, portable=False):
     with torch.autocast(transformed.device.type, enabled=False):
         factor = hadK.to(transformed)
         result = factor @ transformed
+        del transformed
         if X.dtype in (torch.float16, torch.bfloat16, torch.float32):
             if X.device.type == "cuda" and torch.version.hip is None and not (torch.is_grad_enabled() and X.requires_grad):
                 try:
@@ -448,12 +500,7 @@ def matmul_hadU_cuda(X, hadK, K, *, portable=False):
                     if repaired is not None:
                         return repaired.reshape(X.shape)
             if X.device.type in ("cpu", "cuda"):
-                finite = torch.isfinite(result)
-                compiling = torch.compiler.is_compiling()
-                if compiling or not bool(finite.all()):
-                    wide = _TorchHadamardTransform.hadamard_transform(original.double(), scale)
-                    recovered = (factor.to(wide) @ wide).to(X.dtype)
-                    result = torch.where(finite, result, recovered)
+                result = _repair_mixed_fallback(original, factor, result, scale)
     return result.reshape(X.shape)
 
 
