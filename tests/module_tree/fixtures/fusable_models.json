@@ -3733,6 +3733,10 @@
       "definition": "RTDetrV2QModel",
       "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
     },
+    "owlvit": {
+      "definition": "OwlViTQModel",
+      "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
+    },
     "yolos": {
       "definition": "YolosQModel",
       "reason": "YOLOS encoder projection fusion awaits qualification."

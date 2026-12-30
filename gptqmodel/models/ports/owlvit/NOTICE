@@ -1,0 +1,8 @@
+GPT-QModel independently implements OWL-ViT text-conditioned object detection
+and visual encoder quantization. It reuses the package-owned CLIP towers and
+processor infrastructure. Tokenicer handles CLIP tokenization.
+
+Behavior and checkpoint references
+- Minderer et al., Simple Open-Vocabulary Object Detection with Vision Transformers, https://arxiv.org/abs/2205.06230
+- https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72
+- Transformers 5.26.0, src/transformers/models/owlvit configuration, detection and processor outputs
