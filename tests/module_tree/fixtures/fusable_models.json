@@ -256,6 +256,10 @@
       "definition": "CLIPSegQModel",
       "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "siglip2": {
+      "definition": "Siglip2QModel",
+      "reason": "SigLIP2 has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "vit": {
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."

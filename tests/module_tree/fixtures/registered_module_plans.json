@@ -38,6 +38,7 @@
     "clip": "CLIPQModel",
     "siglip": "SiglipQModel",
     "clipseg": "CLIPSegQModel",
+    "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
@@ -1945,6 +1946,17 @@
     },
     "CLIPSegQModel/gptq": {
       "layers": ["clip.vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Siglip2QModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

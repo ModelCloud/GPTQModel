@@ -154,6 +154,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clip": {"default": _released("clip/config.json")},
     "siglip": {"default": _released("siglip/config.json")},
     "clipseg": {"default": _released("clipseg/config.json")},
+    "siglip2": {"default": _released("siglip2/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "pvt": {"default": _released("pvt/config.json")},
     "pvt_v2": {"default": _released("pvt_v2/config.json")},
