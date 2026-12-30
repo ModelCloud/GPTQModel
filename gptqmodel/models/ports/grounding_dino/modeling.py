@@ -64,6 +64,10 @@ def _image_positions(mask, width, temperature):
 
 class GroundingDinoSwin(DonutVisionEncoder):
     config_class = GroundingDinoVisionConfig
+    _supports_sdpa = True
+
+    def _stage_kwargs(self, config, index):
+        return {"divide_scaling": False, "model_dtype_softmax": False}
 
     def __init__(self, config):
         super().__init__(config)
@@ -397,7 +401,7 @@ class GroundingDinoForObjectDetection(TypedModelBase):
     config_class = GroundingDinoConfig
     main_input_name = "pixel_values"
     input_modalities = ("image", "text")
-    _supports_sdpa = True
+    _supports_sdpa = False
     _no_split_modules = ["DonutVisionLayer", "RobertaLayer", "_EncoderLayer", "_DecoderLayer"]
 
     def __init__(self, config):

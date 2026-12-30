@@ -107,6 +107,48 @@ def test_maskformer_semantics_and_mask_head():
         MaskFormerConfig(backbone_config={"model_type": "resnet"})
 
 
+def test_maskformer_backend_and_encoder_match_reference():
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.maskformer.configuration_maskformer_swin import MaskFormerSwinConfig as RefSwinConfig
+    from transformers.models.maskformer.modeling_maskformer_swin import MaskFormerSwinBackbone
+
+    from gptqmodel.models.ports.donut.checkpoint import checkpoint_key
+
+    config = MaskFormerConfig(**_TINY)
+    model = MaskFormerForInstanceSegmentation(config).eval()
+    assert model.config._attn_implementation == "eager"
+    assert model.encoder.config._attn_implementation == "eager"
+    with pytest.raises(ValueError):
+        MaskFormerForInstanceSegmentation(MaskFormerConfig(**_TINY, attn_implementation="sdpa"))
+
+    reference_config = RefSwinConfig(
+        **{key: value for key, value in _TINY["backbone_config"].items() if key != "model_type"},
+        out_indices=[1, 2, 3, 4], out_features=["stage1", "stage2", "stage3", "stage4"],
+        attn_implementation="eager",
+    )
+    reference = MaskFormerSwinBackbone(reference_config).eval()
+    mapped = {}
+    for name, value in reference.state_dict().items():
+        if name.startswith("model.layernorm."):
+            continue
+        if name.startswith("model."):
+            mapped[checkpoint_key("encoder." + name.removeprefix("model."))] = value
+        else:
+            mapped[name] = value
+    report = model.load_state_dict(mapped, strict=False)
+    assert not report.unexpected_keys
+    assert not [name for name in report.missing_keys if name.startswith("encoder.")]
+
+    pixels = torch.randn(2, 3, 64, 64)
+    for dtype in (torch.float32, torch.float16, torch.bfloat16):
+        ref_dtype, local_dtype = reference.to(dtype), model.to(dtype)
+        with torch.inference_mode():
+            expected = ref_dtype(pixels.to(dtype), output_hidden_states=True).feature_maps
+            actual = local_dtype.encode_pixels(pixels.to(dtype))
+        for expected_map, actual_map in zip(expected, actual, strict=True):
+            torch.testing.assert_close(actual_map, expected_map, atol=1e-5, rtol=1e-5)
+
+
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @_VARIANTS
 def test_maskformer_packed_reload(tmp_path, method, model_cls, options):

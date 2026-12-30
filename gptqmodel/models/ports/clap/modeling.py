@@ -76,7 +76,7 @@ class ClapAudioEncoder(SwinEncoder):
     _supports_attention_backend = False
 
     def _stage_kwargs(self, config, index):
-        return {"divide_scaling": True}
+        return {"divide_scaling": True, "model_dtype_softmax": True}
 
 
 class ClapTextModel(RobertaModel):

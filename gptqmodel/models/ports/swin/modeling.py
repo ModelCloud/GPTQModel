@@ -15,6 +15,10 @@ from .configuration import SwinConfig
 
 class SwinEncoder(DonutVisionEncoder):
     config_class = SwinConfig
+    _supports_sdpa = True
+
+    def _stage_kwargs(self, config, index):
+        return {"divide_scaling": False, "model_dtype_softmax": False}
 
 
 class SwinBackboneModel(TypedModelBase):
