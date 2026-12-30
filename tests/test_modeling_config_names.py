@@ -117,6 +117,108 @@ def test_direct_native_constructor_normalizes_generic_config(omni_port):
         torch.testing.assert_close(model(ids).last_hidden_state, reference(ids).last_hidden_state, atol=0, rtol=0)
 
 
+@pytest.mark.parametrize(
+    "family",
+    ["lfm3", "nemotron_h", "afmoe", "ernie4_5_vl_moe_text"],
+)
+def test_direct_native_constructor_normalizes_stock_framework_config(family):
+    pytest.importorskip("transformers")
+    prefix = "gptqmodel.models.ports.native."
+    if family == "lfm3":
+        from transformers import Lfm3Config as FrameworkConfig
+
+        supplied = FrameworkConfig(
+            vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2, head_dim=16,
+            num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
+            pad_token_id=0, bos_token_id=1, eos_token_id=2, attn_implementation="eager",
+        )
+        config_module, config_name = "lfm3.configuration_lfm3", "Lfm3Config"
+        model_module, model_name = "lfm3.modeling_lfm3", "Lfm3ForCausalLM"
+    elif family == "nemotron_h":
+        from transformers import NemotronHConfig as FrameworkConfig
+
+        supplied = FrameworkConfig(
+            vocab_size=96, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+            num_key_value_heads=2, intermediate_size=64, mamba_d_state=8, mamba_d_conv=2,
+            mamba_expand=2, mamba_n_groups=1, mamba_d_head=8, mamba_n_heads=4,
+            layers_block_type=["mamba", "attention"], max_position_embeddings=64,
+            pad_token_id=0, bos_token_id=1, eos_token_id=2, attn_implementation="eager",
+        )
+        config_module, config_name = "nemotron_h.configuration_nemotron_h", "NemotronHConfig"
+        model_module, model_name = "nemotron_h.modeling_nemotron_h", "NemotronHForCausalLM"
+    elif family == "afmoe":
+        from transformers import AfmoeConfig as FrameworkConfig
+
+        supplied = FrameworkConfig(
+            vocab_size=96, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+            num_key_value_heads=2, intermediate_size=64, moe_intermediate_size=16,
+            num_experts=4, num_experts_per_tok=2, pad_token_id=0, bos_token_id=1,
+            eos_token_id=2, attn_implementation="eager",
+        )
+        config_module, config_name = "afmoe.configuration_afmoe", "AfmoeConfig"
+        model_module, model_name = "afmoe.modeling_afmoe", "AfmoeForCausalLM"
+    else:
+        from transformers import Ernie4_5_VLMoeTextConfig as FrameworkConfig
+
+        supplied = FrameworkConfig(
+            vocab_size=96, hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+            num_key_value_heads=2, intermediate_size=64, moe_intermediate_size=[32, 16],
+            moe_num_experts=4, moe_k=2, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+            attn_implementation="eager",
+        )
+        config_module, config_name = (
+            "ernie4_5_vl_moe.configuration_ernie4_5_vl_moe", "Ernie4_5_VLMoeTextConfig",
+        )
+        model_module, model_name = (
+            "ernie4_5_vl_moe.modeling_ernie4_5_vl_moe", "Ernie4_5_VLMoeTextModel",
+        )
+
+    local_config_class = getattr(importlib.import_module(prefix + config_module), config_name)
+    model_class = getattr(importlib.import_module(prefix + model_module), model_name)
+    original = supplied.to_dict()
+    model = model_class(supplied)
+
+    assert type(model.config) is local_config_class
+    assert supplied.to_dict() == original
+    assert model.config.vocab == 96
+    assert model.config.layers_hidden == 2
+    assert model.config._attn_implementation == "eager"
+
+
+def test_direct_native_constructor_preserves_stock_subconfig_implementations():
+    transformers = pytest.importorskip("transformers")
+
+    from gptqmodel.models.ports.native.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeConfig
+    from gptqmodel.models.ports.native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeForConditionalGeneration
+
+    fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / "qwen3_5_moe.json"
+    payload = json.loads(fixture.read_text())["config"]
+    attn_implementation = {"": "sdpa", "text_config": "eager", "vision_config": "sdpa"}
+    experts_implementation = {"": "grouped_mm", "text_config": "eager"}
+    supplied = transformers.Qwen3_5MoeConfig.from_dict(payload)
+    supplied._attn_implementation = attn_implementation
+    supplied._experts_implementation = experts_implementation
+    original = supplied.to_dict()
+
+    model = Qwen3_5MoeForConditionalGeneration(supplied).eval()
+    assert type(model.config) is Qwen3_5MoeConfig
+    assert model.get_attn_implementation() == attn_implementation
+    assert model.model.language_model.config._experts_implementation == "eager"
+    assert model.config._experts_implementation == "grouped_mm"
+    assert supplied.to_dict() == original
+    assert supplied.text_config._attn_implementation == "eager"
+    assert supplied.text_config._experts_implementation == "eager"
+
+    owned = Qwen3_5MoeConfig.from_dict(
+        payload, attn_implementation=attn_implementation, experts_implementation=experts_implementation,
+    )
+    reference = Qwen3_5MoeForConditionalGeneration(owned).eval()
+    model.load_state_dict(reference.state_dict(), strict=True)
+    ids = torch.tensor([[12, 14, 19, 21]])
+    with torch.inference_mode():
+        torch.testing.assert_close(model(ids, use_cache=False).logits, reference(ids, use_cache=False).logits, atol=0, rtol=0)
+
+
 def test_query_and_kv_counts_survive_save_and_alias_mutation(tmp_path):
     from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2Attn
 
