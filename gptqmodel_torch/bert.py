@@ -160,7 +160,7 @@ class _XmodLayer(_Layer):
 
 
 class _LMHead(nn.Module):
-    def __init__(self, config, transform, activation, embedding_width):
+    def __init__(self, config, transform, activation, embedding_width, *, tied_weights):
         super().__init__()
         width, vocab = config["hidden_size"], config["vocab"]
         self.has_dense = config["model_type"] in _ROBERTA_HEADS
@@ -170,19 +170,18 @@ class _LMHead(nn.Module):
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         elif self.has_transform:
             self.transform = BertPredictionTransform(width, embedding_width, config["layer_norm_eps"], activation)
-        separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
+        separate_bias = self.has_dense and not tied_weights
         self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
+        if self.has_dense and not separate_bias:
+            self.decoder.bias = self.bias
 
     def forward(self, x):
         if self.has_dense:
-            x = self.layer_norm(F.gelu(self.dense(x)))
-        elif self.has_transform:
+            return self.decoder(self.layer_norm(F.gelu(self.dense(x))))
+        if self.has_transform:
             x = self.transform(x)
-        # Untied Roberta-family heads can carry both lm_head.bias and
-        # decoder.bias; the reference forward uses the projection's bias.
-        bias = self.decoder.bias if self.decoder.bias is not None else self.bias
-        return F.linear(x, self.decoder.weight, bias)
+        return F.linear(x, self.decoder.weight, self.bias)
 
 
 class StandaloneBert(_StandaloneDecoder):
@@ -284,6 +283,7 @@ class StandaloneBert(_StandaloneDecoder):
             backbone.set_submodule(self.final_norm, nn.LayerNorm(width, eps=eps))
         self.layer_windows = (None,) * len(backbone.encoder.layer)
         self.window, self.mixed_windows = None, False
+        self.tied_weights = family != "rembert" and config.get("tie_word_embeddings", True)
         generation = family == "bert-generation"
         if family == "electra":
             self.head_path = "generator_lm_head"
@@ -296,14 +296,13 @@ class StandaloneBert(_StandaloneDecoder):
                 output_width = _positive_int(config.get("output_embedding_size", 1664), "output_embedding_size")
                 head = RemBertPredictionHead(width, output_width, eps, activation, config["vocab"])
             else:
-                head = _LMHead(config, not generation, activation, embedding_width)
+                head = _LMHead(config, not generation, activation, embedding_width, tied_weights=self.tied_weights)
             if self.head_path == "lm_head":
                 self.lm_head = head
             else:
                 self.cls = nn.Module()
                 self.cls.predictions = head
             self.tied_head_key = self.head_path + ".decoder.weight"
-        self.tied_weights = family != "rembert" and config.get("tie_word_embeddings", True)
         self.tied_embedding_key = self.prefix + ".embeddings.token_embedding.weight"
         self.tie_weights()
         self.eval()
@@ -314,9 +313,9 @@ class StandaloneBert(_StandaloneDecoder):
         canonical = self.head_path + ".bias"
         alias = self.head_path + ".decoder.bias"
         refs = dict(index.refs)
-        if self.relative_to_pad and not self.tied_weights:
-            # Untied checkpoints may store distinct outer and projection biases.
-            # Older writers save just one when both names refer to the same tensor.
+        if self.relative_to_pad:
+            # A checkpoint can store distinct biases independently of the embedding tie.
+            # Writers can also keep either name when the biases share a tensor.
             if canonical in refs:
                 refs.setdefault(alias, refs[canonical])
             elif alias in refs:
