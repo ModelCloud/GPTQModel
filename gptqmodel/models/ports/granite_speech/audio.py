@@ -28,11 +28,11 @@ class BlockAttn(nn.Module):
         super().__init__()
         dim = config.hidden_dim
         self.head_dim = config.dim_head
-        self.heads = config.heads
+        self.attn_heads = config.heads
         self.block_size = config.context_size
         self.relative_limit = config.max_pos_emb
         self.scale = self.head_dim ** -0.5
-        projected = self.head_dim * self.heads
+        projected = self.head_dim * self.attn_heads
         self.norm = nn.LayerNorm(dim)
         self.q = nn.Linear(dim, projected, bias=False)
         self.kv = nn.Linear(dim, projected * 2, bias=False)
@@ -51,10 +51,10 @@ class BlockAttn(nn.Module):
         padded = padded.reshape(batch, blocks, block, dim)
 
         flat_blocks = batch * blocks
-        q = self.q(padded).reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
+        q = self.q(padded).reshape(flat_blocks, block, self.attn_heads, self.head_dim).transpose(1, 2)
         k, v = self.kv(padded).chunk(2, dim=-1)
-        k = k.reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
-        v = v.reshape(flat_blocks, block, self.heads, self.head_dim).transpose(1, 2)
+        k = k.reshape(flat_blocks, block, self.attn_heads, self.head_dim).transpose(1, 2)
+        v = v.reshape(flat_blocks, block, self.attn_heads, self.head_dim).transpose(1, 2)
         indices = torch.arange(block, device=hidden.device)
         offsets = indices[:, None] - indices
         distances = offsets.clamp(-self.block_size, self.block_size) + self.relative_limit
@@ -138,7 +138,7 @@ class ProjectorAttn(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.depth = width // self.attn_heads
+        self.head_dim = width // self.attn_heads
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(source_width, width)
         self.v = nn.Linear(source_width, width)
@@ -149,7 +149,7 @@ class ProjectorAttn(nn.Module):
 
     def forward(self, hidden, source):
         def heads(values):
-            return values.unflatten(-1, (self.attn_heads, self.depth)).transpose(1, 2)
+            return values.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         attended = F.scaled_dot_product_attention(
             heads(self.q(hidden)), heads(self.k(source)), heads(self.v(source)),

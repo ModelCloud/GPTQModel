@@ -117,16 +117,16 @@ class RelativeAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         width = cfg["hidden_size"]
-        self.heads = cfg["num_attention_heads"]
+        self.attn_heads = cfg["num_attention_heads"]
         self.left = cfg["left_max_position_embeddings"]
         self.right = cfg["right_max_position_embeddings"]
-        self.distance_embedding = nn.Embedding(1 + self.left + self.right, width // self.heads)
+        self.distance_embedding = nn.Embedding(1 + self.left + self.right, width // self.attn_heads)
         for key in ("q", "k", "v", "out"):
             setattr(self, key, nn.Linear(width, width))
 
     def forward(self, x):
         def heads(values):
-            return values.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+            return values.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
         q, k, v = heads(self.q(x)), heads(self.k(x)), heads(self.v(x))
         steps = torch.arange(x.size(1), device=x.device)

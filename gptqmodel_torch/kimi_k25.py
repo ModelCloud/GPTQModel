@@ -72,7 +72,7 @@ class _MoonViT(nn.Module):
         if width % (4 * heads):
             raise ValueError("Kimi K2.5 needs whole vision attention heads with two rotary axes")
         self.head_dim = width // heads
-        self.heads = heads
+        self.attn_heads = heads
         self.theta = config["rope_theta"]
         self.max_frames = config["pos_emb_time"]
         self.kernel = config["merge_kernel_size"]
@@ -107,7 +107,7 @@ class _SplitHeadRows:
 
     name: str
     source: object
-    heads: int
+    attn_heads: int
 
     @property
     def shape(self):
@@ -119,7 +119,7 @@ class _SplitHeadRows:
 
     def load(self):
         rows = self.source.load()
-        return rows.unflatten(0, (self.heads, -1, 2)).transpose(1, 2).reshape_as(rows)
+        return rows.unflatten(0, (self.attn_heads, -1, 2)).transpose(1, 2).reshape_as(rows)
 
 
 def _vision_checkpoint_key(name):
@@ -220,7 +220,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
         ), self.family)
         refs = dict(rename_checkpoint_keys(index, _vision_checkpoint_key, self.family).refs)
         vision = self.model.vision_tower
-        width = vision.head_dim * vision.heads
+        width = vision.head_dim * vision.attn_heads
         for i in range(len(vision.layers)):
             prefix = f"{_VISION}layers.{i}."
             for suffix, tail in (("weight", (width,)), ("bias", ())):
@@ -230,7 +230,7 @@ class StandaloneKimiK25(_ImageTokenDecoder):
                 targets = tuple((f"{prefix}self_attn.{qkv}.{suffix}", width) for qkv in ("q", "k", "v"))
                 split_checkpoint_rows(refs, fused, targets, tail)
                 for name, _ in targets[:2]:
-                    refs[name] = _SplitHeadRows(name, refs[name], vision.heads)
+                    refs[name] = _SplitHeadRows(name, refs[name], vision.attn_heads)
         return CheckpointIndexView(refs)
 
     def _project_media(self, pixels, grid):

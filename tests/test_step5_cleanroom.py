@@ -419,13 +419,18 @@ def test_vision_and_vl_config_contract():
         Step5Config(use_im_start_end="perhaps")
 
 
+def _fixture_runtime_key(key):
+    # Frozen fixture labels predate the abbreviated runtime norm name.
+    return key.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+
+
 def test_checkpoint_mapping_is_bijection_for_fixtures():
     seen_load = {}
     for case in CASES:
         layout = json.loads((ROOT / case / "layout.json").read_text())
         for released_name, meta in layout.items():
             canonical = step5_checkpoint_key_for_load(released_name)
-            assert canonical == meta["canonical"], (
+            assert canonical == _fixture_runtime_key(meta["canonical"]), (
                 case,
                 released_name,
                 canonical,
@@ -452,7 +457,9 @@ def test_checkpoint_mapping_is_bijection_for_fixtures():
 def test_strict_load_preserves_canonical_names_and_dtypes(artifact_dir):
     for case in ("window", "sparse", "vision_rect"):
         model = _load_case(case, artifact_dir / case)
-        expected = load_file(str(ROOT / case / "weights.safetensors"))
+        frozen = load_file(str(ROOT / case / "weights.safetensors"))
+        expected = {_fixture_runtime_key(name): value for name, value in frozen.items()}
+        assert len(expected) == len(frozen)
         state = model.state_dict()
         assert set(state) == set(expected), case
         for name, tensor in expected.items():

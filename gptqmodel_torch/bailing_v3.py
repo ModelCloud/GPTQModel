@@ -26,7 +26,7 @@ class _GatedLatentAttn(_BailingLatentAttn):
     def project_context(self, x, context):
         if self.g_proj is not None:
             gate = self.g_proj(x).float().sigmoid().to(context.dtype)
-            context = context * gate.unflatten(-1, (self.heads, -1))
+            context = context * gate.unflatten(-1, (self.attn_heads, -1))
         return super().project_context(x, context)
 
 

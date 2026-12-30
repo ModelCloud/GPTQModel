@@ -26,8 +26,8 @@ class DeformableAttn(nn.Module):
     def __init__(self, config, heads, points):
         super().__init__()
         width = config.hidden_size
-        self.heads = heads
-        self.depth = width // heads
+        self.attn_heads = heads
+        self.head_dim = width // heads
         self.levels = config.feature_levels
         self.points = points
         self.sample_counts = (points,) * self.levels
@@ -37,9 +37,9 @@ class DeformableAttn(nn.Module):
         self.weight_projection = nn.Linear(width, heads * self.levels * points)
 
     def forward(self, queries, memory, visible, anchors, shapes):
-        values = self.v(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.heads, self.depth))
-        offsets = self.offset_projection(queries).unflatten(-1, (self.heads, self.levels, self.points, 2))
-        weights = self.weight_projection(queries).unflatten(-1, (self.heads, self.levels * self.points))
+        values = self.v(memory).masked_fill(~visible[..., None], 0).unflatten(-1, (self.attn_heads, self.head_dim))
+        offsets = self.offset_projection(queries).unflatten(-1, (self.attn_heads, self.levels, self.points, 2))
+        weights = self.weight_projection(queries).unflatten(-1, (self.attn_heads, self.levels * self.points))
         weights = weights.softmax(-1)
         if anchors.size(-1) == 4:
             grids = anchors[:, :, None, :, None, :2] + (

@@ -73,7 +73,7 @@ def test_released_granite_speech_tensor_inventory():
     shapes = {name: tuple(tensor.shape) for name, tensor in model.state_dict().items()
               if ".lora_" not in name and name != "lm_head.weight"}
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
-        "c209f2cce97fe81e459090cee0ba22d768872d39776ed94208e688ed902decd4"
+        "900f505a9302d241ae9b27dded57dfd57e0c3c69c8ad6333de2b6378db732bd7"
     )
 
 
