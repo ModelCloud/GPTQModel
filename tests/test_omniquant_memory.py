@@ -88,13 +88,13 @@ def _full_plane_reference(
     scale = torch.clamp((high - low) / maxq, min=_MIN_SCALE, max=_MAX_SCALE)
     zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
     zero = torch.clamp(zero, min=0.0, max=maxq)
-    group_index = (
-        torch.zeros(in_features, dtype=torch.long, device=work.device)
-        if group_size == -1 or group_size >= in_features
-        else torch.arange(in_features, dtype=torch.long, device=work.device) // group_size
-    )
-    scale_col = scale.index_select(1, group_index)
-    zero_col = zero.index_select(1, group_index)
+    def repeat_groups(values):
+        if group_size == -1 or group_size >= in_features:
+            return values.repeat_interleave(in_features, dim=1)
+        return values.repeat_interleave(group_size, dim=1)[:, :in_features]
+
+    scale_col = repeat_groups(scale)
+    zero_col = repeat_groups(zero)
     scaled = work / scale_col
     rounded = torch.round(scaled)
     if learn:
@@ -106,7 +106,7 @@ def _full_plane_reference(
                 torch.maximum(scale, stored_scale),
                 torch.finfo(torch.float16).max,
             )
-            limit = limit.index_select(1, group_index)
+            limit = repeat_groups(limit)
         rounded = torch.clamp(rounded, min=-limit, max=limit)
     codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
     quantized = scale_col * (codes - zero_col)
@@ -214,6 +214,69 @@ def test_tiled_fake_quant_gradients_match_full_plane_reference(monkeypatch):
                     assert torch.equal(left, right)
                 else:
                     torch.testing.assert_close(left, right, rtol=0, atol=tolerance)
+
+
+@pytest.mark.parametrize("path", ["reference", "production"])
+def test_fake_quant_gradients_repeat_bitwise(path):
+    torch.manual_seed(23)
+    out_features, in_features, group_size = 11, 17, 4
+    groups = (in_features + group_size - 1) // group_size
+    for device in ("cpu", "cuda"):
+        if device == "cuda" and not torch.cuda.is_available():
+            continue
+        for dtype in (torch.float32, torch.float64):
+            weight = torch.randn(out_features, in_features, dtype=dtype, device=device)
+            low = torch.rand(out_features, groups, dtype=dtype, device=device)
+            up = torch.rand(out_features, groups, dtype=dtype, device=device)
+            grads = [
+                torch.randn(out_features, in_features, dtype=dtype, device=device),
+                torch.randn(out_features, groups, dtype=dtype, device=device),
+                torch.randn(out_features, groups, dtype=dtype, device=device),
+            ]
+            first = None
+            for _ in range(8):
+                w = weight.detach().clone().requires_grad_(True)
+                lo = low.detach().clone().requires_grad_(True)
+                up_grad = up.detach().clone().requires_grad_(True)
+                if path == "reference":
+                    result = _full_plane_reference(
+                        w,
+                        bits=4,
+                        group_size=group_size,
+                        low_factor=lo,
+                        up_factor=up_grad,
+                        learn=True,
+                        replay_dtype=torch.float16,
+                    )
+                    values = [result[0], result[1], result[2]]
+                else:
+                    result = fake_quant_weight(
+                        w,
+                        bits=4,
+                        group_size=group_size,
+                        low_factor=lo,
+                        up_factor=up_grad,
+                        learn=True,
+                        replay_dtype=torch.float16,
+                    )
+                    values = [result.quantized, result.scales, result.zeros]
+                loss = (
+                    (values[0] * grads[0]).sum()
+                    + (values[1] * grads[1]).sum()
+                    + (values[2] * grads[2]).sum()
+                )
+                loss.backward()
+                observed = (
+                    w.grad.clone(),
+                    lo.grad.clone(),
+                    up_grad.grad.clone(),
+                    *(value.detach().clone() for value in values),
+                )
+                if first is None:
+                    first = observed
+                else:
+                    for expected, actual in zip(first, observed):
+                        assert torch.equal(actual, expected)
 
 
 class _ToyBlock(nn.Module):
