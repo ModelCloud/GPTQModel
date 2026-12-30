@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
-from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
+from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, native_supported
 from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 
 from .._alloc_conf import large_hessian_alloc_hint
@@ -822,8 +822,9 @@ def _move_static_groups(groups, device: torch.device):
 
 #: Largest scratch a column permutation may allocate.  The gather is chunked by
 #: rows, so a wide projection permutes through a bounded buffer instead of a
-#: second full-size copy of its FP32 weight.
-_PERMUTE_CHUNK_VALUES = 8 * 1024 * 1024
+#: second full-size copy of its FP32 weight.  The budget also bounds the
+#: symmetric Hessian gather, where the full matrix and weight are live.
+_PERMUTE_CHUNK_VALUES = 2 * 1024 * 1024
 # Cap the elementwise difference and absolute-value temporaries used by the
 # diagnostic reconstruction error. The values are the same; only the
 # reduction is chunked so a full rows x columns scratch is never allocated.
@@ -1006,7 +1007,29 @@ def recover_damped_hessian_factor(
         if H.device.type in ("cpu", "cuda"):
             # cholesky_inverse permits the factor as its output.
             # Reuse that buffer while keeping H intact for damp retries.
+            native_inverse = native_supported(
+                "cholesky_inverse", cholesky_result, out=cholesky_result
+            )
             linalg_dispatch("cholesky_inverse", cholesky_result, out=cholesky_result)
+            # The native Cholesky kernel returns a fresh tensor. Keep that
+            # path where it runs; the Torch fallback accepts ``out`` and can
+            # finish in place without a second matrix allocation.
+            if native_supported("cholesky", cholesky_result, upper=True):
+                return cholesky_upper(cholesky_result)
+            f_contiguous = (
+                cholesky_result.dim() == 2
+                and cholesky_result.stride() == (1, cholesky_result.shape[0])
+            )
+            if cholesky_result.is_contiguous() and native_inverse:
+                # The native inverse wrote a symmetric matrix in row-major
+                # order. Torch's upper Cholesky on a row-major ``out`` allocates
+                # a full matrix-sized temporary, while its column-major path
+                # runs in place. The transpose view is the same symmetric
+                # matrix and keeps the exact factor bits.
+                upper_view = cholesky_result.mT
+                return cholesky_upper(upper_view, out=upper_view)
+            if cholesky_result.is_contiguous() or f_contiguous:
+                return cholesky_upper(cholesky_result, out=cholesky_result)
             return cholesky_upper(cholesky_result)
         return cholesky_upper(linalg_dispatch("cholesky_inverse", cholesky_result))
 
@@ -3033,6 +3056,29 @@ class GPTQ:
                 and self.H.shape == (self.columns, self.columns)
                 and self.H.device == device
             )
+            reuse_partial = None
+            if (
+                self.H is None
+                and total_samples > 0
+                and self._device_hessian_partials
+                and all(
+                    torch.device(partial_device) == device
+                    and partial.dtype == torch.float32
+                    for partial_device, partial in self._device_hessian_partials.items()
+                )
+            ):
+                first_partial_device = _ordered_partial_devices(
+                    self._device_hessian_partials
+                )[0]
+                reuse_partial = self._device_hessian_partials[first_partial_device]
+                partial_event = self._device_hessian_partial_ready.get(
+                    torch.device(first_partial_device)
+                )
+                if partial_event is not None:
+                    if device.type == "cuda":
+                        torch.cuda.current_stream(device).wait_event(partial_event)
+                    else:
+                        partial_event.synchronize()
 
             cpu_after_oom = reuse_buffer and self.hessian_on_cpu_after_oom
             result_accum: torch.Tensor
@@ -3042,6 +3088,12 @@ class GPTQ:
                     result_accum.mul_(float(previous_samples) / float(total_samples))
                 else:
                     result_accum.zero_()
+            elif reuse_partial is not None:
+                # All live partials already live on the target device, so the
+                # first one can become the normalized Hessian instead of a
+                # separate zero matrix that doubles the transient.
+                result_accum = reuse_partial
+                result_accum.mul_(2.0 / float(total_samples))
             else:
                 try:
                     result_accum = torch.zeros(
@@ -3098,7 +3150,11 @@ class GPTQ:
 
             # GPU workers can finish in a different order after restart. A
             # stable reduction order avoids changing floating-point rounding.
-            reduction_sources = list(self._device_hessian_partials.values())
+            reduction_sources = [
+                partial
+                for partial in self._device_hessian_partials.values()
+                if partial is not reuse_partial
+            ]
             # Reuse one staging buffer instead of allocating a temporary per
             # partial. With P2P enabled the copy is direct GPU-to-GPU; without
             # it the regular ``to(device)`` fallback below still applies.
@@ -3122,6 +3178,8 @@ class GPTQ:
                     reduction_staging = None
             for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
+                if partial is reuse_partial:
+                    continue
                 partial_device = torch.device(partial_device)
                 partial_event = self._device_hessian_partial_ready.get(partial_device)
                 if partial_event is not None:
@@ -4592,14 +4650,13 @@ class GPTQ:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             ordered_energy = _gather_columns(energy, perm)
             try:
-                # Allocate the ordered statistics and bounded scratch before
-                # mutating W so the CPU retry starts with natural-order inputs.
+                # Keep the natural-order Hessian available until every gather
+                # succeeds so the CPU retry can rebuild the same ordering.
                 H_permuted = gather_symmetric_permutation(self.H, perm)
                 correction_permuted = (
                     None if qronos_correction is None else
                     gather_symmetric_permutation(qronos_correction, perm)
                 )
-                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -4620,8 +4677,8 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                _apply_column_permutation(W, perm, W_scratch, W_chunk)
-                del W_scratch
+                # ``self.H`` owns the permuted Hessian now, so the natural-order
+                # matrix is released before the weight scratch is allocated.
                 self.H = H_permuted
                 qronos_correction = correction_permuted
                 del correction_permuted
@@ -4629,6 +4686,26 @@ class GPTQ:
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
                 del H_permuted
+                try:
+                    W_scratch, W_chunk = _permutation_scratch(W)
+                except RuntimeError as exc:
+                    if W.device.type != "cuda" or not _is_memory_allocation_failure(exc):
+                        raise
+                    self.log_cpu_fallback("Hessian permutation", W.device)
+                    self._disable_shared_hessian_cache()
+                    cpu_fallback_used = True
+                    cpu_device = torch.device("cpu")
+                    perm = perm.to(device=cpu_device)
+                    W = W.to(device=cpu_device)[:, perm]
+                    self.H = self.H.to(device=cpu_device)
+                    if qronos_correction is not None:
+                        qronos_correction = qronos_correction.to(device=cpu_device)
+                    self._fit_weight_params(W, energy=ordered_energy)
+                    if self.qcfg.static_groups:
+                        scale, zero = _move_static_groups(groups, cpu_device)
+                else:
+                    _apply_column_permutation(W, perm, W_scratch, W_chunk)
+                    del W_scratch
             invperm = torch.argsort(perm, stable=True)
 
         elif self.qcfg.act_group_aware and use_hessian:
@@ -4652,7 +4729,6 @@ class GPTQ:
                     None if qronos_correction is None else
                     gather_symmetric_permutation(qronos_correction, final_perm)
                 )
-                W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
@@ -4673,14 +4749,34 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
-                _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
-                del W_scratch
+                # See the desc_act branch: release the natural-order Hessian
+                # before allocating the weight-permutation scratch.
                 self.H = H_permuted
                 qronos_correction = correction_permuted
                 del correction_permuted
                 # See the desc_act branch: drop the local so only ``self.H``
                 # references the Hessian (#5717).
                 del H_permuted
+                try:
+                    W_scratch, W_chunk = _permutation_scratch(W)
+                except RuntimeError as exc:
+                    if W.device.type != "cuda" or not _is_memory_allocation_failure(exc):
+                        raise
+                    self.log_cpu_fallback("act-group Hessian permutation", W.device)
+                    self._disable_shared_hessian_cache()
+                    cpu_fallback_used = True
+                    cpu_device = torch.device("cpu")
+                    final_perm = final_perm.to(device=cpu_device)
+                    W = W.to(device=cpu_device)[:, final_perm]
+                    self.H = self.H.to(device=cpu_device)
+                    if qronos_correction is not None:
+                        qronos_correction = qronos_correction.to(device=cpu_device)
+                    self._fit_weight_params(W, energy=ordered_energy)
+                    if self.qcfg.static_groups:
+                        scale, zero = _move_static_groups(groups, cpu_device)
+                else:
+                    _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
+                    del W_scratch
 
         # Column order the block pass sees, for rebuilding ``W`` on retry.
         block_column_perm = None

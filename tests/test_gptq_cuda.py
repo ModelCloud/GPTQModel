@@ -421,3 +421,67 @@ def test_hessian_permutation_oom_fallback_permutes_w_once(monkeypatch, ordering)
     expected_w = weight[:, perm.cpu()]
     torch.testing.assert_close(injected["H_permuted"].cpu(), expected_h, rtol=0, atol=0)
     torch.testing.assert_close(fallback_w[0].cpu(), expected_w, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("ordering", ["desc_act", "act_group_aware"])
+def test_weight_scratch_oom_falls_back_after_hessian_permutation(
+    monkeypatch, ordering,
+):
+    """A failure allocating W's scratch must still finish with the permuted H."""
+
+    device = torch.device("cuda:0")
+    columns, rows, group_size = 64, 8, 16
+    torch.manual_seed(20261230)
+    weight = torch.randn(rows, columns)
+    inputs = torch.randn(1, 128, columns) * torch.linspace(0.1, 4.0, columns)
+
+    layer = torch.nn.Linear(columns, rows, bias=False, device=device)
+    layer.weight.data.copy_(weight.to(device))
+    qcfg = QuantizeConfig(
+        bits=4,
+        group_size=group_size,
+        desc_act=ordering == "desc_act",
+        act_group_aware=ordering == "act_group_aware",
+    )
+    task = GPTQ(layer, qcfg=qcfg)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(inputs.to(device), None)
+    task.finalize_hessian(device)
+
+    original_scratch = gptq_module._permutation_scratch
+    original_gather = gptq_module.gather_symmetric_permutation
+    original_find_params = task.quantizer.find_params
+    captured = {}
+    fallback_w = []
+
+    def gather(matrix, perm):
+        if "perm" not in captured and matrix is task.H:
+            captured["perm"] = perm.detach().clone()
+        return original_gather(matrix, perm)
+
+    def scratch(tensor):
+        if (
+            "raised" not in captured
+            and tuple(tensor.shape) == (rows, columns)
+        ):
+            captured["raised"] = True
+            raise RuntimeError("CUDA out of memory")
+        return original_scratch(tensor)
+
+    def find_params(x, *args, **kwargs):
+        if "raised" in captured and not fallback_w:
+            fallback_w.append(x.detach().clone())
+        return original_find_params(x, *args, **kwargs)
+
+    monkeypatch.setattr(gptq_module, "_permutation_scratch", scratch)
+    monkeypatch.setattr(gptq_module, "gather_symmetric_permutation", gather)
+    monkeypatch.setattr(task.quantizer, "find_params", find_params)
+    task.quantize()
+
+    assert "raised" in captured, "the weight scratch allocation was never reached"
+    assert "perm" in captured, "the Hessian permutation was never captured"
+    assert fallback_w, "the CPU fallback never refit the quantizer"
+    assert fallback_w[0].device.type == "cpu"
+    expected_w = weight[:, captured["perm"].cpu()]
+    torch.testing.assert_close(fallback_w[0], expected_w, rtol=0, atol=0)
