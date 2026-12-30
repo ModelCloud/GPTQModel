@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.layoutlm import LayoutLMQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.layoutlm.configuration import LayoutLMConfig
+from gptqmodel.models.ports.layoutlm.modeling import LayoutLMModel
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+TINY = {"vocab_size": 64, "hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4, "num_hidden_layers": 2}
+TARGETS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
+           "intermediate.up", "output.down"}
+
+
+def test_layoutlm_release():
+    config = LayoutLMConfig.load(Path(__file__).parents[1] / "fixtures/ports/layoutlm")
+    with torch.device("meta"):
+        model = LayoutLMModel(config)
+    assert len(model.state_dict()) == 203
+    assert len(model.layoutlm.encoder.layer) == 12
+    assert model.layoutlm.embeddings.h_position_embeddings.weight.shape == (1024, 768)
+    plan = ModulePlan.from_tree(LayoutLMQModel.module_tree)
+    for layer in model.layoutlm.encoder.layer:
+        owners = {k.rpartition(".")[0] for k in layer.state_dict()}
+        assert {k for k in owners if plan.find(k).quantize} == TARGETS
+        assert owners - TARGETS == {"attention.output.LayerNorm", "output.LayerNorm"}
+
+
+def _row(index):
+    return {
+        "input_ids": torch.tensor([[1, index, 2, 0]]),
+        "attention_mask": torch.tensor([[1, 1, 1, 0]]),
+        "bbox": torch.tensor([[[0, 0, 0, 0], [5, index, 123, 80], [1000] * 4, [0] * 4]]),
+    }
+
+
+def test_layoutlm_boxes_and_positions():
+    import transformers
+
+    ref = transformers.LayoutLMModel(transformers.LayoutLMConfig(**TINY, attn_implementation="eager")).eval()
+    native = LayoutLMModel(LayoutLMConfig(**TINY, attn_implementation="eager")).eval()
+    key = LayoutLMQModel.checkpoint_key_for_load
+    native.load_state_dict({key(f"layoutlm.{name}"): weight for name, weight in ref.state_dict().items()})
+    row = _row(3)
+    row["token_type_ids"] = torch.tensor([[0, 1, 1, 0]])
+    row["position_ids"] = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        actual = native(**row)
+        expected = ref(**row)
+        torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state)
+        torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+        plain = native(**dict(row, bbox=None))
+        assert not torch.allclose(actual.last_hidden_state, plain.last_hidden_state)
+        zero = native(**dict(row, bbox=torch.zeros_like(row["bbox"])))
+        torch.testing.assert_close(plain.last_hidden_state, zero.last_hidden_state)
+        for bad in (torch.zeros(1, 4, 3), torch.tensor([5, 0, 4, 8]).expand(1, 4, 4), row["bbox"] + 24):
+            with pytest.raises(ValueError, match="bbox"):
+                native(**dict(row, bbox=bad))
+    with pytest.raises(ValueError, match="base document"):
+        LayoutLMConfig(architectures=["LayoutLMForTokenClassification"])
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_layoutlm_reload(tmp_path, recipe):
+    native = LayoutLMModel(LayoutLMConfig(**TINY)).eval()
+    state = native.state_dict()
+    state["layoutlm.embeddings.word_embeddings.weight"] = state.pop("layoutlm.embeddings.token_embedding.weight")
+    native.save(tmp_path, state_dict=state)
+    (tmp_path / "vocab.txt").write_text("[PAD]\n[CLS]\n[SEP]\n[UNK]\n[MASK]\ntotal\n")
+    (tmp_path / "tokenizer_config.json").write_text('{"tokenizer_class":"BertTokenizer"}')
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
+               "hub": HubConfig(offline=True)}
+    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [_row(i) for i in range(5, 9)]
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, device="cpu", **options)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"layoutlm.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        actual = packed.model(**rows[0])
+        assert actual.last_hidden_state.isfinite().all()
+        torch.testing.assert_close(actual.last_hidden_state, loaded.model(**rows[0]).last_hidden_state, rtol=0, atol=0)
+        torch.testing.assert_close(packed.model.get_input_embeddings().weight, native.get_input_embeddings().weight.bfloat16())
+        torch.testing.assert_close(packed.model.layoutlm.embeddings.w_position_embeddings.weight,
+                                   native.layoutlm.embeddings.w_position_embeddings.weight.bfloat16())
