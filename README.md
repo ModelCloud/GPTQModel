@@ -62,7 +62,7 @@
   | Panoptic segmentation | [DETR panoptic](docs/supported-models.md#detr-panoptic) |
   | Semantic segmentation | [BEiT Base ADE20K](docs/supported-models.md#beit-base-ade20k), [DeepLabV3 MobileViT Small](docs/supported-models.md#deeplabv3-mobilevit-small), [DPT Large ADE20K](docs/supported-models.md#dpt-large-ade20k), [Mask2Former Swin Tiny](docs/supported-models.md#mask2former-swin-tiny), [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny), [SegFormer B0](docs/supported-models.md#segformer-b0), [UperNet ConvNeXt Tiny](docs/supported-models.md#upernet-convnext-tiny) |
   | Human pose estimation | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple), [ViTPose++ Small](docs/supported-models.md#vitpose-small) |
-  | Promptable segmentation | [SAM ViT-B](docs/supported-models.md#sam-vit-b) |
+  | Promptable segmentation | [SAM ViT-B](docs/supported-models.md#sam-vit-b), [SAM 2.1 Hiera Tiny](docs/supported-models.md#sam-21-hiera-tiny) |
   | Image matting | [ViTMatte Small](docs/supported-models.md#vitmatte-small) |
   | Keypoint matching | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint), [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large), [GLPN KITTI](docs/supported-models.md#glpn-kitti), [ZoeDepth NYU](docs/supported-models.md#zoedepth-nyu) |
@@ -702,6 +702,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [GLPN KITTI](docs/supported-models.md#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple), [ViTPose++ Small](docs/supported-models.md#vitpose-small) | `vitpose` |
 | [SAM ViT-B](docs/supported-models.md#sam-vit-b) | `sam` |
+| [SAM 2.1 Hiera Tiny](docs/supported-models.md#sam-21-hiera-tiny) | `sam2_video` |
 | [ViTMatte Small](docs/supported-models.md#vitmatte-small) | `vitmatte` |
 | [DPT Large](docs/supported-models.md#dpt-large), [DPT Large ADE20K](docs/supported-models.md#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](docs/supported-models.md#zoedepth-nyu) | `zoedepth` |
