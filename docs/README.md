@@ -293,6 +293,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
+- [Gated delta and unit-lower solve scratch](kernel-scratch-lifecycle.md#gated-delta-and-unit-lower-solve-scratch)
 - [Vendored Mamba and causal-conv1d reference scratch](kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch)
 - [Cholesky inverse in-place workspace](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace)
 - [CUDA and HIP linear algebra](gpu-linalg.md)
