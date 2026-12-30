@@ -398,10 +398,19 @@ class _ScopedProjectionLora(_ProjectionLora):
 
 def _eligible_selection(modules):
     from ..adapter.adapter import Lora
+    from ..adapter.manager import _WeightedLora
 
     for module in modules:
         adapter = module.adapter
-        if type(adapter) is not Lora or not _frozen_lora(adapter):
+        if type(adapter) is _WeightedLora:
+            # The manager validates coefficients and fixes summation order.
+            # Recheck every live operand: one term may have become trainable
+            # since the request snapshot was captured.
+            if not adapter.terms or any(
+                type(term) is not Lora or not _frozen_lora(term) for term, _ in adapter.terms
+            ):
+                return False
+        elif type(adapter) is not Lora or not _frozen_lora(adapter):
             return False
     return True
 
@@ -879,7 +888,7 @@ class _FusionGroup:
                 or torch.nn.modules.module._global_forward_pre_hooks
                 or torch.nn.modules.module._global_forward_hooks):
             return None
-        # Base, partial and mixture requests take the native path. Never
+        # Base, partial and segmented requests take the native path. Never
         # publish request-local adapters in the shared executor.
         if (self.decision.family == "expert_gate_up" and "_adapter_binding" in vars(self.modules[0])
                 and not _eligible_selection(self.modules)):

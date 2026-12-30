@@ -194,7 +194,7 @@ conservatively excluded; that restriction does not apply to the validated native
 Marlin executor. Projection and offload hooks and online projection rotation
 disable fusion.
 
-### Static LoRA and routed expert execution
+### LoRA and routed expert execution
 
 Torch GPTQ projections can share a base multiplication when every sibling
 has a frozen, materialized LoRA adapter. The executor splits the wide base
@@ -211,10 +211,16 @@ decision with `plan.print()` before generating tokens.
 For named adapters, register both projections with the same adapter manager
 before planning. Enable fusion once outside the request scope. Each call
 within `with model.adapters.use("name"):` resolves the current gate and up
-adapters without storing them in the packed executor. The group runs fused
-only when both resolve to individual frozen LoRA adapters. Base requests,
-partial selections, weighted mixtures and segmented adapters use the native
-expert projections. An installed group can therefore have zero fused calls.
+adapters without storing them in the packed executor. A weighted request
+such as `with model.adapters.use({"red": 0.5, "blue": -0.25}):` uses the
+same packed base. Each projection applies its terms in the manager's order,
+keeping the accumulator wide until the last update.
+
+The selected adapters together must cover both projections. Gate and up
+may have different numbers of terms. Every term must be a frozen,
+materialized LoRA. Base requests, incomplete coverage, trainable terms
+and segmented adapters use the native expert projections. An installed
+group can therefore have zero fused calls.
 
 The planner expands the declared expert index over each live module list.
 Set an exact override such as `"model.layers.0.mlp.experts.1": False` to

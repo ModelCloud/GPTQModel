@@ -1165,11 +1165,11 @@ def test_routed_static_lora_fuses_only_with_expert_override(dtype, device, famil
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @torch.no_grad()
-def test_routed_scoped_lora_keeps_packed_base_across_selections(device):
+def test_routed_scoped_lora_keeps_packed_base_across_selections(device, dtype):
     from gptqmodel.adapter.adapter import Lora
 
-    dtype = torch.float16
     source, _ = _wrapper(dtype=dtype, device=device)
     definition, model = _routed_model("klear")
     model.eval().to(device=device, dtype=dtype)
@@ -1188,7 +1188,8 @@ def test_routed_scoped_lora_keeps_packed_base_across_selections(device):
         }, dtype=dtype)
 
     ids = torch.tensor([[1, 2, 3, 4]], device=device)
-    selections = ("red", "blue", None, "partial", {"blue": 0.5, "red": 0.5})
+    selections = ("red", "blue", {"blue": 0.5, "red": -0.25}, {"partial": 2, "blue": 1},
+                  None, "partial", {"partial": -1.5})
     expected = []
     for selection in selections:
         with manager.use(selection):
@@ -1201,11 +1202,61 @@ def test_routed_scoped_lora_keeps_packed_base_across_selections(device):
         torch.testing.assert_close(model(ids).logits, expected[0])
         packed = group.packed
         assert packed is not None and group.calls == 1
-        for selection, logits in zip(selections[1:], expected[1:], strict=True):
+        for selection, logits, calls in zip(selections[1:], expected[1:], (2, 3, 4, 4, 4, 4), strict=True):
             with manager.use(selection):
                 torch.testing.assert_close(model(ids).logits, logits)
-                assert group.packed is packed and group.calls == 2
+                assert group.packed is packed and group.calls == calls
         manager.unload("red")
         torch.testing.assert_close(model(ids).logits, expected[0])
         # Native CUDA calls may refresh operand metadata and require a rebuild.
-        assert group.calls == 3
+        assert group.calls == 5
+
+
+@torch.no_grad()
+def test_routed_weighted_lora_wide_cancellation_and_live_mutation():
+    from contextvars import copy_context
+
+    from gptqmodel.adapter.adapter import Lora
+
+    source, _ = _wrapper()
+    definition, model = _routed_model("klear")
+    model.eval().half()
+    expert = model.model.layers[0].mlp.experts[0]
+    for name in ("gate", "up"):
+        module = getattr(source.model.model.layers[0].mlp, name)
+        module.scales.zero_()
+        module.bias = torch.full((module.out_features,), 80001.0)
+        setattr(expert, name, module)
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    manager = wrapper.adapters
+    for name in ("a", "b"):
+        manager.register(name, {
+            f"model.layers.0.mlp.experts.0.{projection}": Lora(
+                rank=1, lora_A=torch.full((64, 1), 625.0), lora_B=torch.ones(1, 128),
+            )
+            for projection in ("gate", "up")
+        }, dtype=torch.float16)
+    snapshot = manager.snapshot({"a": 1, "b": -3})
+    x = torch.ones(1, 64, dtype=torch.float16)
+    with manager.use({"a": -1.5}):
+        other_request = copy_context()
+    with snapshot.use():
+        (group,) = wrapper.fuse(overrides={"expert_gate_up": True}).groups
+        # 80001 + 40000 - 120000 must narrow only after the final update.
+        for result in group.execute(x):
+            torch.testing.assert_close(result, torch.ones_like(result), rtol=0, atol=0)
+        with pytest.raises(RuntimeError, match="activation dtype"):
+            group.execute(x.bfloat16())
+        manager.unload("b")
+        for result in other_request.run(group.execute, x):
+            torch.testing.assert_close(result, torch.full_like(result, 20001), rtol=0, atol=0)
+        with manager.use(None):
+            assert group.execute(x) is None
+        operand = expert.up.adapter.terms[1][0].lora_B
+        operand.requires_grad_(True)
+        assert group.execute(x) is None
+        operand.requires_grad_(False)
+        operand.fill_(0.5)
+        gate, up = group.execute(x)
+        torch.testing.assert_close(gate, torch.ones_like(gate), rtol=0, atol=0)
+        torch.testing.assert_close(up, torch.full_like(up, 60001), rtol=0, atol=0)
