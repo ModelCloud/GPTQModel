@@ -30,6 +30,10 @@ _CODE_DTYPES = (
     torch.int64,
 )
 _DECODE_TILE_VALUES = 1 << 20
+# Code values per row chunk in pack/unpack and validation.  Bounds the int64
+# and bool temporaries while keeping the public packed output unchanged.
+_PACK_TILE_VALUES = 1 << 22
+_UNPACK_TILE_VALUES = 1 << 20
 
 
 def _validate_positive_int(value, name: str) -> int:
@@ -82,8 +86,11 @@ def validate_codes(codes, out_features, in_features, bits) -> None:
     if tuple(codes.shape) != (out_features, in_features):
         raise ValueError(f"SqueezeLLM codes must have shape {(out_features, in_features)}, got {tuple(codes.shape)}.")
     limit = 1 << bits
-    if bool(((codes < 0) | (codes >= limit)).any()):
-        raise ValueError(f"SqueezeLLM {bits}-bit codes must be in [0, {limit - 1}].")
+    chunk_rows = max(1, min(out_features, _PACK_TILE_VALUES // max(1, in_features)))
+    for start in range(0, out_features, chunk_rows):
+        chunk = codes[start : min(start + chunk_rows, out_features)]
+        if bool(((chunk < 0) | (chunk >= limit)).any()):
+            raise ValueError(f"SqueezeLLM {bits}-bit codes must be in [0, {limit - 1}].")
 
 
 def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -99,30 +106,36 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
 
     padded = padded_in_features(in_features)
     blocks = padded // 32
-    padded_codes = torch.zeros((out_features, padded), dtype=torch.int64, device=codes.device)
-    padded_codes[:, :in_features] = codes.to(torch.int64)
-    codes_blocks = padded_codes.reshape(out_features, blocks, 32).permute(1, 0, 2)
+    packed = torch.empty((blocks * bits, out_features), dtype=PACK_DTYPE, device=codes.device)
+    chunk_rows = max(1, min(out_features, _PACK_TILE_VALUES // max(1, padded)))
+    for start in range(0, out_features, chunk_rows):
+        stop = min(start + chunk_rows, out_features)
+        rows = stop - start
+        padded_codes = torch.zeros((rows, padded), dtype=torch.int64, device=codes.device)
+        padded_codes[:, :in_features] = codes[start:stop]
+        codes_blocks = padded_codes.reshape(rows, blocks, 32).permute(1, 0, 2)
 
-    # A block of 32 codes occupies exactly ``bits`` 32-bit words.
-    words = torch.zeros((blocks, bits, out_features), dtype=torch.int64, device=codes.device)
-    for index in range(32):
-        value = codes_blocks[:, :, index]
-        offset = index * bits
-        word_index = offset // 32
-        shift = offset % 32
-        if shift + bits <= 32:
-            words[:, word_index, :] |= value << shift
-        else:
-            words[:, word_index, :] |= (value << shift) & 0xFFFFFFFF
-            words[:, word_index + 1, :] |= value >> (32 - shift)
+        # A block of 32 codes occupies exactly ``bits`` 32-bit words.
+        words = torch.zeros((blocks, bits, rows), dtype=torch.int64, device=codes.device)
+        for index in range(32):
+            value = codes_blocks[:, :, index]
+            offset = index * bits
+            word_index = offset // 32
+            shift = offset % 32
+            if shift + bits <= 32:
+                words[:, word_index, :] |= value << shift
+            else:
+                words[:, word_index, :] |= (value << shift) & 0xFFFFFFFF
+                words[:, word_index + 1, :] |= value >> (32 - shift)
 
-    unsigned = words.reshape(blocks * bits, out_features) & 0xFFFFFFFF
-    signed = torch.where(
-        unsigned >= 0x80000000,
-        unsigned - 0x100000000,
-        unsigned,
-    )
-    return signed.to(PACK_DTYPE)
+        unsigned = words.reshape(blocks * bits, rows) & 0xFFFFFFFF
+        signed = torch.where(
+            unsigned >= 0x80000000,
+            unsigned - 0x100000000,
+            unsigned,
+        )
+        packed[:, start:stop] = signed.to(PACK_DTYPE)
+    return packed
 
 
 def unpack_codes(
@@ -150,20 +163,27 @@ def unpack_codes(
 
     padded = padded_in_features(in_features)
     blocks = padded // 32
-    unsigned = packed.to(torch.int64) & 0xFFFFFFFF
-    words = unsigned.reshape(blocks, bits, out_features)
     mask = (1 << bits) - 1
     codes = torch.empty((out_features, in_features), dtype=torch.int64, device=packed.device)
-    for index in range(min(32, in_features)):
-        offset = index * bits
-        word_index = offset // 32
-        shift = offset % 32
-        if shift + bits <= 32:
-            code = (words[:, word_index, :] >> shift) & mask
-        else:
-            code = ((words[:, word_index, :] >> shift) | (words[:, word_index + 1, :] << (32 - shift))) & mask
-        max_blocks = (in_features - 1 - index) // 32 + 1
-        codes[:, index::32] = code[:max_blocks].transpose(0, 1)
+    chunk_rows = max(1, min(out_features, _UNPACK_TILE_VALUES // max(1, expected_words)))
+    for start in range(0, out_features, chunk_rows):
+        stop = min(start + chunk_rows, out_features)
+        rows = stop - start
+        unsigned = packed[:, start:stop].to(torch.int64) & 0xFFFFFFFF
+        words = unsigned.reshape(blocks, bits, rows)
+        for index in range(min(32, in_features)):
+            offset = index * bits
+            word_index = offset // 32
+            shift = offset % 32
+            if shift + bits <= 32:
+                code = (words[:, word_index, :] >> shift) & mask
+            else:
+                code = (
+                    (words[:, word_index, :] >> shift)
+                    | (words[:, word_index + 1, :] << (32 - shift))
+                ) & mask
+            max_blocks = (in_features - 1 - index) // 32 + 1
+            codes[start:stop, index::32] = code[:max_blocks].transpose(0, 1)
     return codes
 
 

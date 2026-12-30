@@ -12,6 +12,8 @@ selection) uses native Metal kernels that unrank the packed shell indices and
 fuse the block dot product for short token batches. The portable Torch decoder
 shares `TetraLinear.forward`; its transient scratch and release flow are
 documented in [Tetra and LLVQ portable forward scratch](kernel-scratch-lifecycle.md#tetra-and-llvq-portable-forward-scratch).
+Packed-word decode batches and quiet-column scaling use bounded word and
+column chunks; see [Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch).
 
 To search all eleven shell radii, override the LLVQ codebook search:
 

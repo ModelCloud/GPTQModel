@@ -19,6 +19,8 @@ SHAPE_COUNT = 111043117458001
 GAIN_BIT = 1 << 47
 COSET_BUCKET_SHIFT = 35
 WEIGHTS = (0, 8, 12, 16, 24)
+_COLUMN_SCALE_ROW_CHUNK = 1024
+_COLUMN_SCALE_COL_CHUNK = 512
 LLVQ_SEARCH = {
     "fast": {"shells": (12, 6), "candidates": 1},
     "balanced": {"shells": (12, 11, 9, 6), "candidates": 4},
@@ -33,18 +35,38 @@ def llvq_column_scales(weight: torch.Tensor) -> torch.Tensor:
     hide an otherwise near-zero column from an RMS statistic. Normalize each
     row first so high-gain output rows do not determine the input scales.
     """
-    normalized = weight.abs()
+    rows, cols = weight.shape
     tiny = torch.finfo(weight.dtype).tiny
-    row_peak = normalized.amax(dim=1, keepdim=True)
-    live_rows = row_peak[:, 0] != 0
-    column_peak = normalized.amax(dim=0)
-    normalized.div_(row_peak.clamp_min(tiny))
-    normalized.div_(normalized.square().mean(dim=1, keepdim=True).sqrt().clamp_min(tiny))
-    if not bool(live_rows.all()):
-        normalized = normalized[live_rows]
-        if normalized.shape[0] == 0:
-            return weight.new_ones((weight.shape[1],))
-    typical = normalized.median(dim=0).values
+    row_peak = torch.empty(rows, dtype=weight.dtype, device=weight.device)
+    row_rms = torch.empty(rows, dtype=weight.dtype, device=weight.device)
+    column_peak = torch.zeros(cols, dtype=weight.dtype, device=weight.device)
+    row_chunk = max(1, _COLUMN_SCALE_ROW_CHUNK)
+    for start in range(0, rows, row_chunk):
+        stop = min(start + row_chunk, rows)
+        block = weight[start:stop].abs()
+        peak = block.amax(dim=1)
+        row_peak[start:stop] = peak
+        column_peak = torch.maximum(column_peak, block.amax(dim=0))
+        normalized = block.div_(peak.clamp_min(tiny).unsqueeze(1))
+        row_rms[start:stop] = (
+            normalized.square().mean(dim=1).sqrt().clamp_min(tiny)
+        )
+        del block, normalized
+    live_rows = row_peak != 0
+    live_count = int(live_rows.sum().item())
+    if live_count == 0:
+        return weight.new_ones((cols,))
+    col_chunk = max(1, _COLUMN_SCALE_COL_CHUNK)
+    typical = torch.empty(cols, dtype=weight.dtype, device=weight.device)
+    for start in range(0, cols, col_chunk):
+        stop = min(start + col_chunk, cols)
+        block = weight[:, start:stop].abs()
+        block.div_(row_peak.clamp_min(tiny).unsqueeze(1))
+        block.div_(row_rms.unsqueeze(1))
+        if live_count != rows:
+            block = block[live_rows]
+        typical[start:stop] = block.median(dim=0).values
+        del block
     positive_typical = typical[typical > 0]
     if positive_typical.numel() == 0:
         return torch.ones_like(typical)
@@ -205,8 +227,15 @@ def llvq_decode_words(words, scales, gains, tables, *, dtype=torch.float32):
             shape = words[start:stop] & (GAIN_BIT - 1)
             coset = torch.searchsorted(tables.offsets[1:], shape, right=True)
             points = _walk(tables, coset, rank=shape - tables.offsets[coset])
-        direction = torch.nn.functional.normalize(points.to(dtype), dim=1)
-        decoded[start:stop] = direction * (scales[start:stop] * gains[gain[start:stop]])[:, None]
+        if points.dtype != dtype:
+            points = points.to(dtype)
+        # The normalized direction is scratch for this chunk only.  Divide in
+        # place and fold the block scale before the copy so no second full
+        # chunk-sized float plane is allocated.
+        norm = points.norm(2, dim=1, keepdim=True).clamp_min(1e-12)
+        points.div_(norm)
+        points.mul_((scales[start:stop] * gains[gain[start:stop]]).unsqueeze(1))
+        decoded[start:stop] = points
     return decoded, gain
 
 

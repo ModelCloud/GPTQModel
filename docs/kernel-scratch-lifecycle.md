@@ -3900,6 +3900,171 @@ noise floor.  The regression is
 On the unmodified base both new FP16/BF16 bounds and both tiled epilogue
 bounds fail (six failures, with the FP32 control passing).
 
+## Tetra, LLVQ and SqueezeLLM codec scratch
+
+The Tetra and LLVQ codecs previously expanded every packed word into full
+length word-field and `[N, 3, 8]` coordinate planes before writing the returned
+point or weight matrix.  A 4096 x 4096 layer decode therefore held about
+944 MiB of transient CUDA scratch beside its outputs, and the trellis encoder
+held all candidate paths at once.  SqueezeLLM packing built full int64 padded
+codes, words, unsigned and signed planes, and LLVQ column equalization built
+full normalized and squared planes.
+
+The codec paths now bound those intermediates while keeping the same arithmetic
+order and bitwise outputs.  Tetra decoding processes bounded word chunks,
+builds the flat table index in place and writes points/weights directly into
+the returned planes.  Weight-only decode reuses its output plane as the point
+buffer.  Tetra encoding bounds the search to a block and configuration chunk,
+gathers pattern costs in 16-byte blocks and joins the trellis in eight-state
+blocks with the first-path tie order preserved.  SqueezeLLM pack/unpack and
+code validation process bounded output-row chunks.  LLVQ column equalization
+computes row statistics in row chunks and medians in column chunks; LLVQ
+decode normalizes and scales its batch in place instead of allocating a second
+full batch plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old Tetra decode"]
+        W1["N packed words"] --> F1["full N word fields"]
+        F1 --> C1["full N x 3 x 8 coordinates"]
+        C1 --> P1["int64 points plus float copy and scale"]
+        P1 --> O1["points and weights"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New Tetra decode"]
+        W2["N packed words"] --> B2["word block"]
+        B2 --> F2["int32 word fields"]
+        F2 --> G2["in-place flat index"]
+        G2 --> O2["write points and weights"]
+        O2 --> C2["chunk scratch released"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLDENC["Old Tetra encode"]
+        X1["all blocks x all configs"] --> S1["rows x 128 x 8 section gather"]
+        S1 --> M1["rows x 64 x 16 middle paths"]
+        M1 --> J1["rows x 2 x 2 x 64 x 16 join"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWENC["New Tetra encode"]
+        X2["block chunk"] --> C2["configuration chunk"]
+        C2 --> S2["pattern block 16 section costs"]
+        S2 --> J2["state block 8 join"]
+        J2 --> B2["running best by flat index"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph OLDPACK["Old SqueezeLLM pack"]
+        C1["codes N x K"] --> V1{"codes in range?"}
+        V1 -->|no| E1["raise ValueError"]
+        V1 -->|yes| P1["full padded int64 N x padded"]
+        P1 --> W1["full words, unsigned and signed int64 planes"]
+        W1 --> R1["int32 packed result"]
+    end
+    classDef fail fill:#fdd,stroke:#c00,color:#900
+    class E1 fail
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWPACK["New SqueezeLLM pack"]
+        C2["codes N x K"] --> V2{"codes in range?"}
+        V2 -->|no| E2["raise ValueError"]
+        V2 -->|yes| R2["row chunk"]
+        R2 --> P2["padded int64 chunk"]
+        P2 --> W2["words chunk"]
+        W2 --> R3["write int32 columns"]
+    end
+    classDef fail fill:#fdd,stroke:#c00,color:#900
+    class E2 fail
+```
+
+```mermaid
+flowchart LR
+    subgraph OLDLLVQ["Old LLVQ column scales and decode"]
+        A1["weight N x K"] --> N1["full abs, normalized and squared planes"]
+        N1 --> M1["full column median"]
+        D1["decode batch"] --> V1{"valid shell and gain?"}
+        V1 -->|no| E1["raise ValueError"]
+        V1 -->|yes| E1b["normalize copy and scaled copy"]
+    end
+    classDef fail fill:#fdd,stroke:#c00,color:#900
+    class E1 fail
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWLLVQ["New LLVQ column scales and decode"]
+        A2["weight N x K"] --> R2["row chunk statistics"]
+        R2 --> C2["column chunk normalize and median"]
+        D2["decode batch"] --> V2{"valid shell and gain?"}
+        V2 -->|no| E2["raise ValueError"]
+        V2 -->|yes| E2b["normalize in place"]
+        E2b --> F2["scale in place and copy"]
+    end
+    classDef fail fill:#fdd,stroke:#c00,color:#900
+    class E2 fail
+```
+
+Measured with `python -m scripts.bench_codec_scratch --device cuda:0 --iters 3
+--rounds 4 --warmup 1` on 2026-12-30 with `/root/venv/bin/python`, PyTorch
+`2.15.0+cu132`, Triton `3.9.0`, an RTX 4090 (`CUDA_VISIBLE_DEVICES=1`,
+SM89) and a shared host (load average 36-48; GPU idle at measurement).
+Peaks are CUDA allocator deltas above the resident inputs and packed buffers
+in MiB; latencies are alternating A/B medians in milliseconds with the 3.0%
+noise floor reported by `scripts/bench_ab.py`.  Both arms are in one process
+and every output is checked bitwise before timing.
+
+| Workload | Before peak | After peak | Before median | After median | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tetra decode words, 1024-row tile | 236.2 MiB | 134.0 MiB | 0.637 ms | 0.548 ms | -43% / 1.16x faster |
+| Tetra decode weights, tile | 34.0 MiB | 30.3 MiB | 11.825 ms | 1.483 ms | -11% / 7.97x faster |
+| Tetra decode words, full layer | 944.7 MiB | 321.0 MiB | 3.366 ms | 1.869 ms | -66% / 1.80x faster |
+| Tetra decode weights, full layer | 136.0 MiB | 78.3 MiB | 46.291 ms | 5.301 ms | -42% / 8.73x faster |
+| Tetra encode blocks, 16384 blocks | 861.0 MiB | 262.6 MiB | 64.909 ms | 57.696 ms | -69% / 1.13x faster |
+| Tetra encode blocks, 65536 blocks | 3444.1 MiB | 291.1 MiB | 210.012 ms | 231.715 ms | -92% / 0.91x |
+| SqueezeLLM pack, 4096 x 4096 4-bit | 256.0 MiB | 88.0 MiB | 1.767 ms | 2.038 ms | -66% / 0.87x |
+| SqueezeLLM pack, 8192 x 4096 4-bit | 512.0 MiB | 96.0 MiB | 5.006 ms | 4.047 ms | -81% / 1.24x faster |
+| LLVQ column scales, 4096 x 4096 BF16 | 80.0 MiB | 24.0 MiB | 2.496 ms | 2.831 ms | -70% / 0.88x |
+| LLVQ column scales, 4096 x 4096 FP32 | 160.0 MiB | 48.1 MiB | 4.045 ms | 3.861 ms | -70% / 1.05x |
+| LLVQ decode words, tile | 66.0 MiB | 35.3 MiB | 0.306 ms | 0.305 ms | -46% / 1.00x |
+| LLVQ decode words, full layer | 142.3 MiB | 118.3 MiB | 1.056 ms | 1.032 ms | -17% / 1.02x |
+
+The end-to-end portable forward uses these decoders in its row tiles.  On a
+4096 x 4096 Tetra or LLVQ layer, FP16 activation rows:
+
+| Forward | Rows | Before peak | After peak | Before median | After median | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tetra | 1 | 238.2 MiB | 136.0 MiB | 2.693 ms | 2.298 ms | -43% / 1.17x faster |
+| LLVQ | 1 | 68.0 MiB | 37.4 MiB | 1.640 ms | 1.571 ms | -45% / 1.04x faster |
+| Tetra | 2048 | 290.6 MiB | 190.0 MiB | 4.937 ms | 4.424 ms | -35% / 1.12x faster |
+| LLVQ | 2048 | 123.0 MiB | 104.1 MiB | 3.910 ms | 3.853 ms | -15% / 1.01x |
+| Tetra | 8192 | 458.8 MiB | 392.1 MiB | 16.592 ms | 16.127 ms | -15% / 1.03x |
+| LLVQ | 8192 | 392.1 MiB | 392.1 MiB | 15.574 ms | 15.552 ms | 1.00x |
+
+The two SqueezeLLM packing and LLVQ column-scale workloads are
+quantization-time paths; the 65536-block Tetra row exercises the internal
+block chunk bound beyond the normal 16384-block quantization chunk and is the
+only codec cell above the noise floor slower.  Decode and portable-forward
+latency is equal or faster on every measured cell.  Bitwise parity against
+the base commit was checked for Tetra decode and encode, SqueezeLLM
+pack/unpack and LLVQ decode and column scales across CPU and CUDA.  The
+regression is [tests/test_codec_scratch_memory.py](../tests/test_codec_scratch_memory.py):
+the six memory-bound assertions fail on the unmodified base (Tetra decode
+CPU/CUDA, Tetra encode, SqueezeLLM pack, LLVQ column scales and LLVQ decode
+CUDA), while the chunk-boundary and oracle parity controls pass on both
+the base-independent values and the bounded implementation.
+
 ## GGUF Triton biased forward scratch
 
 The biased GGUF Triton path used to hold two full activation/output planes
