@@ -12,14 +12,14 @@ class _VisualBertClassifier(RobertaModelBase):
     config_class = VisualBertConfig
     base_model_prefix = "visual_bert"
 
-    def __init__(self, config):
+    def __init__(self, config, *, outputs=None):
         super().__init__(config)
         self.visual_bert = RobertaModel(config)
         embed = self.visual_bert.embeddings
         embed.visual_projection = nn.Linear(config.visual_embedding_dim, config.hidden_size)
         embed.visual_position_embeddings = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         embed.visual_token_type_embeddings = nn.Embedding(config.type_vocab_size, config.hidden_size)
-        self.cls = nn.Linear(config.hidden_size, config.num_labels)
+        self.cls = nn.Linear(config.hidden_size, config.num_labels if outputs is None else outputs)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -63,3 +63,33 @@ class VisualBertForQuestionAnswering(_VisualBertClassifier):
 class VisualBertForVisualReasoning(_VisualBertClassifier):
     def _select(self, hidden_states, attention_mask):
         return self.visual_bert.pooler(hidden_states)
+
+
+class VisualBertForMultipleChoice(VisualBertForVisualReasoning):
+    def __init__(self, config):
+        super().__init__(config, outputs=1)
+
+    def forward(self, input_ids, visual_embeds, attention_mask=None, visual_attention_mask=None,
+                token_type_ids=None, visual_token_type_ids=None, **kwargs):
+        if input_ids.ndim != 3 or not all(input_ids.shape):
+            raise ValueError("VisualBERT VCR requires nonempty [batch, choices, tokens] input_ids")
+        if visual_embeds.ndim != 4 or visual_embeds.shape[:2] != input_ids.shape[:2]:
+            raise ValueError("VisualBERT VCR requires matching [batch, choices, regions, features] visual_embeds")
+
+        def flatten(value, shape):
+            if value is None:
+                return None
+            if value.shape != shape:
+                raise ValueError(f"Expected per-choice mask or token type IDs of shape {shape}")
+            return value.flatten(0, 1)
+
+        # Each choice gets its own joint sequence and one pooled score.
+        output = super().forward(
+            input_ids.flatten(0, 1), visual_embeds.flatten(0, 1),
+            attention_mask=flatten(attention_mask, input_ids.shape),
+            visual_attention_mask=flatten(visual_attention_mask, visual_embeds.shape[:3]),
+            token_type_ids=flatten(token_type_ids, input_ids.shape),
+            visual_token_type_ids=flatten(visual_token_type_ids, visual_embeds.shape[:3]),
+            **kwargs,
+        )
+        return SequenceClassifierOutput(logits=output.logits.reshape(input_ids.shape[:2]))
