@@ -11,14 +11,14 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import GenerationConfig, LogitsProcessor
+from transformers import LogitsProcessor
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_6_moe import Ovis2_6_MoeQModel, Ovis2_6_NextQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.siglip.image_processing_siglip import SiglipImageProcessor
 from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Ovis2_6_Moe_Config, Ovis2_6_Next_Config
-from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.models.ports.runtime import GenerationConfig, TokenizersBackend
 from gptqmodel_torch import defusing as defuser
 from tests.port_assets import read_port_asset
 

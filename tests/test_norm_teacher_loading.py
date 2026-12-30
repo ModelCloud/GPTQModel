@@ -7,11 +7,12 @@ import json
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
 
 from gptqmodel import CalibrationConfig, GPTQModel, NormConfig
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
 from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalLM
+from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
 from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2LMHeadModel as VendoredGPT2LMHeadModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
@@ -79,12 +80,13 @@ def dense_teacher(path, family):
                                 num_hidden_layers=1, num_attention_heads=2, max_position_embeddings=64,
                                 rotary={"type": "origin", "base": 10000}, bias=True)
         model = InternLMForCausalLM(config)
+        teacher_class = InternLMForCausalLM
     else:
-        model = GPT2LMHeadModel(GPT2Config(vocab_size=64, n_embd=32, n_layer=1, n_head=2,
-                                          n_inner=64, n_positions=64, bos_token_id=1, eos_token_id=2))
-    model.eval().save_pretrained(path)
-    # The GPT-2 definition loads the package-owned native port.
-    teacher_class = type(model) if family == "owned" else VendoredGPT2LMHeadModel
+        config = GPT2Config(vocab_size=64, n_embd=32, n_layer=1, n_head=2,
+                            n_inner=64, n_positions=64, bos_token_id=1, eos_token_id=2)
+        model = VendoredGPT2LMHeadModel(config)
+        teacher_class = VendoredGPT2LMHeadModel
+    model.eval().save(path)
     config_path = path / "config.json"
     payload = json.loads(config_path.read_text())
     payload["auto_map"] = {"AutoConfig": "hostile.Forbidden", "AutoModelForCausalLM": "hostile.Forbidden"}
@@ -115,7 +117,7 @@ def test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher(
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
     teacher_class, marker = dense_teacher(tmp_path, family)
-    oracle = teacher_class.from_pretrained(tmp_path, dtype=torch.float16)
+    oracle = teacher_class.load(tmp_path, dtype=torch.float16)
     model = student(packed_student, trust=trust)
     reference = student(packed_student, trust=trust)
     before = state(model)
@@ -158,7 +160,7 @@ def test_teacher_requested_bfloat16_device_and_supplied_module_control(
     monkeypatch.setattr(teacher_class, "forward", forward)
     assert tune(model, str(tmp_path))["skipped_steps"] == 0
     assert observed == [(torch.bfloat16, torch.device("cpu"))] * teacher_calls
-    teacher = teacher_class.from_pretrained(tmp_path, dtype=torch.float32)
+    teacher = teacher_class.load(tmp_path, dtype=torch.float32)
     original_flags = {name: parameter.requires_grad for name, parameter in teacher.named_parameters()}
     teacher.train()
     before = {name: value.clone() for name, value in teacher.state_dict().items()}

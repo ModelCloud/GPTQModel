@@ -85,6 +85,7 @@ def packed(request, tmp_path_factory):
                     name.replace(".shared_experts.up.", ".shared_experts.up_proj."),
                     name.replace(".shared_experts.down.", ".shared_experts.down_proj."),
                     name.replace(".self_attn.", ".attention."),
+                    name.replace(".post_attn_layernorm.", ".post_attention_layernorm."),
                     name.replace(".mlp.router.", ".mlp.gate."),
                     name.replace(".mlp.gate.", ".mlp.gate_proj."),
                     name.replace(".mlp.up.", ".mlp.up_proj."),
