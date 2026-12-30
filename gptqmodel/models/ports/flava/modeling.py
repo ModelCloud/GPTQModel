@@ -5,8 +5,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPOutput
+from ..runtime import initialization as init
 from ..vit.modeling import ViTBackbone, ViTEncoder
 from .configuration import FlavaConfig
 
@@ -55,6 +57,13 @@ class FlavaModel(TypedModelBase):
         self.text_projection = nn.Linear(config.text_config.hidden_size, config.projection_dim)
         self.logit_scale = nn.Parameter(torch.tensor(float(config.logit_scale_init_value)))
         self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, DinoV2Embeddings):
+            std = self.config.image_config.initializer_range
+            init.trunc_normal_(module.class_embedding, std=std)
+            init.trunc_normal_(module.position_embedding, std=std)
 
     def get_input_embeddings(self):
         return self.text_model.embeddings.token_embedding

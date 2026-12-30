@@ -117,3 +117,12 @@ def test_flava_bidirectional_reference():
         result = native(pixel_values=pixels, input_ids=ids, attention_mask=mask)
         torch.testing.assert_close(result.image_embeds, torch.nn.functional.normalize(reference.image_projection(image)))
         torch.testing.assert_close(result.text_embeds, torch.nn.functional.normalize(reference.text_projection(text)))
+
+
+def test_flava_image_tokens_are_initialized():
+    for seed in (417, 481):
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            embedder = FlavaModel(FlavaConfig(**_options())).image_model.embedder
+        for weight in (embedder.class_embedding, embedder.position_embedding):
+            assert 0.005 < weight.std().item() < 0.06
