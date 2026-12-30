@@ -39,6 +39,7 @@ from ..quantization.config import (
     FORMAT,
     GGUF_EXPORT_QUANT_METHOD,
     META_FIELD_ACT_GROUP_AWARE,
+    META_FIELD_ASTRO_ENABLED,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
     META_FIELD_EMBEDDING_MODULES,
@@ -1015,6 +1016,10 @@ def _magr_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _astro_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 def _qronos_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
@@ -1032,6 +1037,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
+    (META_FIELD_ASTRO_ENABLED, lambda cfg: _astro_meta(getattr(cfg, "astro", None))),
     (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
     (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),

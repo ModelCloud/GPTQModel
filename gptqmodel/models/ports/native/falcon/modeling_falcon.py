@@ -84,11 +84,10 @@ class FalconAttn(nn.Module):
         **kwargs,
     ):
         batch, length, width = hidden_states.shape
-        groups = self.attn_heads // self.kv_heads
         packed = self.fused_qkv(hidden_states).reshape(
-            batch, length, self.kv_heads, groups + 2, self.head_dim
+            batch, length, self.kv_heads, self.kv_groups + 2, self.head_dim
         )
-        query = packed[:, :, :, :groups].reshape(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
+        query = packed[:, :, :, :self.kv_groups].reshape(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         key, value = (packed[:, :, :, index].transpose(1, 2) for index in (-2, -1))
         if position_embeddings is not None:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)

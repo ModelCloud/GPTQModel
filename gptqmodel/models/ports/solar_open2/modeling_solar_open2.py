@@ -164,7 +164,7 @@ class SolarOpen2LinearAttn(nn.Module):
         self.head_dim = linear.head_dim
         self.attn_heads = linear.attn_heads
         self.kv_heads = linear.kv_heads
-        self.n_rep = self.attn_heads // self.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.use_full_proj = config.kda_use_full_proj
         self.gate_lower_bound = config.kda_gate_lower_bound
         self.allow_neg_eigval = config.kda_allow_neg_eigval
@@ -263,9 +263,9 @@ class SolarOpen2LinearAttn(nn.Module):
         q = q.reshape(batch_size, -1, self.attn_heads, self.head_dim)
         k = k.reshape(batch_size, -1, self.kv_heads, self.head_dim)
         v = v.reshape(batch_size, -1, self.kv_heads, self.head_dim)
-        if self.n_rep > 1:
-            k = k.repeat_interleave(self.n_rep, dim=2)
-            v = v.repeat_interleave(self.n_rep, dim=2)
+        if self.kv_groups > 1:
+            k = k.repeat_interleave(self.kv_groups, dim=2)
+            v = v.repeat_interleave(self.kv_groups, dim=2)
 
         g_raw = self.f_proj(hidden_states) if self.use_full_proj else self.f_b_proj(self.f_a_proj(hidden_states))
         g_raw = g_raw.reshape(batch_size, -1, self.attn_heads, self.head_dim)

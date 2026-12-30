@@ -181,6 +181,7 @@ META_FIELD_RESCOMP_ENABLED = "rescomp"
 META_FIELD_G2PTQ_ENABLED = "g2ptq"
 META_FIELD_JOINTQ_ENABLED = "jointq"
 META_FIELD_MAGR_ENABLED = "magr"
+META_FIELD_ASTRO_ENABLED = "astro"
 META_FIELD_QRONOS_ENABLED = "qronos"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
@@ -3658,6 +3659,64 @@ class MagRConfig:
 
 
 @dataclass
+class AstroConfig:
+    r"""Configuration of the Astro activation-guided weight preprocessor.
+
+    Astro (arXiv:2602.07596v1) applies an activation-weighted group
+    l-infinity regularizer to the working weight before the quantizer
+    selects codes.  It keeps the existing GPTQ or RTN checkpoint layout and
+    kernels and is nested inside :class:`GPTQConfig` like the other GPTQ
+    solver options.
+
+    Args:
+        beta: Coefficient of the paper's activation-guided regularizer in the
+            original objective units (``H = X^T X``).
+        iterations: Number of proximal-gradient iterations (paper: ``200``).
+        solver: Downstream weight solver: ``"gptq"`` or ``"rtn"``.
+        dtype: Iteration precision, ``"float32"`` or ``"float64"``.
+        device: Solver device; ``"auto"`` follows the Hessian device.
+    """
+
+    beta: float = 3e-5
+    iterations: int = 200
+    solver: str = "gptq"
+    dtype: str = "float32"
+    device: Union[str, torch.device] = field(default="auto")
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.astro`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "beta": self.beta,
+            "iterations": self.iterations,
+            "solver": self.solver,
+            "dtype": self.dtype,
+            "device": device if isinstance(device, str) else str(device),
+        }
+
+    def __post_init__(self):
+        self.beta = _validate_finite_float(
+            "AstroConfig", "beta", self.beta, minimum=0.0
+        )
+        if (
+            isinstance(self.iterations, bool)
+            or not isinstance(self.iterations, int)
+            or self.iterations < 1
+        ):
+            raise ValueError("AstroConfig: `iterations` must be an integer >= 1.")
+        if self.solver not in ("gptq", "rtn"):
+            raise ValueError("AstroConfig: `solver` must be `gptq` or `rtn`.")
+        if self.dtype not in ("float32", "float64"):
+            raise ValueError("AstroConfig: `dtype` must be `float32` or `float64`.")
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError("AstroConfig: `device` must be a non-empty string or torch.device.")
+        elif not isinstance(self.device, torch.device):
+            raise ValueError("AstroConfig: `device` must be a string or torch.device.")
+
+
+@dataclass
 class DRQConfig:
     r"""Configuration for distributionally robust code refinement.
 
@@ -6228,6 +6287,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
+        "astro": _normalize_astro,
         "gptaq": _normalize_gptaq,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
@@ -6243,7 +6303,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr", "qronos", "drq"):
+            if canonical in ("gsq", "jointq", "magr", "astro", "qronos", "drq"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -6439,6 +6499,26 @@ def _normalize_magr(
     if not isinstance(magr, MagRConfig):
         raise ValueError("QuantizeConfig: `magr` must be a MagRConfig, dict, boolean, or None.")
     return magr
+
+
+def _normalize_astro(
+    astro: Optional[Union[AstroConfig, Dict[str, Any], bool]],
+) -> Optional[AstroConfig]:
+    """Normalize the nested ``astro`` option.
+
+    ``True`` enables the paper defaults and ``False``/``None`` disable it, the
+    same on/off contract the sibling solver options use.
+    """
+
+    if astro is None:
+        return None
+    if isinstance(astro, bool):
+        return AstroConfig() if astro else None
+    if isinstance(astro, dict):
+        return AstroConfig(**astro)
+    if not isinstance(astro, AstroConfig):
+        raise ValueError("QuantizeConfig: `astro` must be an AstroConfig, dict, boolean, or None.")
+    return astro
 
 
 def _normalize_qronos(
@@ -6942,6 +7022,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
+        "astro": _normalize_astro,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
         "rescomp": _normalize_rescomp,
@@ -7501,6 +7582,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "g2ptq",
     "jointq",
     "magr",
+    "astro",
     "qronos",
     "drq",
     "moequant",
@@ -8724,6 +8806,12 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.QESC,
+        "astro",
+        lambda value: value is not None,
+        "QESC does not run Astro; remove `astro` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
         "qronos",
         lambda value: value is not None,
         "QESC does not run Qronos; remove `qronos` or use a GPTQ config.",
@@ -8874,6 +8962,12 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.OMNIQUANT,
+        "astro",
+        lambda value: value is not None,
+        "OmniQuant does not run Astro; remove `astro`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
         "qronos",
         lambda value: value is not None,
         "OmniQuant does not run Qronos; remove `qronos`.",
@@ -8973,6 +9067,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("magr") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.magr` requires method `gptq` with calibration.")
+    if layer_dict.get("astro") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.astro` requires method `gptq` with calibration.")
     if layer_dict.get("qronos") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
@@ -9917,7 +10014,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                         key: value
                         for key, value in layer_dict.items()
                         if value is not None
-                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "qronos", "drq")
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "astro", "qronos", "drq")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -10461,6 +10558,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["jointq"] = _normalize_jointq(normalized["jointq"])
         if isinstance(normalized.get("magr"), bool):
             normalized["magr"] = _normalize_magr(normalized["magr"])
+        if isinstance(normalized.get("astro"), bool):
+            normalized["astro"] = _normalize_astro(normalized["astro"])
         if isinstance(normalized.get("qronos"), bool):
             normalized["qronos"] = _normalize_qronos(normalized["qronos"])
         if isinstance(normalized.get("drq"), bool):
@@ -10848,6 +10947,7 @@ class GPTQConfig(PreProcessorConfig):
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
     magr: Optional[MagRConfig] = field(default=None)
+    astro: Optional[AstroConfig] = field(default=None)
     qronos: Optional[QronosConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
@@ -10909,6 +11009,7 @@ class GPTQConfig(PreProcessorConfig):
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
         self.magr = _normalize_magr(self.magr)
+        self.astro = _normalize_astro(self.astro)
         self.qronos = _normalize_qronos(self.qronos)
         self.drq = _normalize_drq(self.drq)
         self.moequant = _normalize_moequant(self.moequant)
@@ -10921,6 +11022,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_gsq()
         self.validate_jointq()
         self.validate_magr()
+        self.validate_astro()
         self.validate_qronos()
         self.validate_drq()
         self._validate_moequant()
@@ -10934,6 +11036,8 @@ class GPTQConfig(PreProcessorConfig):
                 and not (
                     self.magr is not None
                     and self.magr.solver == "rtn"
+                    or self.astro is not None
+                    and self.astro.solver == "rtn"
                 )
             )
         elif not isinstance(act_group_aware_user_value, bool):
@@ -10998,6 +11102,8 @@ class GPTQConfig(PreProcessorConfig):
             )
         if self.magr is not None:
             raise ValueError("GPTQConfig: `rescomp` cannot be combined with `magr`.")
+        if self.astro is not None:
+            raise ValueError("GPTQConfig: `rescomp` cannot be combined with `astro`.")
         if self.g2ptq is not None:
             raise ValueError("GPTQConfig: `rescomp` cannot be combined with `g2ptq`.")
         if self.jointq is not None:
@@ -11032,6 +11138,8 @@ class GPTQConfig(PreProcessorConfig):
             )
         if self.g2ptq is not None:
             raise ValueError("GPTQConfig: `jointq` cannot be combined with `g2ptq`.")
+        if self.astro is not None:
+            raise ValueError("GPTQConfig: `jointq` cannot be combined with `astro`.")
         if self.gsq is not None and self.gsq.enabled:
             raise ValueError("GPTQConfig: `jointq` currently supports plain GPTQ only")
         if self.gsq_training is not None and self.gsq_training.enabled:
@@ -11069,6 +11177,7 @@ class GPTQConfig(PreProcessorConfig):
             ("jointq", self.jointq),
             ("qronos", self.qronos),
             ("rescomp", self.rescomp),
+            ("astro", self.astro),
             ("moequant", self.moequant),
         ):
             if value is not None:
@@ -11109,6 +11218,7 @@ class GPTQConfig(PreProcessorConfig):
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
             ("magr", self.magr),
+            ("astro", self.astro),
             ("rescomp", self.rescomp),
             ("moequant", self.moequant),
         ):
@@ -11122,6 +11232,51 @@ class GPTQConfig(PreProcessorConfig):
             raise ValueError("GPTQConfig: `qronos` is incompatible with mock quantization.")
         if self.activation is not None:
             raise ValueError("GPTQConfig: `qronos` does not support the W4A activation stream.")
+
+    def validate_astro(self) -> None:
+        """Reject configurations the Astro preprocessor cannot honor.
+
+        Astro keeps the GPTQ/RTN checkpoint layout and kernels, so it only
+        needs a plain calibrated GPTQ or RTN solve. Other solver refinements
+        change the weights or objective around the preprocessing hook and are
+        rejected instead of silently composing an untested pipeline.
+        """
+
+        if self.astro is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `astro` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("magr", self.magr),
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("qronos", self.qronos),
+            ("drq", self.drq),
+            ("rescomp", self.rescomp),
+            ("moequant", self.moequant),
+            ("feed", self.feed),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `astro` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `astro` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `astro` is incompatible with mock quantization.")
+        if self.astro.solver == "rtn":
+            if self.desc_act:
+                raise ValueError("GPTQConfig: `astro.solver='rtn'` does not support `desc_act=True`.")
+            if self.static_groups:
+                raise ValueError("GPTQConfig: `astro.solver='rtn'` does not support `static_groups=True`.")
+            if self.act_group_aware:
+                raise ValueError("GPTQConfig: `astro.solver='rtn'` does not support `act_group_aware=True`.")
 
     def validate_drq(self) -> None:
         """Reject configurations the DRQ post-quantization refinement cannot honor."""
@@ -11141,6 +11296,7 @@ class GPTQConfig(PreProcessorConfig):
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
             ("magr", self.magr),
+            ("astro", self.astro),
             ("qronos", self.qronos),
             ("moequant", self.moequant),
         ):
@@ -11180,6 +11336,8 @@ class GPTQConfig(PreProcessorConfig):
             )
         if self.g2ptq is not None:
             raise ValueError("GPTQConfig: `moequant` cannot be combined with `g2ptq`.")
+        if self.astro is not None:
+            raise ValueError("GPTQConfig: `moequant` cannot be combined with `astro`.")
         if (self.gsq is not None and self.gsq.enabled) or (
             self.gsq_training is not None and self.gsq_training.enabled
         ):
@@ -11218,6 +11376,7 @@ class GPTQConfig(PreProcessorConfig):
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
             ("magr", self.magr),
+            ("astro", self.astro),
             ("qronos", self.qronos),
             ("drq", self.drq),
             ("qep", self.qep),
@@ -11389,6 +11548,8 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:
             meta_payload["magr"] = self.magr.meta_payload()
+        if self.astro is not None:
+            meta_payload["astro"] = self.astro.meta_payload()
         if self.qronos is not None:
             meta_payload["qronos"] = self.qronos.meta_payload()
         if self.drq is not None:
@@ -11530,7 +11691,7 @@ class TWLAConfig(GPTQConfig):
             raise ValueError("TWLAConfig: TWLA does not support activation reordering (`desc_act=False`).")
         if self.activation is not None:
             raise ValueError("TWLAConfig: TWLA has its own activation quantizer; `activation` is not supported.")
-        for name in ("gptaq", "foem", "rescomp", "g2ptq", "jointq", "magr", "moequant"):
+        for name in ("gptaq", "foem", "rescomp", "g2ptq", "jointq", "magr", "astro", "moequant"):
             if getattr(self, name) is not None:
                 raise ValueError(f"TWLAConfig: `{name}` is not supported by TWLA.")
         if self.static_groups:
@@ -12197,6 +12358,7 @@ class TesseraQConfig(GPTQConfig):
             "lpcd",
             "rescomp",
             "magr",
+            "astro",
             "qronos",
         ):
             if getattr(self, name, None) is not None:
@@ -12493,6 +12655,7 @@ class OstQuantConfig(GPTQConfig):
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
             ("magr", self.magr),
+            ("astro", self.astro),
             ("moequant", self.moequant),
         ):
             if value is not None:
@@ -14760,6 +14923,7 @@ class OWQConfig(GPTQConfig):
             "g2ptq": self.g2ptq,
             "jointq": self.jointq,
             "magr": self.magr,
+            "astro": self.astro,
             "qronos": self.qronos,
             "drq": self.drq,
             "moequant": self.moequant,
@@ -15604,6 +15768,7 @@ class OmniQuantConfig(GPTQConfig):
             "g2ptq",
             "jointq",
             "magr",
+            "astro",
             "qronos",
             "moequant",
         ):

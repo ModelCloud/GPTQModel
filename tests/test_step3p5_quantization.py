@@ -261,7 +261,7 @@ _STANDALONE_BODY = textwrap.dedent(
     import torch
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import GPTQConfig
 
     source = Path(sys.argv[1])
@@ -298,7 +298,7 @@ _STANDALONE_BODY = textwrap.dedent(
         ),
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     with torch.inference_mode():
         logits = wrapper.model(input_ids=ids, use_cache=False).logits

@@ -364,18 +364,53 @@ def test_runtime_and_test_helpers_use_attn():
     assert not violations
 
 
+def _kv_group_aliases(target, value):
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+        for member, item in zip(target.elts, value.elts):
+            yield from _kv_group_aliases(member, item)
+    elif (isinstance(target, (ast.Name, ast.Attribute))
+          and isinstance(value, ast.BinOp) and isinstance(value.op, ast.FloorDiv)):
+        def field(node):
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+                return node.slice.value
+            return getattr(node, "attr", getattr(node, "id", None))
+
+        if field(value.left) in {"heads", "attn_heads"} and field(value.right) in {"kv_heads", "kv_n_heads", "kv"}:
+            name = field(target)
+            if name != "kv_groups":
+                yield name
+
+
+def test_kv_group_ratio_distinguishes_other_groups():
+    tree = ast.parse("""
+repeats = heads // kv_heads
+self.head_dim, self.groups = dim, heads // kv
+self.n_rep = config.attn_heads // config.kv_heads
+self.group_size = config["attn_heads"] // self.kv_heads
+self.kv_groups = heads // kv_heads
+self.groups = width // self.group_size
+self.kv_heads = self.attn_heads // self.kv_groups
+""")
+    assert [name for node in tree.body for name in _kv_group_aliases(node.targets[0], node.value)] == [
+        "repeats", "groups", "n_rep", "group_size",
+    ]
+
+
 def test_model_members_use_canonical_dimensions_and_fusions():
     root = Path(__file__).resolve().parents[1]
     violations = []
     for directory in (root / "gptqmodel/models/ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            if not any(token in source for token in ("self.num_", "self.vocab_size", "self.qkv", "self.gate_up")):
+            if not any(token in source for token in ("self.num_", "self.vocab_size", "self.qkv", "self.gate_up", "//")):
                 continue
             for node in ast.walk(ast.parse(source)):
-                if not isinstance(node, ast.Assign):
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
                     continue
-                for target in node.targets:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for alias in _kv_group_aliases(target, node.value):
+                        violations.append((str(path.relative_to(root)), node.lineno, alias))
                     if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
                             and target.value.id == "self"):
                         continue

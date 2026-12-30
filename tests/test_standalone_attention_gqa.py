@@ -62,7 +62,7 @@ def test_attend_uses_native_gqa_and_matches_repeated_reference(monkeypatch, devi
     assert kwargs.get("enable_gqa") is True
 
     is_causal = attn.is_causal and mask is None and q.shape[2] > 1
-    expected = _reference(q, k, v, mask, is_causal, attn.repeats, attn.scale)
+    expected = _reference(q, k, v, mask, is_causal, attn.kv_groups, attn.scale)
     atol = 1e-5 if dtype == torch.float32 else 2e-2
     torch.testing.assert_close(actual, expected, atol=atol, rtol=atol)
 
@@ -74,7 +74,7 @@ def test_attend_single_query_matches_repeated_reference():
     k = torch.randn(1, 2, 11, 8)
     v = torch.randn(1, 2, 11, 8)
     actual = attn.attend(q, k, v, None)
-    expected = _reference(q, k, v, None, False, attn.repeats, attn.scale)
+    expected = _reference(q, k, v, None, False, attn.kv_groups, attn.scale)
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
 

@@ -69,7 +69,7 @@ class _BeamAttn(_Attn):
         return (q.float() * positions).to(q.dtype), k
 
     def attn_context(self, x, q, k, v, mask):
-        attended, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=mask is None)
+        attended, _ = eager_gqa(q, k, v, mask, self.scale, self.kv_groups, 0.0, False, causal=mask is None)
         return beam_attn_gate(attended, self.gate(x), self.gate_bias).transpose(1, 2)
 
 

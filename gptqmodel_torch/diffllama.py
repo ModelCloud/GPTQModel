@@ -21,7 +21,7 @@ class _DifferentialAttn(DifferentialMaps, _Attn):
 
     def attend(self, q, k, v, mask):
         output, _ = self.differential_context(
-            q, k, v, mask, groups=self.repeats, eps=self.eps, implementation=self.implementation
+            q, k, v, mask, groups=self.kv_groups, eps=self.eps, implementation=self.implementation
         )
         return output
 

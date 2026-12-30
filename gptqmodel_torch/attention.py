@@ -346,14 +346,14 @@ def tiled_eager_grouped_attn(module, query, key, value, attention_mask, scaling,
 def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     batch, heads, queries, _ = q.shape
     kv_heads, keys = k.shape[1:3]
-    repeats = heads // kv_heads
+    kv_groups = heads // kv_heads
     # FP32 contractions can also change rounded results across CUDA prefill
     # and append shapes. Use FP64 there and keep the score budget in bytes.
     wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
     score_elements = _ATTN_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
     columns = keys + (sinks is not None)
-    group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * columns)))
-    query_stride = max(1, score_elements // (batch * group_stride * repeats * columns))
+    group_stride = max(1, min(kv_heads, score_elements // (batch * kv_groups * columns)))
+    query_stride = max(1, score_elements // (batch * group_stride * kv_groups * columns))
     result = torch.empty_like(q) if q.size(-1) == v.size(-1) else q.new_empty((*q.shape[:-1], v.size(-1)))
     key_positions = torch.arange(keys, device=q.device) if mask is None and queries > 1 else None
     # Bound the math operator's scores by tiling queries and KV-head groups,
@@ -361,7 +361,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     for group_start in range(0, kv_heads, group_stride):
         group_stop = min(group_start + group_stride, kv_heads)
         groups = slice(group_start, group_stop)
-        head_slice = slice(group_start * repeats, group_stop * repeats)
+        head_slice = slice(group_start * kv_groups, group_stop * kv_groups)
         key, value = k[:, groups].to(wide_dtype), v[:, groups].to(wide_dtype)
         if sinks is not None:
             # The sink contributes its own logit and a zero value vector.
@@ -387,7 +387,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
                 query_mask, _ = torch.broadcast_tensors(query_mask, sink)
                 query_mask = torch.cat((query_mask, sink.expand(*query_mask.shape[:-1], 1)), dim=-1)
             result[:, head_slice, start:stop] = torch._scaled_dot_product_attention_math(
-                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
+                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=kv_groups != 1,
             )[0]
     return result
 

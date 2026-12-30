@@ -181,11 +181,10 @@ class IQuestQ1Attn(nn.Module):
             self.sink_key = None
 
     def _head_sink(self) -> torch.Tensor:
-        groups = self.attn_heads // self.kv_heads
         head_ids = torch.arange(
             self.attn_heads, device=self.sink_key.device, dtype=torch.long
         )
-        return self.sink_key[head_ids // groups]
+        return self.sink_key[head_ids // self.kv_groups]
 
     def forward(
         self,

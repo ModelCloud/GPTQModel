@@ -73,8 +73,8 @@ class TelechatAttn(nn.Module):
         query, key = _rotate(query, cos, sin).to(query.dtype), _rotate(key, cos, sin).to(key.dtype)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        groups = self.attn_heads // self.kv_heads
-        key, value = key.repeat_interleave(groups, dim=1), value.repeat_interleave(groups, dim=1)
+        kv_groups = self.attn_heads // self.kv_heads
+        key, value = key.repeat_interleave(kv_groups, dim=1), value.repeat_interleave(kv_groups, dim=1)
         dropout = self.config.attention_dropout if self.training else 0.0
         probabilities = None
         if self.config._attn_implementation == "sdpa" and not kwargs.get("output_attentions", False):

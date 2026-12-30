@@ -24,7 +24,7 @@ class _DbrxAttn(_Attn):
         width, heads = config["d_model"], config["attn_heads"]
         attn = config["attn_config"]
         self.head_dim = width // heads
-        self.repeats = heads // attn["kv_n_heads"]
+        self.kv_groups = heads // attn["kv_n_heads"]
         self.per_head_qk_norm = False
         self.scale = None
         self.clip_qkv = attn.get("clip_qkv")

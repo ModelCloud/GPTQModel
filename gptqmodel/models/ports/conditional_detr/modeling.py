@@ -17,6 +17,8 @@ from .configuration import ConditionalDetrConfig
 
 
 class ConditionalDetrAttn(nn.Module):
+    eager_attn_forward = staticmethod(encoder_eager_attn)
+
     def __init__(self, config, *, cross=False, first=False):
         super().__init__()
         self.config = config
@@ -26,6 +28,7 @@ class ConditionalDetrAttn(nn.Module):
         self.k = nn.Linear(width, width)
         self.v = nn.Linear(width, width)
         self.out = nn.Linear(width, width)
+        self.attention_dropout = config.attention_dropout
         self.key_position = nn.Linear(width, width)
         self.query_position = nn.Linear(width, width) if first or not cross else None
         self.query_sine = nn.Linear(width, width) if cross else None
@@ -43,22 +46,32 @@ class ConditionalDetrAttn(nn.Module):
         if self.query_sine is not None:
             q = torch.cat((q, split(self.query_sine(sine))), dim=-1)
             k = torch.cat((k, split(spatial)), dim=-1)
-        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn_forward)
         scaling = q.shape[-1] ** -0.5
         if self.config.scale_queries:
             q = q * scaling
             scaling = 1.0
-        value, _ = attend(self, q, k, split(self.v(memory)), attention_mask=mask, scaling=scaling)
+        value, _ = attend(
+            self,
+            q,
+            k,
+            split(self.v(memory)),
+            attention_mask=mask,
+            scaling=scaling,
+            dropout=self.attention_dropout if self.training else 0.0,
+        )
         return self.out(value.flatten(-2))
 
 
 class ConditionalDetrLayer(nn.Module):
+    attn_cls = ConditionalDetrAttn
+
     def __init__(self, config, first):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = ConditionalDetrAttn(config)
+        self.self_attn = self.attn_cls(config)
         self.input_layernorm = nn.LayerNorm(width)
-        self.cross_attn = ConditionalDetrAttn(config, cross=True, first=first)
+        self.cross_attn = self.attn_cls(config, cross=True, first=first)
         self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.mlp = DFineFeedForward(width, config.decoder_ffn_dim, config.activation_function)
         self.pre_mlp_layernorm = nn.LayerNorm(width)

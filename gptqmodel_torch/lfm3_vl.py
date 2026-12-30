@@ -54,7 +54,7 @@ class _SpatialAttn(nn.Module):
     def __init__(self, width, heads, kv_heads, eps):
         super().__init__()
         self.head_dim = width // heads
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.q = nn.Linear(width, width, bias=False)
         self.k = nn.Linear(width, kv_heads * self.head_dim, bias=False)
         self.v = nn.Linear(width, kv_heads * self.head_dim, bias=False)
@@ -72,7 +72,7 @@ class _SpatialAttn(nn.Module):
             for states in (apply_rotary(q, *positions).to(q.dtype), apply_rotary(k, *positions).to(k.dtype), v)
         ]
         contexts = [
-            F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats))
+            F.scaled_dot_product_attention(q, repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups))
             for q, k, v in zip(*parts, strict=True)
         ]
         return self.out(torch.cat(contexts, dim=2).transpose(1, 2).reshape_as(x))

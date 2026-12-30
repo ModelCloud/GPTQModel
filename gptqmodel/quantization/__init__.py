@@ -55,6 +55,7 @@ from .config import (
                      JointQConfig,
                      MacaqConfig,
                      MagRConfig,
+                     AstroConfig,
                      MoEQuantConfig,
                      MSEConfig,
                      NF12Config,

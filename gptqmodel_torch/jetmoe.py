@@ -83,7 +83,7 @@ class _JetMoeAttn(nn.Module):
         width = kv_heads * head_dim
         self.index = index
         self.head_dim = head_dim
-        self.top_k = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.experts = _ExpertPair(config, group, width, width)
         self.kv_proj = packed_linear(config, config["hidden_size"], 2 * width, group, False)
 
@@ -102,10 +102,10 @@ class _JetMoeAttn(nn.Module):
             k, v = cache.update(k, v, self.index)
         # Each route slot owns a full KV head group in the query layout.
         mixed = F.scaled_dot_product_attention(
-            q, k.repeat(1, self.top_k, 1, 1), v.repeat(1, self.top_k, 1, 1),
+            q, k.repeat(1, self.kv_groups, 1, 1), v.repeat(1, self.kv_groups, 1, 1),
             attn_mask=mask, is_causal=mask is None and length > 1,
         )
-        values = mixed.transpose(1, 2).reshape(batch * length, self.top_k, -1)
+        values = mixed.transpose(1, 2).reshape(batch * length, self.kv_groups, -1)
         return pair.combine(values, indices, weights).reshape_as(x)
 
 

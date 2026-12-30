@@ -1592,6 +1592,7 @@ _DECLARED_ALIAS_ONLY_MODELS = frozenset({
     "mt5",
     "t5",
     "umt5",
+    "switch_transformers",
     "bert",
     "bert-generation",
     "big_bird",

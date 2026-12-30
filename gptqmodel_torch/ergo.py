@@ -24,7 +24,7 @@ class _ErgoAttn(_Attn):
             raise ValueError("Ergo query heads must span the hidden width")
         self.index = index
         self.head_dim = head_dim
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.scale = None
         self.widths = tuple(n * head_dim for n in (heads, kv_heads, kv_heads))
         self.local = config["layer_types"][index] == "sliding_attention"

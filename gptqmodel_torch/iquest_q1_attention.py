@@ -48,7 +48,7 @@ def attn_context(q, k, v, query_positions, key_positions, mask, *, window, scale
     """Compute the released probability rounding with bounded query tiles."""
     batch, heads, queries, width = q.shape
     kv_heads, keys = k.shape[1:3]
-    groups = heads // kv_heads
+    kv_groups = heads // kv_heads
     mask = prepare_attn_mask(mask, batch, heads, queries, keys, q.device)
     tile = max(1, _SCORE_TILE_ELEMENTS // max(1, batch * heads * keys))
     k_transposed = k.float().transpose(-2, -1)
@@ -59,7 +59,7 @@ def attn_context(q, k, v, query_positions, key_positions, mask, *, window, scale
         stop = min(start + tile, queries)
         rows = stop - start
         q_block = q[:, :, start:stop].float()
-        grouped_q = q_block.reshape(batch, kv_heads, groups * rows, width)
+        grouped_q = q_block.reshape(batch, kv_heads, kv_groups * rows, width)
         scores = (grouped_q @ k_transposed).reshape(batch, heads, rows, keys) * scale
         mask_block = mask
         if mask is not None and mask.shape[-2] != 1:
@@ -71,11 +71,11 @@ def attn_context(q, k, v, query_positions, key_positions, mask, *, window, scale
         safe_max = torch.where(finite, row_max, 0.0)
         probabilities = torch.where(finite, (scores - safe_max).exp(), 0.0)
         denominator = probabilities.sum(dim=-1, keepdim=True)
-        rounded = probabilities.to(v.dtype).float().reshape(batch, kv_heads, groups * rows, keys)
+        rounded = probabilities.to(v.dtype).float().reshape(batch, kv_heads, kv_groups * rows, keys)
         context = (rounded @ values).reshape(batch, heads, rows, width)
         context = (context / torch.where(denominator > 0, denominator, 1.0)).to(v.dtype)
         if sink is not None:
-            sink_logits = (q_block.reshape(batch, kv_heads, groups, rows, width) * sink).sum(dim=-1)
+            sink_logits = (q_block.reshape(batch, kv_heads, kv_groups, rows, width) * sink).sum(dim=-1)
             sink_logits = sink_logits.reshape(batch, heads, rows) * scale
             phi = torch.sigmoid(torch.logsumexp(scores, dim=-1) - sink_logits)
             context = (context.float() * phi.unsqueeze(-1)).to(v.dtype)
