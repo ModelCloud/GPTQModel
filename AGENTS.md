@@ -44,6 +44,11 @@ add code, caches or tests that make a contract-violating call work. Close
 issues and PRs whose reproduction requires a violation, and link the contract
 when you close them.
 
+- **Continuous decoding** ([paged KV contract](contracts/model/paged-kv.md)).
+  New causal decoders must use the shared dispatcher and supplied cache.
+  Prove actual prefix reuse and uncached parity in the family tests. Document
+  and test specialized layouts before opting out of any cache behavior.
+
 - **Kernel/module forward dtype**
   ([contract](contracts/kernel/forward-dtype.md)):
   - **Kernel modules:** one input dtype per module, set by the first forward;
@@ -79,6 +84,11 @@ hardware coverage. For documentation-only changes, validate links and any
 changed instructions or examples.
 
 ## Repository-wide rules
+
+- Keep Triton out of installation requirements, extras and mandatory imports.
+  Prefer native CUDA for new GPU kernels. Retire existing Triton paths when
+  the replacement preserves correctness and wins measured decode and prefill
+  comparisons. Preserve coverage for other devices and unsupported layouts.
 
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT

@@ -484,16 +484,15 @@ prefill pinned a contiguous copy per layer until the next seal. A chunked
 prefill additionally concatenated the full dense tail with all incoming rows
 before sealing any block.
 
-The encoder now keeps one flat normalized plane and one flat backtrace plane
-per `(device, stream, head width, dtype)`. Key and value calls, and 2-, 3- and
-4-bit trace shapes, take non-overlapping views of those planes in launch
-order. Growing a plane clears its cached views and invalidates the layer's
-encode pointer cache. The rotation pointer cache keeps the current staging
-call's operands only while `_stage` runs and clears that slot before
-returning; steady decode only reuses the layer-owned dense tail storage.
-Chunked staging reads complete blocks directly from the dense tail and
-incoming rows, assembles only the one block that crosses the tail boundary,
-and copies the bounded new tail.
+A previous pass kept one flat normalized plane and one flat backtrace plane
+per `(device, stream, head width, dtype)` instead of one pair per trace shape.
+Key and value calls, and 2-, 3- and 4-bit trace shapes, take non-overlapping
+views of those planes in launch order. The rotation pointer cache keeps the
+current staging call's operands only while `_stage` runs and clears that slot
+before returning; steady decode only reuses the layer-owned dense tail
+storage. Chunked staging reads complete blocks directly from the dense tail
+and incoming rows, assembles only the one block that crosses the tail
+boundary, and copies the bounded new tail.
 
 | Qwen3-8B layer, batch 1, 8 KV heads, dim 128, K4V2 | Before | After |
 | --- | ---: | ---: |
@@ -543,6 +542,44 @@ flowchart TD
         E2 --> F2
     end
 ```
+
+#### SealKV persistent encode and grouped rotation
+
+The shared planes above were still sized by the rows in one batch, and grouped
+prefill rotation first materialized contiguous key and value copies. The CUDA
+encoder now launches a persistent grid of at most 16 programs per SM, capped
+by a 16 MiB backtrace budget. Each program walks rows in a grid-stride loop and
+reuses one backtrace slice, so the backtrace plane follows the program count
+instead of the row count. When no least-squares value fit follows the encode,
+the normalized plane is also per-program; fit-scale calls keep the row-indexed
+plane. Growing a plane releases the old allocation before allocating the
+replacement, and encode pointer caches store non-scratch tensor identities plus
+a global scratch generation so a layer never pins a replaced plane.
+
+Grouped prefill rotation now reads the `[count, batch, head, token, dim]` view
+through strides instead of copying it to contiguous storage, and `_seal` splits
+a group only when its FP32 rotation staging would exceed 8 MiB. Dense
+materialization fills one preallocated destination instead of concatenating
+every decoded chunk. Packed payloads, means, steps and scales remain bitwise
+identical to the previous per-name encoder.
+
+| Qwen3-8B layer, batch 1, 8 KV heads, dim 128, K4V2 | Before | After |
+| --- | ---: | ---: |
+| Retained encode scratch | 18.00 MiB | 17.00 MiB |
+| Initial 8,192-token prefill peak | 38.51 MiB | 30.86 MiB |
+| Initial 8,192-token prefill retained | 24.89 MiB | 23.89 MiB |
+| 8,192-token chunk after 384-token prefix, `_stage` peak | 21.29 MiB | 14.63 MiB |
+| Prefill stage median | 5.28 ms | 5.10 ms |
+| Chunked stage median | 5.51 ms | 5.31 ms |
+| 144-step decode loop peak, including periodic seal | 9.53 MiB | 9.53 MiB |
+| Decode step median | 0.038 ms | 0.037 ms |
+| CPU dense materialize peak, 2,048 blocks | 50.12 MiB | 33.78 MiB |
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132, Triton 3.9.0) over three
+alternating runs; reproduce with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 9`.
+The mechanism diagrams and invariants live in
+[SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch).
 
 The default CPTC codebook uses the published 10-bit-window coefficients and
 Gaussian conditional-mean initialization. Select `codebook="1mad"` for the

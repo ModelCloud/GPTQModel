@@ -527,6 +527,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.lw_detr.configuration.LwDetrConfig": [
+        "lw_detr"
+    ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
     ],
@@ -859,6 +862,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_chart2table.configuration.PPChart2TableConfig": [
         "pp_chart2table"
     ],
+    "gptqmodel.models.ports.pp_doclayout_v2.configuration.PPDocLayoutV2Config": [
+        "pp_doclayout_v2"
+    ],
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
@@ -937,6 +943,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.rwkv.RwkvConfig": [
         "rwkv"
+    ],
+    "gptqmodel.models.ports.sam.configuration.SamConfig": [
+        "sam"
     ],
     "gptqmodel.models.ports.sdar.SDARConfig": [
         "sdar"

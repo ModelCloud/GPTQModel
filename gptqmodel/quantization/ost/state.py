@@ -37,6 +37,9 @@ from ..rotation.rotation import resolve_head_dim
 from .fake_quant import fake_quantize_weight
 
 
+_OUTER_CHUNK_ELEMENTS = 4 * 1024 * 1024
+
+
 def _expand_kv_vector(vector: torch.Tensor, kv_heads: int, groups: int, head_dim: int) -> torch.Tensor:
     """Repeat each KV head's per-channel value across its query groups."""
 
@@ -98,7 +101,8 @@ def _womi_matrix(
     mean.div_(total)
     covariance = torch.zeros(width, width, dtype=torch.float32, device=device)
     for row in rows:
-        centered = row.to(device=device, dtype=torch.float32) - mean
+        centered = row.to(device=device, dtype=torch.float32, copy=True)
+        centered.sub_(mean)
         covariance.addmm_(centered.transpose(0, 1), centered)
     covariance.div_(total - 1)
     _, eigenvectors = _metal_eigh(covariance)
@@ -597,42 +601,9 @@ def _layer_weight_tensors(
         s_ov, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
     )
 
-    q_weight = ((layer.q_proj.weight.to(dtype) * w_in) / s_qk_expanded.view(-1, 1)) @ r
-    q_weight = q_weight * s_norm_qkv
-    k_weight = ((layer.k_proj.weight.to(dtype) * w_in) * s_qk.view(-1, 1)) @ r
-    k_weight = k_weight * s_norm_qkv
-    v_weight = ((layer.v_proj.weight.to(dtype) * w_in) / s_ov.view(-1, 1)) @ r
-    v_weight = v_weight * s_norm_qkv
-    v_weight = v_weight.reshape(layer.num_kv_heads, layer.head_dim, layer.hidden_size)
-    v_weight = torch.matmul(r_ov.transpose(-1, -2), v_weight).reshape(-1, layer.hidden_size)
-
-    o_weight = layer.o_proj.weight.to(dtype) * s_ov_expanded.view(1, -1)
-    o_weight = o_weight.reshape(
-        layer.hidden_size, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
-    )
-    # Contract the head dimension in a batch over KV heads. Broadcasting a
-    # separate matmul over output rows copies the rotations once per row.
-    o_weight = torch.einsum("hkgi,kij->hkgj", o_weight, r_ov)
-    o_weight = o_weight.reshape(layer.hidden_size, -1)
-    o_weight = r.transpose(0, 1) @ o_weight
-
-    up_weight = ((layer.up_proj.weight.to(dtype) * w_post) / s_up_down.view(-1, 1)) @ r
-    up_weight = up_weight * s_norm_upgate
-    gate_weight = ((layer.gate_proj.weight.to(dtype) * w_post) @ r) * s_norm_upgate
-    down_weight = r.transpose(0, 1) @ (layer.down_proj.weight.to(dtype) * s_up_down.view(1, -1))
-
-    weights = (
-        q_weight.to(storage_dtype),
-        k_weight.to(storage_dtype),
-        v_weight.to(storage_dtype),
-        o_weight.to(storage_dtype),
-        gate_weight.to(storage_dtype),
-        up_weight.to(storage_dtype),
-        down_weight.to(storage_dtype),
-    )
-    if fake_quant:
-        weights = tuple(
-            fake_quantize_weight(
+    def finish(weight: torch.Tensor) -> torch.Tensor:
+        if fake_quant:
+            weight = fake_quantize_weight(
                 weight,
                 bits=bits,
                 group_size=group_size,
@@ -640,9 +611,80 @@ def _layer_weight_tensors(
                 mse=mse,
                 grid_budget=grid_budget,
             )
-            for weight in weights
-        )
-    return weights
+        return weight
+
+    # Materialize and cast one projection at a time.  Holding all seven FP32
+    # working planes beside their storage casts doubled the per-layer transient.
+    weights: List[torch.Tensor] = []
+
+    weight = layer.q_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(w_in)
+    weight.div_(s_qk_expanded.view(-1, 1))
+    weight = weight @ r
+    weight.mul_(s_norm_qkv)
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.k_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(w_in)
+    weight.mul_(s_qk.view(-1, 1))
+    weight = weight @ r
+    weight.mul_(s_norm_qkv)
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.v_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(w_in)
+    weight.div_(s_ov.view(-1, 1))
+    weight = weight @ r
+    weight.mul_(s_norm_qkv)
+    weight = weight.reshape(layer.num_kv_heads, layer.head_dim, layer.hidden_size)
+    weight = torch.matmul(r_ov.transpose(-1, -2), weight).reshape(-1, layer.hidden_size)
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.o_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(s_ov_expanded.view(1, -1))
+    weight = weight.reshape(
+        layer.hidden_size, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+    )
+    # Contract the head dimension in a batch over KV heads. Broadcasting a
+    # separate matmul over output rows copies the rotations once per row.
+    weight = torch.einsum("hkgi,kij->hkgj", weight, r_ov)
+    weight = weight.reshape(layer.hidden_size, -1)
+    weight = r.transpose(0, 1) @ weight
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.gate_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(w_post)
+    weight = weight @ r
+    weight.mul_(s_norm_upgate)
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.up_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(w_post)
+    weight.div_(s_up_down.view(-1, 1))
+    weight = weight @ r
+    weight.mul_(s_norm_upgate)
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    weight = layer.down_proj.weight.to(dtype=dtype, copy=True)
+    weight.mul_(s_up_down.view(1, -1))
+    weight = r.transpose(0, 1) @ weight
+    weight = weight.to(storage_dtype)
+    weights.append(finish(weight))
+    del weight
+
+    return tuple(weights)
 
 
 def _layer_bias_tensors(
@@ -861,6 +903,75 @@ def effective_layer_parameters(
     return params
 
 
+def _outer_chunk_rows(rows: int, columns: int) -> int:
+    return max(1, min(rows, _OUTER_CHUNK_ELEMENTS // max(1, columns)))
+
+
+def _transform_rows(
+    source: torch.Tensor,
+    *,
+    dtype: torch.dtype,
+    out_dtype: torch.dtype,
+    r: torch.Tensor,
+    scale: Optional[torch.Tensor] = None,
+    fake_quant_args: Optional[Dict[str, object]] = None,
+) -> torch.Tensor:
+    rows, columns = source.shape
+    chunk_rows = _outer_chunk_rows(rows, columns)
+    chunk_copy = scale is not None
+    if chunk_rows >= rows:
+        chunk = source.to(device=source.device, dtype=dtype, copy=chunk_copy)
+        if scale is not None:
+            chunk.mul_(scale)
+        transformed = chunk @ r
+        if fake_quant_args is not None:
+            return fake_quantize_weight(
+                transformed.to(out_dtype), **fake_quant_args
+            )
+        if transformed.dtype != out_dtype:
+            transformed = transformed.to(out_dtype)
+        return transformed
+
+    result = torch.empty_like(source, dtype=out_dtype)
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        chunk = source[start:end].to(
+            device=source.device, dtype=dtype, copy=chunk_copy
+        )
+        if scale is not None:
+            chunk.mul_(scale)
+        transformed = chunk @ r
+        if fake_quant_args is not None:
+            transformed = fake_quantize_weight(
+                transformed.to(out_dtype), **fake_quant_args
+            )
+        result[start:end].copy_(transformed)
+        del chunk, transformed
+    return result
+
+
+def _rotate_rows_in_place(
+    weight: torch.Tensor,
+    *,
+    dtype: torch.dtype,
+    out_dtype: torch.dtype,
+    r: torch.Tensor,
+    scale: Optional[torch.Tensor] = None,
+) -> None:
+    rows, columns = weight.shape
+    chunk_rows = _outer_chunk_rows(rows, columns)
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        chunk = weight[start:end].to(dtype=dtype, copy=scale is not None)
+        if scale is not None:
+            chunk.mul_(scale)
+        rotated = chunk @ r
+        if rotated.dtype != out_dtype:
+            rotated = rotated.to(out_dtype)
+        weight[start:end].copy_(rotated)
+        del chunk, rotated
+
+
 def effective_outer_parameters(
     state: OstState,
     *,
@@ -874,18 +985,30 @@ def effective_outer_parameters(
     r = state.r_res.to(dtype)
     embedding = state.model.get_submodule(state.embedding_name).weight
     head = state.model.get_submodule(state.head_name).weight
-    head_weight = ((head.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
-    if fake_quant and include_head:
-        head_weight = fake_quantize_weight(
-            head_weight,
-            bits=state.bits,
-            group_size=state.group_size,
-            sym=state.sym,
-            mse=state.mse,
-            grid_budget=state.grid_budget,
-        )
+    fake_quant_args = (
+        {
+            "bits": state.bits,
+            "group_size": state.group_size,
+            "sym": state.sym,
+            "mse": state.mse,
+            "grid_budget": state.grid_budget,
+        }
+        if fake_quant and include_head
+        else None
+    )
+    head_weight = _transform_rows(
+        head,
+        dtype=dtype,
+        out_dtype=storage_dtype,
+        r=r,
+        scale=state.w_final.to(dtype),
+        fake_quant_args=fake_quant_args,
+    )
+    embedding_weight = _transform_rows(
+        embedding, dtype=dtype, out_dtype=storage_dtype, r=r
+    )
     return {
-        state.embedding_weight_name: (embedding.to(dtype) @ r).to(storage_dtype),
+        state.embedding_weight_name: embedding_weight,
         state.final_norm_weight_name: torch.ones(
             state.hidden_size, dtype=storage_dtype, device=state.device
         ),
@@ -1016,10 +1139,11 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
     storage_dtype = state.dtype
     dtype = _work_dtype(storage_dtype)
     r = state.r_res.to(dtype)
+    w_final = state.w_final.to(dtype)
     try:
         with torch.no_grad():
-            embedding.weight.copy_(
-                (embedding.weight.to(dtype) @ r).to(storage_dtype)
+            _rotate_rows_in_place(
+                embedding.weight, dtype=dtype, out_dtype=storage_dtype, r=r
             )
             for layer in state.layers:
                 weights = layer_effective_weights(
@@ -1057,9 +1181,8 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                     (1.0 / layer.s_norm_upgate.to(dtype)).to(storage_dtype)
                 )
 
-            head_weight = head.weight
-            head_weight.copy_(
-                ((head_weight.to(dtype) * state.w_final.to(dtype)) @ r).to(storage_dtype)
+            _rotate_rows_in_place(
+                head.weight, dtype=dtype, out_dtype=storage_dtype, r=r, scale=w_final
             )
             final_norm.weight.fill_(1.0)
     except BaseException:

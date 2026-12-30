@@ -33,7 +33,7 @@ _FP32_MIN_SUBNORMAL = 2.0**-149
 
 
 def _deployed_quant(monkeypatch, x):
-    """The real portable-kernel grid, with the Triton path disabled.
+    """The real portable-kernel grid, with the native path disabled.
 
     ``forward`` also accepts bfloat16 through ``QQQTorchLinear``; this exercises
     the same method the kernel calls rather than re-deriving the arithmetic, so
@@ -416,17 +416,17 @@ def test_shared_helper_rejects_a_zero_width_row():
         qqq_activation_quantize(torch.zeros((2, 0), dtype=torch.float16))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton quantizer requires a CUDA device")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="native quantizer requires a CUDA device")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 def test_cuda_calibration_matches_the_native_quantizer(dtype):
-    """Real CUDA activations: the calibration must describe the Triton operand.
+    """Real CUDA activations: the calibration must describe the native operand.
 
-    The Triton path serves CUDA inference, so the CPU fallback's values are not
+    The native path serves CUDA inference, so the CPU fallback's values are not
     evidence for it. Compare codes, scale and moments against
-    ``qqq_triton.dynamic_quant`` plus FP64 accumulation.
+    ``qqq_cuda.dynamic_quant`` plus FP64 accumulation.
     """
 
-    from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant as triton_dynamic_quant
+    from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant as cuda_dynamic_quant
 
     torch.manual_seed(17)
     # Include a very small row (its FP16 quotient is subnormal) and ordinary rows.
@@ -436,7 +436,7 @@ def test_cuda_calibration_matches_the_native_quantizer(dtype):
     bulk = (torch.randn(64, 4096, dtype=torch.float16, device="cuda") * 0.75).to(dtype)
     x = torch.cat([small, bulk], dim=0)
 
-    codes, scale = triton_dynamic_quant(x)
+    codes, scale = cuda_dynamic_quant(x)
     hessian, cross, count = qqq_calibration_moments(x)
     deployed = codes.double() * scale.double()
     h_ref = deployed.T @ deployed
@@ -450,11 +450,11 @@ def test_cuda_calibration_matches_the_native_quantizer(dtype):
     torch.testing.assert_close(calib_scale, scale, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton quantizer requires a CUDA device")
-def test_triton_quantizer_matches_the_torch_grid():
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="native quantizer requires a CUDA device")
+def test_cuda_quantizer_matches_the_torch_grid():
     """The native quantizer is a second implementation of the same grid."""
 
-    from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant as triton_dynamic_quant
+    from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant as cuda_dynamic_quant
 
     for dtype in (torch.float16, torch.bfloat16, torch.float32):
         x = torch.tensor(
@@ -463,25 +463,25 @@ def test_triton_quantizer_matches_the_torch_grid():
             device="cuda",
         )
         torch_codes, torch_scale = qqq_activation_quantize(x)
-        triton_codes, triton_scale = triton_dynamic_quant(x)
-        assert torch.equal(triton_codes, torch_codes), dtype
-        torch.testing.assert_close(triton_scale, torch_scale, rtol=0, atol=0)
+        cuda_codes, cuda_scale = cuda_dynamic_quant(x)
+        assert torch.equal(cuda_codes, torch_codes), dtype
+        torch.testing.assert_close(cuda_scale, torch_scale, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton quantizer requires a CUDA device")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="native quantizer requires a CUDA device")
 @pytest.mark.parametrize("value,expected_code", [
     (0.0, 0),
     (7 * _FP32_MIN_SUBNORMAL, 7),
     (63 * _FP32_MIN_SUBNORMAL, 63),
     (64 * _FP32_MIN_SUBNORMAL, 64),
 ])
-def test_triton_quantizer_keeps_fp32_subnormal_rows(value, expected_code):
+def test_cuda_quantizer_keeps_fp32_subnormal_rows(value, expected_code):
     """The deployed CUDA quantizer must not read a subnormal row as zero."""
 
-    from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant as triton_dynamic_quant
+    from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant as cuda_dynamic_quant
 
     x = torch.tensor([[value, 0.0]], dtype=torch.float32, device="cuda")
-    codes, scale = triton_dynamic_quant(x)
+    codes, scale = cuda_dynamic_quant(x)
     torch_codes, torch_scale = qqq_activation_quantize(x)
 
     assert torch.equal(codes, torch_codes)

@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..configuration import ModelingConfig
+
+
+class SamConfig(ModelingConfig):
+    model_type = "sam"
+    vision_config: dict | None = None
+    prompt_encoder_config: dict | None = None
+    mask_decoder_config: dict | None = None
+    initializer_range: float = 0.02
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        v = self.vision_config or {}
+        p = self.prompt_encoder_config or {}
+        m = self.mask_decoder_config or {}
+        if (
+            v.get("patch_size") != 16
+            or v.get("image_size", 0) < 16
+            or v["image_size"] % 16
+            or v.get("hidden_size", 0) < 1
+            or v.get("num_attention_heads", 0) < 1
+            or v.get("num_channels") != 3
+            or v.get("output_channels") != 256
+            or not all(v.get(k) for k in ("use_abs_pos", "use_rel_pos", "qkv_bias"))
+            or not isinstance(v.get("global_attn_indexes"), (list, tuple))
+            or v["hidden_size"] % v["num_attention_heads"]
+            or v.get("mlp_dim") != 4 * v["hidden_size"]
+            or v.get("window_size", 0) < 1
+            or v.get("num_hidden_layers", 0) < 1
+            or p.get("hidden_size") != 256
+            or m.get("hidden_size") != 256
+            or m.get("num_hidden_layers") != 2
+            or m.get("num_multimask_outputs") != 3
+            or m.get("num_attention_heads") != 8
+            or m.get("attention_downsample_rate") != 2
+            or m.get("iou_head_depth") != 3
+            or p.get("mask_input_channels") != 16
+            or m.get("mlp_dim") != 2048
+        ):
+            raise ValueError("SAM requires stride-16 vision and a two-layer 256-channel mask decoder")

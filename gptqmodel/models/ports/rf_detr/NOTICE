@@ -1,1 +1,2 @@
 Independent RF-DETR Nano implementation using Roboflow/rf-detr-nano revision 9f201577d9415f0378084748d27e68586e6b3600 and Transformers 5.26.0 numerical outputs.
+Segmentation verified against Roboflow/rf-detr-seg-nano revision 472badbc863609789ce1f69311244c670bdfd2b9.

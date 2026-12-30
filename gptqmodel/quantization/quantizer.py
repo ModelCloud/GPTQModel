@@ -602,6 +602,14 @@ def quantize(
     )
 
 
+def _promotes_dtype(tensor: torch.Tensor, value) -> bool:
+    """Whether an out-of-place op with ``value`` would widen ``tensor``."""
+    return (
+        isinstance(value, torch.Tensor)
+        and torch.result_type(tensor, value) != tensor.dtype
+    )
+
+
 def quantize_prepared(
     x,
     scale,
@@ -618,21 +626,65 @@ def quantize_prepared(
     quantizes many columns against one fitted group can pay that once and use
     this entry point instead.
     """
-
-    if requires_groupwise_processing:
-        q = torch.clamp(
-            torch.round(x / scale),
-            -maxq if code_lo is None else code_lo,
-            maxq if code_hi is None else code_hi,
-        )
-        return scale * q
-    else:
+    grad_inputs = (
+        x,
+        scale,
+        zero,
+        maxq,
+        code_lo,
+        code_hi,
+    )
+    if torch.is_grad_enabled() and any(
+        isinstance(value, torch.Tensor) and value.requires_grad
+        for value in grad_inputs
+    ):
+        # Keep the differentiable out-of-place path for callers that train
+        # through the grid; the in-place path is for quantization execution.
+        if requires_groupwise_processing:
+            q = torch.clamp(
+                torch.round(x / scale),
+                -maxq if code_lo is None else code_lo,
+                maxq if code_hi is None else code_hi,
+            )
+            return scale * q
         q = torch.clamp(
             torch.round(x / scale) + zero,
             0 if code_lo is None else code_lo,
             maxq if code_hi is None else code_hi,
         )
         return scale * (q - zero)
+
+    if requires_groupwise_processing:
+        q = x / scale
+        q.round_()
+        lo = -maxq if code_lo is None else code_lo
+        hi = maxq if code_hi is None else code_hi
+        if _promotes_dtype(q, lo) or _promotes_dtype(q, hi):
+            # A higher-precision bound would promote the out-of-place clamp;
+            # keep that dtype instead of truncating it to q's dtype.
+            q = torch.clamp(q, lo, hi)
+        else:
+            q.clamp_(lo, hi)
+        if isinstance(scale, torch.Tensor):
+            return torch.mul(scale, q, out=q)
+        return q.mul_(scale)
+    else:
+        q = x / scale
+        q.round_()
+        if _promotes_dtype(q, zero):
+            q = q + zero
+        else:
+            q.add_(zero)
+        lo = 0 if code_lo is None else code_lo
+        hi = maxq if code_hi is None else code_hi
+        if _promotes_dtype(q, lo) or _promotes_dtype(q, hi):
+            q = torch.clamp(q, lo, hi)
+        else:
+            q.clamp_(lo, hi)
+        q.sub_(zero)
+        if isinstance(scale, torch.Tensor):
+            return torch.mul(scale, q, out=q)
+        return q.mul_(scale)
 
 
 def _mse_shrink_grid(

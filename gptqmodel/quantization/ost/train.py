@@ -132,22 +132,49 @@ def _cacheable_teacher_topk(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Select valid-token top-k for one row without copying full-width logits."""
 
-    vocab = logits.shape[-1]
     if logits.shape[:2] != mask.shape:
         raise ValueError("OSTQuant: the attention mask does not match the logits.")
+    return _teacher_topk_bundle(logits, mask, valid_tokens, top_k)
+
+
+def _teacher_topk_bundle(
+    logits: torch.Tensor,
+    mask: Optional[torch.Tensor],
+    valid_tokens: int,
+    top_k: int,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Extract compact top-k rows so the full-width teacher logits can go."""
+
+    vocab = logits.shape[-1]
+    top_k = min(int(top_k), vocab)
+    if mask is not None and logits.shape[:2] != mask.shape:
+        raise ValueError("OSTQuant: the attention mask does not match the logits.")
     chunk_size = _kl_chunk_size(4096, vocab)
-    teacher_chunks = logits[0].split(chunk_size)
-    if valid_tokens == mask.numel():
-        chunks = [_teacher_topk(teacher, top_k) for teacher in teacher_chunks]
-    else:
-        chunks = [
-            _teacher_topk(teacher[keep], top_k)
-            for teacher, keep in zip(teacher_chunks, mask[0].split(chunk_size))
-        ]
-    if len(chunks) == 1:
-        return chunks[0]
-    values, indices = zip(*chunks)
-    return torch.cat(values), torch.cat(indices)
+    rows = logits.reshape(-1, vocab)
+    mask_rows = None if mask is None else mask.reshape(-1)
+    values = rows.new_empty((valid_tokens, top_k))
+    indices = torch.empty((valid_tokens, top_k), dtype=torch.long, device=logits.device)
+    count = 0
+    mask_chunks = repeat(None) if mask_rows is None else mask_rows.split(chunk_size)
+    for teacher_chunk, keep in zip(rows.split(chunk_size), mask_chunks):
+        if keep is not None and not bool(keep.all()):
+            positions = keep.nonzero(as_tuple=True)[0]
+            if positions.numel() == 0:
+                continue
+            teacher_chunk = teacher_chunk[positions]
+        top_values, top_indices = _teacher_topk(teacher_chunk, top_k)
+        take = top_values.shape[0]
+        if take == 0:
+            continue
+        values[count:count + take].copy_(top_values)
+        indices[count:count + take].copy_(top_indices)
+        count += take
+    if count != valid_tokens:
+        raise ValueError(
+            "OSTQuant: teacher top-k extraction did not match the valid token count "
+            f"({count} != {valid_tokens})."
+        )
+    return values, indices
 
 
 def _kl_top_cached_loss(
@@ -161,16 +188,19 @@ def _kl_top_cached_loss(
         raise ValueError("OSTQuant: the attention mask does not match the logits.")
     top_teacher, indices = teacher_row
     device = student_logits.device
+    vocab = student_logits.shape[-1]
+    student_rows = student_logits.reshape(-1, vocab)
+    mask_rows = mask.reshape(-1)
     # Batch transfers within the KL element budget. Larger rows stage one
     # chunk at a time to bound the extra device memory for teacher values.
     if top_teacher.device != device and top_teacher.numel() <= _TEACHER_TOPK_CHUNK_ELEMENTS:
         top_teacher = top_teacher.to(device)
         indices = indices.to(device=device, dtype=torch.int64)
-    chunk_size = _kl_chunk_size(4096, student_logits.shape[-1])
+    chunk_size = _kl_chunk_size(4096, vocab)
     total = student_logits.new_zeros(())
-    all_valid = top_teacher.shape[0] == mask.numel()
+    all_valid = top_teacher.shape[0] == mask_rows.numel()
     count = 0
-    for student, keep in zip(student_logits[0].split(chunk_size), mask[0].split(chunk_size)):
+    for student, keep in zip(student_rows.split(chunk_size), mask_rows.split(chunk_size)):
         positions = None if all_valid else keep.nonzero(as_tuple=True)[0]
         tokens = student.shape[0] if positions is None else positions.numel()
         if tokens == 0:
@@ -185,6 +215,8 @@ def _kl_top_cached_loss(
         count = end
     if count != top_teacher.shape[0]:
         raise ValueError("OSTQuant: the teacher cache does not match the student's valid tokens.")
+    if count == 0:
+        return student_logits.reshape(-1)[:0].float().sum()
     return total / count
 
 
@@ -642,15 +674,24 @@ def train_ost_transforms(
                     teacher_logits = _extract_logits(model(**batch))
                 cache.teacher_forwards += 1
                 cache.teacher_rows += len(chunk)
+                store_teacher = False
                 if cache.enabled:
                     cache.misses += 1
                     k = min(top_k, teacher_logits.shape[-1])
                     row_bytes = micro_count * k * (teacher_logits.element_size() + _TEACHER_CACHE_INDEX_BYTES)
-                    if cache.check_budget(row_bytes):
-                        teacher_row = cache.store(
-                            key, *_cacheable_teacher_topk(teacher_logits, batch["attention_mask"], micro_count, top_k)
-                        )
-                        del teacher_logits
+                    store_teacher = cache.check_budget(row_bytes)
+                compact = _teacher_topk_bundle(
+                    teacher_logits,
+                    batch["attention_mask"],
+                    micro_count,
+                    top_k,
+                )
+                del teacher_logits
+                if store_teacher:
+                    teacher_row = cache.store(key, *compact)
+                else:
+                    teacher_row = compact
+                del compact
             else:
                 cache.hits += 1
 
@@ -663,15 +704,13 @@ def train_ost_transforms(
                         kwargs=batch,
                     )
                 )
-                if teacher_row is None:
-                    loss = kl_top_loss(student_logits, teacher_logits, batch["attention_mask"], top_k=top_k)
-                    del teacher_logits
-                else:
-                    loss = _kl_top_cached_loss(student_logits, batch["attention_mask"], teacher_row)
+                loss = _kl_top_cached_loss(student_logits, batch["attention_mask"], teacher_row)
+                del student_logits
+                del teacher_row
                 weight = micro_count / global_count
                 (loss * weight).backward(inputs=transform_parameters)
             step_loss += loss.detach().float() * weight
-            del batch, student_logits, loss, teacher_row
+            del batch, loss
         optimizer.step(steps)
         optimizer.zero_grad()
         value = float(step_loss)

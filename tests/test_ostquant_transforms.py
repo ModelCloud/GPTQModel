@@ -67,6 +67,10 @@ def _llama_model(**config_overrides):
     )
     torch.manual_seed(0)
     model = LlamaForCausalLM(config).float().eval()
+    for layer in model.model.layers:
+        proxy = torch.nn.Module()
+        proxy.weight = layer.post_attention_layernorm.weight
+        layer.post_attn_layernorm = proxy
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if name.endswith("norm.weight") or "layernorm.weight" in name:
@@ -88,6 +92,10 @@ def _qwen2_model():
     )
     torch.manual_seed(1)
     model = Qwen2ForCausalLM(config).float().eval()
+    for layer in model.model.layers:
+        proxy = torch.nn.Module()
+        proxy.weight = layer.post_attention_layernorm.weight
+        layer.post_attn_layernorm = proxy
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if name.endswith("norm.weight") or "layernorm.weight" in name:
@@ -1567,6 +1575,14 @@ def test_gradient_accumulation_regroups_rows_across_prepared_batches(monkeypatch
         return original(student_logits, teacher_logits, attention_mask, **kwargs)
 
     monkeypatch.setattr(ost_train, "kl_top_loss", record)
+    if hasattr(ost_train, "_kl_top_cached_loss"):
+        original_cached = ost_train._kl_top_cached_loss
+
+        def record_cached(student_logits, attention_mask, teacher_row):
+            micro_rows.append(int(student_logits.shape[0]))
+            return original_cached(student_logits, attention_mask, teacher_row)
+
+        monkeypatch.setattr(ost_train, "_kl_top_cached_loss", record_cached)
     stats = ost_train.train_ost_transforms(
         state,
         model,

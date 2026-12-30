@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ...utils.model import MODALITY
+from ..local import LocalModelLoader
+from ..ports.sam.checkpoint import checkpoint_key
+from .vit import ViTQModel
+
+
+class SamQModel(ViTQModel):
+    modality = [MODALITY.INSTANCE_SEGMENTATION]
+    lm_head = "mask_decoder"
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.sam.configuration.SamConfig",
+        model_class="gptqmodel.models.ports.sam.modeling.SamModel",
+        processor_class="gptqmodel.models.ports.sam.processing.SamProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_device_modules = ("embeddings",)
+    module_tree = ["encoder", "layers", "#", {
+        "input_layernorm:!": (),
+        "self_attn": ("fused_qkv:0", "out:1"),
+        "post_attn_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]

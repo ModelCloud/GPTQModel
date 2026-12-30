@@ -36,12 +36,11 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         expected_extras = {
             'timm>=1.0.22; extra == "gemma3n"', 'timm>=1.0.22; extra == "fastvlm"',
             'sacremoses>=0.2; extra == "moses"', 'rjieba; extra == "roformer"',
-            'triton>=3.8.0; python_version < "3.15" and extra == "triton"',
         }
         assert set(map(Requirement, metadata.get_all("Requires-Dist"))) == {
             *(main_requirements[name] for name in expected_base_names), *map(Requirement, expected_extras),
         }
-        assert set(metadata.get_all("Provides-Extra")) == {"engram", "fastvlm", "gemma3n", "moses", "roformer", "triton"}
+        assert set(metadata.get_all("Provides-Extra")) == {"engram", "fastvlm", "gemma3n", "moses", "roformer"}
         assert {name.split("/")[0] for name in files} == {"gptqmodel_torch", metadata_path.split("/")[0]}
         package = repo / "gptqmodel_torch"
         sources = {
@@ -64,3 +63,42 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
                 source = repo / "gptqmodel_torch" / name / filename
                 archived = metadata_path.rsplit("/", 1)[0] + f"/licenses/third_party/{name}/{filename}"
                 assert archive.read(archived) == source.read_bytes()
+
+
+def test_distributions_do_not_request_triton():
+    import tomllib
+
+    repo = Path(__file__).resolve().parents[1]
+    for path in (repo / "pyproject.toml", repo / "scripts/standalone-wheel.toml"):
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+        project = config["project"]
+        extras = project.get("optional-dependencies", {})
+        assert "triton" not in extras
+        requirements = [*project.get("dependencies", []), *config["build-system"]["requires"]]
+        for group in extras.values():
+            requirements.extend(group)
+        assert all(canonicalize_name(Requirement(r).name) != "triton" for r in requirements)
+    for line in (repo / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            assert canonicalize_name(Requirement(line).name) != "triton"
+
+
+def test_core_import_and_inference_without_triton():
+    script = """
+import sys
+sys.modules["triton"] = None
+import torch
+from gptqmodel import GPTQModel
+from gptqmodel_torch.qwen_delta import unit_lower_solve
+from gptqmodel.quantization.rotation.hadamard_utils import matmul_hadU_cuda
+
+system = torch.eye(16)
+rhs = torch.ones(16, 2)
+torch.testing.assert_close(unit_lower_solve(system, rhs), rhs)
+if torch.cuda.is_available() and torch.version.hip is None:
+    x = torch.ones(1, 16, device="cuda")
+    factor = torch.eye(2, device=x.device)
+    y = matmul_hadU_cuda(x, factor, 2, portable=True)
+    torch.testing.assert_close(y.view(2, 8)[:, 0], x.new_full((2,), 2))
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, cwd=Path(__file__).resolve().parents[1])

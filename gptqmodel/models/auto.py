@@ -412,6 +412,7 @@ from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.sam import SamQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -419,9 +420,9 @@ from .definitions.levit import LevitQModel  # noqa: E402
 from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
 from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
-from .definitions.swin import SwinQModel  # noqa: E402
+from .definitions.swin import SwinQModel, swin_definition  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
-from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
+from .definitions.data2vec_vision import Data2VecVisionQModel, data2vec_vision_definition  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
 from .definitions.vivit import VivitQModel  # noqa: E402
@@ -439,7 +440,7 @@ from .definitions.upernet import UperNetQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel, dpt_definition  # noqa: E402
 from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
-from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel, dinov2_definition  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
 from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
@@ -493,9 +494,11 @@ from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrQModel  # noqa: E402
-from .definitions.rf_detr import RfDetrQModel  # noqa: E402
+from .definitions.rf_detr import RfDetrQModel, rf_detr_definition  # noqa: E402
+from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
+from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -599,6 +602,7 @@ MODEL_MAP = {
     "swiftformer": SwiftFormerQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
+    "sam": SamQModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,
@@ -655,9 +659,11 @@ MODEL_MAP = {
     "deformable_detr": DeformableDetrQModel,
     "conditional_detr": ConditionalDetrQModel,
     "rf_detr": RfDetrQModel,
+    "lw_detr": LwDetrQModel,
     "dab-detr": DabDetrQModel,
     "detr": DetrQModel,
     "rt_detr": RTDetrQModel,
+    "pp_doclayout_v2": PPDocLayoutV2QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
@@ -1288,8 +1294,17 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "swin":
+        return swin_definition(getattr(config, "architectures", None))
+
+    if model_type == "dinov2":
+        return dinov2_definition(getattr(config, "architectures", None))
+
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
+
+    if model_type == "rf_detr":
+        return rf_detr_definition(getattr(config, "architectures", None))
 
     if model_type == "detr":
         return detr_definition(getattr(config, "architectures", None))
@@ -1299,6 +1314,8 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "dpt":
         return dpt_definition(getattr(config, "architectures", None))
+    if model_type == "data2vec-vision":
+        return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":
         return beit_definition(getattr(config, "architectures", None))
 
@@ -1582,7 +1599,7 @@ class GPTQModel:
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
-            kv: Optional[TurboQuantConfig | SealKVConfig] = None,
+            kv: Optional[bool | TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         if dtypes is not None:
@@ -1625,6 +1642,8 @@ class GPTQModel:
         if dtype is not None:
             kwargs["dtype"] = dtype
         quantize_config = quant
+        if type(kv) is bool:
+            kv = SealKVConfig() if kv else None
         if state is not None and kv is not None:
             raise ValueError(
                 "GPTQModel.load: `state` (LeapQuant) and `kv` "

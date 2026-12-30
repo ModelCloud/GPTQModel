@@ -438,13 +438,15 @@ def matmul_hadU_cuda(X, hadK, K, *, portable=False):
         factor = hadK.to(transformed)
         result = factor @ transformed
         if X.dtype in (torch.float16, torch.bfloat16, torch.float32):
-            if X.device.type == "cuda" and not (torch.is_grad_enabled() and X.requires_grad):
+            if X.device.type == "cuda" and torch.version.hip is None and not (torch.is_grad_enabled() and X.requires_grad):
                 try:
-                    from ._hadamard_triton import repair_mixed_output
+                    from gptqmodel_torch.hadamard_cuda import repair_mixed_output
                 except ImportError:
                     pass
                 else:
-                    return repair_mixed_output(original, factor, result, scale).reshape(X.shape)
+                    repaired = repair_mixed_output(original, factor, result, scale)
+                    if repaired is not None:
+                        return repaired.reshape(X.shape)
             if X.device.type in ("cpu", "cuda"):
                 finite = torch.isfinite(result)
                 compiling = torch.compiler.is_compiling()

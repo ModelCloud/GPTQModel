@@ -207,6 +207,20 @@ The fitter scores candidates after converting their envelopes to FP16.
 This implementation optimizes weight reconstruction. Activation-aware and
 gradient refinement modes are outside this implementation.
 
+### Encoder scratch
+
+`encode_mdbf` orthonormalizes randomized-subspace bases with Cholesky
+triangular solves and falls back to Householder QR only for rank-deficient
+bases. It obtains the truncated singular subspace from `eigh` on the smaller
+Gram matrix instead of a rectangular cuSOLVER SVD, applies sign masks in
+bounded row chunks, and packs sign bits in 1M-bit tiles. Only factor output
+planes remain full-size; no encoder scratch survives the call. Reconstruction
+error is preserved within `5.3e-6` on `512x1024` and `1024x2048` FP32
+fixtures, while factor bytes can differ in low bits because the singular
+subspace basis differs. See [Residual quantizer encode and solver
+scratch](kernel-scratch-lifecycle.md#residual-quantizer-encode-and-solver-scratch)
+for measurements and limits.
+
 ### Storage and dispatch
 
 | Contract | MDBF v1 |

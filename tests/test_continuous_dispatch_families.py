@@ -61,6 +61,10 @@ def test_interleaved_native_decoder(family, spec, module, name):
                     finished.add(ident)
         assert actual == expected
         assert finished == set(expected)
+        if not (dispatch.full_prefill or dispatch.replay_prefix or dispatch._requires_rotary_context):
+            stats = dispatch.cache_stats()
+            assert stats.hits == 2 and stats.reused_tokens == 4
+            assert stats.kv_bytes or stats.prefix_state_bytes
 
 
 @pytest.mark.parametrize("family", [

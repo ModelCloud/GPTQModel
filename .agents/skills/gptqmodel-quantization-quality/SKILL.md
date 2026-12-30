@@ -28,6 +28,7 @@ Start with the layer as inference sees it. State tensor orientation, input and o
 Read every applicable procedure before working on these paths.
 
 - [State transfer, scale selection and storage](references/storage.md)
+- [One-sided affine groups and literal grid fallback](../gptqmodel-regression-test-design/references/arithmetic.md#one-sided-affine-groups)
 - [Autocast, Hessian resumption and per-device reductions](references/capture.md)
 - [Row-normalized codebook fitting checks](references/codebooks.md)
 

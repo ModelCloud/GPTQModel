@@ -121,6 +121,12 @@ E2M1_PAIR_TABLE = _build_e2m1_pair_table()
 #: processing bounded row tiles keeps the transient small without changing any
 #: elementwise value or a matmul reduction.
 _MACAQ_TILE_ELEMENTS = 1 << 22
+#: Smaller row-tile budgets for the exponent screen and greedy flip sweep,
+#: whose per-row planes are wider than one block.  Two million elements keep
+#: the working planes at 8 MiB while amortizing the extra launch count.
+_MACAQ_SCREEN_TILE_ELEMENTS = 1 << 21
+_MACAQ_SWEEP_TILE_ELEMENTS = 1 << 21
+_MACAQ_LOSS_CHUNK_BYTES = 8 * 1024 * 1024
 
 #: Nibble code for every signed-grid index: ``(sign << 3) | magnitude``.
 E2M1_NIBBLE_TABLE = torch.tensor(
@@ -425,7 +431,6 @@ def screen_block_exponents(
     groups = in_features // block_size
     device = weight.device
     grid = _device_const(E2M1_VALUES, device)
-    work = weight.float().view(out_features, groups, block_size)
 
     hdiag = hessian_diagonal.float().view(1, groups, block_size)
     # A normalized residual is bounded by the block peak, below eight. Allow
@@ -434,47 +439,85 @@ def screen_block_exponents(
     if bool(hdiag.abs().amax() > curvature_limit):
         hdiag = hdiag.double()
 
-    # ``amax = mantissa * 2**exponent`` with ``mantissa`` in ``[0.5, 1)``, and
-    # the offset-0 scale is ``2**(exponent - 3)``, which maps ``amax`` into
-    # ``[4, 8)``.  Dividing the residual by that power of two keeps both
-    # operands of the subtraction at the block's own magnitude: the residual
-    # is at most a few multiples of the scale, so its square can neither
-    # underflow nor overflow while the unnormalized one could.
-    residual_exp = _finite_frexp_exponent(work.abs().amax(dim=-1, keepdim=True)) - 3
-
     # ``torch.ldexp`` launches on the *current* CUDA device, so a weight on
     # ``cuda:1`` while ``cuda:0`` stays current faults with an illegal memory
     # access (#5263). Imported lazily: the kernel package pulls in the quant
     # linear registry, which must not load while this module is imported.
     from ..nn_modules.qlinear._numerics import tensor_device_context
 
-    best_error = best_index = best_log2 = best_scale = None
-    with tensor_device_context(work):
-        for offset in offsets:
-            signed_index, log2_scale, scale_element = mxfp4_rtn_signed_index(
-                weight, block_size, offset, rounding=rounding
-            )
-            dequant = (grid[signed_index] * scale_element).view(out_features, groups, block_size)
-            residual = torch.ldexp(work - dequant, -residual_exp).to(hdiag.dtype)
-            error = (residual * residual * hdiag).sum(-1)
-            if best_error is None:
-                best_error, best_index, best_log2, best_scale = error, signed_index, log2_scale, scale_element
-                continue
-            better = error < best_error
-            expand = better.unsqueeze(-1)
-            best_error = torch.where(better, error, best_error)
-            best_log2 = torch.where(better, log2_scale, best_log2)
-            best_index = torch.where(
-                expand,
-                signed_index.view(out_features, groups, block_size),
-                best_index.view(out_features, groups, block_size),
-            ).view(out_features, in_features)
-            best_scale = torch.where(
-                expand,
-                scale_element.view(out_features, groups, block_size),
-                best_scale.view(out_features, groups, block_size),
-            ).reshape(out_features, in_features)
-    return best_index.contiguous(), best_log2, best_scale.contiguous()
+    best_index = torch.empty(
+        (out_features, in_features), dtype=torch.int32, device=device
+    )
+    best_log2 = torch.empty(
+        (out_features, groups), dtype=torch.float32, device=device
+    )
+    tile_rows = max(1, _MACAQ_SCREEN_TILE_ELEMENTS // max(1, in_features))
+    with tensor_device_context(weight):
+        for start in range(0, out_features, tile_rows):
+            stop = min(start + tile_rows, out_features)
+            rows = stop - start
+            tile = weight[start:stop]
+            work = tile.float().view(rows, groups, block_size)
+            # ``amax = mantissa * 2**exponent`` with ``mantissa`` in ``[0.5, 1)``, and
+            # the offset-0 scale is ``2**(exponent - 3)``, which maps ``amax`` into
+            # ``[4, 8)``.  Dividing the residual by that power of two keeps both
+            # operands of the subtraction at the block's own magnitude: the residual
+            # is at most a few multiples of the scale, so its square can neither
+            # underflow nor overflow while the unnormalized one could.
+            residual_exp = _finite_frexp_exponent(
+                work.abs().amax(dim=-1, keepdim=True)
+            ) - 3
+
+            best_error = best_index_tile = best_log2_tile = None
+            for offset in offsets:
+                signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
+                    tile,
+                    block_size,
+                    offset,
+                    rounding=rounding,
+                    return_scale_element=False,
+                )
+                scale = torch.pow(2.0, log2_scale).unsqueeze(-1)
+                residual = grid[signed_index].view(rows, groups, block_size)
+                residual.mul_(scale)
+                torch.sub(work, residual, out=residual)
+                torch.ldexp(residual, -residual_exp, out=residual)
+                if residual.dtype != hdiag.dtype:
+                    residual = residual.to(hdiag.dtype)
+                residual.square_()
+                residual.mul_(hdiag)
+                error = residual.sum(-1)
+                if best_error is None:
+                    best_error = error
+                    best_index_tile = signed_index
+                    best_log2_tile = log2_scale
+                    continue
+                better = error < best_error
+                expand = better.unsqueeze(-1)
+                best_error = torch.where(better, error, best_error)
+                best_log2_tile = torch.where(better, log2_scale, best_log2_tile)
+                best_index_tile = torch.where(
+                    expand,
+                    signed_index.view(rows, groups, block_size),
+                    best_index_tile.view(rows, groups, block_size),
+                ).view(rows, in_features)
+            best_index[start:stop].copy_(best_index_tile)
+            best_log2[start:stop].copy_(best_log2_tile)
+            del work, residual, error, best_error, best_index_tile, best_log2_tile
+
+    # Materialize the selected scale from the winning exponent once, instead of
+    # carrying one full FP32 scale plane per candidate offset.
+    best_scale = torch.empty(
+        (out_features, in_features), dtype=torch.float32, device=device
+    )
+    selected_scale = torch.pow(2.0, best_log2).unsqueeze(-1)
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        rows = stop - start
+        best_scale[start:stop].view(rows, groups, block_size).copy_(
+            selected_scale[start:stop]
+        )
+    return best_index, best_log2, best_scale
 
 
 @torch.no_grad()
@@ -802,30 +845,41 @@ def flip_refine_levels(
     grid = _device_const(E2M1_VALUES, device)
     hessian_diagonal = hessian.diagonal()
     inf = torch.tensor(float("inf"), device=device)
-    weight_current = grid[signed_index] * scale_element
-    hessian_weight_target = hessian @ weight_target.T
-    hessian_weight_current = hessian @ weight_current.T
     sweep = _compiled_flip_sweep if compile_flip and _compiled_flip_supported(device) else _flip_sweep
 
-    if not fast:
-        rows = torch.arange(out_features, device=device)
-        for _ in range(n_iters):
-            improving = sweep(
-                signed_index, scale_element, hessian_weight_target, hessian_weight_current,
-                rows, grid, inf, hessian_diagonal, hessian, active=False,
-            )
-            if not improving.any():
-                break
-        return
-
-    active_rows = torch.arange(out_features, device=device)
-    for _ in range(n_iters):
-        active_rows = sweep(
-            signed_index, scale_element, hessian_weight_target, hessian_weight_current,
-            active_rows, grid, inf, hessian_diagonal, hessian, active=True,
-        )
-        if active_rows.numel() == 0:
-            break
+    # Rows are independent in the greedy flip metric, so process bounded row
+    # tiles.  Each tile owns only its own Hessian products and sweep planes;
+    # the order within a row is unchanged, so the refined codes match the
+    # full-matrix sweep for every row.
+    tile_rows = max(1, _MACAQ_SWEEP_TILE_ELEMENTS // max(1, in_features))
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        rows = stop - start
+        signed_tile = signed_index[start:stop]
+        scale_tile = scale_element[start:stop]
+        weight_current = grid[signed_tile] * scale_tile
+        hessian_weight_target = hessian @ weight_target[start:stop].T
+        hessian_weight_current = hessian @ weight_current.T
+        del weight_current
+        if not fast:
+            local_rows = torch.arange(rows, device=device)
+            for _ in range(n_iters):
+                improving = sweep(
+                    signed_tile, scale_tile, hessian_weight_target, hessian_weight_current,
+                    local_rows, grid, inf, hessian_diagonal, hessian, active=False,
+                )
+                if not improving.any():
+                    break
+        else:
+            active_rows = torch.arange(rows, device=device)
+            for _ in range(n_iters):
+                active_rows = sweep(
+                    signed_tile, scale_tile, hessian_weight_target, hessian_weight_current,
+                    active_rows, grid, inf, hessian_diagonal, hessian, active=True,
+                )
+                if active_rows.numel() == 0:
+                    break
+        del hessian_weight_target, hessian_weight_current
 
 
 # ---------------------------------------------------------------------------
@@ -919,11 +973,16 @@ def macaq_quantize_weight(
         bh_bf16 = make_hadamard(had_block, device=device, dtype=torch.float32).to(torch.bfloat16)
         with torch.autocast(device_type=device.type, enabled=False):
             rotated_weight = rotate_blocks(weight, bh_bf16)
-            rotated_hessian = rotate_blocks(rotate_blocks(hessian, bh_bf16).T, bh_bf16).T
+            del weight
+            rotated_inner = rotate_blocks(hessian, bh_bf16)
+            del hessian
+            rotated_hessian = rotate_blocks(rotated_inner.T, bh_bf16).T
+            del rotated_inner
     else:
         bh_bf16 = torch.eye(had_block, device=device, dtype=torch.bfloat16)
         rotated_weight = weight
         rotated_hessian = hessian
+        del weight, hessian
 
     # A finite source can still overflow to Inf through the D1 pre-scale divide
     # or the Hadamard sums near the float max. Reject it here too, so no
@@ -932,12 +991,6 @@ def macaq_quantize_weight(
         raise ValueError(
             "MACaQ: transformed weight contains non-finite values (pre-scale or rotation overflow)"
         )
-
-    # `weight` and `hessian` are only read above: the rotated copies are what
-    # the rest of the recipe consumes. Drop the pre-scaled temporaries now so
-    # they do not overlap the flip sweep (one C^2 fp32 Hessian copy per module,
-    # with every module of a layer running concurrently).
-    del hessian, weight
 
     flip_hessian = None
     if do_flip or exp_screen:
@@ -1283,15 +1336,28 @@ class Macaq:
         # frame, so undo that transform first.
         # MPS has no float64, so wide_float64 evaluates the metric on the host
         # there; CPU and CUDA keep the device float64 path.
-        weight = wide_float64(weight_original.float())
-        restored = restore_weight_frame(dequantized, bh, pre_scale)
-        delta = wide_float64(restored) - weight
         metric = wide_float64(hessian)
-        error = (delta @ metric * delta).sum()
-        denominator = (weight @ metric * weight).sum()
+        out_features, in_features = weight_original.shape
+        chunk_rows = max(
+            1, _MACAQ_LOSS_CHUNK_BYTES // max(1, in_features * 8)
+        )
+        error_energy = torch.zeros((), dtype=torch.float64, device=metric.device)
+        reference_energy = torch.zeros((), dtype=torch.float64, device=metric.device)
+        for start in range(0, out_features, chunk_rows):
+            stop = min(start + chunk_rows, out_features)
+            weight_chunk = wide_float64(weight_original[start:stop].float())
+            restored_chunk = restore_weight_frame(
+                dequantized[start:stop], bh, pre_scale
+            )
+            delta_chunk = wide_float64(restored_chunk) - weight_chunk
+            error_energy.add_((delta_chunk @ metric * delta_chunk).sum())
+            reference_energy.add_(
+                (weight_chunk @ metric * weight_chunk).sum()
+            )
+            del weight_chunk, restored_chunk, delta_chunk
         # Divide by the reference energy itself: an absolute floor turned
         # total signal loss on a small reference into a near-zero error (#5635).
-        numerator, reference = float(error), float(denominator)
+        numerator, reference = float(error_energy), float(reference_energy)
         if not all(math.isfinite(value) and value >= 0 for value in (numerator, reference)):
             return math.inf
         return relative_error_from_energies(numerator, reference)

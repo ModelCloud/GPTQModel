@@ -173,11 +173,14 @@ class RTDetrV2DetectionOutput(DFineDetectionOutput):
 
 
 class RTDetrV2Detector(nn.Module):
+    backbone_class = RTDetrV2Backbone
+    denoising_padding = 1
+
     def __init__(self, config):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.backbone = RTDetrV2Backbone(config)
+        self.backbone = self.backbone_class(config)
         self.encoder_input_proj = nn.ModuleList(
             nn.Sequential(nn.Conv2d(inputs, config.encoder_hidden_dim, 1, bias=False),
                           nn.BatchNorm2d(config.encoder_hidden_dim))
@@ -192,7 +195,8 @@ class RTDetrV2Detector(nn.Module):
         self.enc_score_head = nn.Linear(width, config.num_labels)
         self.enc_bbox_head = RegressionHead(width, width, 4, 3)
         self.decoder = RTDetrV2Decoder(config)
-        self.denoising_class_embed = (nn.Embedding(config.num_labels + 1, width, padding_idx=config.num_labels)
+        self.denoising_class_embed = (nn.Embedding(config.num_labels + self.denoising_padding, width,
+                                                   padding_idx=config.num_labels if self.denoising_padding else None)
                                       if config.denoising else None)
         self.weight_embedding = nn.Embedding(config.queries, width) if config.learn_initial_query else None
 
@@ -236,8 +240,11 @@ class RTDetrV2ForObjectDetection(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = RTDetrV2Detector(config)
+        self._build_model(config)
         self.post_init()
+
+    def _build_model(self, config):
+        self.model = RTDetrV2Detector(config)
 
     @can_return_tuple
     @merge_with_config_defaults

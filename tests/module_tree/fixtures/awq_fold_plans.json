@@ -838,6 +838,16 @@
       }
     }
   },
+  "sam": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/sam/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "vitmatte": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vitmatte/config.json"},
@@ -4504,6 +4514,16 @@
       }
     }
   },
+  "lw_detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/lw_detr/config.json"},
+      "layers": {
+        "model.backbone.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "dab-detr": {
     "default": {
       "spec": {"fixture": "fixtures/ports/dab_detr/config.json"},
@@ -4527,6 +4547,16 @@
   "rt_detr": {
     "default": {
       "spec": {"fixture": "fixtures/ports/rt_detr/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_doclayout_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_doclayout_v2/config.json"},
       "layers": {
         "model.encoder.layers": [
         {"layers": "0", "groups": []}

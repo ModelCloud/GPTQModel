@@ -74,13 +74,24 @@ Read every applicable procedure before working on these paths.
 
 - [Checkpoint layout, dtype, ownership, tied heads and packed re-saves](references/checkpoint-layout.md)
 - [Released keys, config, nested assets, forward lookup, dense exports and native port fixtures](references/model-ports.md)
+- [Attention scaling, training dropout and normalization precision](references/model-ports.md#shared-layer-arithmetic)
 - [Encoder and cross-attention visibility, generation and labeled logits](references/model-ports.md#encoder-and-cross-attention-visibility)
 - [Cold discovery, meta templates and packed checkpoint validation](references/packed-validation.md)
 - [State, retries, concurrency, configuration, replay, KV cache and calibration](references/state.md)
 - [Measurement windows, batching and logit capture](references/measurement.md)
 - [Empty batches, linear adapters and quantized embeddings](references/linear.md)
 - [Native bounds, launch audits, overflow and non-finite guards](references/native.md)
+- [One-sided affine groups and literal grid fallback](references/arithmetic.md#one-sided-affine-groups)
 - [Tensor geometry, router precision and group selection, effective weights, AWQ, GPTQ and rounding](references/arithmetic.md)
+
+## Paged decoder changes
+
+Apply the [paged KV contract](../../../contracts/model/paged-kv.md).
+Use two requests sharing a full page, a divergent dense tail and a zero-budget
+control. Assert hit counts, live ownership after eviction, packed storage and
+the final token replay. Compare against full-context attention for dense KV
+and a separate cold run for SealKV. Check that a failed forward publishes
+nothing and a cancelled request releases its private state.
 
 ## Make coverage executable and report it honestly
 

@@ -9,39 +9,25 @@ from typing import Literal
 
 import torch
 
+from gptqmodel_torch.kv_codec import (
+    _CPTC_TAPS,
+    KVBitsConfig,
+    _codec_tables,
+    _unrotate,
+    replay_rows,
+    seal_rows,
+)
+from gptqmodel_torch.kv_codec import _encode as _encode
+
 from .turboquant import (
     TurboQuantDynamicCache,
     TurboQuantLayer,
-    _pack_codes,
-    _rotate,
     _TurboQuantState,
-    _unpack_codes,
-    _unrotate,
 )
 
 
-# CPTC Table 6 coefficients for L=10. Each preset produces one table
-# shared by keys and values independently of their packed bit widths.
-_CPTC_TAPS = {
-    "cptc": (0x39C0, 0x4E00),
-    "cptc-rate2": (0x41C0, 0x41C0),
-    "cptc-rate3": (0x8A80, 0x9540),
-}
-
 _ValueScaleFit = Literal["per-token", "four-token"]
 _TwoDirectionFit = bool | _ValueScaleFit
-_BF16_MIN_POSITIVE = 2.0 ** -133
-
-
-@dataclass(frozen=True)
-class KVBitsConfig:
-    key: int = 4
-    value: int = 4
-
-    def __post_init__(self):
-        for width in (self.key, self.value):
-            if type(width) is not int or width not in (2, 3, 4):
-                raise ValueError("SealKV key and value widths must be integers from 2 through 4")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,61 +99,6 @@ class SealKVConfig:
             raise ValueError("QK balancing requires matching K/V widths and the corresponding CPTC table")
         if type(self.seed) is not int:
             raise TypeError("SealKV seed must be an integer")
-
-
-def _encode(rows, bits, book):
-    """Tail-biting Viterbi with a boundary estimated by an unconstrained pass."""
-    if not rows.numel():
-        return _pack_codes(rows.long(), bits)
-    states = 1 << (10 - bits)
-    branches = 1 << bits
-    paths = []
-    for batch in rows.flatten(0, -2).split(64):
-        # Traverse coordinates backwards so the low bits of a lookup are
-        # the current symbol and its high bits belong to following symbols.
-        batch = batch.flip((-1,))
-        errors = batch.new_zeros(len(batch), states)
-        # Only the last ceil(10/bits) coordinates are needed to suggest a
-        # boundary. The second pass enforces that boundary at both ends.
-        for x in batch[:, -(10 // bits + 1) :].unbind(-1):
-            costs = errors.repeat_interleave(branches, dim=1) + (book - x[:, None]).square()
-            errors = costs.reshape(-1, branches, states).amin(1)
-        boundary = errors.argmin(1, keepdim=True)
-        errors.fill_(float("inf")).scatter_(1, boundary, 0)
-        back = []
-        for x in batch.unbind(-1):
-            costs = errors.repeat_interleave(branches, dim=1) + (book - x[:, None]).square()
-            errors, choice = costs.reshape(-1, branches, states).min(1)
-            back.append(choice.byte())
-        state = boundary
-        symbols = []
-        for choice in reversed(back):
-            symbols.append(state & (branches - 1))
-            transition = choice.gather(1, state).long() * states + state
-            state = transition >> bits
-        paths.append(torch.cat(symbols, dim=1))
-    return _pack_codes(torch.cat(paths).reshape_as(rows), bits)
-
-
-def _codec_tables(width, seed, codebook):
-    generator = torch.Generator(device="cpu").manual_seed(seed % (2**63))
-    permutation = torch.randperm(width, generator=generator, device="cpu")
-    signs = ((permutation < width // 2).float() * 2 - 1)
-    windows = torch.arange(1024, device="cpu")
-    if codebook == "1mad":
-        hashed = windows * 34038481 + 76625530
-        byte_sum = sum((hashed >> shift) & 255 for shift in (0, 8, 16, 24))
-        book = (byte_sum - 510) * (2 / 147.800537109375)
-    else:
-        # CPTC Algorithm 1 and Eq. 2, using Gaussian conditional means.
-        a, b = _CPTC_TAPS[codebook]
-        indices = (((windows * a) & 0xFFFF) >> 10) + (((windows * b) & 0xFFFF) >> 10)
-        counts = torch.bincount(indices, minlength=127).double()
-        edges = torch.cat((counts.new_zeros(1), counts.cumsum(0))) / len(windows)
-        density = torch.exp(-0.5 * torch.special.ndtri(edges).square()) / (2 * torch.pi) ** 0.5
-        table = -2 * density.diff() * len(windows) / counts.clamp_min(1)
-        book = table[indices]
-    return signs, book.bfloat16().float()
 
 
 class _DenseTail(dict):
@@ -380,6 +311,7 @@ class SealKVLayer(TurboQuantLayer):
         self._grouped_query = False
         self._attn_plan_key = None
         self._attn_plan = None
+        self._seal_chunk_limit = None
         self.mlx_backend = None
 
     def _prepare(self):
@@ -406,6 +338,33 @@ class SealKVLayer(TurboQuantLayer):
             )
 
     def _seal(self, block, out=None):
+        if out is None and self.cuda_backend is not None:
+            keys = block["k"]
+            if keys.ndim == 5 and keys.shape[0] > 1:
+                limit = self._seal_chunk_limit
+                if limit is None:
+                    rows_per_block = self.batch_size * self.num_heads * self.block_size
+                    # Bound the FP32 rotation staging to 8 MiB while keeping
+                    # the block group large enough to amortize launches.
+                    row_budget = max(
+                        rows_per_block, (8 << 20) // (2 * self.head_dim * 4),
+                    )
+                    limit = max(1, row_budget // rows_per_block)
+                    self._seal_chunk_limit = limit
+                if keys.shape[0] > limit and keys.numel():
+                    parts = [
+                        self._seal_block(
+                            {name: tensor[start:start + limit] for name, tensor in block.items()},
+                        )
+                        for start in range(0, keys.shape[0], limit)
+                    ]
+                    return {
+                        field: torch.cat([part[field] for part in parts], dim=0)
+                        for field in parts[0]
+                    }
+        return self._seal_block(block, out)
+
+    def _seal_block(self, block, out=None):
         record = {}
         key_bits, value_bits = self._key_bits, self._value_bits
         keys, values = block["k"], block["v"]
@@ -472,35 +431,9 @@ class SealKVLayer(TurboQuantLayer):
                     internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
                 )
             else:
-                amax = mean.abs().amax(-1, keepdim=True)
-                step = (amax / 7).bfloat16()
-                step = torch.where(
-                    (amax > 0) & (step.float() == 0),
-                    step.new_tensor(_BF16_MIN_POSITIVE),
-                    step,
+                codes, packed_mean, step, scale = seal_rows(
+                    rotated[name], mean, bits, self.book, self.mlx_backend,
                 )
-                step_float = step.float()
-                safe_step = torch.where(step_float == 0, torch.ones_like(step_float), step_float)
-                levels = torch.where(
-                    step_float == 0,
-                    torch.zeros_like(mean, dtype=torch.long),
-                    (mean / safe_step).round().clamp(-8, 7).long(),
-                )
-                residual = rotated[name] - levels * step_float
-                packed_mean = _pack_codes(levels + 8, 4)
-                # Keep the variance in FP32 range without changing ordinary rows.
-                peak = residual.abs().amax(-1, keepdim=True)
-                gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
-                gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
-                conditioned = residual * gain
-                rho = conditioned.std(-1, correction=0, keepdim=True)
-                safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
-                normalized = 2 * conditioned / safe_rho
-                scale = (rho * 0.5 / gain).bfloat16()
-                if self.mlx_backend and normalized.numel():
-                    codes = self.mlx_backend.encode_torch(normalized, bits, self.book)
-                else:
-                    codes = _encode(normalized, bits, self.book)
             record[name + "_codes"] = codes
             record[name + "_scale"] = scale
             record[name + "_mean"] = packed_mean
@@ -554,13 +487,10 @@ class SealKVLayer(TurboQuantLayer):
             return self.mlx_backend.replay_torch(
                 chunk, name, bits, self.book, self.signs, self.dtype,
             )
-        symbols = _unpack_codes(chunk[name + "_codes"], bits, self.head_dim)
-        index = symbols.clone()
-        for offset in range(1, (10 + bits - 1) // bits):
-            index |= symbols.roll(-offset, -1) << (offset * bits)
-        mean = _unpack_codes(chunk[name + "_mean"], 4, self.head_dim) - 8
-        rotated = self.book[index & 1023] * chunk[name + "_scale"] + mean * chunk[name + "_step"].float()
-        return _rotate(rotated, self.signs).to(self.dtype)
+        return replay_rows(
+            chunk[name + "_codes"], chunk[name + "_mean"], chunk[name + "_step"], chunk[name + "_scale"],
+            bits, self.book, self.signs, self.dtype,
+        )
 
     def _materialize_cuda(self, chunks):
         middle = chunks[1:-1]
@@ -622,10 +552,27 @@ class SealKVLayer(TurboQuantLayer):
     def _materialize(self, chunks):
         if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) > 3:
             return self._materialize_cuda(chunks)
-        return tuple(
-            torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
-            for name, bits in (("k", self._key_bits), ("v", self._value_bits))
-        )
+        return self._materialize_direct(chunks)
+
+    def _materialize_direct(self, chunks):
+        # Fill one bounded dense destination instead of collecting every
+        # decoded chunk before torch.cat, which kept two dense planes live.
+        outputs = []
+        for name, bits in (("k", self._key_bits), ("v", self._value_bits)):
+            lengths = [
+                chunk[name].shape[-2] if name in chunk else chunk[name + "_codes"].shape[-2]
+                for chunk in chunks
+            ]
+            dense = torch.empty(
+                (self.batch_size, self.num_heads, sum(lengths), self.head_dim),
+                dtype=self.dtype, device=self.device,
+            )
+            offset = 0
+            for chunk, length in zip(chunks, lengths):
+                dense[..., offset:offset + length, :].copy_(self._read(chunk, name, bits))
+                offset += length
+            outputs.append(dense)
+        return tuple(outputs)
 
     def materialize(self):
         if not self.is_initialized:

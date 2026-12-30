@@ -17,6 +17,7 @@
     "swiftformer": "SwiftFormerQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
+    "sam": "SamQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -112,9 +113,11 @@
     "table-transformer": "TableTransformerQModel",
     "deformable_detr": "DeformableDetrQModel",
     "conditional_detr": "ConditionalDetrQModel",
+    "lw_detr": "LwDetrQModel",
     "dab-detr": "DabDetrQModel",
     "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
+    "pp_doclayout_v2": "PPDocLayoutV2QModel",
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
@@ -1296,6 +1299,18 @@
         ["mlp.down"]
       ]
     },
+    "PPDocLayoutV2QModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "RTDetrV2QModel/gptq": {
       "layers": ["model.encoder.layers"],
       "blocks": [
@@ -1556,6 +1571,17 @@
       ]
     },
     "HieraQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SamQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
@@ -1837,6 +1863,19 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LwDetrQModel/gptq": {
+      "layers": ["model.backbone.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attn_scale:!"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
       ]
     },
     "RfDetrQModel/gptq": {

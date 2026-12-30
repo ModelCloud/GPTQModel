@@ -30,6 +30,74 @@ from ._runtime_cache import carry_decode_ranges, tensor_cache_key
 
 log = setup_logger()
 
+# The portable AWQ forward reconstructs one weight tile at a time for large
+# layers. Keep the per-call tile bounded in the same way for both the
+# reconstructed weight and the wide reduction's temporary product.
+_AWQ_TORCH_TILE_THRESHOLD_BYTES = 32 * 1024 * 1024
+_AWQ_TORCH_TILE_BUDGET_BYTES = 64 * 1024 * 1024
+_AWQ_TORCH_TILE_MAX_ROWS = 2048
+_AWQ_TORCH_SMALL_ROW_MAX = 64
+_AWQ_TORCH_TILE_MAX_COLUMNS = 4096
+_AWQ_TORCH_SMALL_ROW_TILE_MAX_COLUMNS = 8192
+_AWQ_TORCH_TILE_MIN_OUT_FEATURES = 8192
+
+_AWQ_TORCH_DTYPE_BYTES = {
+    torch.float16: 2,
+    torch.bfloat16: 2,
+    torch.float32: 4,
+    torch.float64: 8,
+}
+
+
+def _awq_torch_tile_columns(
+    in_features: int,
+    out_features: int,
+    *,
+    rows: int,
+    decode_dtype: torch.dtype,
+    compute_dtype: torch.dtype,
+    bias_dtype: Optional[torch.dtype],
+) -> int:
+    """Return the output-column width for a bounded AWQ Torch forward.
+
+    The full path stays in use unless the layer is wide enough to benefit,
+    its packed layout can be sliced at a word boundary, the batch is not in
+    the large-prefill range where tiling measured slower, and gradients are
+    inactive. The returned width is a multiple of the INT4 pack factor.
+    """
+
+    if out_features <= _AWQ_TORCH_TILE_MIN_OUT_FEATURES:
+        return out_features
+    if out_features % 8 != 0 or in_features <= 0 or rows <= 0:
+        return out_features
+    if rows > _AWQ_TORCH_TILE_MAX_ROWS:
+        return out_features
+
+    # A wide bias or decode dtype may promote the reconstructed tile again
+    # inside the reduction epilogue. Budget for the widest operand that can
+    # be materialized for the tile.
+    dtypes = [decode_dtype, compute_dtype]
+    if bias_dtype is not None:
+        dtypes.append(bias_dtype)
+    itemsize = max(_AWQ_TORCH_DTYPE_BYTES.get(dtype, 4) for dtype in dtypes)
+    full_bytes = in_features * out_features * itemsize
+    if full_bytes <= _AWQ_TORCH_TILE_THRESHOLD_BYTES:
+        return out_features
+
+    max_columns = (
+        _AWQ_TORCH_SMALL_ROW_TILE_MAX_COLUMNS
+        if rows <= _AWQ_TORCH_SMALL_ROW_MAX
+        else _AWQ_TORCH_TILE_MAX_COLUMNS
+    )
+    bytes_per_column = in_features * itemsize
+    columns = min(
+        max_columns,
+        _AWQ_TORCH_TILE_BUDGET_BYTES // max(bytes_per_column, 1),
+        out_features,
+    )
+    columns = max(8, (columns // 8) * 8)
+    return out_features if columns >= out_features else columns
+
 
 class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
     SUPPORTS_BACKENDS = [BACKEND.AWQ_TORCH]
@@ -239,16 +307,34 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         dtype: torch.dtype,
         qweight: Optional[torch.Tensor] = None,
         qzeros: Optional[torch.Tensor] = None,
+        scales: Optional[torch.Tensor] = None,
+        col_start: Optional[int] = None,
+        col_stop: Optional[int] = None,
     ) -> torch.Tensor:
         # `dequantize_gemm` multiplies the integer codes by the scales, so the
         # weight follows the temporary scale dtype. The Torch AWQ forward uses
         # a half compute dtype, while Paro's dense fallback can use FP32.
         # Keep FP32 scales in FP32 there: a half intermediate could underflow
         # or overflow before the finished weight is widened again.
+        if scales is None:
+            scales = self._scales_for_compute(device=x_flat.device, dtype=dtype)
+        if col_start is not None or col_stop is not None:
+            start = 0 if col_start is None else col_start
+            stop = self.out_features if col_stop is None else col_stop
+            if self.bits != 4 or start % 8 != 0 or stop % 8 != 0:
+                raise ValueError("AWQ Torch weight tiles require 4-bit word-aligned columns")
+            word_start, word_stop = start // 8, stop // 8
+            qweight = (
+                self.qweight if qweight is None else qweight
+            )[:, word_start:word_stop]
+            qzeros = (
+                self.qzeros if qzeros is None else qzeros
+            )[:, word_start:word_stop]
+            scales = scales[:, start:stop]
         weight = dequantize_gemm(
             qweight=self.qweight if qweight is None else qweight,
             qzeros=self.qzeros if qzeros is None else qzeros,
-            scales=self._scales_for_compute(device=x_flat.device, dtype=dtype),
+            scales=scales,
             bits=self.bits,
             group_size=self.group_size,
         )
@@ -259,6 +345,73 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         if weight.dtype != dtype or weight.device != x_flat.device or not weight.is_contiguous():
             weight = weight.to(device=x_flat.device, dtype=dtype).contiguous()
         return weight
+
+    def _tile_columns_for(
+        self,
+        x_flat: torch.Tensor,
+        *,
+        decode_dtype: torch.dtype,
+        bias: Optional[torch.Tensor],
+    ) -> int:
+        if self.bits != 4:
+            return self.out_features
+        if torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or self.scales.requires_grad
+            or (bias is not None and bias.requires_grad)
+        ):
+            return self.out_features
+        return _awq_torch_tile_columns(
+            self.in_features,
+            self.out_features,
+            rows=x_flat.shape[0],
+            decode_dtype=decode_dtype,
+            compute_dtype=x_flat.dtype,
+            bias_dtype=None if bias is None else bias.dtype,
+        )
+
+    def _forward_tiled(
+        self,
+        x_flat: torch.Tensor,
+        *,
+        decode_dtype: torch.dtype,
+        bias: Optional[torch.Tensor],
+        tile_columns: int,
+    ) -> torch.Tensor:
+        """Run the dense product one output-column tile at a time."""
+
+        compute_dtype = x_flat.dtype
+        scales = self._scales_for_compute(device=x_flat.device, dtype=decode_dtype)
+        half_compute = compute_dtype in (torch.float16, torch.bfloat16)
+        wide_autocast_bias = (
+            bias is not None and half_compute and autocast_active(x_flat.device.type)
+        )
+        output = torch.empty(
+            (x_flat.shape[0], self.out_features),
+            dtype=compute_dtype,
+            device=x_flat.device,
+        )
+        for start in range(0, self.out_features, tile_columns):
+            stop = min(start + tile_columns, self.out_features)
+            weight = self._dequantize_weight_for_inference(
+                x_flat,
+                dtype=decode_dtype,
+                scales=scales,
+                col_start=start,
+                col_stop=stop,
+            )
+            tile_bias = None if bias is None else bias[start:stop]
+            if (
+                half_compute
+                and weight.dtype == compute_dtype
+                and not wide_autocast_bias
+            ):
+                tile = matmul_fp32_reduce(x_flat, weight, bias=tile_bias)
+            else:
+                tile = linear_wide_bias(x_flat, weight.t(), tile_bias)
+            output[:, start:stop].copy_(tile)
+            del weight, tile
+        return output
 
     def _cpu_avx512_shape_supported(self) -> bool:
         """Whether the packed shape fits the AVX512 int4 GEMM."""
@@ -394,22 +547,37 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # activation dtype: narrowing an overflowing or underflowing weight
         # first produces `inf`/`0`, which no later FP32 reduction recovers.
         decode_dtype = self._decode_dtype_for_activation(compute_dtype)
-        weight = self._dequantize_weight_for_inference(x_flat, dtype=decode_dtype)
         bias = self._bias_for_compute(device=device)
-        # An ambient autocast context disables the fused ``addmm`` epilogue
-        # inside ``matmul_fp32_reduce``, because autocast would narrow its
-        # operands. What remains is a plain matmul, which rounds the product
-        # before the stored bias cancels it: an exact 1 comes back as 0. The
-        # wide epilogue disables autocast for this call only and restores the
-        # caller's context (#5753).
-        half_compute = compute_dtype in (torch.float16, torch.bfloat16)
-        wide_autocast_bias = bias is not None and half_compute and autocast_active(device.type)
-        if half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
-            output = matmul_fp32_reduce(x_flat, weight, bias=bias)
+        tile_columns = self._tile_columns_for(
+            x_flat, decode_dtype=decode_dtype, bias=bias
+        )
+        if tile_columns < self.out_features:
+            output = self._forward_tiled(
+                x_flat,
+                decode_dtype=decode_dtype,
+                bias=bias,
+                tile_columns=tile_columns,
+            )
         else:
-            # Reduce in FP32 or FP64 with the stored bias before rounding to
-            # the activation dtype. The reconstructed weight stays call-local.
-            output = linear_wide_bias(x_flat, weight.t(), bias)
+            weight = self._dequantize_weight_for_inference(
+                x_flat, dtype=decode_dtype
+            )
+            # An ambient autocast context disables the fused ``addmm`` epilogue
+            # inside ``matmul_fp32_reduce``, because autocast would narrow its
+            # operands. What remains is a plain matmul, which rounds the product
+            # before the stored bias cancels it: an exact 1 comes back as 0. The
+            # wide epilogue disables autocast for this call only and restores the
+            # caller's context (#5753).
+            half_compute = compute_dtype in (torch.float16, torch.bfloat16)
+            wide_autocast_bias = (
+                bias is not None and half_compute and autocast_active(device.type)
+            )
+            if half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
+                output = matmul_fp32_reduce(x_flat, weight, bias=bias)
+            else:
+                # Reduce in FP32 or FP64 with the stored bias before rounding to
+                # the activation dtype. The reconstructed weight stays call-local.
+                output = linear_wide_bias(x_flat, weight.t(), bias)
 
         if self.adapter:
             output = self.adapter.apply(x=x_flat, out=output)

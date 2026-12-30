@@ -13,13 +13,142 @@ standalone Llama decoder to show exactly when a shared prefix saves work.
 - Load a supported model in evaluation mode on one resident CPU or GPU.
   For a multi-GPU host, specify a device such as `device="cuda:0"`.
   CPU offload hooks and sharded placement are incompatible with this path.
-- Packed weights are fine. The integrated dispatcher requires unquantized KV.
-  Leave KV compression disabled for this example.
+- Packed model weights are independent of KV compression. Dense KV is the default.
 - Submit a nonempty sequence of vocabulary IDs and a positive token limit.
   For text generation the worker returns **new IDs only**. Do not remove the
   prompt length from the result. Use a context manager to close the worker.
 
 [Batcher and standalone examples](../README.md#continuous-decoding-with-a-native-kv-cache) · [Serving API](https://github.com/ModelCloud/GPTQModel/wiki/Serving#continuous-generation)
+
+## KV caching
+
+**Paging controls storage. Radix matching controls reuse.** The dispatcher
+stores each layer's keys and values in pages. A bounded radix index maps a
+parent page and the next token IDs to an immutable page. Requests on the same
+dispatcher can use those pages without running the model again for the shared
+tokens. Use one dispatcher per immutable model, adapter and cache policy.
+Ordinary `generate()` calls do not share this index.
+
+For example, with four tokens per page, warm the index with
+`[1, 2, 3, 4, 5, 6, 7, 8, 9]`. A later request for
+`[1, 2, 3, 4, 5, 6, 10]` shares the first page and copies the two matching
+dense positions of the second page into its own writable tail. It evaluates
+token `10` for the next logits. Changing the branch cannot modify the first
+request's KV. Even an identical text prompt replays its last token.
+
+```python
+from gptqmodel import PagedKVConfig
+
+def run_cached(model):
+    policy = PagedKVConfig(page_size=4, max_prefix_pages=64, partial_prefix=True)
+    with model.continuous_batcher(kv_cache=policy) as worker:
+        worker.submit([1, 2, 3, 4, 5, 6, 7, 8, 9], max_new_tokens=1).result()
+        tokens = worker.submit([1, 2, 3, 4, 5, 6, 10], max_new_tokens=1).result()
+        return tokens, worker.cache_stats()
+```
+
+The same policy works with `model.continuous_dispatch(kv_cache=policy)` and
+the shared standalone decoder API. Import `PagedKVConfig` and `KVBitsConfig`
+from `gptqmodel_torch` in the standalone wheel. Keep `max_batch_size` on the
+scheduler. Put page and prefix limits in the policy when supplying one.
+
+| Setting | Effect |
+| --- | --- |
+| `page_size=16` | Number of tokens per physical page. Smaller pages reduce unused space but require more lookups. |
+| `max_prefix_pages=256` | Maximum indexed pages, including prompt tails. Zero disables cross-request reuse while active KV stays paged. |
+| `max_prefix_state_bytes=1 << 30` | Separate byte limit for indexed recurrent snapshots. It does not bound live KV. |
+| `partial_prefix=True` | Allow private copies of matching dense spans. Set to false for whole-page reuse only. |
+| `attn="native"` | Use page-wise attention on eligible single-query layers. Use `"gather"` for a contiguous attention operand. Legacy calls without a policy keep gathered attention. |
+| `quantize=False` | Dense KV. True selects SealKV K4V4. For asymmetric widths pass, for example, `quantize=KVBitsConfig(key=4, value=3)`. |
+
+### Quantization and ownership
+
+`GPTQModel.load(..., kv=True)` and `model.enable_kv_quant()` select SealKV
+K4V4. Explicit SealKV settings retain their widths, seed and codebook. Pass
+`model.enable_kv_quant(None)` to clear the model policy for future dispatchers.
+An existing dispatcher retains its configuration. Conflicting quantization
+policies raise an error.
+
+Paged SealKV seals each completed page after the forward succeeds. It stores
+packed codes, means, steps and scales. Unlike the ordinary generation cache,
+the paged path uses the page boundary instead of a sink and rolling window.
+Partial tails remain dense. A packed page is shared only as a whole because
+its mean depends on all its tokens. Reusing a fragment would introduce
+information from a different continuation. For the example above, K4V4
+reuses four tokens and computes the last three. Quantization is lossy and can
+change generated tokens. Compare warm and cold runs with the same policy.
+
+This codec requires token-wise text decoding, dense K/V layers and power-of-two
+head widths of at least eight. Recurrent, private multimodal, sliding-window,
+replay and full-prefill layouts cannot use paged SealKV. TurboQuant, MLX-only
+features and fitted value scales are separate generation policies.
+
+### Admission and attention
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Admission | Match complete pages | Also fork a matching dense span when safe |
+| Decode | Gather all pages for attention | Eligible layers can stream page spans directly |
+| Publication | Dense full pages | Dense or sealed full pages, plus bounded dense prompt tails |
+| Measurement | Scheduler steps | Per-dispatcher counters and KV payload sizes |
+
+```mermaid
+flowchart TD
+    A[ContinuousDispatch admission] --> B{Reusable text prefix?}
+    B -->|No| C[Start private state]
+    B -->|Yes| D[Share complete matching pages]
+    D --> E[Copy eligible partial span into private tail]
+    E --> F[Forward remaining tokens]
+    C --> F
+    F --> G{Eligible single query?}
+    G -->|Native| H[Attend to page spans and merge log normalizers]
+    G -->|Other| I[Gather for model attention]
+    H --> J{Forward succeeded?}
+    I --> J
+    J -->|Yes| K[Seal if enabled and publish eligible spans]
+    J -->|No| L[Discard failed request state]
+```
+
+The direct path supports ordinary grouped-query softmax in the shared
+standalone decoder and integrated Llama and Qwen3 hooks. It folds query
+groups into the query dimension without repeating KV. On NVIDIA SM80+ with
+`cuda.bindings` and NVRTC, unmasked FP16 and BF16 queries with
+head width 64 or 128 can use one fused CUDA kernel per request per layer. It
+reads complete 16-token pages and a dense tail. For K4V4 the kernel
+unpacks codes in registers and rotates the query and weighted result once.
+It does not reconstruct full pages in device memory.
+Each completed K4V4 page uses one allocation per device across layers.
+A request reuses its layer pointer tables while appending to the dense tail.
+A new sealed page, a different prefix or a stream change requires a rebuild.
+
+Other eligible layouts use per-page PyTorch FlashAttention or Torch math
+with FP32 log-sum-exp merging. Both paths avoid full-history concatenation.
+Dense gathering can still be faster, particularly for short contexts.
+Measure on your workload. Multi-token prefill and custom attention keep their
+model path. Specialized dispatchers may expose different controls.
+
+The index evicts least recently used eligible leaves. Eviction never removes
+a live request's KV. Short dense prompt snapshots use spare index capacity.
+Sliding windows and recurrent layouts retain complete-boundary semantics.
+Private requests, full-prefill caches and replay paths do not enter the
+text radix index.
+
+### Reading cache statistics
+
+Call `cache_stats()` on the dispatcher or worker. The immutable snapshot
+counts eligible text admissions (`requests`), requests reusing at least one
+token (`hits`), `hit_rate`, `partial_hits`, `reused_tokens`, `evictions`,
+`prefix_pages`, `prefix_state_bytes` and direct layer calls (`native_calls`).
+A partial hit also counts as a hit. With no admissions the hit rate is zero.
+
+`kv_bytes` counts unique live and indexed KV tensor payloads. Compare it with
+`dense_equivalent_bytes` using `compression_savings_bytes`. `shared_bytes`
+counts duplicate payloads avoided by concurrent active references. These
+are separate measurements. They exclude allocator overhead, codec tables,
+CUDA pointer tables, temporary workspace, model weights and specialized exact-prefill caches.
+A page budget is not a cap on total device memory.
+
+See the [decoder contract](../contracts/model/paged-kv.md) for model onboarding.
 
 ## Measure prefix reuse in scheduler steps
 

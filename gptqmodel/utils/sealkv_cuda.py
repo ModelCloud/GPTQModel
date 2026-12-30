@@ -21,6 +21,22 @@ except ImportError:
 
 
 _CAPABILITY_MAJOR = {}
+_SM_COUNT = {}
+_ENCODE_PROGRAMS_PER_SM = 16
+_ENCODE_BACKTRACE_BYTES = 16 << 20
+
+
+def _encode_programs(rows, device, width, trace):
+    """Bound persistent encoder programs by device capacity and scratch bytes."""
+    index = device.index
+    if index is None:
+        index = torch.cuda.current_device()
+    sm = _SM_COUNT.get(index)
+    if sm is None:
+        sm = torch.cuda.get_device_properties(index).multi_processor_count
+        _SM_COUNT[index] = sm
+    budget = _ENCODE_BACKTRACE_BYTES // max(1, width * trace)
+    return max(1, min(rows, sm * _ENCODE_PROGRAMS_PER_SM, budget))
 
 
 def _capability_major(device):
@@ -95,7 +111,10 @@ if tl is not None:
         )
 
     @jit
-    def _encode_row(X, BOOK, BACK, OUT, row, out_row, D: tl.constexpr, B: tl.constexpr):
+    def _encode_row(
+        X, BOOK, BACK, OUT, row, out_row, back_row,
+        D: tl.constexpr, B: tl.constexpr,
+    ):
         states: tl.constexpr = 1 << (10 - B)
         branches: tl.constexpr = 1 << B
         choice_bits: tl.constexpr = 2 if B == 2 else 4
@@ -119,14 +138,17 @@ if tl is not None:
             errors, choice = tl.min(transitions, 0, return_indices=True)
             shifts = tl.arange(0, choices_per_byte) * choice_bits
             packed = tl.sum(tl.reshape(choice, (trace_states, choices_per_byte)) << shifts[None, :], 1)
-            tl.store(BACK + (row * D + coord) * trace_states + tl.arange(0, trace_states), packed.to(tl.uint8))
+            tl.store(
+                BACK + (back_row * D + coord) * trace_states + tl.arange(0, trace_states),
+                packed.to(tl.uint8),
+            )
         tl.debug_barrier()
         state = boundary
         for group in range(D // 8):
             word = tl.full((), 0, tl.uint32)
             for lane in tl.static_range(8):
                 word |= (state.to(tl.uint32) & (branches - 1)) << (lane * B)
-                trace = BACK + (row * D + group * 8 + lane) * trace_states
+                trace = BACK + (back_row * D + group * 8 + lane) * trace_states
                 packed = tl.load(trace + state // choices_per_byte).to(tl.int32)
                 choice = (packed >> ((state % choices_per_byte) * choice_bits)) & (branches - 1)
                 state = (choice.to(tl.int32) * states + state) >> B
@@ -140,10 +162,12 @@ if tl is not None:
                 for byte in tl.static_range(B):
                     tl.store(OUT + output_group * B + byte, (word >> (8 * byte)).to(tl.uint8))
 
-    @jit
-    def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr):
-        row = tl.program_id(0)
-        _encode_row(X, BOOK, BACK, OUT, row, row, D, B)
+    @jit(do_not_specialize=["NROWS"])
+    def _encode_kernel(X, BOOK, BACK, OUT, D: tl.constexpr, B: tl.constexpr, NROWS):
+        slot = tl.program_id(0)
+        for row in range(slot, NROWS, tl.num_programs(0)):
+            _encode_row(X, BOOK, BACK, OUT, row, row, slot, D, B)
+            tl.debug_barrier()
 
     @jit
     def _replay_values(
@@ -276,22 +300,18 @@ def encode(rows, bits, book):
     payload = rows.new_empty((len(flat), width * bits // 8), dtype=torch.uint8)
     if not rows.numel():
         return payload.reshape(*rows.shape[:-1], width * bits // 8)
-    # Batch more rows when the trellis is smaller and keep scratch within 16 MiB.
     states = 1 << (10 - bits)
     trace_states = states // (4 if bits == 2 else 2)
-    max_rows = 4096 if bits == 4 else 2048
-    batch = min(len(flat), max_rows, (16 << 20) // (width * trace_states))
-    back = rows.new_empty((batch, width, trace_states), dtype=torch.uint8)
+    programs = _encode_programs(len(flat), rows.device, width, trace_states)
+    back = rows.new_empty((programs, width, trace_states), dtype=torch.uint8)
     # The 2-bit trellis has 256 predecessor states. Two warps give those
     # states more registers, while the smaller trellises fit in one warp.
     warps = 2 if bits == 2 else 1
     with torch.cuda.device(rows.device):
-        for start in range(0, len(flat), batch):
-            count = min(batch, len(flat) - start)
-            _encode_kernel[(count,)](
-                flat[start:], book, back, payload[start:], width, bits,
-                num_warps=warps, enable_fp_fusion=False,
-            )
+        _encode_kernel[(programs,)](
+            flat, book, back, payload, width, bits, len(flat),
+            num_warps=warps, enable_fp_fusion=False,
+        )
     return payload.view(*rows.shape[:-1], -1)
 
 
@@ -330,6 +350,29 @@ def _cached_pointers(cache, slot, tensors):
     return pointers
 
 
+_ENCODE_SCRATCH_GENERATION = 0
+
+
+def _cached_encode_pointers(cache, slot, tensors, scratch):
+    stable = tuple(
+        tensor for index, tensor in enumerate(tensors) if index not in scratch
+    )
+    if cache is not None:
+        # Validate against the global scratch generation so a grown plane
+        # invalidates cached addresses without retaining its old storage.
+        entry = cache[slot]
+        if (
+            entry is not None
+            and entry[1] == _ENCODE_SCRATCH_GENERATION
+            and all(map(operator.is_, entry[0], stable))
+        ):
+            return entry[2]
+    pointers = tuple(tensor.data_ptr() for tensor in tensors)
+    if cache is not None:
+        cache[slot] = (stable, _ENCODE_SCRATCH_GENERATION, pointers)
+    return pointers
+
+
 class _EncodeScratch:
     """Flat encode buffers shared across trace shapes on one stream."""
 
@@ -341,85 +384,118 @@ class _EncodeScratch:
         self.views = {}
 
 
-def _new_encode_scratch(like, width, trace_a, trace_b, rows, paired):
-    normalized = like.new_empty((rows * width * (2 if paired else 1),))
+def _new_encode_scratch(
+    like, width, trace_a, trace_b, norm_rows, back_rows, paired,
+):
+    normalized = like.new_empty((norm_rows * width * (2 if paired else 1),))
     trace = trace_a + trace_b if paired else trace_a
-    back = like.new_empty((rows * width * trace,), dtype=torch.uint8)
+    back = like.new_empty((back_rows * width * trace,), dtype=torch.uint8)
     return _EncodeScratch(normalized, back)
 
 
-def _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired):
-    key = (rows, trace_a, trace_b, paired)
+def _encode_scratch_views(
+    entry, width, trace_a, trace_b, norm_rows, back_rows, paired,
+):
+    key = (norm_rows, back_rows, trace_a, trace_b, paired)
     views = entry.views.get(key)
     if views is not None:
         return views
     normalized, back = entry.normalized, entry.back
     if paired:
-        span = rows * width
+        span = norm_rows * width
+        back_span = back_rows * width
         views = (
-            rows,
-            normalized[:span].view(rows, width),
-            normalized[span : 2 * span].view(rows, width),
-            back[: span * trace_a].view(rows, width, trace_a),
-            back[span * trace_a : span * (trace_a + trace_b)].view(rows, width, trace_b),
+            norm_rows,
+            normalized[:span].view(norm_rows, width),
+            normalized[span : 2 * span].view(norm_rows, width),
+            back[: back_span * trace_a].view(back_rows, width, trace_a),
+            back[back_span * trace_a : back_span * (trace_a + trace_b)].view(
+                back_rows, width, trace_b,
+            ),
         )
     else:
-        span = rows * width
+        span = norm_rows * width
+        back_span = back_rows * width
         views = (
-            rows,
-            normalized[:span].view(rows, width),
-            back[: span * trace_a].view(rows, width, trace_a),
+            norm_rows,
+            normalized[:span].view(norm_rows, width),
+            back[: back_span * trace_a].view(back_rows, width, trace_a),
         )
     entry.views[key] = views
     return views
 
 
-def _encode_scratch(like, stream, width, trace_a, trace_b, rows, paired, pointer_cache=None):
+def _encode_scratch(
+    like, stream, width, trace_a, trace_b, norm_rows, back_rows, paired,
+    pointer_cache=None,
+):
+    global _ENCODE_SCRATCH_GENERATION
     # Captured graphs own their allocations; do not share them through the cache.
     if _IS_CAPTURING():
-        entry = _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
-        return _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired)
+        _ENCODE_SCRATCH_GENERATION += 1
+        entry = _new_encode_scratch(
+            like, width, trace_a, trace_b, norm_rows, back_rows, paired,
+        )
+        return _encode_scratch_views(
+            entry, width, trace_a, trace_b, norm_rows, back_rows, paired,
+        )
     # One flat pair of buffers per device, stream and width is reused across
     # key and value encoders and across their trace widths.  The encoders run
     # in order on the stream, so each call owns the whole buffer while it runs.
+    # Backtrace rows follow the persistent program count; normalized rows follow
+    # the program count unless a fit-scale pass needs every row.
     key = (like.device.index, stream, width, like.dtype)
     cache = getattr(_ENCODE_SCRATCH, "entries", None)
     if cache is None:
         cache = _ENCODE_SCRATCH.entries = {}
-    needed_normalized = rows * width * (2 if paired else 1)
-    needed_back = rows * width * ((trace_a + trace_b) if paired else trace_a)
+    needed_normalized = norm_rows * width * (2 if paired else 1)
+    needed_back = back_rows * width * ((trace_a + trace_b) if paired else trace_a)
     entry = cache.get(key)
     if entry is None:
-        entry = _new_encode_scratch(like, width, trace_a, trace_b, rows, paired)
+        entry = _new_encode_scratch(
+            like, width, trace_a, trace_b, norm_rows, back_rows, paired,
+        )
         if len(cache) >= 8:
             cache.clear()
         cache[key] = entry
+        _ENCODE_SCRATCH_GENERATION += 1
         if pointer_cache is not None:
             pointer_cache[:] = [None] * len(pointer_cache)
     else:
         grow_normalized = entry.normalized.numel() < needed_normalized
         grow_back = entry.back.numel() < needed_back
         if grow_normalized or grow_back:
-            if grow_normalized:
-                entry.normalized = like.new_empty(
-                    (max(needed_normalized, entry.normalized.numel() * 2),),
-                )
-            if grow_back:
-                entry.back = like.new_empty(
-                    (max(needed_back, entry.back.numel() * 2),),
-                    dtype=torch.uint8,
-                )
+            _ENCODE_SCRATCH_GENERATION += 1
             entry.views.clear()
             if pointer_cache is not None:
                 pointer_cache[:] = [None] * len(pointer_cache)
-    return _encode_scratch_views(entry, width, trace_a, trace_b, rows, paired)
+            old_normalized = entry.normalized.numel()
+            old_back = entry.back.numel()
+            # Drop the old planes before allocating replacements so a growth
+            # step does not hold both allocations live at once.
+            if grow_normalized:
+                entry.normalized = None
+            if grow_back:
+                entry.back = None
+            if grow_normalized:
+                entry.normalized = like.new_empty(
+                    (max(needed_normalized, old_normalized * 2),),
+                )
+            if grow_back:
+                entry.back = like.new_empty(
+                    (max(needed_back, old_back * 2),),
+                    dtype=torch.uint8,
+                )
+    return _encode_scratch_views(
+        entry, width, trace_a, trace_b, norm_rows, back_rows, paired,
+    )
 
 
 def center_encode(
     rotated, mean, bits, book, *, out=None, fit_scale=False, arena=None, slot=0, name="k",
     internal_aligned=False, pointer_cache=None,
 ):
-    """Center, normalize and trellis-encode 16-token blocks in one launch per batch.
+    """Center, normalize and trellis-encode 16-token blocks in one persistent launch.
 
     ``out`` optionally supplies the four `(payload, packed_mean, step, scale)`
     destination tensors in their final shapes. A steady decode passes arena
@@ -481,147 +557,73 @@ def center_encode(
         )
     states = 1 << (10 - bits)
     trace_states = states // (4 if bits == 2 else 2)
-    max_rows = 4096 if bits == 4 else 2048
-    batch = min(rows, max_rows, (16 << 20) // (width * trace_states))
-    batch -= batch % tokens
+    programs = _encode_programs(rows, rotated.device, width, trace_states)
     warps = 2 if bits == 2 else 1
     device = rotated.device.index
     stream = _current_stream(device)
+    reuse_normalized = not fit_scale
+    norm_rows = programs if reuse_normalized else rows
     with _device_context(device):
         _, normalized, back = _encode_scratch(
-            rotated, stream, width, trace_states, 0, batch, False, pointer_cache,
+            rotated, stream, width, trace_states, 0, norm_rows, programs, False, pointer_cache,
         )
-        if rows <= batch:
-            # A single-chunk seal owns the whole tensors; pass them directly
-            # instead of materializing short row views.
-            offset_output = arena_mode
-            args = (
-                rotated, mean, normalized, packed_mean, step, scale,
-                book, back, payload, row_base, head_base, offset_output,
-                width, tokens, bits,
+        offset_output = arena_mode
+        args = (
+            rotated, mean, normalized, packed_mean, step, scale,
+            book, back, payload, row_base, head_base, offset_output,
+            reuse_normalized, width, tokens, bits, rows,
+        )
+        if pointer_cache is not None:
+            stable = _cached_encode_pointers(
+                pointer_cache, 2 if name == "k" else 3,
+                (normalized, packed_mean, step, scale, book, back, payload),
+                (0, 5),
             )
+            direct_args = (
+                rotated.data_ptr(), mean.data_ptr(), *stable,
+                row_base, head_base, offset_output,
+                reuse_normalized, width, tokens, bits, rows,
+            )
+        else:
+            direct_args = None
+        _launch(
+            _center_encode_block,
+            (programs,),
+            args,
+            (
+                "center_encode",
+                _ENCODE_SIGNATURE if internal_aligned else _tensor_signature(args[:9]),
+                width, tokens, bits, offset_output, reuse_normalized,
+            ),
+            stream,
+            device,
+            direct_args=direct_args,
+            num_warps=warps,
+            enable_fp_fusion=False,
+        )
+        if fit_scale:
             if pointer_cache is not None:
-                stable = _cached_pointers(
-                    pointer_cache, 2 if name == "k" else 3,
-                    (normalized, packed_mean, step, scale, book, back, payload),
+                fit_ptrs = _cached_encode_pointers(
+                    pointer_cache, 1, (normalized, payload, book, scale), (0,),
                 )
-                direct_args = (
-                    rotated.data_ptr(), mean.data_ptr(), *stable,
-                    row_base, head_base, offset_output, width, tokens, bits,
-                )
+                fit_args = (*fit_ptrs, row_base, width, bits, offset_output)
             else:
-                direct_args = None
+                fit_args = None
             _launch(
-                _center_encode_block,
+                _fit_scale_block,
                 (rows,),
-                args,
+                (normalized, payload, book, scale, row_base, width, bits, offset_output),
                 (
-                    "center_encode",
-                    _ENCODE_SIGNATURE if internal_aligned else _tensor_signature(args[:9]),
-                    width, tokens, bits, offset_output,
+                    "fit_scale",
+                    _FIT_SCALE_SIGNATURE
+                    if internal_aligned
+                    else _tensor_signature((normalized, payload, book, scale)),
+                    width, bits, offset_output,
                 ),
                 stream,
                 device,
-                direct_args=direct_args,
-                num_warps=warps,
-                enable_fp_fusion=False,
+                direct_args=fit_args,
             )
-            if fit_scale:
-                if pointer_cache is not None:
-                    fit_ptrs = _cached_pointers(
-                        pointer_cache, 1, (normalized, payload, book, scale),
-                    )
-                    fit_args = (*fit_ptrs, row_base, width, bits, offset_output)
-                else:
-                    fit_args = None
-                _launch(
-                    _fit_scale_block,
-                    (rows,),
-                    (normalized, payload, book, scale, row_base, width, bits, offset_output),
-                    (
-                        "fit_scale",
-                        _FIT_SCALE_SIGNATURE
-                        if internal_aligned
-                        else _tensor_signature((normalized, payload, book, scale)),
-                        width, bits, offset_output,
-                    ),
-                    stream,
-                    device,
-                    direct_args=fit_args,
-                )
-        else:
-            flat = rotated.view(-1, width)
-            flat_mean = mean.view(-1, width)
-            if targets is not None:
-                payload = payload.view(rows, payload_bytes)
-                packed_mean = packed_mean.view(mean_rows, width // 2)
-                step = step.view(mean_rows, 1)
-                scale = scale.view(rows, 1)
-            for start in range(0, rows, batch):
-                count = min(batch, rows - start)
-                last_head = (start + count) // tokens
-                offset_output = arena_mode
-                if arena_mode:
-                    out_mean = packed_mean
-                    out_step = step
-                    out_scale = scale
-                    out_payload = payload
-                    chunk_row_base = row_base + start
-                    chunk_head_base = head_base + start // tokens
-                else:
-                    out_mean = packed_mean[start // tokens:last_head]
-                    out_step = step[start // tokens:last_head]
-                    out_scale = scale[start:]
-                    out_payload = payload[start:]
-                    chunk_row_base = 0
-                    chunk_head_base = 0
-                args = (
-                    flat[start:], flat_mean[start // tokens:last_head], normalized,
-                    out_mean, out_step, out_scale, book, back, out_payload,
-                    chunk_row_base, chunk_head_base, offset_output, width, tokens, bits,
-                )
-                _launch(
-                    _center_encode_block,
-                    (count,),
-                    args,
-                    (
-                        "center_encode",
-                        _ENCODE_SIGNATURE if internal_aligned else _tensor_signature(args[:9]),
-                        width, tokens, bits, offset_output,
-                    ),
-                    stream,
-                    device,
-                    num_warps=warps,
-                    enable_fp_fusion=False,
-                )
-                if fit_scale:
-                    if arena_mode:
-                        fit_payload = payload
-                        fit_scale_tensor = scale
-                        fit_row_base = row_base + start
-                    else:
-                        fit_payload = payload[start:]
-                        fit_scale_tensor = scale[start:]
-                        fit_row_base = 0
-                    _launch(
-                        _fit_scale_block,
-                        (count,),
-                        (
-                            normalized, fit_payload, book, fit_scale_tensor,
-                            fit_row_base, width, bits, offset_output,
-                        ),
-                        (
-                            "fit_scale",
-                            _FIT_SCALE_SIGNATURE
-                            if internal_aligned
-                            else _tensor_signature((normalized, fit_payload, book, fit_scale_tensor)),
-                            width,
-                            bits,
-                            offset_output,
-                        ),
-                        stream,
-                        device,
-                    )
     if targets is not None:
         return targets
     if arena_mode:
@@ -730,15 +732,7 @@ def center_encode_pair(
         )
     trace_k = (1 << (10 - key_bits)) // (4 if key_bits == 2 else 2)
     trace_v = (1 << (10 - value_bits)) // (4 if value_bits == 2 else 2)
-    # Both trellis backtraces must fit the existing combined 16 MiB budget.
-    batch = min(
-        rows,
-        4096 if key_bits == 4 and value_bits == 4 else 2048,
-        (16 << 20) // (width * (trace_k + trace_v)),
-    )
-    batch -= batch % tokens
-    if arena_mode and rows > batch:
-        raise ValueError("SealKV CUDA arena output requires a single encode chunk")
+    programs = _encode_programs(rows, rotated_k.device, width, trace_k + trace_v)
     # Match the per-name schedule: the 256-state two-bit trellis needs a second
     # warp, and the warp count fixes the reduction order the payload depends on.
     warps = 2 if key_bits == 2 else 1
@@ -746,132 +740,74 @@ def center_encode_pair(
     stream = _current_stream(device)
     with _device_context(device):
         _, normalized_k, normalized_v, back_k, back_v = _encode_scratch(
-            rotated_k, stream, width, trace_k, trace_v, batch, True, pointer_cache,
+            rotated_k, stream, width, trace_k, trace_v, rows, programs, True, pointer_cache,
         )
-        if rows <= batch:
-            # The common single-chunk seal already holds whole tensors.
-            # Passing them directly skips a dozen two-microsecond slices.
-            offset_output = arena_mode
-            args = (
-                rotated_k, rotated_v, mean_k, mean_v, normalized_k, normalized_v,
-                packed_mean_k, packed_mean_v, step_k, step_v,
-                scale_k, scale_v, book, back_k, back_v,
-                payload_k, payload_v, row_base, head_base, offset_output,
-                width, tokens, key_bits, value_bits,
-            )
-            if pointer_cache is not None:
-                stable = _cached_pointers(
-                    pointer_cache, 0,
-                    (
-                        normalized_k, normalized_v,
-                        packed_mean_k, packed_mean_v, step_k, step_v,
-                        scale_k, scale_v, book, back_k, back_v,
-                        payload_k, payload_v,
-                    ),
-                )
-                direct_args = (
-                    rotated_k.data_ptr(), rotated_v.data_ptr(),
-                    mean_k.data_ptr(), mean_v.data_ptr(),
-                    *stable,
-                    row_base, head_base, offset_output,
-                    width, tokens, key_bits, value_bits,
-                )
-            else:
-                direct_args = None
-            _launch(
-                _center_encode_pair_block,
-                (rows, 2),
-                args,
+        offset_output = arena_mode
+        args = (
+            rotated_k, rotated_v, mean_k, mean_v, normalized_k, normalized_v,
+            packed_mean_k, packed_mean_v, step_k, step_v,
+            scale_k, scale_v, book, back_k, back_v,
+            payload_k, payload_v, row_base, head_base, offset_output,
+            width, tokens, key_bits, value_bits, rows,
+        )
+        if pointer_cache is not None:
+            stable = _cached_encode_pointers(
+                pointer_cache, 0,
                 (
-                    "center_encode_pair",
-                    _ENCODE_PAIR_SIGNATURE if internal_aligned else _tensor_signature(args[:17]),
-                    width, tokens, key_bits, value_bits, offset_output,
+                    normalized_k, normalized_v,
+                    packed_mean_k, packed_mean_v, step_k, step_v,
+                    scale_k, scale_v, book, back_k, back_v,
+                    payload_k, payload_v,
+                ),
+                (0, 1, 9, 10),
+            )
+            direct_args = (
+                rotated_k.data_ptr(), rotated_v.data_ptr(),
+                mean_k.data_ptr(), mean_v.data_ptr(),
+                *stable,
+                row_base, head_base, offset_output,
+                width, tokens, key_bits, value_bits, rows,
+            )
+        else:
+            direct_args = None
+        _launch(
+            _center_encode_pair_block,
+            (programs, 2),
+            args,
+            (
+                "center_encode_pair",
+                _ENCODE_PAIR_SIGNATURE if internal_aligned else _tensor_signature(args[:17]),
+                width, tokens, key_bits, value_bits, offset_output,
+            ),
+            stream,
+            device,
+            direct_args=direct_args,
+            num_warps=warps,
+            enable_fp_fusion=False,
+        )
+        if fit_scale:
+            if pointer_cache is not None:
+                fit_ptrs = _cached_encode_pointers(
+                    pointer_cache, 1, (normalized_v, payload_v, book, scale_v), (0,),
+                )
+                fit_args = (*fit_ptrs, row_base, width, value_bits, offset_output)
+            else:
+                fit_args = None
+            _launch(
+                _fit_scale_block,
+                (rows,),
+                (normalized_v, payload_v, book, scale_v, row_base, width, value_bits, offset_output),
+                (
+                    "fit_scale",
+                    _FIT_SCALE_SIGNATURE
+                    if internal_aligned
+                    else _tensor_signature((normalized_v, payload_v, book, scale_v)),
+                    width, value_bits, offset_output,
                 ),
                 stream,
                 device,
-                direct_args=direct_args,
-                num_warps=warps,
-                enable_fp_fusion=False,
+                direct_args=fit_args,
             )
-            if fit_scale:
-                if pointer_cache is not None:
-                    fit_ptrs = _cached_pointers(
-                        pointer_cache, 1, (normalized_v, payload_v, book, scale_v),
-                    )
-                    fit_args = (*fit_ptrs, row_base, width, value_bits, offset_output)
-                else:
-                    fit_args = None
-                _launch(
-                    _fit_scale_block,
-                    (rows,),
-                    (normalized_v, payload_v, book, scale_v, row_base, width, value_bits, offset_output),
-                    (
-                        "fit_scale",
-                        _FIT_SCALE_SIGNATURE
-                        if internal_aligned
-                        else _tensor_signature((normalized_v, payload_v, book, scale_v)),
-                        width, value_bits, offset_output,
-                    ),
-                    stream,
-                    device,
-                    direct_args=fit_args,
-                )
-        else:
-            flat_k = rotated_k.view(-1, width)
-            flat_v = rotated_v.view(-1, width)
-            flat_mean_k = mean_k.view(-1, width)
-            flat_mean_v = mean_v.view(-1, width)
-            if targets is not None:
-                payload_k = payload_k.view(rows, bytes_k)
-                packed_mean_k = packed_mean_k.view(mean_rows, width // 2)
-                step_k = step_k.view(mean_rows, 1)
-                scale_k = scale_k.view(rows, 1)
-                payload_v = payload_v.view(rows, bytes_v)
-                packed_mean_v = packed_mean_v.view(mean_rows, width // 2)
-                step_v = step_v.view(mean_rows, 1)
-                scale_v = scale_v.view(rows, 1)
-            for start in range(0, rows, batch):
-                count = min(batch, rows - start)
-                last_head = (start + count) // tokens
-                args = (
-                    flat_k[start:], flat_v[start:], flat_mean_k[start // tokens:last_head],
-                    flat_mean_v[start // tokens:last_head], normalized_k, normalized_v,
-                    packed_mean_k[start // tokens:last_head], packed_mean_v[start // tokens:last_head],
-                    step_k[start // tokens:last_head], step_v[start // tokens:last_head],
-                    scale_k[start:], scale_v[start:], book, back_k, back_v,
-                    payload_k[start:], payload_v[start:], 0, 0, False, width, tokens, key_bits, value_bits,
-                )
-                _launch(
-                    _center_encode_pair_block,
-                    (count, 2),
-                    args,
-                    (
-                        "center_encode_pair",
-                        _ENCODE_PAIR_SIGNATURE if internal_aligned else _tensor_signature(args[:17]),
-                        width, tokens, key_bits, value_bits, False,
-                    ),
-                    stream,
-                    device,
-                    num_warps=warps,
-                    enable_fp_fusion=False,
-                )
-                if fit_scale:
-                    _launch(
-                        _fit_scale_block,
-                        (count,),
-                        (normalized_v, payload_v[start:], book, scale_v[start:], 0, width, value_bits, False),
-                        (
-                            "fit_scale",
-                            _FIT_SCALE_SIGNATURE
-                            if internal_aligned
-                            else _tensor_signature((normalized_v, payload_v[start:], book, scale_v[start:])),
-                            width,
-                            value_bits,
-                            False,
-                        ),
-                        stream,
-                        device,
-                    )
     if targets is not None:
         return targets
     if arena_mode:
@@ -1067,113 +1003,119 @@ if tl is not None:
         fitted = tl.where(denominator > 0, scale * numerator / tl.maximum(denominator, 1e-30), scale)
         tl.store(SCALE + out_row, tl.maximum(fitted, 0.0))
 
-    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE"])
+    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE", "NROWS"])
     def _center_encode_block(
         X, MEAN, NORMALIZED, PACKED_MEAN, STEP, SCALE, BOOK, BACK, OUT,
         OUT_ROW_BASE, OUT_HEAD_BASE, OFFSET_OUTPUT: tl.constexpr,
-        D: tl.constexpr, T: tl.constexpr, B: tl.constexpr,
+        REUSE_NORMALIZED: tl.constexpr,
+        D: tl.constexpr, T: tl.constexpr, B: tl.constexpr, NROWS,
     ):
-        row = tl.program_id(0)
-        head = row // T
-        out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
-        out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
+        slot = tl.program_id(0)
         col = tl.arange(0, D)
-        mean = tl.load(MEAN + head * D + col)
-        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
-        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
-        step = tl.where(
-            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
-            9.183549615799121e-41,
-            step.to(tl.float32),
-        ).to(tl.bfloat16)
-        step_float = step.to(tl.float32)
-        denominator = tl.where(step_float == 0.0, 1.0, step_float)
-        level = tl.where(
-            step_float == 0.0,
-            0.0,
-            tl.clamp(
-                libdevice.nearbyint(tl.div_rn(mean, denominator)),
-                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
-            ),
-        )
-        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
-        if row % T == 0:
-            lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
-            tl.store(PACKED_MEAN + out_head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
-            tl.store(STEP + out_head, step)
-        offset = row.to(tl.int64) * D + col
-        residual = tl.load(X + offset) - level * step_float
-        gain = _residual_gain(tl.max(tl.abs(residual), 0))
-        normalized, rho = _normalized_residual(residual, gain, D, 0)
-        scale = tl.div_rn(rho * 0.5, gain)
-        tl.store(NORMALIZED + offset, normalized)
-        tl.store(SCALE + out_row, scale)
-        tl.debug_barrier()
-        _encode_row(NORMALIZED, BOOK, BACK, OUT, row, out_row, D, B)
+        for row in range(slot, NROWS, tl.num_programs(0)):
+            head = row // T
+            norm_row = slot if REUSE_NORMALIZED else row
+            out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
+            out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
+            mean = tl.load(MEAN + head * D + col)
+            maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+            step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+            step = tl.where(
+                (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+                9.183549615799121e-41,
+                step.to(tl.float32),
+            ).to(tl.bfloat16)
+            step_float = step.to(tl.float32)
+            denominator = tl.where(step_float == 0.0, 1.0, step_float)
+            level = tl.where(
+                step_float == 0.0,
+                0.0,
+                tl.clamp(
+                    libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                    -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+                ),
+            )
+            codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+            if row % T == 0:
+                lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+                tl.store(PACKED_MEAN + out_head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
+                tl.store(STEP + out_head, step)
+            offset = row.to(tl.int64) * D + col
+            residual = tl.load(X + offset) - level * step_float
+            gain = _residual_gain(tl.max(tl.abs(residual), 0))
+            normalized, rho = _normalized_residual(residual, gain, D, 0)
+            scale = tl.div_rn(rho * 0.5, gain)
+            norm_offset = norm_row.to(tl.int64) * D + col
+            tl.store(NORMALIZED + norm_offset, normalized)
+            tl.store(SCALE + out_row, scale)
+            tl.debug_barrier()
+            _encode_row(NORMALIZED, BOOK, BACK, OUT, norm_row, out_row, slot, D, B)
 
-    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE"])
+    @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE", "NROWS"])
     def _center_encode_pair_block(
         XK, XV, MEANK, MEANV, NORMALIZEDK, NORMALIZEDV,
         PACKED_MEANK, PACKED_MEANV, STEPK, STEPV, SCALEK, SCALEV,
         BOOK, BACKK, BACKV, OUTK, OUTV, OUT_ROW_BASE, OUT_HEAD_BASE,
         OFFSET_OUTPUT: tl.constexpr,
         D: tl.constexpr, T: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr,
+        NROWS,
     ):
-        row = tl.program_id(0)
+        slot = tl.program_id(0)
         which = tl.program_id(1)
-        head = row // T
-        out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
-        out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
         col = tl.arange(0, D)
-        if which == 0:
-            mean = tl.load(MEANK + head * D + col)
-        else:
-            mean = tl.load(MEANV + head * D + col)
-        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
-        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
-        step = tl.where(
-            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
-            9.183549615799121e-41,
-            step.to(tl.float32),
-        ).to(tl.bfloat16)
-        step_float = step.to(tl.float32)
-        denominator = tl.where(step_float == 0.0, 1.0, step_float)
-        level = tl.where(
-            step_float == 0.0,
-            0.0,
-            tl.clamp(
-                libdevice.nearbyint(tl.div_rn(mean, denominator)),
-                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
-            ),
-        )
-        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
-        if row % T == 0:
-            lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
-            packed = lo | (hi << 4)
+        for row in range(slot, NROWS, tl.num_programs(0)):
+            head = row // T
+            out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
+            out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
             if which == 0:
-                tl.store(PACKED_MEANK + out_head * (D // 2) + tl.arange(0, D // 2), packed)
-                tl.store(STEPK + out_head, step)
+                mean = tl.load(MEANK + head * D + col)
             else:
-                tl.store(PACKED_MEANV + out_head * (D // 2) + tl.arange(0, D // 2), packed)
-                tl.store(STEPV + out_head, step)
-        offset = row.to(tl.int64) * D + col
-        if which == 0:
-            residual = tl.load(XK + offset) - level * step_float
-        else:
-            residual = tl.load(XV + offset) - level * step_float
-        gain = _residual_gain(tl.max(tl.abs(residual), 0))
-        normalized, rho = _normalized_residual(residual, gain, D, 0)
-        scale = tl.div_rn(rho * 0.5, gain)
-        if which == 0:
-            tl.store(NORMALIZEDK + offset, normalized)
-            tl.store(SCALEK + out_row, scale)
-            tl.debug_barrier()
-            _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, out_row, D, BK)
-        else:
-            tl.store(NORMALIZEDV + offset, normalized)
-            tl.store(SCALEV + out_row, scale)
-            tl.debug_barrier()
-            _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, out_row, D, BV)
+                mean = tl.load(MEANV + head * D + col)
+            maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+            step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+            step = tl.where(
+                (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+                9.183549615799121e-41,
+                step.to(tl.float32),
+            ).to(tl.bfloat16)
+            step_float = step.to(tl.float32)
+            denominator = tl.where(step_float == 0.0, 1.0, step_float)
+            level = tl.where(
+                step_float == 0.0,
+                0.0,
+                tl.clamp(
+                    libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                    -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+                ),
+            )
+            codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+            if row % T == 0:
+                lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
+                packed = lo | (hi << 4)
+                if which == 0:
+                    tl.store(PACKED_MEANK + out_head * (D // 2) + tl.arange(0, D // 2), packed)
+                    tl.store(STEPK + out_head, step)
+                else:
+                    tl.store(PACKED_MEANV + out_head * (D // 2) + tl.arange(0, D // 2), packed)
+                    tl.store(STEPV + out_head, step)
+            offset = row.to(tl.int64) * D + col
+            if which == 0:
+                residual = tl.load(XK + offset) - level * step_float
+            else:
+                residual = tl.load(XV + offset) - level * step_float
+            gain = _residual_gain(tl.max(tl.abs(residual), 0))
+            normalized, rho = _normalized_residual(residual, gain, D, 0)
+            scale = tl.div_rn(rho * 0.5, gain)
+            if which == 0:
+                tl.store(NORMALIZEDK + offset, normalized)
+                tl.store(SCALEK + out_row, scale)
+                tl.debug_barrier()
+                _encode_row(NORMALIZEDK, BOOK, BACKK, OUTK, row, out_row, slot, D, BK)
+            else:
+                tl.store(NORMALIZEDV + offset, normalized)
+                tl.store(SCALEV + out_row, scale)
+                tl.debug_barrier()
+                _encode_row(NORMALIZEDV, BOOK, BACKV, OUTV, row, out_row, slot, D, BV)
 
     @jit
     def _hadamard_vector(x, col, LOG_D: tl.constexpr):
@@ -1200,11 +1142,23 @@ if tl is not None:
     def _rotate_rows(
         X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr,
         strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+        BATCHES: tl.constexpr = 0,
     ):
         row = tl.program_id(0)
         col = tl.arange(0, D)
         offset = row.to(tl.int64) * D + col
-        if HEADS:
+        if BATCHES:
+            span = BATCHES * HEADS * TOKENS
+            group = row.to(tl.int64) // span
+            rem = row.to(tl.int64) % span
+            batch = rem // (HEADS * TOKENS)
+            head = (rem // TOKENS) % HEADS
+            token = rem % TOKENS
+            source = (
+                group * strides[0] + batch * strides[1] + head * strides[2]
+                + token * strides[3] + col * strides[4]
+            )
+        elif HEADS:
             batch = row.to(tl.int64) // (HEADS * TOKENS)
             head = row // TOKENS % HEADS
             token = row % TOKENS
@@ -1220,12 +1174,24 @@ if tl is not None:
     def _rotate_pair_rows(
         XK, XV, SIGNS, OK, OV, D: tl.constexpr, LOG_D: tl.constexpr,
         strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
+        BATCHES: tl.constexpr = 0,
     ):
         row = tl.program_id(0)
         which = tl.program_id(1)
         col = tl.arange(0, D)
         offset = row.to(tl.int64) * D + col
-        if HEADS:
+        if BATCHES:
+            span = BATCHES * HEADS * TOKENS
+            group = row.to(tl.int64) // span
+            rem = row.to(tl.int64) % span
+            batch = rem // (HEADS * TOKENS)
+            head = (rem // TOKENS) % HEADS
+            token = rem % TOKENS
+            source = (
+                group * strides[0] + batch * strides[1] + head * strides[2]
+                + token * strides[3] + col * strides[4]
+            )
+        elif HEADS:
             batch = row.to(tl.int64) // (HEADS * TOKENS)
             head = row // TOKENS % HEADS
             token = row % TOKENS
@@ -1896,8 +1862,16 @@ def center_for_sealing(rotated, mean):
 
 def _rotation_input(rows, tokens=None):
     layout = ()
-    if rows.ndim == 4 and (not rows.is_contiguous() or (tokens is not None and tokens != rows.shape[2])):
-        layout = (rows.stride(), rows.shape[1], rows.shape[2] if tokens is None else tokens)
+    if rows.ndim == 5 and not rows.is_contiguous():
+        # Grouped prefill views keep count blocks in a leading dimension while
+        # their backing storage is [batch, head, count, token, dim].  Read it
+        # through strides instead of materializing a contiguous copy.
+        layout = (rows.stride(), rows.shape[1], rows.shape[2], rows.shape[3])
+    elif rows.ndim == 4 and (not rows.is_contiguous() or (tokens is not None and tokens != rows.shape[2])):
+        layout = (
+            rows.stride(), 0, rows.shape[1],
+            rows.shape[2] if tokens is None else tokens,
+        )
     else:
         rows = rows.contiguous()
     return rows, layout
@@ -1907,13 +1881,13 @@ def rotate_for_sealing(rows, signs):
     width = rows.shape[-1]
     out = rows.new_empty(rows.shape, dtype=torch.float32)
     rows, layout = _rotation_input(rows)
-    strides, heads, tokens = layout if layout else ((), 0, 0)
+    strides, batches, heads, tokens = layout if layout else ((), 0, 0, 0)
     device = rows.device.index
     with _device_context(device):
         _launch(
             _rotate_rows,
             (rows.numel() // width,),
-            (rows, signs, out, width, width.bit_length() - 1, False, strides, heads, tokens),
+            (rows, signs, out, width, width.bit_length() - 1, False, strides, heads, tokens, batches),
             (
                 "rotate",
                 (_tensor_sig(rows), _tensor_sig(signs), (torch.float32, True)),
@@ -1923,6 +1897,7 @@ def rotate_for_sealing(rows, signs):
                 strides,
                 heads,
                 tokens,
+                batches,
             ),
             _current_stream(device),
             device,
@@ -1951,7 +1926,7 @@ def rotate_pair_for_sealing_stacked(
     rows_v, layout_v = _rotation_input(rows_v, tokens)
     if layout_k != layout_v:
         raise ValueError("SealKV CUDA paired rotation requires matching row layouts")
-    strides, heads, token_count = layout_k if layout_k else ((), 0, 0)
+    strides, batches, heads, token_count = layout_k if layout_k else ((), 0, 0, 0)
     device = rows_k.device.index
     log_dim = width.bit_length() - 1
     signature = (
@@ -1979,7 +1954,7 @@ def rotate_pair_for_sealing_stacked(
         out1_ptr = out_ptr + out[0].numel() * 4
         direct_args = (
             rk_ptr, rv_ptr, signs_ptr, out_ptr, out1_ptr,
-            width, log_dim, strides, heads, token_count,
+            width, log_dim, strides, heads, token_count, batches,
         )
     else:
         direct_args = None
@@ -1989,7 +1964,7 @@ def rotate_pair_for_sealing_stacked(
             (out.numel() // (2 * width), 2),
             (
                 rows_k, rows_v, signs, out[0], out[1],
-                width, log_dim, strides, heads, token_count,
+                width, log_dim, strides, heads, token_count, batches,
             ),
             (
                 "rotate_pair",
@@ -1999,6 +1974,7 @@ def rotate_pair_for_sealing_stacked(
                 strides,
                 heads,
                 token_count,
+                batches,
             ),
             _current_stream(device),
             device,
@@ -2526,13 +2502,13 @@ def _packed_attn(
             _launch(
                 _rotate_rows,
                 (batch * qheads,),
-                (q, signs, qr, dim, log_dim, False, (), 0, 0),
-                ("rotate", (q_sig, signs_sig, qr_sig), dim, log_dim, False, (), 0, 0),
+                (q, signs, qr, dim, log_dim, False, (), 0, 0, 0),
+                ("rotate", (q_sig, signs_sig, qr_sig), dim, log_dim, False, (), 0, 0, 0),
                 stream,
                 device,
                 direct_ready=direct_ready,
                 direct_args=(
-                    (q_ptr, stable_ptrs[11], qr_ptr, dim, log_dim, False, (), 0, 0)
+                    (q_ptr, stable_ptrs[11], qr_ptr, dim, log_dim, False, (), 0, 0, 0)
                     if stable_ptrs is not None
                     else None
                 ),
@@ -2905,13 +2881,13 @@ def _packed_attn(
             _launch(
                 _rotate_rows,
                 (batch * qheads,),
-                (merged, signs, out, dim, log_dim, True, (), 0, 0),
-                ("rotate", (_FLOAT32_ALIGNED, signs_sig, (query.dtype, True)), dim, log_dim, True, (), 0, 0),
+                (merged, signs, out, dim, log_dim, True, (), 0, 0, 0),
+                ("rotate", (_FLOAT32_ALIGNED, signs_sig, (query.dtype, True)), dim, log_dim, True, (), 0, 0, 0),
                 stream,
                 device,
                 direct_ready=direct_ready,
                 direct_args=(
-                    (merged_ptr, stable_ptrs[11], out_ptr, dim, log_dim, True, (), 0, 0)
+                    (merged_ptr, stable_ptrs[11], out_ptr, dim, log_dim, True, (), 0, 0, 0)
                     if stable_ptrs is not None
                     else None
                 ),

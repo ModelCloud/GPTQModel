@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **481 registered model types**: **75 qualified** and **406 not
+accounts for all **484 registered model types**: **75 qualified** and **409 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -392,6 +392,7 @@ layout alone does not authorize it.
 | `locateanything` | `LocateAnythingQModel` | Package-owned LocateAnything block-diffusion/MoonViT/localization wrapper; fusion executor has not been qualified. |
 | `longllama` | `LlamaQModel` | Package-owned LongLLaMA memory/cache port; fusion executor has not been qualified. |
 | `longt5` | `LongT5QModel` | LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory. |
+| `lw_detr` | `LwDetrQModel` | LW-DETR alternates local and global windows and has no fusion qualification. |
 | `m2m_100` | `M2M100QModel` | M2M100 uses split decoder projections for self-attention and encoder cross-attention. |
 | `mage_vl` | `MageVLQModel` | Package-owned Mage-VL custom vision/Qwen3 multimodal binding; fusion executor has not been qualified. |
 | `mamba` | `MambaQModel` | Definition does not opt this model type into projection fusion. |
@@ -477,6 +478,7 @@ layout alone does not authorize it.
 | `plamo3` | `Plamo3QModel` | Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified. |
 | `plbart` | `PLBartQModel` | Definition does not opt this model type into projection fusion. |
 | `pp_chart2table` | `PPChart2TableQModel` | PP-Chart2Table's media-conditioned projection fusion remains unqualified. |
+| `pp_doclayout_v2` | `PPDocLayoutV2QModel` | PP-DocLayoutV2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `pp_ocrv5_mobile_rec` | `PPOCRV5MobileRecQModel` | PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
 | `pp_ocrv5_server_rec` | `PPOCRV5ServerRecQModel` | PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
@@ -514,6 +516,7 @@ layout alone does not authorize it.
 | `rt_detr` | `RTDetrQModel` | RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
+| `sam` | `SamQModel` | Sam uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |

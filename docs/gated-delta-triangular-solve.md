@@ -26,9 +26,10 @@ right-hand-side column of the solution in registers:
   Holding the solution in registers removes the per-step shared-memory round
   trip and makes the kernel bandwidth-bound instead. Measured below.
 
-The compiled kernel is the default on both NVIDIA and AMD GPUs. The Triton
-kernel from #7961 remains available as `solver="triton"` and as the fallback
-when the extension cannot be built.
+The compiled kernel is the default on both NVIDIA and AMD GPUs.
+The Triton solver was removed in 8.0. Replace `solver="triton"` or
+`triangular_solver="triton"` with `"auto"`. Explicit requests for the
+retired solver raise `ValueError`.
 
 Only the strict lower triangle of `system` is read. The diagonal is taken as
 one, exactly as with `unitriangular=True`.
@@ -70,14 +71,9 @@ flowchart TD
     V -->|"cuda"| N{"compiled kernel<br/>supported and buildable"}
     N -->|"no"| E2["RuntimeError"]
     N -->|"yes"| K1["compiled forward / backward kernels"]
-    V -->|"triton"| I{"triton importable"}
-    I -->|"no"| E3["RuntimeError"]
-    I -->|"yes"| K2["Triton forward / backward kernels"]
     V -->|"auto"| C1{"compiled kernel supported<br/>and not compiling<br/>and buildable"}
     C1 -->|"yes"| K1
-    C1 -->|"no"| C2{"triton importable<br/>and not compiling<br/>and supported"}
-    C2 -->|"yes"| K2
-    C2 -->|"no"| T
+    C1 -->|"no"| T
 ```
 
 `unit_lower_solve_supported` accepts these operands:
@@ -87,25 +83,32 @@ flowchart TD
 - identical batch dimensions in `system` and `rhs`.
 
 Every other case, including chunk sizes above 64, `torch.compile` tracing, a
-missing toolchain and a missing Triton install, falls back to
+missing toolchain and broadcast batch dimensions, falls back to
 `torch.linalg.solve_triangular`.
 
 ## What changed
 
-Before (`gptqmodel_torch/qwen_delta.py:49-55` on `0892fcb6`), both solves
-called `torch.linalg.solve_triangular(system, rhs, upper=False,
-unitriangular=True)` unconditionally.
-
-| Situation | Before #7961 | After (`"auto"`) |
+| Input | Previous automatic fallback | Current automatic fallback |
 | --- | --- | --- |
-| FP32 NVIDIA CUDA, chunk 16/32/64 | cuBLAS trsm | compiled kernel |
-| FP32 ROCm, chunk 16/32/64 | rocBLAS trsm | compiled kernel |
-| Chunk size above 64 or not 16/32/64 | `solve_triangular` | Triton, else `solve_triangular` |
-| CPU, FP64, or other dtypes | `solve_triangular` | `solve_triangular` |
-| Toolchain or Triton unavailable | `solve_triangular` | `solve_triangular` |
-| Under `torch.compile` | `solve_triangular` | `solve_triangular` |
+| Eligible 16/32/64-row systems with a working toolchain | Compiled CUDA or ROCm | Compiled CUDA or ROCm |
+| Larger NVIDIA systems or broadcast batches | Triton when supported | Torch CUDA triangular solve |
+| Missing toolchain | Triton when supported | Torch triangular solve |
+| CPU, unsupported dtypes and compilation | Torch | Torch |
 
-## Measured impact
+On an NVIDIA GB10 with PyTorch 2.15 and CUDA 13.2, the new automatic
+path beat the former Triton solver for 1, 16 and 128 systems with 128
+right-hand sides. Median forward latency in microseconds for 16 systems
+was measured after five warmups over 13 iterations.
+
+| Rows | Triton | Current |
+| ---: | ---: | ---: |
+| 16 | 90.7 | 35.7 |
+| 32 | 89.9 | 35.0 |
+| 64 | 91.6 | 35.2 |
+| 128 | 146.6 | 82.0 |
+| 256 | 5020.1 | 144.6 |
+
+## Historical comparisons
 
 Forward and backward (autograd through the solve) per call, medians of 100
 iterations after 20 warmups. `nsys` is the number of `[C, C]` systems, so

@@ -67,10 +67,10 @@ class DonutPatchEmbedding(nn.Module):
 class WindowAttn(nn.Module):
     key_bias = True
 
-    def __init__(self, config, width, heads):
+    def __init__(self, config, width, heads, *, window_size=None):
         super().__init__()
         self.config = config
-        self.window_size = config.window_size
+        self.window_size = config.window_size if window_size is None else window_size
         self.heads = heads
         self.head_dim = width // heads
         self.num_key_value_groups = 1
@@ -93,8 +93,8 @@ class WindowAttn(nn.Module):
 
 
 class DonutWindowAttn(WindowAttn):
-    def __init__(self, config, width, heads):
-        super().__init__(config, width, heads)
+    def __init__(self, config, width, heads, *, window_size=None):
+        super().__init__(config, width, heads, window_size=window_size)
         self.relative_position_bias = nn.Parameter(torch.zeros((2 * self.window_size - 1)**2, heads))
         self.register_buffer("relative_position_index", self.position_index())
 
@@ -127,18 +127,19 @@ class DonutVisionMLP(nn.Module):
 
 class ShiftedWindowLayer(GradientCheckpointingLayer):
     attn_class = DonutWindowAttn
+    runtime_shift_clamp = True
 
-    def __init__(self, config, width, heads, *, shift, drop_path):
+    def __init__(self, config, width, heads, *, shift, drop_path, window_size=None, shift_size=None, **attn_kwargs):
         super().__init__()
-        self.window_size = config.window_size
-        self.shift = self.window_size // 2 if shift else 0
-        self.self_attn = self.attn_class(config, width, heads)
+        self.window_size = config.window_size if window_size is None else window_size
+        self.shift = (self.window_size // 2 if shift else 0) if shift_size is None else shift_size
+        self.self_attn = self.attn_class(config, width, heads, window_size=self.window_size, **attn_kwargs)
         self.mlp = DonutVisionMLP(config, width)
         self.drop_path = DropPath(drop_path)
 
     def window_attn(self, hidden, height, width, always_partition):
         size = self.window_size
-        shift = self.shift if always_partition or min(height, width) > size else 0
+        shift = self.shift if always_partition or not self.runtime_shift_clamp or min(height, width) > size else 0
         grid = hidden.unflatten(1, (height, width))
         grid = F.pad(grid, (0, 0, 0, -width % size, 0, -height % size))
         padded_h, padded_w = grid.shape[1:3]
@@ -191,10 +192,10 @@ class DonutVisionStage(GradientCheckpointingLayer):
     layer_class = DonutVisionLayer
     merge_class = DonutPatchMerge
 
-    def __init__(self, config, width, heads, drop_rates, *, downsample):
+    def __init__(self, config, width, heads, drop_rates, *, downsample, **layer_kwargs):
         super().__init__()
         self.layers = nn.ModuleList(
-            self.layer_class(config, width, heads, shift=index % 2, drop_path=rate)
+            self.layer_class(config, width, heads, shift=index % 2, drop_path=rate, **layer_kwargs)
             for index, rate in enumerate(drop_rates)
         )
         self.downsample = self.merge_class(width) if downsample else None
@@ -230,10 +231,14 @@ class DonutVisionEncoder(TypedModelBase):
         stages, offset = [], 0
         for index, (depth, heads) in enumerate(zip(config.depths, config.heads, strict=True)):
             stages.append(self.stage_class(config, config.embed_dim << index, heads, rates[offset:offset + depth],
-                                          downsample=index + 1 < len(config.depths)))
+                                          downsample=index + 1 < len(config.depths),
+                                          **self._stage_kwargs(config, index)))
             offset += depth
         self.stages = nn.ModuleList(stages)
         self.post_init()
+
+    def _stage_kwargs(self, config, index):
+        return {}
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -243,10 +248,14 @@ class DonutVisionEncoder(TypedModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    def forward(self, pixel_values, **kwargs):
+    def forward(self, pixel_values, *, bool_masked_pos=None, **kwargs):
         if pixel_values is None or pixel_values.ndim != 4 or not pixel_values.numel():
             raise ValueError("Donut requires a nonempty pixel tensor with shape [batch, channels, height, width]")
         hidden, height, width = self.patch_embedding(pixel_values)
+        if bool_masked_pos is not None:
+            if not hasattr(self.patch_embedding, "mask_token"):
+                raise ValueError("Patch masking requires a mask token")
+            hidden = torch.where(bool_masked_pos.unsqueeze(-1), self.patch_embedding.mask_token, hidden)
         for stage in self.stages:
             hidden, height, width, _ = stage(hidden, height, width)
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden.mean(dim=1))

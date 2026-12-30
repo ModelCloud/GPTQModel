@@ -216,6 +216,7 @@ def apply_ostquant(
             if not bool(torch.isfinite(fused_logits).all()):
                 raise RuntimeError("OSTQuant: the fused model produced non-finite logits.")
             relative = _relative_error(fused_logits, pre_fusion_logits)
+            del pre_fusion_logits, fused_logits, verification
             neutrality_tolerance = _neutrality_tolerance(config, state.dtype)
             if not math.isfinite(relative) or relative > neutrality_tolerance:
                 raise RuntimeError(

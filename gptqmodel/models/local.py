@@ -262,6 +262,16 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "swin":
+        from .definitions.swin import swin_definition
+
+        return swin_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "dinov2":
+        from .definitions.dinov2 import dinov2_definition
+
+        return dinov2_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
 
@@ -282,6 +292,10 @@ def local_model_loader_for_config(payload):
         from .definitions.dpt import dpt_definition
 
         return dpt_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "data2vec-vision":
+        from .definitions.data2vec_vision import data2vec_vision_definition
+
+        return data2vec_vision_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "beit":
         from .definitions.beit import beit_definition
 

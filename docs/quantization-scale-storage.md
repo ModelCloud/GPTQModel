@@ -159,6 +159,12 @@ Thus multiplying by that factor after code selection preserves a packable
 scale in the original weight domain. `Quantizer.find_params` accepts this
 per-row bound through `scale_min` for RTN, including RTN's optional MSE search.
 
+The `mse_optimal_quant` search also bounds its transient planes: a one-dimensional
+saliency vector is normalized once and broadcast, and output rows are evaluated
+in 2M-element chunks with tensor value limits aligned on the row axis. The
+per-row search and selected grid are bitwise identical to the full-plane path.
+See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+
 ## Finite reconstruction range
 
 A packable scale is not the only constraint on the selected code. A symmetric

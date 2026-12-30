@@ -228,5 +228,20 @@ def _worker(mode, checkpoint, device, output):
     save_file({name: tensor.float().cpu().contiguous() for name, tensor in outputs.items()}, output)
 
 
+def test_standalone_zaya_router_initializes_skip_expert_bias_to_minus_one():
+    from gptqmodel_torch.zaya import StandaloneZaya
+
+    model = StandaloneZaya({
+        "model_type": "zaya", "vocab_size": 96, "hidden_size": 64, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16,
+        "layer_types": ["hybrid_sliding", "hybrid"], "sliding_window": 4,
+        "experts": 4, "experts_per_token": 1, "moe_intermediate_size": 32,
+        "router_hidden_size": 32, "cca_time0": 2, "cca_time1": 2, "residual_in_fp32": False,
+        "quantization_config": {"bits": 4, "group_size": 32, "quant_method": "awq", "version": "gemm"},
+    })
+    for layer in model.model.layers:
+        assert layer.mlp.router.balancing_biases.tolist() == [0.0, 0.0, 0.0, 0.0, -1.0]
+
+
 if __name__ == "__main__":
     _worker(*sys.argv[1:])

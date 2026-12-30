@@ -20,6 +20,9 @@ SPDX-License-Identifier: Apache-2.0 -->
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [shared layers](../../gptqmodel-regression-test-design/references/model-ports.md#shared-layer-arithmetic),
+  would a swapped query scale order, disabled training dropout or early
+  cast before normalization fail through the family's actual caller?
 - Trace decoder hints through both stacks. Would the [visibility test](../../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)
   catch a causal encoder even if cross-attention were correct, and vice versa?
   For [labeled scoring](../../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits),

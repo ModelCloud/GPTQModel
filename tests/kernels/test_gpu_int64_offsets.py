@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Triton activation kernels must address rows past the 2^31 element boundary.
+"""GPU kernels must address rows past the 2^31 element boundary.
 
 ``row * K`` was computed in 32-bit, so once ``rows * K`` exceeded 2^31 the
 address wrapped and rows past the boundary read or wrote the wrong memory.
@@ -9,11 +9,7 @@ address wrapped and rows past the boundary read or wrote the wrong memory.
 import pytest
 import torch
 
-
-# Every case here exercises a Triton kernel module that imports Triton.
-pytest.importorskip("triton")
-
-from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant
+from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant
 
 
 requires_cuda = pytest.mark.skipif(
@@ -103,6 +99,7 @@ def test_bitsandbytes_fused_gemm_addresses_rows_past_two_to_the_31_output_elemen
     if properties.total_memory < 12 * 1024**3:
         pytest.skip("the overflow regression needs at least 12 GiB of device memory")
 
+    pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import bitsandbytes_triton as bt
 
     in_features, out_features = 896, 4864
@@ -141,6 +138,7 @@ def test_bitsandbytes_fused_gemm_addresses_rows_past_two_to_the_31_input_element
     if properties.total_memory < 8 * 1024**3:
         pytest.skip("the overflow regression needs at least 8 GiB of device memory")
 
+    pytest.importorskip("triton")
     from gptqmodel.nn_modules.qlinear import bitsandbytes_triton as bt
 
     in_features, out_features = 4096, 32

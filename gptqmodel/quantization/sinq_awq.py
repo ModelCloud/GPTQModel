@@ -42,6 +42,9 @@ _TARGET_TYPES = (nn.Linear, Conv1D)
 # models replay the calibration batches in target chunks instead of keeping
 # every projection's rows resident until the search finishes.
 _CAPTURE_BUDGET_BYTES = 1024 * 1024 * 1024
+#: Row-tile element budgets for the A-SINQ weight-mean and proxy-step planes.
+_WEIGHT_MEAN_TILE_ELEMENTS = 1 << 21
+_CANDIDATE_STEP_TILE_ELEMENTS = 1 << 21
 
 
 class SinqAwqLayoutError(ValueError):
@@ -94,10 +97,26 @@ def _awq_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
     effective = columns if group_size <= 0 else min(group_size, columns)
     tail = columns % effective
     if not tail:
-        return weight_mean([weight.detach()], effective).float()
+        return _bounded_weight_mean(weight.detach(), effective)
 
     prefix, suffix = weight.detach().split((columns - tail, tail), dim=1)
-    return torch.cat((weight_mean([prefix], effective), weight_mean([suffix], -1))).float()
+    return torch.cat((_bounded_weight_mean(prefix, effective), _bounded_weight_mean(suffix, -1)))
+
+
+def _bounded_weight_mean(weight: torch.Tensor, group_size: int) -> torch.Tensor:
+    """``weight_mean`` over row tiles so half/float weights do not copy twice."""
+
+    rows, columns = weight.shape
+    if weight.device.type == "cuda" and weight.dtype in (torch.float16, torch.bfloat16):
+        # ``weight_mean`` already tiles half-precision CUDA weights itself and
+        # switches that path to FP64 accumulation; keep its exact policy.
+        return weight_mean([weight], group_size).float()
+    if rows == 0:
+        return weight_mean([weight], group_size).float()
+    tile_rows = max(1, _WEIGHT_MEAN_TILE_ELEMENTS // max(1, columns))
+    if rows <= tile_rows:
+        return weight_mean([weight], group_size).float()
+    return weight_mean(list(weight.split(tile_rows, dim=0)), group_size).float()
 
 
 def _candidate_step_error_tensor(
@@ -120,20 +139,46 @@ def _candidate_step_error_tensor(
     the value back to the host happens once, after the grid is ranked.
     """
 
-    folded = torch.empty_like(weight, dtype=torch.result_type(weight, scale), memory_format=torch.contiguous_format)
-    torch.mul(weight, scale.unsqueeze(0), out=folded)
-    out_features, in_features = folded.shape
+    out_features, in_features = weight.shape
+    folded_dtype = torch.result_type(weight, scale)
     full_groups, remainder = divmod(in_features, group_size)
     full_width = full_groups * group_size
+    group_max = group_min = tail_max = tail_min = None
     if full_groups:
-        blocks = folded[:, :full_width].view(out_features, full_groups, group_size)
-        group_max, group_min = blocks.amax(dim=2), blocks.amin(dim=2)
-        del blocks
+        group_max = torch.empty(
+            (out_features, full_groups), dtype=folded_dtype, device=weight.device
+        )
+        group_min = torch.empty(
+            (out_features, full_groups), dtype=folded_dtype, device=weight.device
+        )
     if remainder:
-        tail = folded[:, full_width:]
-        tail_max, tail_min = tail.amax(dim=1), tail.amin(dim=1)
-        del tail
-    del folded
+        tail_max = torch.empty(
+            out_features, dtype=folded_dtype, device=weight.device
+        )
+        tail_min = torch.empty(
+            out_features, dtype=folded_dtype, device=weight.device
+        )
+    tile_rows = max(1, _CANDIDATE_STEP_TILE_ELEMENTS // max(1, in_features))
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        rows = stop - start
+        folded = torch.empty_like(
+            weight[start:stop],
+            dtype=folded_dtype,
+            memory_format=torch.contiguous_format,
+        )
+        torch.mul(weight[start:stop], scale.unsqueeze(0), out=folded)
+        if full_groups:
+            blocks = folded[:, :full_width].view(rows, full_groups, group_size)
+            group_max[start:stop].copy_(blocks.amax(dim=2))
+            group_min[start:stop].copy_(blocks.amin(dim=2))
+            del blocks
+        if remainder:
+            tail = folded[:, full_width:]
+            tail_max[start:stop].copy_(tail.amax(dim=1))
+            tail_min[start:stop].copy_(tail.amin(dim=1))
+            del tail
+        del folded
 
     # Every column in a group shares the same step. Reduce the activation
     # weights first, so scoring only needs one value per row and group.

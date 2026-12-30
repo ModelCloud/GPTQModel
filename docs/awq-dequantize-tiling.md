@@ -54,6 +54,49 @@ inference and `target.copy_(block * scales)` when scale gradients are active.
 Partial-group gradients use separate integer differences: mutating another view
 of the same `codes` storage would invalidate tensors already saved for backward.
 
+## Forward output-column tiles
+
+The row tiling above bounds the scratch *inside* `dequantize_gemm`, but the
+returned dense `[in_features, out_features]` weight used to stay live through
+the forward's reduction. `AwqTorchLinear.forward` now decodes output-column
+tiles for wide 4-bit layers instead of materializing that full weight.
+
+```mermaid
+flowchart LR
+    A["AwqTorchLinear.forward"] --> B{"wide 4-bit, M <= 2048,<br/>weight > 32 MiB, no grad?"}
+    B -- "no" --> F["full weight decode and matmul"]
+    B -- "yes" --> C["_forward_tiled"]
+    C --> D["decode K x tile_columns"]
+    D --> E["matmul_fp32_reduce or linear_wide_bias"]
+    E --> G["copy tile into preallocated output"]
+    G --> H{"more columns?"}
+    H -- "yes" --> D
+    H -- "no" --> R["return output"]
+    classDef added fill:#e6f4ea,stroke:#2e7d32,color:#111
+    class C,D,E,G added
+```
+
+The policy is implemented by `_awq_torch_tile_columns` in `torch_awq.py`:
+
+| Input | Tile width |
+| --- | --- |
+| rows 1-64 | at most 8192 columns |
+| rows 65-2048 | at most 4096 columns |
+| any rows | capped by a 64 MiB reconstructed-weight budget in the widest decode/activation/bias dtype |
+| width rule | multiple of the 8-column INT4 pack factor |
+| full path retained | bits other than 4, output width at most 8192, full weight at most 32 MiB, rows above 2048, non-word-aligned output width, or any trainable input/scale/bias |
+
+Each tile is decoded with the same `_dequantize_weight_for_inference` helper
+and reduced by the same `matmul_fp32_reduce` or `linear_wide_bias` epilogue, so
+the small-branch outputs match the full path bitwise on the tested
+FP16/BF16/FP32 activation, FP16/BF16/FP32/FP64 scale or bias, and ambient
+autocast branches. On a large GPU shape, column splitting can change cuBLAS
+reduction rounding; the measured difference stays within the `2e-3` inference
+tolerance. The weight and product tiles are released before the next iteration;
+no decoded weight survives the call. Peak-memory and latency evidence,
+including the row gate that keeps large prefill on the full path, is in
+[AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles).
+
 For four-bit weights, extraction offsets derived from `AWQ_REVERSE_ORDER` emit
 codes and zero points in natural column order. Other widths use the continuous
 little-endian bit stream. `_unpack_columnwise` keeps INT64 as its default so

@@ -172,6 +172,10 @@
       "definition": "HieraQModel",
       "reason": "Hiera uses pooled queries and native fused QKV. Fusion remains unqualified."
     },
+    "sam": {
+      "definition": "SamQModel",
+      "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
     "vitmatte": {
       "definition": "VitMatteQModel",
       "reason": "VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified."
@@ -3689,6 +3693,10 @@
       "definition": "ConditionalDetrQModel",
       "reason": "Conditional DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."
     },
+    "lw_detr": {
+      "definition": "LwDetrQModel",
+      "reason": "LW-DETR alternates local and global windows and has no fusion qualification."
+    },
     "dab-detr": {
       "definition": "DabDetrQModel",
       "reason": "DAB-DETR adds scaled spatial positions to encoder query and key inputs and has no fusion qualification."
@@ -3700,6 +3708,10 @@
     "rt_detr": {
       "definition": "RTDetrQModel",
       "reason": "RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "pp_doclayout_v2": {
+      "definition": "PPDocLayoutV2QModel",
+      "reason": "PP-DocLayoutV2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
     },
     "rt_detr_v2": {
       "definition": "RTDetrV2QModel",

@@ -26,6 +26,7 @@ from .model_nodes import describe_text_model
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, longrope_tables, rotary_cos_sin
 from .nn import apply_rotary as _rotate
 from .outputs import BackboneOutput, DecoderOutput
+from .paged_kv import PagedKVConfig
 
 
 def packed_linear(config, in_features, out_features, group_size, bias):
@@ -240,10 +241,20 @@ class _Attn(nn.Module):
 
     def forward_projected(self, x, heads, rotations, mask, cache, *, cache_slot=None):
         q, k, v = heads
-        q, k, v = self.position_and_cache(
-            q, k, v, rotations, cache, cache_slot=cache_slot,
-        )
-        y = self.attn_context(x, q, k, v, mask)
+        cls = type(self)
+        if (getattr(cache, "native", False) and q.size(2) == 1
+                and cls.position_and_cache is _Attn.position_and_cache
+                and cls.cached_kv is _Attn.cached_kv and cls.update_kv is _Attn.update_kv
+                and cls.attn_context is _Attn.attn_context and cls.attend is _Attn.attend):
+            q, k = self.position_qk(q, k, rotations)
+            slot = self.index if cache_slot is None else cache_slot
+            y = cache.attend(q, k, v, slot, mask, self.scale)
+            if y is None:
+                k, v = self.cached_kv(cache, k, v, rotations, cache_slot)
+                y = self.attn_context(x, q, k, v, mask)
+        else:
+            q, k, v = self.position_and_cache(q, k, v, rotations, cache, cache_slot=cache_slot)
+            y = self.attn_context(x, q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
     def attn_context(self, x, q, k, v, mask):
@@ -639,8 +650,9 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
 
     def continuous_dispatch(
         self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, max_prefix_state_bytes=DEFAULT_PREFIX_STATE_BYTES,
+        kv_cache: PagedKVConfig | None = None,
     ):
-        return ContinuousDispatch(self, **self._dispatch_settings(
+        return ContinuousDispatch(self, kv_cache=kv_cache, **self._dispatch_settings(
             page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
             max_prefix_state_bytes=max_prefix_state_bytes,
         ))

@@ -188,7 +188,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
-| [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [DINOv2 Small features and ImageNet classification](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
@@ -218,6 +218,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
+| [SAM ViT-B](#sam-vit-b) | `sam` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -225,7 +226,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
-| [Swin Tiny](#swin-tiny) | `swin` |
+| [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -233,9 +234,11 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](#rf-detr-nano) | `rf_detr` |
+| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano) | `rf_detr` |
+| [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
+| [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -1090,8 +1093,11 @@ adds four dense register tokens after the class token. The default crop yields
 
 For calibration, pass processor batches containing `pixel_values`. GPTQ and plain
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
-scales and normalization weights stay dense. Support covers the GELU feature
-encoder. Classification heads and SwiGLU variants are outside this scope.
+scales and normalization weights stay dense. The [ImageNet-1k classifier](https://huggingface.co/facebook/dinov2-small-imagenet1k-1-layer/tree/03e870f2220b7147526b10290eadbf2341c6c30b)
+uses the same encoder plan. Load `facebook/dinov2-small-imagenet1k-1-layer` and
+read `logits` for 1,000 class scores. The dense linear head receives the class
+token followed by the mean of the patch tokens. This classifier uses the GELU
+encoder without register tokens.
 
 ### SwinV2 Tiny
 
@@ -1232,7 +1238,29 @@ AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
 
+### Swin Base SimMIM
+
+[Swin Base SimMIM](https://huggingface.co/microsoft/swin-base-simmim-window6-192/tree/d5c0bac35edfdcf83e0c9ffe063435970651990a)
+reconstructs normalized RGB pixels. Load with `GPTQModel.load`, then use
+`batch = model.processor(image)` for a 192 × 192 input. Supply one boolean
+per patch in row-major order. For example, `mask = torch.rand(1, 2304) < 0.6`
+hides about 60% of the patches. On CPU, `model(**batch, bool_masked_pos=mask)`
+returns `reconstruction` and the mean absolute error `loss` over masked pixels.
+Omitting the mask reconstructs the whole image without evaluating loss.
+
+For calibration, include `bool_masked_pos` alongside `pixel_values` in each
+sample. GPTQ and plain AWQ pack 12 projections in the last Swin stage at
+4 bits and group size 32. The patch embedding, mask token, first three
+stages, norms, relative positions and pixel shuffle decoder remain dense.
+
 ### Data2Vec Vision Base
+
+[Data2Vec Vision Base](https://huggingface.co/facebook/data2vec-vision-base/tree/72a7bdadab41d0e9a2c8d6887b9f8a50eebb8e0f)
+extracts features from 224 × 224 RGB images. Load the encoder with
+`model = GPTQModel.load("facebook/data2vec-vision-base", device="cpu", convert_bin=True)`.
+Call `model(**model.processor(image, return_tensors="pt")).last_hidden_state`
+for 197 normalized tokens of width 768. The class token comes first, followed
+by a 14 × 14 patch grid. All 12 blocks share one relative position bias table.
 
 [Data2Vec Vision Base FT1K](https://huggingface.co/facebook/data2vec-vision-base-ft1k/tree/9c7678bab4dcde1342510d62f201db7f8e98e6ff)
 classifies 224 × 224 RGB images into 1,000 ImageNet classes. The release
@@ -1244,8 +1272,8 @@ Call `inputs = model.processor(image, return_tensors="pt")` and
 `model(**inputs).logits.argmax(-1)` for class IDs. Use dictionaries of
 `pixel_values` for calibration. GPTQ and AWQ pack 72 attention and MLP
 projections in 12 encoder blocks. Patch embeddings, relative position biases,
-residual scales, normalization and the classifier stay dense. This port covers
-image classification only.
+residual scales, normalization and the FT1K classifier stay dense. Both
+releases use the same calibration inputs and support plain AWQ without folding.
 
 ### BEiT Base
 
@@ -1661,6 +1689,29 @@ For GPTQ or plain AWQ, provide calibration rows with one prepared crop
 The padded patch convolution and the simple heatmap decoder remain dense.
 The port covers single-expert inference without flip augmentation.
 
+### SAM ViT-B
+
+[Segment Anything](https://huggingface.co/facebook/sam-vit-base) accepts
+`pixel_values` from the image processor. Resize prompt coordinates to the
+1024-pixel longest edge and use the top-left origin of the padded image.
+Pass `input_points` shaped [batch, prompts, clicks, 2] with matching
+`input_labels` (1 for foreground, 0 for background), or `input_boxes`
+shaped [batch, prompts, 4] with x and y corner pairs. Use
+`model.model.get_image_embeddings(pixel_values)` once and pass
+`image_embeddings` instead of pixels for repeated prompts.
+
+The decoder returns three 256 × 256 mask logits and IoU scores per prompt,
+or one when `multimask_output=False`. Upsample to the padded size, crop
+padding and resize to the source image before thresholding at zero.
+For calibration, supply image batches. GPTQ and plain AWQ pack the fused
+QKV, output and two MLP projections in each of 12 vision blocks.
+The neck, prompt encoder and two-way mask decoder stay dense.
+For a more conservative starting point, use FP16 compute and group size 16
+with `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}` on the quantization
+config. This packs only layers 10 and 11. Check binary mask overlap on
+your own prompts before packing all blocks. A small shift in logits can
+change many pixels near the threshold.
+
 ### ViTMatte Small
 
 [ViTMatte Small Composition-1k](https://huggingface.co/hustvl/vitmatte-small-composition-1k/tree/6a58ad7646403c1df626fbd746900aec7361ea1d)
@@ -1901,6 +1952,30 @@ flowchart LR
     Decoder --> Boxes[Boxes relative to reference points]
 ```
 
+### RF-DETR Seg Nano
+
+Load [Roboflow RF-DETR Seg Nano](https://huggingface.co/Roboflow/rf-detr-seg-nano/tree/472badbc863609789ce1f69311244c670bdfd2b9)
+with the [RF-DETR Nano](#rf-detr-nano) workflow. The processor rescales RGB values
+before resizing to 312 × 312. The checkpoint architecture selects the instance
+mask head. GPTQ and plain AWQ pack the same 72 backbone projections as detection.
+The four spatial blocks and query projection stay dense.
+
+For each image, `pred_masks` holds 100 raw 78 × 78 mask logits in query order.
+Select queries using `output.logits.sigmoid().amax(-1)`, then bilinearly
+resize their masks to the original height and width and threshold at zero.
+The box postprocessor sorts detections independently, so keep the query
+indices when pairing masks with boxes.
+
+```mermaid
+flowchart LR
+    A[Backbone features] --> B[Upsample and refine]
+    A --> C[Decoder queries]
+    C --> D[Class scores and boxes]
+    C --> E[Query projection]
+    E --> F[Per-query mask logits]
+    B --> F
+```
+
 ### RF-DETR Nano
 
 Load [Roboflow RF-DETR Nano](https://huggingface.co/Roboflow/rf-detr-nano/tree/9f201577d9415f0378084748d27e68586e6b3600)
@@ -1922,6 +1997,37 @@ flowchart LR
     E --> F[Two decoder layers]
     D --> F
     F --> G[Class scores and boxes]
+```
+
+### LW-DETR Tiny
+
+Use the [object detection example](#rt-detrv2-r18) with
+[`stevenbucaille/lwdetr_tiny_60e_coco`](https://huggingface.co/stevenbucaille/lwdetr_tiny_60e_coco/tree/a5e6c1b4f0c4ba2a0d7c22e57a4d6abcc9da7d60).
+The processor resizes RGB images to 640 × 640. For custom inputs, each
+dimension must be a multiple of 64 and the image must contain at least
+100 patches of 16 × 16 pixels.
+
+GPTQ and plain AWQ pack the 36 attention and MLP projections in the six
+ViT blocks. The patch embedding, layer scales, convolutional projector,
+proposal heads and deformable decoder stay dense. The plan disables
+joint AWQ folding and supports the single-scale detector.
+
+On two held-out photos, full-backbone 4-bit quantization at group size 32
+changed the detected classes. FP16 with group size 16 preserved both class
+lists at a 0.5 threshold for GPTQ. For AWQ at those settings, keep the first
+four blocks dense with `dynamic={r"-:^model[.]backbone[.]layers[.][0123][.]": {}}`
+to reproduce that comparison. We used eight calibration
+images. Full COCO accuracy is unmeasured.
+
+```mermaid
+flowchart LR
+    A[RGB image] --> B[Local and global ViT blocks]
+    B --> C[Concatenate three feature maps]
+    C --> D[Single-scale projector]
+    D --> E[Rank 100 proposals]
+    D --> F[Deformable decoder]
+    E --> F
+    F --> G[Class scores and refined boxes]
 ```
 
 ### DAB-DETR ResNet-50
@@ -2002,6 +2108,33 @@ For a single unpadded image, resize the logits to the original image size
 using bilinear interpolation and apply sigmoid for mask probabilities.
 For padded batches, remove padding before resizing. The caller selects
 foreground queries and merges overlapping masks into segment IDs.
+
+### PP-DocLayoutV2
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV2_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV2_safetensors/tree/880e8971b88938518611c54fc0f59ad57849c9d4)
+and an RGB page. The processor resizes to 800 × 800 with bicubic interpolation
+and returns page regions in predicted reading order. Each result includes
+`order_seq`, the rank of each retained region before confidence filtering.
+The model detects layout regions without transcribing their contents.
+
+Calibrate with page images. GPTQ and plain AWQ pack six projections in the
+intra-scale encoder. The HGNetV2 backbone, feature pyramid, decoder, detection
+heads and reading-order network stay dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV2ImageProcessor"] --> V{"Valid BCHW page, dimensions divisible by 32?"}
+    V -->|No| X["ValueError"]
+    V -->|Yes| B["DFineBackbone (HGNetV2)"]
+    B --> C["RTDetrV2HybridEncoder"]
+    C --> D["RTDetrV2Decoder"]
+    D --> E["Class scores and region boxes"]
+    E --> F["ReadingOrder"]
+    E --> G["Filter and scale detections"]
+    F --> G
+    G --> H["Page regions in reading order"]
+```
 
 ### RT-DETR R18
 

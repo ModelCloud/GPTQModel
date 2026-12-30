@@ -13,7 +13,7 @@ from gptqmodel.models.definitions.swin import SwinQModel
 from gptqmodel.models.definitions.swinv2 import Swinv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin.configuration import SwinConfig
-from gptqmodel.models.ports.swin.modeling import SwinForImageClassification
+from gptqmodel.models.ports.swin.modeling import SwinForImageClassification, SwinForMaskedImageModeling
 from gptqmodel.models.ports.swin.processing import SwinImageProcessor
 from gptqmodel.models.ports.swinv2.configuration import Swinv2Config
 from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification
@@ -23,6 +23,35 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 _RELEASE = Path(__file__).parents[1] / "fixtures" / "ports" / "swin"
 _TINY = {"image_size": 64, "embed_dim": 8, "depths": [1, 2, 1, 2], "num_heads": [1, 2, 4, 8], "window_size": 2, "num_labels": 5}
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+@torch.inference_mode()
+def test_simmim_patch_replacement_and_masked_loss(tmp_path):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.SwinConfig(**_TINY, attn_implementation="eager")
+    reference = oracle.SwinForMaskedImageModeling(config).eval()
+    reference.swin.embeddings.mask_token.copy_(torch.linspace(-1, 1, 8))
+    reference.save_pretrained(tmp_path)
+    native = SwinForMaskedImageModeling.load(tmp_path, local_files_only=True).eval()
+    pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64)
+    mask = torch.arange(512).reshape(2, 256) % 3 == 0
+    expected = reference(pixels, bool_masked_pos=mask)
+    actual = native(pixels, bool_masked_pos=mask)
+    torch.testing.assert_close(actual.reconstruction, expected.reconstruction)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    assert native(pixels).loss is None
+    assert native(pixels, bool_masked_pos=torch.zeros_like(mask)).loss == 0
+    with pytest.raises(ValueError, match="boolean"):
+        native(pixels, bool_masked_pos=mask[:, :-1])
+
+
+def test_simmim_release():
+    config = SwinConfig.load(_RELEASE / "simmim")
+    with torch.device("meta"):
+        model = SwinForMaskedImageModeling(config)
+    assert model.decoder[0].weight.shape == (3072, 1024, 1, 1)
+    assert model.encoder.patch_embedding.mask_token.shape == (1, 1, 128)
+    assert len(model.state_dict()) == 450
 
 
 def test_swin_released_layout_and_plan():
@@ -76,7 +105,49 @@ def test_swin_published_names_and_shifted_windows(tmp_path, model_cls):
     torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_swinv2_clipped_stage_windows_match_reference(tmp_path, dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.Swinv2Config(
+        image_size=32, embed_dim=8, depths=[2, 2, 2, 2], num_heads=[1, 2, 2, 4],
+        window_size=2, num_labels=5, attn_implementation="eager",
+    )
+    reference = oracle.Swinv2ForImageClassification(config).eval()
+    reference.save_pretrained(tmp_path)
+    native, report = Swinv2ForImageClassification.load(tmp_path, local_files_only=True, output_loading_info=True)
+    assert all(name.endswith(".relative_position_index") for name in report["missing_keys"])
+    assert not report["unexpected_keys"]
+    reference = reference.to(dtype).eval()
+    native = native.to(dtype).eval()
+    pixels = torch.linspace(-1, 1, 2 * 3 * 32 * 32).reshape(2, 3, 32, 32).to(dtype)
+    logits = native(pixels).logits
+    assert torch.isfinite(logits).all()
+    torch.testing.assert_close(logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("pretrained_window_sizes", [[2, 2, 2, 2], [4, 2, 4, 2]])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_swinv2_pretrained_window_sizes_match_reference(tmp_path, pretrained_window_sizes, dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = oracle.Swinv2Config(
+        image_size=64, embed_dim=8, depths=[1, 1, 1, 1], num_heads=[1, 2, 2, 4],
+        window_size=4, num_labels=5, pretrained_window_sizes=pretrained_window_sizes,
+        attn_implementation="eager",
+    )
+    reference = oracle.Swinv2ForImageClassification(config).eval()
+    reference.save_pretrained(tmp_path)
+    native, report = Swinv2ForImageClassification.load(tmp_path, local_files_only=True, output_loading_info=True)
+    assert all(name.endswith(".relative_position_index") for name in report["missing_keys"])
+    assert not report["unexpected_keys"]
+    reference = reference.to(dtype).eval()
+    native = native.to(dtype).eval()
+    pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64).to(dtype)
+    torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification, SwinForMaskedImageModeling])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_swin_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
@@ -100,4 +171,8 @@ def test_swin_packed_reload(tmp_path, method, model_cls):
     with torch.inference_mode():
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
-        torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+        if model_cls is SwinForMaskedImageModeling:
+            pixels["bool_masked_pos"] = torch.arange(256).unsqueeze(0) % 3 == 0
+            torch.testing.assert_close(loaded(**pixels).reconstruction, wrapper(**pixels).reconstruction, atol=0, rtol=0)
+        else:
+            torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)

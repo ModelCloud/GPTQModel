@@ -1356,9 +1356,10 @@ def test_sealkv_encode_scratch_shares_key_and_value_trace_buffers(monkeypatch):
     assert "k_codes" in chunks[1]
     assert chunks[-1]["k"].shape[-2] == layer.window
 
-    # A K4 4,096-row trellis and a V2 2,048-row trellis both fit one shared
-    # 16 MiB backtrace plane plus a 2 MiB normalized plane.  Separate caches
-    # kept a second 17 MiB pair alive.
+    # Persistent encoder programs bound the shared backtrace plane by the
+    # device's resident capacity instead of the batch row count.  The old
+    # chunked encoder retained a 16 MiB backtrace plus a 2 MiB normalized
+    # plane; key and value still share one bounded pair.
     entries = sealkv_cuda._ENCODE_SCRATCH.entries
     storages = {}
     for entry in entries.values():
@@ -1371,7 +1372,7 @@ def test_sealkv_encode_scratch_shares_key_and_value_trace_buffers(monkeypatch):
             storage = tensor.untyped_storage()
             storages[storage.data_ptr()] = storage.nbytes()
     scratch_bytes = sum(storages.values())
-    assert scratch_bytes <= 18 * 1024 * 1024, (
+    assert scratch_bytes < 18 * 1024 * 1024, (
         f"SealKV key and value encode scratch retained {scratch_bytes / 1024**2:.2f} MiB"
     )
     # The staged rotation operands are not pinned in the encode pointer cache.
@@ -2368,3 +2369,134 @@ def test_value_contrast_rejects_unknown_value_scale_mode():
         SealKVConfig.value_contrast_rate2(value_scales="eight-token")
     with pytest.raises(ValueError, match="two_direction_fit"):
         SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", two_direction_fit=4)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_grouped_seal_rotation_staging_is_bounded(monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(74)
+    dim = 256
+    cfg = LlamaConfig(
+        hidden_size=8 * dim, head_dim=dim, num_attention_heads=8, num_key_value_heads=8,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    x = torch.randn(1, 8, 1024, dim, device="cuda", dtype=torch.bfloat16)
+    y = torch.randn_like(x)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(x[..., :128, :], y[..., :128, :])
+    grouped = {
+        "k": x.unflatten(-2, (64, 16)).movedim(-3, 0),
+        "v": y.unflatten(-2, (64, 16)).movedim(-3, 0),
+    }
+    backend = layer.cuda_backend
+    original = backend.rotate_pair_for_sealing_stacked
+    staged_bytes = []
+
+    def record(rows_k, rows_v, signs, *args, **kwargs):
+        # The pair stages both operands into one FP32 buffer.
+        staged_bytes.append(2 * rows_k.numel() * 4)
+        return original(rows_k, rows_v, signs, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "rotate_pair_for_sealing_stacked", record)
+    actual = layer._seal(grouped)
+    assert max(staged_bytes) <= 8 * 1024 * 1024, (
+        f"SealKV staged {max(staged_bytes) / 1024**2:.2f} MiB of FP32 rotation scratch"
+    )
+    # The bounded chunks must reproduce sealing every block independently.
+    expected = [
+        layer._seal_block({name: tensor[i:i + 1] for name, tensor in grouped.items()})
+        for i in range(64)
+    ]
+    for field, tensor in actual.items():
+        reference = torch.cat([part[field] for part in expected], dim=0)
+        torch.testing.assert_close(tensor, reference, rtol=0, atol=0, msg=field)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@torch.inference_mode()
+def test_sealkv_grouped_rotation_reads_storage_without_copy():
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(75)
+    dim = 128
+    cfg = LlamaConfig(
+        hidden_size=4 * dim, head_dim=dim, num_attention_heads=4, num_key_value_heads=4,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    rows = torch.randn(1, 4, 1024, dim, device="cuda", dtype=torch.bfloat16)
+    values = torch.randn_like(rows)
+    if not sealkv_cuda.supported(rows):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(rows[..., :128, :], values[..., :128, :])
+    grouped_k = rows.unflatten(-2, (64, 16)).movedim(-3, 0)
+    grouped_v = values.unflatten(-2, (64, 16)).movedim(-3, 0)
+    view, layout = sealkv_cuda._rotation_input(grouped_k)
+    assert layout, "grouped rotation must use the strided layout path"
+    assert view.untyped_storage().data_ptr() == grouped_k.untyped_storage().data_ptr()
+    actual = sealkv_cuda.rotate_pair_for_sealing_stacked(grouped_k, grouped_v, layer.signs)
+    expected = sealkv_cuda.rotate_pair_for_sealing_stacked(
+        grouped_k.contiguous(), grouped_v.contiguous(), layer.signs,
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_sealkv_cpu_materialize_fills_destination_without_dense_concat(monkeypatch):
+    cfg = LlamaConfig(
+        hidden_size=64, head_dim=32, num_attention_heads=2, num_key_value_heads=2,
+        num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    states = torch.randn(1, 2, 500, 32, dtype=torch.float32)
+    layer.update(states, -states)
+    expected = layer.materialize()
+    calls = []
+    original = torch.cat
+
+    def record(tensors, dim=0, **kwargs):
+        calls.append(dim)
+        return original(tensors, dim=dim, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", record)
+    actual = layer.materialize()
+    assert not calls, f"dense materialize concatenated chunks on dims {calls}"
+    for observed, reference in zip(actual, expected, strict=True):
+        torch.testing.assert_close(observed, reference, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@torch.inference_mode()
+def test_sealkv_encode_pointer_cache_does_not_pin_scratch(monkeypatch):
+    import threading
+
+    from gptqmodel.utils import sealkv_cuda
+
+    torch.manual_seed(76)
+    monkeypatch.setattr(sealkv_cuda, "_ENCODE_SCRATCH", threading.local())
+    cfg = LlamaConfig(head_dim=128, num_attention_heads=16, num_key_value_heads=4, num_hidden_layers=1)
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    probe = torch.randn(1, 4, 128, 128, device="cuda", dtype=torch.bfloat16)
+    if not sealkv_cuda.supported(probe):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    layer.lazy_initialization(probe, probe)
+    keys = torch.randn(1, 4, 512, 128, device="cuda", dtype=torch.bfloat16)
+    layer._stage(keys, -keys)
+    scratch_storages = {
+        entry.normalized.untyped_storage().data_ptr()
+        for entry in sealkv_cuda._ENCODE_SCRATCH.entries.values()
+    } | {
+        entry.back.untyped_storage().data_ptr()
+        for entry in sealkv_cuda._ENCODE_SCRATCH.entries.values()
+    }
+    assert scratch_storages
+    cached = [entry for entry in layer._encode_ptrs if entry is not None]
+    assert cached
+    for entry in cached:
+        for tensor in entry[0]:
+            assert tensor.untyped_storage().data_ptr() not in scratch_storages, (
+                "encode pointer cache retained a shared scratch plane"
+            )

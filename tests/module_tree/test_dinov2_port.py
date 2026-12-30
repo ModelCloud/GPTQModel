@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -19,11 +20,11 @@ from gptqmodel import (
     HubConfig,
     SDPAttn,
 )
-from gptqmodel.models.definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel
+from gptqmodel.models.definitions.dinov2 import Dinov2ClassificationQModel, Dinov2QModel, Dinov2WithRegistersQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.dinov2.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.dinov2.configuration import Dinov2Config, Dinov2WithRegistersConfig
-from gptqmodel.models.ports.dinov2.modeling import Dinov2Model, Dinov2WithRegistersModel
+from gptqmodel.models.ports.dinov2.modeling import Dinov2ForImageClassification, Dinov2Model, Dinov2WithRegistersModel
 from gptqmodel.models.ports.native.auto import NativeModel, NativeProcessor
 
 
@@ -34,13 +35,22 @@ _TINY = {"hidden_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "i
 
 @pytest.mark.parametrize("model_class, definition, owners", [
     (Dinov2Model, Dinov2QModel, 223),
+    (Dinov2ForImageClassification, Dinov2ClassificationQModel, 225),
     (Dinov2WithRegistersModel, Dinov2WithRegistersQModel, 224),
 ])
 def test_released_dinov2_plan(model_class, definition, owners):
     config = model_class.config_class.load(_FIXTURE.parent / model_class.config_class.model_type)
+    if model_class is Dinov2ForImageClassification:
+        config.num_labels = 1000
+        config.architectures = [model_class.__name__]
     with torch.device("meta"):
         model = model_class(config)
     assert len(model.state_dict()) == owners
+    if model_class is Dinov2ForImageClassification:
+        inventory = {key: list(value.shape) for key, value in model.state_dict().items()}
+        digest = hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
+        assert digest == "c514607bb0e00bfa6710f9bdea6e0f94443c6179a95a8b7c64343069aba178f6"
+        assert definition.lm_head == "classifier"
     plan = ModulePlan.from_tree(definition.module_tree)
     assert len(model.encoder.layers) == 12
     for layer in model.encoder.layers:
@@ -67,12 +77,16 @@ def test_masked_rectangular_grid(model_class):
         torch.testing.assert_close(actual[field], expected[field], rtol=1e-5, atol=2e-6)
 
 
-@pytest.fixture(params=[Dinov2Config, Dinov2WithRegistersConfig])
+@pytest.fixture(params=[Dinov2Config, Dinov2WithRegistersConfig, Dinov2ForImageClassification])
 def tiny_release(tmp_path, request):
     source = tmp_path / "bundle/variants/small"
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(444)
-        model = NativeModel.build(request.param(**_TINY)).eval().to(torch.bfloat16)
+        if request.param is Dinov2ForImageClassification:
+            model = request.param(Dinov2Config(**_TINY, num_labels=7))
+        else:
+            model = NativeModel.build(request.param(**_TINY))
+        model = model.eval().to(torch.bfloat16)
         if request.param is Dinov2WithRegistersConfig:
             with torch.no_grad():
                 model.embedder.register_embedding.normal_()
@@ -87,6 +101,8 @@ def tiny_release(tmp_path, request):
     for published, owner in legacy.items():
         assert checkpoint_key(published) == owner
         state[published] = state.pop(owner)
+    if request.param is Dinov2ForImageClassification:
+        state = {k if k.startswith("classifier.") else "dinov2." + k: v for k, v in state.items()}
     model.save(source, state_dict=state)
     processor = json.loads((_FIXTURE / "preprocessor_config.json").read_text())
     processor["crop_size"] = {"height": 56, "width": 56}
@@ -98,6 +114,10 @@ def test_nested_image_features(tiny_release):
     source, expected = tiny_release
     bundle, subfolder = source.parents[1], "variants/small"
     proc = NativeProcessor.load(bundle, subfolder=subfolder, local_files_only=True)
+    if isinstance(expected, Dinov2ForImageClassification):
+        loaded = GPTQModel.load(source, device="cpu", hub=HubConfig(offline=True), dtypes=DtypeConfig(compute=torch.bfloat16))
+        torch.testing.assert_close(loaded.model.state_dict(), expected.state_dict(), rtol=0, atol=0)
+        return
     native = NativeModel.load(bundle, subfolder=subfolder, local_files_only=True, dtype=torch.bfloat16)
     torch.testing.assert_close(native.state_dict(), expected.state_dict(), rtol=0, atol=0)
     pixels = proc(Image.new("RGB", (98, 29), (13, 119, 76)))
@@ -132,9 +152,10 @@ def test_calibration_save_and_reload_preserve_dense_image_owners(tiny_release, t
     packed = GPTQModel.load(dest, device="cpu", **opts)
     assert packed.processor.image_processor.crop_size == {"height": 56, "width": 56}
     held_out = Image.new("RGB", (92, 61), (15, 216, 143))
+    field = "logits" if isinstance(dense, Dinov2ForImageClassification) else "last_hidden_state"
     with torch.inference_mode():
-        before = working(**working.processor(held_out)).last_hidden_state
-        after = packed(**packed.processor(held_out)).last_hidden_state
+        before = working(**working.processor(held_out))[field]
+        after = packed(**packed.processor(held_out))[field]
     assert after.dtype == torch.bfloat16 and after.isfinite().all()
     torch.testing.assert_close(after, before, atol=0, rtol=0)
 
@@ -146,3 +167,20 @@ def test_attn_scale_native_and_published_owners():
     assert checkpoint_key("encoder.layer.0.layer_scale1.lambda1") == runtime
     assert checkpoint_key("encoder.layers.0.attention_scale.weight") == runtime
     assert checkpoint_key(runtime) == runtime
+
+
+@torch.inference_mode()
+def test_dinov2_classifier_rectangular_feature_pooling():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    kwargs = dict(**_TINY, num_labels=7, reshape_hidden_states=True,
+                  architectures=["Dinov2ForImageClassification"], attn_implementation="eager")
+    ref = oracle.Dinov2ForImageClassification(oracle.Dinov2Config(**kwargs)).eval()
+    model = Dinov2ForImageClassification(Dinov2Config(**kwargs)).eval()
+    model.load_state_dict(normalize_checkpoint_state(ref.state_dict()), strict=True)
+    pixels = torch.randn(2, 3, 42, 70, generator=torch.Generator().manual_seed(24))
+    expected = ref(pixels, output_hidden_states=True)
+    actual = model(pixels, output_hidden_states=True)
+    assert actual.logits.shape == (2, 7)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(model(pixels, return_dict=False)[0], expected.logits)
