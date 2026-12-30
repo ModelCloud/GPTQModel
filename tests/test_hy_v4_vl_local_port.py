@@ -324,8 +324,8 @@ def test_indexed_attention_matches_reference_with_yarn_and_fp32_sinks(dtype):
     torch.testing.assert_close(actual.float(), expected.float(), atol=1e-5, rtol=0)
 
 
-@pytest.mark.parametrize("disallowed", [float("-inf"), torch.finfo(torch.float32).min])
-def test_indexed_attention_accepts_additive_bias_and_excludes_disallowed(disallowed):
+@pytest.mark.parametrize("mask_kind", ["boolean", "negative_inf", "dtype_min"])
+def test_indexed_attention_preserves_bias_and_visibility(mask_kind):
     from gptqmodel.models.ports.hy_v4_vl.modeling import apply_rotary_pos_emb_interleave
 
     config = {
@@ -342,8 +342,13 @@ def test_indexed_attention_accepts_additive_bias_and_excludes_disallowed(disallo
     sin = torch.randn(batch, length, 4)
     embedding = (torch.cat((cos, cos), -1), torch.cat((sin, sin), -1))
     causal = torch.ones(length, length, dtype=torch.bool).tril()
-    bias = (-torch.arange(length, dtype=torch.float32) / 7).expand(length, length)
-    mask = bias.masked_fill(~causal, disallowed)[None, None].expand(batch, 1, length, length).clone()
+    bias = (torch.arange(length, dtype=torch.float32) - 2) / 7
+    if mask_kind == "boolean":
+        bias = torch.zeros_like(bias)
+        mask = causal[None, None]
+    else:
+        disallowed = float("-inf") if mask_kind == "negative_inf" else torch.finfo(bias.dtype).min
+        mask = bias.expand_as(causal).masked_fill(~causal, disallowed)[None, None]
     indices = torch.full((batch, length, 3), -1, dtype=torch.long)
     for query in range(length):
         if query == 0:
@@ -361,24 +366,20 @@ def test_indexed_attention_accepts_additive_bias_and_excludes_disallowed(disallo
         qr, kr = apply_rotary_pos_emb_interleave(qr, kr.unsqueeze(1), *embedding)
         kv = local.kv_a_layernorm(kv).unsqueeze(1)
         keys, values = local.expand_kv(kv, kr)
-        kv_length = keys.shape[-2]
-        selected = torch.zeros((batch, length, kv_length), dtype=torch.bool)
+        attn_bias = hidden.new_full((batch, 1, length, length), -torch.inf)
         for row in range(batch):
             for query in range(length):
                 valid = indices[row, query]
-                valid = valid[(valid >= 0) & (valid < kv_length)]
-                selected[row, query, valid] = True
-        allowed = mask[:, 0]
-        allowed = allowed if allowed.dtype == torch.bool else allowed > torch.finfo(allowed.dtype).min
-        selected = selected & allowed
-        scores = torch.cat([q0, qr], -1) @ keys.transpose(-2, -1) * local.scaling
-        scores = scores + mask
-        scores = scores.masked_fill(~selected[:, None], torch.finfo(scores.dtype).min)
-        bins = local.sinks.view(1, -1, 1, 1).expand(batch, -1, length, 1)
-        logits = torch.cat((scores, bins), -1)
-        logits = logits - logits.amax(dim=-1, keepdim=True)
-        probs = torch.softmax(logits, dim=-1, dtype=logits.dtype)[..., :-1]
-        context = (probs @ values).transpose(1, 2).reshape(batch, length, -1)
+                valid = valid[(valid >= 0) & (valid <= query)]
+                attn_bias[row, 0, query, valid] = bias[valid]
+        attn_bias = attn_bias.expand(-1, local.attn_heads, -1, -1)
+        sink_bias = local.sinks.view(1, -1, 1, 1).expand(batch, -1, length, 1)
+        # The sink is a key with zero dot product and a zero value vector.
+        keys = torch.cat((keys, torch.zeros_like(keys[..., :1, :])), dim=-2)
+        values = torch.cat((values, torch.zeros_like(values[..., :1, :])), dim=-2)
+        context = torch.nn.functional.scaled_dot_product_attention(
+            torch.cat((q0, qr), -1), keys, values, torch.cat((attn_bias, sink_bias), -1), scale=local.scaling,
+        ).transpose(1, 2).reshape(batch, length, -1)
         return local.out(context * local.gate(hidden).sigmoid())
 
     with torch.inference_mode():
@@ -386,6 +387,37 @@ def test_indexed_attention_accepts_additive_bias_and_excludes_disallowed(disallo
         expected = expected_attn()
     torch.testing.assert_close(actual_indices, indices)
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+@pytest.mark.parametrize("mask_kind", ["boolean", "dtype_min"])
+def test_full_indexer_excludes_masked_high_score_key(mask_kind):
+    config = HYV4VLTextConfig(**{**tiny_config()["text_config"], "index_topk": 1}, attn_implementation="eager")
+    attn = _IndexedAttn(config, 0).eval()
+    hidden = torch.eye(3, config.hidden_size)[None]
+    embedding = (torch.ones(1, 3, config.qk_rope_head_dim), torch.zeros(1, 3, config.qk_rope_head_dim))
+    visible = torch.tensor([True, False, False]).expand(1, 1, 3, 3)
+    # Key 1 produces the only positive dot product and can outrank key 0 even
+    # after adding the FP16 mask minimum to its FP32 index score.
+    with torch.no_grad():
+        attn.q_a_proj.weight.zero_()
+        attn.q_a_proj.weight[0].fill_(1)
+        attn.indexer.wq_b.weight.zero_()
+        attn.indexer.wq_b.weight[0, 0] = 1
+        attn.indexer.wk.weight.zero_()
+        attn.indexer.wk.weight[0, 1] = 1
+        attn.indexer.weights_proj.weight[0].fill_(128)
+
+    unmasked = torch.zeros(visible.shape)
+    if mask_kind == "boolean":
+        mask = visible
+    else:
+        mask = torch.full(visible.shape, -65472, dtype=torch.float16)
+        mask = mask.masked_fill(~visible, torch.finfo(mask.dtype).min)
+    with torch.inference_mode():
+        _, unmasked_indices = attn(hidden, unmasked, embedding, None, None, None)
+        _, masked_indices = attn(hidden, mask, embedding, None, None, None)
+    torch.testing.assert_close(unmasked_indices, torch.ones(1, 3, 1, dtype=torch.long))
+    torch.testing.assert_close(masked_indices, torch.zeros_like(masked_indices))
 
 
 @pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])

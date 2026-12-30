@@ -108,22 +108,28 @@ def test_hy_v4_released_inventory():
 @pytest.mark.parametrize("device", [
     "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
 ])
-def test_hy_v4_tiled_index_selection_respects_padding_and_ties(device):
+@pytest.mark.parametrize("mask_kind", ["boolean", "negative_inf", "dtype_min"])
+def test_hy_v4_tiled_index_selection_respects_padding_and_ties(device, mask_kind):
     from gptqmodel_torch.hy_v4 import _HyV4Indexer
     from gptqmodel_torch.model_config import mla_config
 
-    config = {**_TINY, "rms_norm_eps": 1e-5, "quantization_config": _PACKED}
-    indexer = _HyV4Indexer(mla_config(config), 16).to(device)
-    # Force one query per tile while the low-score padded slot remains masked.
+    config = {**_TINY, "rms_norm_eps": 1e-5}
+    indexer = _HyV4Indexer(mla_config(config), None).to(device)
+    # Force one query per tile and zero raw scores to isolate mask and tie handling.
     indexer.score_elements = 12
     latent = torch.zeros((1, 3, 16), device=device)
     hidden = torch.zeros((1, 3, 32), device=device)
     keys = torch.zeros((1, 1, 5, 16), device=device)
     rotations = (torch.ones((1, 1, 3, 8), device=device), torch.zeros((1, 1, 3, 8), device=device))
-    mask = torch.tensor([[[[False, True, True, True, True]]]], device=device)
+    if mask_kind == "boolean":
+        mask = torch.tensor([[[[False, True, True, True, True]]]], device=device)
+        expected = [[[1, 2, 5], [1, 2, 3], [1, 2, 3]]]
+    else:
+        disallowed = -torch.inf if mask_kind == "negative_inf" else torch.finfo(torch.float32).min
+        mask = torch.tensor([[[[disallowed, 0.0, -2.0, 1.0, -1.0]]]], device=device)
+        expected = [[[1, 2, 5], [3, 1, 2], [3, 1, 4]]]
     actual = indexer.select_indices(hidden, latent, rotations, keys, mask)
-    expected = torch.tensor([[[1, 2, 5], [1, 2, 3], [1, 2, 3]]], device=device)
-    assert torch.equal(actual, expected)
+    torch.testing.assert_close(actual, torch.tensor(expected, device=device))
 
 
 @torch.inference_mode()
@@ -164,6 +170,11 @@ def _worker(mode, source, root, checkpoint_format, device):
     causal = torch.ones((ids.size(1), ids.size(1)), dtype=torch.bool, device=device).tril()
     bias = (-torch.arange(ids.size(1), device=device, dtype=torch.float32) / 9).expand_as(causal)
     masked = model(ids, position_ids=positions, attention_mask=bias.masked_fill(~causal, -torch.inf)[None, None])
+    finite_mask = bias.masked_fill(~causal, torch.finfo(bias.dtype).min)[None, None]
+    finite_mask_logits = model(ids, position_ids=positions, attention_mask=finite_mask).logits
+    torch.testing.assert_close(finite_mask_logits, masked.logits, rtol=3e-4, atol=3e-5)
+    bool_mask_logits = model(ids, position_ids=positions, attention_mask=causal[None, None]).logits
+    torch.testing.assert_close(bool_mask_logits, isolated.logits, rtol=3e-4, atol=3e-5)
     tokens = _serial_tokens(model, device)
     if mode == "standalone":
         dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
