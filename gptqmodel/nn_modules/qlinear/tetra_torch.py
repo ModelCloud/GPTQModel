@@ -718,15 +718,25 @@ class TetraLinear(WeightOnlyQuantLinear):
                 if tile_rows >= self.out_features:
                     out = torch.nn.functional.linear(x_main, self._decode_weights())
                 else:
-                    tiles = []
+                    out = torch.empty(
+                        (*x_rot.shape[:-1], self.out_features),
+                        dtype=torch.float32,
+                        device=x.device,
+                    )
+                    flat_x = x_rot.reshape(-1, self.in_features)[
+                        :, : self.nblocks * DIM
+                    ]
+                    flat_out = out.reshape(-1, self.out_features)
                     for start in range(0, self.out_features, tile_rows):
                         end = min(start + tile_rows, self.out_features)
                         weight = self._decode_rows(start, end)
-                        tiles.append(torch.nn.functional.linear(x_main, weight))
+                        flat_out[:, start:end].addmm_(
+                            flat_x, weight.t(), beta=0.0, alpha=1.0
+                        )
                         del weight
-                    out = torch.cat(tiles, dim=-1)
-                    del tiles
             else:
+                flat_x = None
+                flat_out = None
                 out = torch.zeros(
                     (*x_rot.shape[:-1], self.out_features),
                     dtype=torch.float32,
@@ -741,6 +751,8 @@ class TetraLinear(WeightOnlyQuantLinear):
             # Release the rotated activation and its view before the final
             # dtype cast allocates the public output.
             x_main = None
+            flat_x = None
+            flat_out = None
             x_rot = None
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
