@@ -104,3 +104,26 @@ def test_entropy_boundaries_for_mixed_rows_and_patch_length_cap():
     assert BltPatcher.patch_lengths_from_entropies(entropy, 8, 3, 1.0).tolist() == expected
     bounded = BltPatcher.patch_lengths_from_entropies(entropy, 8, 3, 1.0, max_patch_length=2)
     assert bounded.tolist() == [[1, 2, 2, 2, 1], [1, 2, 2, 2, 1]]
+
+
+def test_training_dropout_matches_reference():
+    attrs = tiny()
+    for name in ("encoder_config", "decoder_config", "global_config", "patcher_config"):
+        attrs[name] = attrs[name] | {"dropout": 0.5}
+    torch.manual_seed(63)
+    reference = Reference(ReferenceConfig(**attrs)).eval()
+    port = BltForCausalLM(BltConfig(**attrs)).eval()
+    load_oracle_state(port, reference.state_dict(), aliases=_BLT_ALIASES)
+    reference.train()
+    port.train()
+    ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5]])
+    patches = torch.tensor([[1, 3, 2, 2]])
+    with torch.no_grad():
+        torch.manual_seed(1234)
+        expected = reference(ids, patch_lengths=patches, use_cache=False).logits
+        torch.manual_seed(1234)
+        actual = port(ids, patch_lengths=patches, use_cache=False).logits
+        torch.manual_seed(5678)
+        expected_other = reference(ids, patch_lengths=patches, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=0)
+    assert (expected - expected_other).abs().max().item() > 0.1

@@ -22,6 +22,30 @@ def _model_config():
     return tiny() | {"model_type": "blt", "tie_word_embeddings": False}
 
 
+def _load_reference_state(model, reference):
+    def mapped(key):
+        return (
+            key.replace(".q_proj.", ".q.")
+            .replace(".k_proj.", ".k.")
+            .replace(".v_proj.", ".v.")
+            .replace(".o_proj.", ".out.")
+            .replace(".gate_proj.", ".gate.")
+            .replace(".up_proj.", ".up.")
+            .replace(".down_proj.", ".down.")
+            .replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+            .replace(".embed_tokens.", ".token_embedding.")
+        )
+
+    model.load_state_dict({mapped(key): value for key, value in reference.state_dict().items()}, strict=True)
+
+
+def _with_dropout(config, dropout):
+    config = dict(config)
+    for name in ("encoder_config", "decoder_config", "global_config", "patcher_config"):
+        config[name] = config[name] | {"dropout": dropout}
+    return config
+
+
 @pytest.fixture(scope="module")
 def source(tmp_path_factory):
     from safetensors.torch import save_file
@@ -153,6 +177,60 @@ def test_blt_published_checkpoint_inventory():
     key_map = runtime_checkpoint_key_map(model, released_shapes)
     assert len(set(key_map.values())) == len(released_shapes)
     assert shapes == {runtime: released_shapes[released] for released, runtime in key_map.items()}
+
+
+@pytest.mark.parametrize("implementation", ("eager", "sdpa", None))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_blt_standalone_attention_backend_matches_reference(implementation, dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers import BltConfig as ReferenceConfig
+    from transformers import BltForCausalLM as Reference
+
+    from gptqmodel_torch.blt import StandaloneBlt
+
+    config = _model_config()
+    for name in ("encoder_config", "decoder_config", "global_config", "patcher_config"):
+        config[name] = config[name] | {"num_key_value_heads": 2}
+    if implementation is None:
+        config.pop("attn_implementation")
+    else:
+        config["attn_implementation"] = implementation
+    reference = Reference(ReferenceConfig(**config)).to(dtype).eval()
+    standalone = StandaloneBlt(config, dense=True).to(dtype).eval()
+    _load_reference_state(standalone, reference)
+    ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5], [3, 8, 1, 15, 6, 12, 4, 9]])
+    patches = torch.tensor([[1, 3, 2, 2], [1, 4, 3, 0]])
+    with torch.inference_mode():
+        expected = reference(ids, patch_lengths=patches, use_cache=False).logits
+        actual = standalone(ids, patch_lengths=patches, use_cache=False).logits
+    atol = 3e-2 if dtype == torch.bfloat16 else 2e-5
+    torch.testing.assert_close(actual.float(), expected, atol=atol, rtol=0)
+
+
+def test_blt_standalone_training_dropout_matches_reference():
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers import BltConfig as ReferenceConfig
+    from transformers import BltForCausalLM as Reference
+
+    from gptqmodel_torch.blt import StandaloneBlt
+
+    config = _with_dropout(_model_config(), 0.5)
+    reference = Reference(ReferenceConfig(**config)).eval()
+    standalone = StandaloneBlt(config, dense=True).eval()
+    _load_reference_state(standalone, reference)
+    reference.train()
+    standalone.train()
+    ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5]])
+    patches = torch.tensor([[1, 3, 2, 2]])
+    with torch.no_grad():
+        torch.manual_seed(1234)
+        expected = reference(ids, patch_lengths=patches, use_cache=False).logits
+        torch.manual_seed(1234)
+        actual = standalone(ids, patch_lengths=patches, use_cache=False).logits
+        torch.manual_seed(5678)
+        expected_other = reference(ids, patch_lengths=patches, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=0)
+    assert (expected - expected_other).abs().max().item() > 0.1
 
 
 if __name__ == "__main__":

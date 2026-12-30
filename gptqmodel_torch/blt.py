@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import normalize_empty_attn_queries, repeat_kv
+from .attention import eager_gqa, normalize_empty_attn_queries, repeat_kv
 from .blt_ops import (
     additive_mask,
     byte_embeddings,
@@ -43,6 +43,16 @@ _GLOBAL = {
 def _component(config, name, defaults):
     given = config.get(name) or {}
     part = {"rope_theta": 500000.0, **defaults, **given, "model_type": "blt"}
+    implementation = (
+        given.get("_attn_implementation")
+        or given.get("attn_implementation")
+        or config.get("_attn_implementation")
+        or config.get("attn_implementation")
+        or "sdpa"
+    )
+    if implementation not in ("eager", "sdpa"):
+        raise ValueError(f"BLT does not support attention implementation {implementation!r}")
+    part["_attn_implementation"] = implementation
     part["rms_norm_eps"] = given.get("norm_eps", given.get("rms_norm_eps", 1e-5))
     part["vocab"] = given.get("vocab", config.get("vocab", 260))
     if part.get("hidden_act", "silu") != "silu":
@@ -51,6 +61,12 @@ def _component(config, name, defaults):
 
 
 class _BltAttn(_Attn):
+    def __init__(self, config, *args, **kwargs):
+        super().__init__(config, *args, **kwargs)
+        self.scale = self.head_dim**-0.5
+        self.attn_implementation = config.get("_attn_implementation", "sdpa")
+        self.dropout = config.get("dropout", 0.0)
+
     def position_qk(self, query, key, rotations):
         cos, sin = rotations
         half = self.head_dim // 2
@@ -58,12 +74,28 @@ class _BltAttn(_Attn):
 
     def attend(self, query, key, value, mask):
         query, mask = normalize_empty_attn_queries(query, mask)
-        return super().attend(query, key, value, mask)
+        dropout = self.dropout if self.training else 0.0
+        if self.attn_implementation == "eager":
+            context, _ = eager_gqa(
+                query, key, value, mask, self.scale, self.repeats, dropout, self.training,
+            )
+            return context.transpose(1, 2)
+        return F.scaled_dot_product_attention(
+            query,
+            key,
+            value,
+            attn_mask=mask,
+            is_causal=self.is_causal and mask is None and query.shape[2] > 1,
+            scale=self.scale,
+            dropout_p=dropout,
+            enable_gqa=self.repeats != 1,
+        )
 
 
 class _Blocks(nn.Module):
     def __init__(self, config, group=None):
         super().__init__()
+        self.dropout = config.get("dropout", 0.0)
         self.width = _positive_int(config["hidden_size"], "BLT hidden_size")
         self.heads = _positive_int(config["attention_heads"], "BLT num_attention_heads")
         self.kv_heads = config.get("key_value_heads")
@@ -88,8 +120,10 @@ class _Blocks(nn.Module):
 
 
 class _CrossAttn(nn.Module):
-    def __init__(self, width, heads, kv_heads, eps):
+    def __init__(self, width, heads, kv_heads, eps, *, dropout=0.0, attn_implementation="sdpa"):
         super().__init__()
+        self.attn_implementation = attn_implementation
+        self.dropout = dropout
         self.head_dim = width // heads
         self.repeats = heads // kv_heads
         self.q = nn.Linear(width, width, bias=False)
@@ -105,9 +139,19 @@ class _CrossAttn(nn.Module):
 
         normalized = self.k_norm(context)
         query, mask = normalize_empty_attn_queries(heads(self.q(self.q_norm(inputs))), mask)
-        key = repeat_kv(heads(self.k(normalized)), self.repeats)
-        value = repeat_kv(heads(self.v(normalized)), self.repeats)
-        attn = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+        key = heads(self.k(normalized))
+        value = heads(self.v(normalized))
+        dropout = self.dropout if self.training else 0.0
+        if self.attn_implementation == "eager":
+            context, _ = eager_gqa(
+                query, key, value, mask, self.head_dim**-0.5, self.repeats, dropout, self.training,
+            )
+            attn = context.transpose(1, 2)
+        else:
+            attn = F.scaled_dot_product_attention(
+                query, repeat_kv(key, self.repeats), repeat_kv(value, self.repeats),
+                attn_mask=mask, dropout_p=dropout,
+            )
         return inputs + self.out(attn.transpose(1, 2).flatten(-2))
 
 
@@ -136,7 +180,14 @@ class _LocalBlocks(_Blocks):
         self.cross_all = bool(config["cross_attn_all_layers"])
         self.patch_embedding_projection = nn.Linear(input_width, self.cross_attn_k * self.width, bias=False)
         self.cross_attn_layers = nn.ModuleList(
-            _CrossAttn(self.width, self.heads, self.kv_heads, config["rms_norm_eps"])
+            _CrossAttn(
+                self.width,
+                self.heads,
+                self.kv_heads,
+                config["rms_norm_eps"],
+                dropout=config.get("dropout", 0.0),
+                attn_implementation=config.get("_attn_implementation", "sdpa"),
+            )
             for _ in range(len(self.layers) if self.cross_all else 1)
         )
 
@@ -150,7 +201,9 @@ class _LocalEncoder(_LocalBlocks):
         self.token_embedding = nn.Embedding(config["vocab"], self.width)
 
     def forward(self, inputs, mask, position_ids, cross_mask, groups, count):
+        inputs = F.dropout(inputs, p=self.dropout, training=self.training)
         rotations = self.rotations(inputs, position_ids)
+        inputs = F.dropout(inputs, p=self.dropout, training=self.training)
         for index, layer in enumerate(self.layers):
             inputs = layer(inputs, rotations, mask, None)
             if self.cross_all or index + 1 == len(self.layers):
@@ -172,6 +225,7 @@ class _Global(_Blocks):
 
     def forward(self, patches):
         hidden = self.token_embedding_projection(patches)
+        hidden = F.dropout(hidden, p=self.dropout, training=self.training)
         return self.run(hidden, causal_mask(hidden), positions(hidden))
 
 
@@ -183,6 +237,7 @@ class _LocalDecoder(_LocalBlocks):
     def forward(self, inputs, patches, mask, position_ids, cross_mask):
         rotations = self.rotations(inputs, position_ids)
         patches = self.project_patches(patches)
+        inputs = F.dropout(inputs, p=self.dropout, training=self.training)
         for index, layer in enumerate(self.layers):
             if self.cross_all or index == 0:
                 cross = self.cross_attn_layers[index if self.cross_all else 0]
