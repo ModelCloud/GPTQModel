@@ -338,6 +338,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 - [Portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
+- [Host FP64 Cholesky scratch](kernel-scratch-lifecycle.md#host-fp64-cholesky-scratch)
 - [Gated delta and unit-lower solve scratch](kernel-scratch-lifecycle.md#gated-delta-and-unit-lower-solve-scratch)
 - [Vendored Mamba and causal-conv1d reference scratch](kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch)
 - [Cholesky inverse in-place workspace](kernel-scratch-lifecycle.md#cholesky-inverse-in-place-output-workspace)

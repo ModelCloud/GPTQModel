@@ -5215,6 +5215,73 @@ PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_vnorm
 PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_qr
 ```
 
+## Host FP64 Cholesky scratch
+
+`fp64_cholesky` factors host-resident FP64 SPD matrices on MLX's CPU stream in
+blocks of at most `DIRECT_MAX` (1536) rows. The previous implementation
+returned a full factor from every recursive call, copied each block through a
+temporary torch tensor, and rebuilt each parent factor with zero padding and
+nested `mx.concatenate`. While the trailing recursion ran, every parent's
+working matrix, panel, upper factor and assembled factor stayed live.
+
+The new loop factors one diagonal block, copies that block and its panel
+directly into the preallocated torch output, and replaces the MLX working
+matrix with the smaller trailing block. No parent factor is assembled. The
+output's upper triangle is cleared once with `tril_`; the existing finiteness
+fallback and torch error path are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: recursive factor assembly"]
+        A0["_factor_into matrix, out"] --> A1["Factor upper block recursively"]
+        A1 --> A2["Copy block through temporary torch tensor"]
+        A2 --> A3["Assemble factor with mx.zeros and nested mx.concatenate"]
+        A3 --> A4["Keep parent work, panel and upper factor live<br/>during trailing recursion"]
+        A4 --> A5["Allocate torch.zeros output and write blocks"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one shrinking trailing workspace"]
+        B0["fp64_cholesky"] --> B1["Copy input once with _to_mx"]
+        B1 --> B2["Factor diagonal block at or below DIRECT_MAX"]
+        B2 --> B3["Copy diagonal block into torch output"]
+        B3 --> B4["Build panel from tri_inv and copy into output"]
+        B4 --> B5["Compute trailing block and drop prior work and panel"]
+        B5 --> B6{"Trailing order above DIRECT_MAX?"}
+        B6 -- yes --> B2
+        B6 -- no --> B7["Factor final block, clear upper triangle with tril_"]
+        B7 --> B8["Check finiteness; fall back to torch only on failure"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Per-level output staging | `_from_mx` allocated a torch block beside every MLX factor | Rows copied straight into the preallocated torch output |
+| Parent factor assembly | `mx.zeros` pad plus two `mx.concatenate` calls per level | None; diagonal blocks and panels are written as they are produced |
+| Recursive workspace | Parent work, upper factor and panel stayed live while trailing recursion ran | One shrinking trailing matrix and its current panel only |
+| Output allocation | `torch.zeros` zeroed the full matrix before block writes | `torch.empty`, with the upper triangle cleared once by `tril_` |
+
+Measured on the shared host CPU (MLX 0.32.4 CPU stream, torch 2.15.0+cu132,
+host load 36-55; `CUDA_VISIBLE_DEVICES` empty), using the same 256-row
+low-rank damped Hessian for both arms. Peak is `mx.get_peak_memory()` minus
+the baseline active bytes for one call; RSS is the sampled process delta.
+Latency is the median of two alternating in-process rounds. Both arms produced
+bitwise-identical factors at orders 2048, 2049, 2050, 2100, 3072 and 4096;
+reconstruction relative error stayed at `1.4e-15` to `1.7e-15`.
+
+| Order | MLX peak before | MLX peak after | RSS peak before | RSS peak after | Median latency before | Median latency after |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048 | 72.4 MiB | 53.9 MiB | 125.5 MiB | 114.2 MiB | 1332.1 ms | 1331.8 ms |
+| 3072 | 162.0 MiB | 126.0 MiB | 273.2 MiB | 192.0 MiB | 4782.1 ms | 4723.6 ms |
+| 4096 | 360.9 MiB | 262.4 MiB | 544.8 MiB | 366.0 MiB | 12202.4 ms | 11957.1 ms |
+
+The regression is
+[`test_fp64_cholesky_mlx_scratch_stays_bounded`](../tests/test_metal_fp64_cholesky.py).
+On base `5c06f55a9`, its order-3072 peak was 162.0 MiB against the 136.8 MiB
+bound and failed; after the change the same node passes at 126.0 MiB.
+
 ## Gated delta and unit-lower solve scratch
 
 `torch_chunk_gated_delta_rule` feeds two unit-lower solves per chunk.  The old

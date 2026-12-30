@@ -35,8 +35,13 @@ Above that size this module factors in blocks instead:
   -> 3.4 ms cheaper than ``solve_triangular`` at 768x1280,
 * the trailing update as ``A22 - L21 @ L21.T``.
 
-Assembling the factor with ``mx.concatenate`` cost 3.25 ms, more than the
-update itself, so blocks are copied straight into a torch output tensor.
+The factorization walks down the trailing submatrix instead of recursing into
+a tree of concatenated factors.  Each level factors only the diagonal block
+that fits in ``DIRECT_MAX``, writes that block and its panel straight into the
+torch output, and replaces the working matrix with the smaller trailing block.
+That drops the previous full-size concatenation, per-block torch staging
+copies, and the stack of parent workspaces.  The output's upper triangle is
+cleared once at the end with ``tril_`` rather than allocated as zero padding.
 
 Measured end to end, torch tensor in and torch tensor out (M5 Ultra, MLX
 0.32.2, torch 2.17 nightly): 2048 1.92x, 3072 1.82x, 4096 1.91x.
@@ -94,22 +99,27 @@ def _to_mx(matrix: torch.Tensor):
     return array
 
 
-def _from_mx(array) -> torch.Tensor:
-    """Copy an MLX FP64 array into an owned torch FP64 tensor."""
+def _copy_into(array, out: torch.Tensor, row: int, col: int) -> None:
+    """Copy an evaluated MLX FP64 block into ``out[row:, col:]`` without a staging tensor."""
 
-    out = torch.empty(tuple(array.shape), dtype=torch.float64)
-    nbytes = out.numel() * out.element_size()
-    if nbytes == 0:
-        return out
-    with mx.stream(mx.cpu):
-        view = memoryview(mx.contiguous(array))
-        ctypes.memmove(
-            out.data_ptr(),
-            ctypes.addressof((ctypes.c_char * nbytes).from_buffer(view)),
-            nbytes,
-        )
+    array = mx.contiguous(array)
+    height, width = (int(dim) for dim in array.shape)
+    if height == 0 or width == 0:
+        return
+    view = memoryview(array)
+    try:
+        source = ctypes.addressof((ctypes.c_char * view.nbytes).from_buffer(view))
+        destination = out.data_ptr() + (row * out.shape[1] + col) * 8
+        row_stride = out.shape[1] * 8
+        row_bytes = width * 8
+        for index in range(height):
+            ctypes.memmove(
+                destination + index * row_stride,
+                source + index * row_bytes,
+                row_bytes,
+            )
+    finally:
         del view
-    return out
 
 
 def _split(n: int) -> int:
@@ -127,35 +137,34 @@ def _split(n: int) -> int:
     return max(low, min(BLOCK, high))
 
 
-def _factor_into(matrix, out, row, col, *, need_factor):
-    """Factor ``matrix`` into ``out[row:, col:]``; return the block factor if asked."""
+def _factor_into(matrix, out: torch.Tensor) -> None:
+    """Factor ``matrix`` into ``out`` with one shrinking trailing workspace."""
 
-    n = int(matrix.shape[0])
+    work = matrix
+    offset = 0
     with mx.stream(mx.cpu):
-        if n <= DIRECT_MAX:
-            factor = mx.linalg.cholesky(matrix)
-            mx.eval(factor)
-            out[row:row + n, col:col + n] = _from_mx(factor)
-            return factor if need_factor else None
+        while int(work.shape[0]) > DIRECT_MAX:
+            size = int(work.shape[0])
+            split = _split(size)
+            upper = mx.linalg.cholesky(work[:split, :split])
+            mx.eval(upper)
+            _copy_into(upper, out, offset, offset)
+            inverse = mx.linalg.tri_inv(upper)
+            del upper
+            panel = mx.matmul(work[split:, :split], inverse.T)
+            mx.eval(panel)
+            del inverse
+            _copy_into(panel, out, offset + split, offset)
+            trailing = work[split:, split:] - mx.matmul(panel, panel.T)
+            mx.eval(trailing)
+            del panel, work
+            work = trailing
+            offset += split
 
-        split = _split(n)
-        upper = _factor_into(matrix[:split, :split], out, row, col, need_factor=True)
-        inverse = mx.linalg.tri_inv(upper)
-        panel = mx.matmul(matrix[split:, :split], inverse.T)
-        mx.eval(panel)
-        out[row + split:row + n, col:col + split] = _from_mx(panel)
-        trailing = matrix[split:, split:] - mx.matmul(panel, panel.T)
-        mx.eval(trailing)
-        lower = _factor_into(trailing, out, row + split, col + split, need_factor=need_factor)
-        if not need_factor:
-            return None
-        pad = mx.zeros((split, n - split), dtype=mx.float64)
-        factor = mx.concatenate(
-            [mx.concatenate([upper, pad], axis=1), mx.concatenate([panel, lower], axis=1)],
-            axis=0,
-        )
+        factor = mx.linalg.cholesky(work)
         mx.eval(factor)
-        return factor
+        _copy_into(factor, out, offset, offset)
+        del factor, work
 
 
 def fp64_cholesky_supported(matrix: torch.Tensor) -> bool:
@@ -184,8 +193,9 @@ def fp64_cholesky(matrix: torch.Tensor) -> torch.Tensor:
     """
 
     n = int(matrix.shape[0])
-    out = torch.zeros((n, n), dtype=torch.float64)
-    _factor_into(_to_mx(matrix), out, 0, 0, need_factor=False)
+    out = torch.empty((n, n), dtype=torch.float64)
+    _factor_into(_to_mx(matrix), out)
+    out.tril_()
     if not bool(torch.isfinite(out).all()):
         # Never hand a corrupt factor to the quantizer; let torch decide
         # whether the input is singular and raise its own error.
