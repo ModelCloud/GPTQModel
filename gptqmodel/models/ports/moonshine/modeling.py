@@ -51,11 +51,11 @@ class MoonshineAttn(nn.Module):
         self.head_dim = config.head_dim
         self.head_dim_padding = config.head_dim_padding
         self.is_causal = config.is_causal and not cross
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
         q_width = config.attn_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         width = config.hidden_size
         bias = config.attention_bias
         self.q = nn.Linear(width, q_width, bias=bias)

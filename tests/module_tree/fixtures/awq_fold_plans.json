@@ -4584,6 +4584,16 @@
       }
     }
   },
+  "pp_doclayout_v4": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_doclayout_v4/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "rt_detr_v2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/rt_detr_v2/r18vd.json"},

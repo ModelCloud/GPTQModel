@@ -117,10 +117,10 @@ class Qwen4IndexedAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         q_width = config.attn_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, 2 * q_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)

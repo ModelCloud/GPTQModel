@@ -36,11 +36,11 @@ class Ernie4_5Attn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = self.attn_head_dim(config)
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = 0.0
         self.is_causal = True
         query_width = config.attn_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.use_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.use_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.use_bias)

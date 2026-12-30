@@ -56,7 +56,7 @@ class _IQuestAttn(nn.Module):
         self.config = config
         self.index = index
         self.attn_heads = heads
-        self.key_value_heads = kv_heads
+        self.kv_heads = kv_heads
         self.head_dim = head_dim
         self.scaling = head_dim**-0.5
         width = config["hidden_size"]
@@ -241,7 +241,7 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             passes=config["loop_num"],
             window=config["loop_window_size"],
             attn_heads=attn.attn_heads,
-            key_value_heads=attn.key_value_heads,
+            kv_heads=attn.kv_heads,
             head_dim=attn.head_dim,
         )
         describe_text_model(self)

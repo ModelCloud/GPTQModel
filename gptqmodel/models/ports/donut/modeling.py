@@ -73,7 +73,7 @@ class WindowAttn(nn.Module):
         self.window_size = config.window_size if window_size is None else window_size
         self.heads = heads
         self.head_dim = width // heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = self.head_dim ** -0.5
         self.q = nn.Linear(width, width, bias=config.qkv_bias)

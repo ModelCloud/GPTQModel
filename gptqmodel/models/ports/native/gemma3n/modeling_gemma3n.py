@@ -125,7 +125,7 @@ class Gemma3nTextAttn(nn.Module):
         self.is_sliding = self.layer_type == "sliding_attention"
         self.sliding_window = config.sliding_window if self.is_sliding else None
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = 1.0
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -138,7 +138,7 @@ class Gemma3nTextAttn(nn.Module):
         self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         if not self.is_kv_shared_layer:
-            kv_width = config.key_value_heads * self.head_dim
+            kv_width = config.kv_heads * self.head_dim
             self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)

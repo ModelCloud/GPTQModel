@@ -241,6 +241,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
+| [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -299,7 +300,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
 | [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
-| Whisper audio-to-text and standalone decoder | `whisper` |
+| Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
@@ -346,7 +347,7 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
-| Whisper | Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
+| Whisper | Use `WhisperForAudioClassification` for language identification. Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
 | MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
 | Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
@@ -2270,6 +2271,34 @@ flowchart LR
     H --> J
 ```
 
+### PP-DocLayoutV4
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV4_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors/tree/129c3f7aa406953441d56d443ac6883733d69f24)
+and RGB document pages. Pass one original `(height, width)` pair per page
+to `processor.post_process_object_detection` as `target_sizes`. Each result
+includes `polygon_points` in pixels, enclosing boxes, scores, labels,
+`order_seq` and five `warp_params`. To inspect individual links, read
+`successor_order_logits` and `relative_order_logits` from the model output
+before thresholding.
+
+Calibrate on pages with representative layouts. GPTQ and plain AWQ pack
+the intra-scale encoder's six attention and feed-forward projections.
+The backbone, decoder, warp and order heads remain dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV4ImageProcessor"] --> B["DFineBackbone"]
+    B --> C["RTDetrV2HybridEncoder"]
+    C --> D["PageWarp"]
+    C --> E["PolygonDecoder"]
+    E --> F["Quadrilaterals and class scores"]
+    E --> G["Successor and relative order"]
+    G --> H["OrderFusion"]
+    F --> I["Regions in reading order"]
+    H --> I
+```
+
 ### RT-DETR R18
 
 Load [PekingU/rtdetr_r18vd](https://huggingface.co/PekingU/rtdetr_r18vd/tree/ac77a11ff0170a41b771c03264987f8ce2b0d753)
@@ -3569,6 +3598,30 @@ decoder block. The acoustic encoder and decoder cross-attention stay in
 floating point. Use one processor batch per calibration row with
 `batch_size=1`. Pass the transcript as `text` when preparing the row or
 provide `decoder_input_ids` alongside the acoustic features.
+
+For language identification, load `sanchit-gandhi/whisper-medium-fleurs-lang-id`.
+Pass 16 kHz mono waveforms to `model.processor` with `return_tensors="pt"`
+and use the resulting `input_features` for calibration and inference. Read
+`model.model(input_features=features).logits` and map the highest scoring
+class through `model.model.config.id2label`. No tokenizer is needed.
+GPTQ and plain AWQ pack six projections per encoder block (144 in this
+release). The convolutions, projector and classifier stay in floating point.
+
+| Selection | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `whisper_definition` sees `WhisperForAudioClassification` | Selected a standalone decoder | Selects the audio encoder and classification head |
+| `_save_tokenizer_and_processor` receives a standalone feature extractor | Skipped preprocessing metadata | Saves the feature settings for offline reload |
+
+```mermaid
+flowchart TD
+    A["whisper_definition(architectures)"] -->|WhisperForAudioClassification| B[WhisperClassifierQModel]
+    A -->|WhisperForConditionalGeneration| C[WhisperConditionalQModel]
+    A -->|Other| D[WhisperDecoderQModel]
+    B --> E["WhisperFeatureExtractor → input_features"]
+    E --> F["encoder.layers → projector → classifier"]
+    E --> G["_save_tokenizer_and_processor"]
+    G --> H["preprocessor_config.json"]
+```
 
 ### Parakeet
 

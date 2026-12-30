@@ -147,7 +147,7 @@ def test_released_defaults_and_tiny_config():
     assert config.intermediate_size == 8960
     assert config.layers_hidden == 28
     assert config.attn_heads == 12
-    assert config.key_value_heads == 2
+    assert config.kv_heads == 2
     assert config.head_dim == 128
     assert config.max_position_embeddings == 131072
     assert config.rms_norm_eps == 1e-6

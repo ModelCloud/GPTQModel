@@ -41,7 +41,7 @@ def test_qqq_cuda_quantizer_propagates_nan():
     reason="W4A E4M3 kernels are CUDA-only (SM 8.9+) and raise on ROCm",
 )
 def test_fp8_cuda_quantizer_propagates_nan():
-    from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_pack
+    from gptqmodel.nn_modules.qlinear.w4a_cuda import fp8_pack
 
     x = _nan_row_input()
     codes, scales = fp8_pack(x)

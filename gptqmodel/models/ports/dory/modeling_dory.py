@@ -37,8 +37,8 @@ class DoryAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         q_size = config.attn_heads * self.head_dim
-        kv_size = config.key_value_heads * self.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        kv_size = config.kv_heads * self.head_dim
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
         self.q = nn.Linear(config.hidden_size, q_size, config.attention_bias)

@@ -41,7 +41,7 @@ def deepseek_ocr2_text_config(config, legacy):
     source = _legacy_text(config) if legacy else _subconfig(config.get("text_config"), "deepseek_ocr2_text")
     settings = {
         "hidden_size": 1280, "vocab": 129280, "intermediate_size": 6848,
-        "attn_heads": 10, "layers_hidden": 12, "key_value_heads": 10,
+        "attn_heads": 10, "layers_hidden": 12, "kv_heads": 10,
         "rope_theta": 10000.0, "first_k_dense_replace": 1, "moe_intermediate_size": 896,
         "n_routed_experts": 64, "n_shared_experts": 2, "experts_per_token": 6,
         "n_group": 1, "topk_group": 1, "topk_method": "greedy", "routed_scaling_factor": 1.0,

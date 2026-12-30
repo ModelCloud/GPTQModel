@@ -133,10 +133,10 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.vocab == 64
     assert text.layers_hidden == 2
     assert text.attn_heads == 4
-    assert text.key_value_heads == 2
+    assert text.kv_heads == 2
     assert text.head_dim == 8
     assert text.sliding_attn_heads == 6
-    assert text.sliding_attn_key_value_heads == 2
+    assert text.sliding_attn_kv_heads == 2
     assert text.sliding_attn_head_dim == 8
     assert text.sliding_window == 4
     assert text.moe_layers == (1,)
@@ -214,10 +214,10 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.layers_hidden == 45
     assert text.nextn_predict_layers == 3
     assert text.attn_heads == 64
-    assert text.key_value_heads == 8
+    assert text.kv_heads == 8
     assert text.head_dim == 128
     assert text.sliding_attn_heads == 96
-    assert text.sliding_attn_key_value_heads == 8
+    assert text.sliding_attn_kv_heads == 8
     assert text.sliding_attn_head_dim == 128
     assert text.sliding_window == 512
     assert text.experts == 288

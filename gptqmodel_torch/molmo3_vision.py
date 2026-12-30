@@ -152,7 +152,7 @@ def vision_settings(options):
     if (
         config["model_type"] != "molmo3_vision" or width % heads
         or config.get("head_dim", width // heads) != width // heads
-        or config.get("key_value_heads", heads) != heads or config["attention_bias"] is not True
+        or config.get("kv_heads", heads) != heads or config["attention_bias"] is not True
         or config["position_embeddings"] != positions or config["hidden_act"] not in ACT2FN
     ):
         raise ValueError("Unsupported Molmo3 vision tower configuration")
@@ -170,7 +170,7 @@ def projector_settings(options, text_width):
     heads = config["attn_heads"]
     if (
         config["model_type"] != "molmo3_adapter" or config["text_hidden_size"] != text_width
-        or config.get("key_value_heads", heads) != heads or config["hidden_act"] not in ACT2FN
+        or config.get("kv_heads", heads) != heads or config["hidden_act"] not in ACT2FN
         or any(type(config[name]) is not bool for name in ("attention_bias", "mlp_bias"))
     ):
         raise ValueError("Unsupported Molmo3 media adapter configuration")

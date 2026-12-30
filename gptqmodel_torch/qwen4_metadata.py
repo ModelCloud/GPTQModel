@@ -173,13 +173,13 @@ def normalize_qwen4_text_config(config):
         "hidden_size",
         "layers_hidden",
         "attn_heads",
-        "key_value_heads",
+        "kv_heads",
     ):
         _positive_int(config.get(name), name)
     if not routed:
         _positive_int(config.get("intermediate_size"), "intermediate_size")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    if config["attn_heads"] % config["key_value_heads"]:
+    if config["attn_heads"] % config["kv_heads"]:
         raise ValueError("Invalid Qwen4 attention head counts")
     if config["hc_count"] < 2:
         raise ValueError("Qwen4 requires at least two residual streams")

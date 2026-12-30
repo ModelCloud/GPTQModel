@@ -77,3 +77,5 @@ recursive-include gptqmodel_ext/sealkv *.cu
 recursive-include gptqmodel_ext/ftq *.cu
 recursive-include gptqmodel_ext/llvq *.cu
 recursive-include gptqmodel_ext/tetra *.cu
+recursive-include gptqmodel_ext/gguf *.cu
+recursive-include gptqmodel_ext/macaq *.cu

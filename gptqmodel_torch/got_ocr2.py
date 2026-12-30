@@ -133,7 +133,7 @@ class StandaloneGotOcr2(_ImageTokenDecoder):
             raise ValueError("Expected a GOT-OCR2 text configuration")
         text = {
             "model_type": "qwen2", "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24,
-            "attn_heads": 16, "key_value_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
+            "attn_heads": 16, "kv_heads": 16, "vocab": 151860, "rope_theta": 1000000.0,
             **(text_config or {}),
         }
         if text["model_type"] != "qwen2":

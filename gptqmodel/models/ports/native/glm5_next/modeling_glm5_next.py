@@ -425,7 +425,7 @@ class Glm5NextTextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx, self.config = layer_idx, config
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         d, h = config.qk_head_dim, config.attn_heads
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)

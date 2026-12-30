@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **486 registered model types**: **75 qualified** and **411 not
+accounts for all **487 registered model types**: **75 qualified** and **412 not
 qualified for the standard dense executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. The standard matrix
@@ -483,6 +483,7 @@ layout alone does not authorize it.
 | `pp_chart2table` | `PPChart2TableQModel` | PP-Chart2Table's media-conditioned projection fusion remains unqualified. |
 | `pp_doclayout_v2` | `PPDocLayoutV2QModel` | PP-DocLayoutV2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `pp_doclayout_v3` | `PPDocLayoutV3QModel` | PP-DocLayoutV3 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
+| `pp_doclayout_v4` | `PPDocLayoutV4QModel` | PP-DocLayoutV4 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `pp_ocrv5_mobile_rec` | `PPOCRV5MobileRecQModel` | PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
 | `pp_ocrv5_server_rec` | `PPOCRV5ServerRecQModel` | PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |

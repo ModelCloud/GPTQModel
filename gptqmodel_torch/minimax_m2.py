@@ -37,7 +37,7 @@ class StandaloneMiniMaxM2(StandaloneMixtral):
 
     def __init__(self, config):
         settings = {
-            "head_dim": 128, "attn_heads": 48, "key_value_heads": 8, "local_experts": 256,
+            "head_dim": 128, "attn_heads": 48, "kv_heads": 8, "local_experts": 256,
             "experts_per_token": 8, "rope_theta": 5e6, "rms_norm_eps": 1e-6, **config,
         }
         schedule = settings.get("attn_type_list")

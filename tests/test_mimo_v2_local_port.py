@@ -214,7 +214,7 @@ def test_vision_attention_against_independent_float64_segment_equations(full, kv
     from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoVisionAttn
 
     torch.manual_seed(41)
-    attn = MiMoVisionAttn(dim=16, num_heads=4, num_kv_heads=kv, head_dim=4,
+    attn = MiMoVisionAttn(dim=16, attn_heads=4, kv_heads=kv, head_dim=4,
                                     use_sinks=True, window_size=1).eval()
     attn.sinks.data.copy_(torch.tensor([-1.1, -0.3, 0.4, 1.3]))
     x = torch.randn(7, 16)

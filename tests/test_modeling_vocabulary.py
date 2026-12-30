@@ -3,6 +3,7 @@
 """Enforce MODELING_VOCABULARY.md without importing any model dependencies."""
 
 import ast
+import re
 from pathlib import Path
 
 
@@ -54,7 +55,7 @@ def attention_head_size(self):
 
 def test_computed_kv_count_uses_canonical_member():
     tree = ast.parse("""
-self.key_value_heads = config.num_key_value_heads
+self.kv_heads = config.num_key_value_heads
 self.num_key_value_heads = self.attn_heads // groups
 setattr(self, "num_kv_heads", 1)
 """)
@@ -63,12 +64,31 @@ setattr(self, "num_kv_heads", 1)
     ]
 
 
+def test_kv_vocabulary():
+    root = Path(__file__).resolve().parents[1]
+    # Match entire identifiers, including quoted dict keys and dynamic attribute names.
+    # Published num_key_value_heads and its family-specific variants remain wire fields.
+    legacy = re.compile(
+        r"\b(?:(?:configured_|global_|linear_|sliding_attn_|swa_)?key_value_heads(?:_per_layer)?"
+        r"|num_key_value_groups|num_kv_groups|key_value_head_dim)\b"
+    )
+    violations = []
+    for directory in ("gptqmodel", "gptqmodel_torch", "tests", "scripts", "tools"):
+        for path in (root / directory).rglob("*.py"):
+            if path == Path(__file__).resolve():
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "key_value_" in source or "num_kv_groups" in source:
+                for match in legacy.finditer(source):
+                    violations.append((str(path.relative_to(root)), source.count("\n", 0, match.start()) + 1, match[0]))
+    assert not violations
+
+
 def test_attention_module_vocabulary():
     root = Path(__file__).resolve().parents[1]
     models = root / "gptqmodel" / "models"
     definitions = models / "definitions"
     legacy_names = (
-        "kv_heads",
         "attention_heads",
         "attention_heads_per_layer",
         "num_attention_heads_per_partition",
@@ -118,12 +138,6 @@ def test_attention_module_vocabulary():
             for node in ast.walk(tree):
                 if name := _legacy_head_member(node, modeling=modeling):
                     violations.append((str(path.relative_to(root)), node.lineno, name))
-                if isinstance(node, ast.ClassDef):
-                    for field in node.body:
-                        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name) and field.target.id == "kv_heads":
-                            violations.append((str(path.relative_to(root)), field.lineno, field.target.id))
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "kv_heads":
-                    violations.append((str(path.relative_to(root)), node.lineno, node.name))
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2:
@@ -369,7 +383,7 @@ def test_model_members_use_canonical_dimensions_and_fusions():
                         violations.append((str(path.relative_to(root)), node.lineno, target.attr))
                     if isinstance(node.value, ast.Attribute) and (target.attr, node.value.attr) in {
                         ("num_heads", "attn_heads"), ("num_attention_heads", "attn_heads"),
-                        ("num_key_value_heads", "key_value_heads"), ("num_kv_heads", "key_value_heads"),
+                        ("num_key_value_heads", "kv_heads"), ("num_kv_heads", "kv_heads"),
                         ("vocab_size", "vocab"), ("num_experts_per_tok", "experts_per_token"),
                         ("num_layers", "layers_hidden"), ("num_shared_experts", "shared_experts"),
                     }:

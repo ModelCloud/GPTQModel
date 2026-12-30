@@ -48,7 +48,7 @@ def lfm2_config(config):
     normalized = {
         "rope_theta": 1e6,
         "use_sandwich_norm": False,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         **config,
         "tie_word_embeddings": lfm_tied_embeddings(config),
         "rms_norm_eps": config.get("norm_eps", config.get("rms_norm_eps", 1e-5)),
@@ -79,7 +79,7 @@ def lfm3_default_rope_parameters():
 
 def lfm3_config(config):
     settings = {
-        "key_value_heads": 4, "sliding_window": 256, "head_dim": 128,
+        "kv_heads": 4, "sliding_window": 256, "head_dim": 128,
         "conv_L_cache": 7, "conv_bias": False, "use_attention_gate": True,
         "use_sandwich_norm": True, "tie_word_embeddings": True, **config,
         "rms_norm_eps": config.get("norm_eps", config.get("rms_norm_eps", 1e-5)),

@@ -87,11 +87,11 @@ class Lfm3VlVisionAttn(nn.Module):
         super().__init__()
         self.config = c
         self.head_dim = c.hidden_size // c.attn_heads
-        self.num_key_value_groups = c.attn_heads // c.key_value_heads
+        self.kv_groups = c.attn_heads // c.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.q = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
-        width = c.key_value_heads * self.head_dim
+        width = c.kv_heads * self.head_dim
         self.k = nn.Linear(c.hidden_size, width, bias=False)
         self.v = nn.Linear(c.hidden_size, width, bias=False)
         self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)

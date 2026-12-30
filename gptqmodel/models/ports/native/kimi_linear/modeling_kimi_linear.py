@@ -61,7 +61,7 @@ class KimiLinearAttn(DeepseekV3Attn):
         nn.Module.__init__(self)
         self.config, self.layer_idx = config, layer_idx
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.qk_head_dim = config.qk_head_dim

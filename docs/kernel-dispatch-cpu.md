@@ -465,12 +465,9 @@ matches dynamic-cache generation token for token on the Qwen checkpoint.
 
 ### W4AFP8Linear
 
-Inductor codegens the Gluon FP8 kernel without its `gl` namespace
-(`NameError: name 'gl' is not defined`), and the layout revalidation compares
-data pointers, which Dynamo cannot trace. `W4AFP8Linear.forward` is therefore
-decorated with `torch.compiler.disable`: the launch stays eager inside an
-otherwise compiled model. This is a deliberate graph break, not a silent
-fallback to a different kernel.
+The native CUDA launch and layout checks use tensor data pointers that
+Dynamo cannot trace. `W4AFP8Linear.forward` uses `torch.compiler.disable`
+to keep the launch eager inside an otherwise compiled model.
 
 ### CPU int4pack under `torch.compile`
 

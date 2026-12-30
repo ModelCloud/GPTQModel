@@ -21,7 +21,7 @@ def grouped_expert_config(settings, rotary_fraction):
 def solar_open_config(config):
     settings = {
         "vocab": 196608, "hidden_size": 4096, "intermediate_size": 10240,
-        "layers_hidden": 48, "attn_heads": 64, "key_value_heads": 8, "head_dim": 128,
+        "layers_hidden": 48, "attn_heads": 64, "kv_heads": 8, "head_dim": 128,
         "rms_norm_eps": 1e-5, "rope_theta": 1e6, "moe_intermediate_size": 1280,
         "experts_per_token": 8, "n_routed_experts": 128, "n_shared_experts": 1,
         "routed_scaling_factor": 1.0, "norm_topk_prob": True, "n_group": 1, "topk_group": 1,
@@ -39,7 +39,7 @@ def solar_open_config(config):
 def sarvam_config(config):
     return _fused_gqa_expert_config(config, "sarvam_moe", ("SarvamMoEForCausalLM",), {
         "vocab": 262144, "intermediate_size": 8192, "layers_hidden": 19,
-        "attn_heads": 64, "key_value_heads": 4, "head_dim": 64,
+        "attn_heads": 64, "kv_heads": 4, "head_dim": 64,
         "rope_theta": 8000000.0, "moe_intermediate_size": 1024,
     })
 
@@ -47,7 +47,7 @@ def sarvam_config(config):
 def param2moe_config(config):
     return _fused_gqa_expert_config(config, "param2moe", ("Param2MoEForCausalLM", "Param2MoeForCausalLM"), {
         "vocab": 128000, "hidden_size": 2048, "intermediate_size": 9216, "layers_hidden": 21,
-        "attn_heads": 32, "key_value_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
+        "attn_heads": 32, "kv_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
         "max_position_embeddings": 32768, "tie_word_embeddings": True, "moe_intermediate_size": 2048,
         "n_shared_experts": 2, "n_routed_experts": 64,
     })
@@ -89,7 +89,7 @@ def hy_v3_config(config):
     config = model_dimensions(config)
     settings = {
         "vocab": 120832, "hidden_size": 4096, "intermediate_size": 13312,
-        "layers_hidden": 80, "attn_heads": 64, "key_value_heads": 8, "head_dim": 128,
+        "layers_hidden": 80, "attn_heads": 64, "kv_heads": 8, "head_dim": 128,
         "enable_moe_fp32_combine": False, "enable_lm_head_fp32": False,
         "max_position_embeddings": 131072, "rms_norm_eps": 1e-5, "rope_theta": 11158840.0,
         "moe_intermediate_size": 1536, "experts_per_token": 8, "first_k_dense_replace": 1,
@@ -129,7 +129,7 @@ def hy_v3_config(config):
 def minicpm5_moe_config(config):
     settings = {
         "vocab": 130560, "hidden_size": 2048, "intermediate_size": 8192,
-        "layers_hidden": 28, "attn_heads": 32, "key_value_heads": 2, "head_dim": 128,
+        "layers_hidden": 28, "attn_heads": 32, "kv_heads": 2, "head_dim": 128,
         "max_position_embeddings": 524288, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
         "moe_intermediate_size": 512, "experts_per_token": 16, "n_routed_experts": 160,
         "n_shared_experts": 1, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
@@ -156,7 +156,7 @@ def mixtral_config(config):
     config.setdefault("experts_per_token", 2)
     config.setdefault("rms_norm_eps", 1e-5)
     config.setdefault("rope_theta", 1000000.0)
-    config.setdefault("key_value_heads", 8)
+    config.setdefault("kv_heads", 8)
     count = _positive_int(config["local_experts"], "local_experts")
     top_k = _positive_int(config["experts_per_token"], "experts_per_token")
     if top_k > count:
@@ -222,7 +222,7 @@ def normalize_jetmoe_config(config):
         ("hidden_size", ("n_embd",)),
         ("intermediate_size", ("ffn_hidden_size",)),
         ("layers_hidden", ("num_layers", "n_layer")),
-        ("key_value_heads", ("n_head",)),
+        ("kv_heads", ("n_head",)),
         ("local_experts", ("moe_num_experts",)),
         ("experts_per_token", ("moe_top_k",)),
         ("max_position_embeddings", ("n_positions",)),
@@ -239,13 +239,13 @@ def normalize_jetmoe_config(config):
 
 def jetmoe_config(config):
     options = {
-        "hidden_size": 2048, "intermediate_size": 5632, "layers_hidden": 12, "key_value_heads": 16,
+        "hidden_size": 2048, "intermediate_size": 5632, "layers_hidden": 12, "kv_heads": 16,
         "kv_channels": 128, "local_experts": 8, "experts_per_token": 2, "max_position_embeddings": 4096,
         "tie_word_embeddings": True, **normalize_jetmoe_config(config),
     }
     count = _positive_int(options["local_experts"], "local_experts")
     top_k = _positive_int(options["experts_per_token"], "experts_per_token")
-    heads = _positive_int(options["key_value_heads"], "key_value_heads") * top_k
+    heads = _positive_int(options["kv_heads"], "kv_heads") * top_k
     if (
         top_k > count or options.setdefault("attn_heads", heads) != heads
         or options.setdefault("head_dim", options["kv_channels"]) != options["kv_channels"]
@@ -299,7 +299,7 @@ def _minimax_m3_layer_types(config, name, legacy, labels, default):
 
 def minimax_m3_text_config(config):
     config = {
-        "head_dim": 128, "attn_heads": 64, "key_value_heads": 4,
+        "head_dim": 128, "attn_heads": 64, "kv_heads": 4,
         "local_experts": 128, "experts_per_token": 4, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
         "dense_intermediate_size": 12288, "shared_intermediate_size": 3072, "swiglu_alpha": 1.702,
         "swiglu_limit": 7.0, "routed_scaling_factor": 2.0, **config,
@@ -327,7 +327,7 @@ def minimax_m3_text_config(config):
     ):
         raise ValueError("MiniMax M3 supports sparse index selection without index-value attention")
     for field, legacy, default in (
-        ("index_n_heads", "sparse_num_index_heads", config["key_value_heads"]),
+        ("index_n_heads", "sparse_num_index_heads", config["kv_heads"]),
         ("index_head_dim", "sparse_index_dim", 128),
         ("index_block_size", "sparse_block_size", 128),
         ("index_topk_blocks", "sparse_topk_blocks", 16),
@@ -338,7 +338,7 @@ def minimax_m3_text_config(config):
             raise ValueError(f"Conflicting MiniMax M3 indexer field {field}")
         config[field] = _positive_int(value, field)
     if "indexed_attention" in config["layer_types"] and (
-        config["index_n_heads"] != config["key_value_heads"]
+        config["index_n_heads"] != config["kv_heads"]
         or config["index_local_blocks"] > config["index_topk_blocks"]
     ):
         raise ValueError("MiniMax M3 requires one index head per KV group and room for its local blocks")

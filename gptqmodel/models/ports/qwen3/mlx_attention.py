@@ -18,7 +18,7 @@ class _SealKVAttn(nn.Module):
         self.q_norm, self.k_norm = upstream.q_norm, upstream.k_norm
         self.rope = upstream.rope
         self.attn_heads = upstream.n_heads
-        self.key_value_heads = upstream.n_kv_heads
+        self.kv_heads = upstream.n_kv_heads
         self.scale = upstream.scale
         # The original module shares these weights and supplies fallback behavior.
         object.__setattr__(self, "_upstream", upstream)
@@ -28,14 +28,14 @@ class _SealKVAttn(nn.Module):
             hidden.shape[1] != 1
             or mask is not None
             or not isinstance(cache, SealKVMlxCache)
-            or not cache.can_attend_packed(self.attn_heads, self.key_value_heads, hidden.dtype)
+            or not cache.can_attend_packed(self.attn_heads, self.kv_heads, hidden.dtype)
         ):
             return self._upstream(hidden, mask, cache)
 
         batch = hidden.shape[0]
         q = self.q_norm(self.q(hidden).reshape(batch, 1, self.attn_heads, 128)).transpose(0, 2, 1, 3)
-        k = self.k_norm(self.k(hidden).reshape(batch, 1, self.key_value_heads, 128)).transpose(0, 2, 1, 3)
-        v = self.v(hidden).reshape(batch, 1, self.key_value_heads, 128).transpose(0, 2, 1, 3)
+        k = self.k_norm(self.k(hidden).reshape(batch, 1, self.kv_heads, 128)).transpose(0, 2, 1, 3)
+        v = self.v(hidden).reshape(batch, 1, self.kv_heads, 128).transpose(0, 2, 1, 3)
         q = self.rope(q, offset=cache.offset)
         k = self.rope(k, offset=cache.offset)
         if q.dtype == k.dtype == v.dtype == cache.dtype:

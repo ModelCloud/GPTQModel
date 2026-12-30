@@ -35,9 +35,9 @@ class CanaryDecoderConfig(ModelingConfig):
             raise ValueError("Canary decoder width must be divisible by its attention head count")
         if self.head_dim is None:
             self.head_dim = self.hidden_size // self.attn_heads
-        if self.key_value_heads is None:
-            self.key_value_heads = self.attn_heads
-        if self.key_value_heads < 1 or self.attn_heads % self.key_value_heads:
+        if self.kv_heads is None:
+            self.kv_heads = self.attn_heads
+        if self.kv_heads < 1 or self.attn_heads % self.kv_heads:
             raise ValueError("Canary query heads must be a multiple of its key/value heads")
         if self.head_dim < 1 or self.max_position_embeddings < 1:
             raise ValueError("Canary needs positive head width and position count")

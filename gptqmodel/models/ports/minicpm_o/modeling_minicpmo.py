@@ -4095,7 +4095,7 @@ class MiniCPMTTS(TypedModelBase):
                 intermediate_size=config.intermediate_size,
                 attn_heads=config.attn_heads,
                 layers_hidden=config.layers_hidden,
-                key_value_heads=config.key_value_heads,
+                kv_heads=config.kv_heads,
                 max_position_embeddings=config.max_position_embeddings,
                 attn_implementation=config.attn_implementation,
                 head_dim=config.hidden_size // config.attn_heads,

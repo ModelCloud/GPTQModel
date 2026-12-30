@@ -110,12 +110,12 @@ class BrumbyAttn(nn.Module):
             config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias
         )
         self.k = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.v = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
-        self.g_proj = nn.Linear(config.hidden_size, config.key_value_heads, bias=config.attention_bias)
+        self.g_proj = nn.Linear(config.hidden_size, config.kv_heads, bias=config.attention_bias)
         self.out = nn.Linear(
             config.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
         )

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import ctypes
 import functools
-from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -41,116 +40,26 @@ def _kernel(device, dtype=None, threads=None, items=None, vec=None):
     return compile_cuda(_EXT / "qqq/activation.cu", b"cutlass_w4a_quantize", flags)
 
 
-# Only grouped GEMM needs Gluon.
-try:
-    import triton
-    from triton.experimental import gluon
-    from triton.experimental.gluon import language as gl
-    from triton.experimental.gluon.language.nvidia.ampere import mma_v2
-except ImportError:  # pragma: no cover - exercised on a build without mma_v2
-    gluon = None
-    gl = None
-    mma_v2 = None
+_GEMM = (ctypes.c_void_p,) * 6 + (ctypes.c_longlong,) * 3
 
 
-def _gluon_jit(fn=None, *, do_not_specialize=None):
-    """Decorate ``fn`` with ``gluon.jit`` when Gluon is importable.
-
-    Without a usable Gluon Ampere MMA the kernel cannot be lowered. Keep the
-    definition so the module surface is stable, but leave it undecorated: the
-    callers check :func:`native_fp8_gemm_error` first and report that error.
-    """
-    if fn is None:
-        return lambda inner: _gluon_jit(inner, do_not_specialize=do_not_specialize)
-    if gluon is None:
-        return fn
-    return gluon.jit(fn, do_not_specialize=do_not_specialize)
+@functools.cache
+def _gemm(device, packed, scale, bias, output, aligned):
+    major, minor = torch.cuda.get_device_capability(device)
+    flags = [f"-arch=sm_{major}{minor}", f"-DPACKED={int(packed)}", f"-DALIGNED={int(aligned)}", f"-DSCALE={_DTYPES.index(scale)}",
+             f"-DBIAS={_DTYPES.index(bias)}", f"-DOUTPUT={_DTYPES.index(output)}"]
+    return compile_cuda(_EXT / "fp8/grouped.cu", b"cutlass_grouped_fp8_gemm", flags)
 
 
-NATIVE_FP8_GEMM_MIN_TRITON = "3.6.0"
-
-# HIP builds cannot lower any kernel in this module: the GEMM operands carry an
-# ``NVMMADistributedLayout`` (``ttg.nvidia_mma``) and every E4M3 rounding step is
-# a PTX instruction. Both are rejected by the AMD backend at compile time, so
-# report the platform up front instead of surfacing a raw PassManager failure.
-_ROCM_UNSUPPORTED = (
-    "W4A kernels are CUDA-only: the FP8 GEMM is a Gluon `mma_v2` kernel "
-    "that lowers to `ttg.nvidia_mma`, and the E4M3 rounding uses PTX "
-    "(`cvt.rn.satfinite.e4m3x2.f32`). HIP supports neither (`Unsupported DotOp` "
-    "on gfx1201). Use the portable Torch GPTQ kernel on ROCm."
-)
+_ROCM_UNSUPPORTED = "W4A kernels are CUDA-only and require NVIDIA E4M3 tensor cores."
 
 
-def native_fp8_gemm_error() -> RuntimeError | None:
-    """Return why the Gluon FP8 GEMM cannot run here, or ``None`` when it can."""
+def native_fp8_gemm_error():
     if IS_ROCM:
         return RuntimeError(_ROCM_UNSUPPORTED)
-    if mma_v2 is not None:
-        return None
-    return RuntimeError(
-        "W4AFP8 native FP8 GEMM needs Triton >= "
-        f"{NATIVE_FP8_GEMM_MIN_TRITON} (Gluon `mma_v2`); installed Triton is "
-        f"{getattr(globals().get('triton'), '__version__', 'unknown')}."
-    )
-
-
-def _launch_device(device: torch.device):
-    """Bind a Triton launch to the device that owns the operands.
-
-    Triton launches into the *current* CUDA context, but a checkpoint sharded
-    over several devices hands each layer operands on that layer's device.
-    Without this guard a layer on cuda:1 fails with "Pointer argument cannot
-    be accessed from Triton (cpu tensor?)" while cuda:0 is the current device.
-    """
-    if device.type == "cuda" and torch.cuda.is_available():
-        return torch.cuda.device(device)
-    return nullcontext()
-
-
-@_gluon_jit(do_not_specialize=["M"])
-def cutlass_grouped_fp8_gemm(
-    A, W, Scales, RowScale, Bias, Out,
-    M, N: gl.constexpr, K: gl.constexpr,
-    HAS_BIAS: gl.constexpr, PACKED_WEIGHT: gl.constexpr,
-    BM: gl.constexpr, BN: gl.constexpr,
-):
-    layout: gl.constexpr = gl.BlockedLayout([1, 4], [4, 8], [4, 1], [1, 0])
-    mma_layout: gl.constexpr = gl.NVMMADistributedLayout(
-        version=[2, 0], warps_per_cta=[4, 1], instr_shape=[16, 8]
-    )
-    # `M` is a runtime int (the token count) so a new batch size does not
-    # recompile the kernel. Rows are 64-bit for the same reason as the
-    # overflow fix: rows * N can exceed 2^31.
-    rows = gl.program_id(0).to(gl.int64) * BM + gl.arange(0, BM, layout=gl.SliceLayout(1, layout))
-    cols = gl.program_id(1) * BN + gl.arange(0, BN, layout=gl.SliceLayout(0, layout))
-    ka = gl.arange(0, 128, layout=gl.SliceLayout(0, layout))
-    kb = gl.arange(0, 128, layout=gl.SliceLayout(1, layout))
-    total = gl.full((BM, BN), 0.0, gl.float32, layout=layout)
-    for group in range(K // 128):
-        kk_a = group * 128 + ka
-        kk_b = group * 128 + kb
-        a = gl.load(A + rows[:, None] * K + kk_a[None, :], rows[:, None] < M)
-        if PACKED_WEIGHT:
-            word = gl.load(
-                W + (kk_b[:, None] // 8) * N + cols[None, :], cols[None, :] < N, other=0,
-            )
-            nibble = (word >> ((kk_b[:, None] % 8) * 4)) & 15
-            b = (nibble.to(gl.float32) - 8.0).to(gl.float8e4nv)
-        else:
-            b = gl.load(W + kk_b[:, None] * N + cols[None, :], cols[None, :] < N)
-        a_mma = gl.convert_layout(a, gl.DotOperandLayout(parent=mma_layout, operand_index=0, k_width=4))
-        b_mma = gl.convert_layout(b, gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=4))
-        partial = gl.full((BM, BN), 0.0, gl.float32, layout=mma_layout)
-        partial = mma_v2(a_mma, b_mma, partial)
-        partial = gl.convert_layout(partial, layout)
-        group_scale = gl.load(Scales + group * N + cols, cols < N, other=0).to(gl.float32)
-        total += partial * group_scale[None, :]
-    token_scale = gl.load(RowScale + rows, rows < M, other=1.0)
-    total *= token_scale[:, None]
-    if HAS_BIAS:
-        bias = gl.load(Bias + cols, cols < N, other=0).to(gl.float32)
-        total += bias[None, :]
-    gl.store(Out + rows[:, None] * N + cols[None, :], total, (rows[:, None] < M) & (cols[None, :] < N))
+    if driver is None:
+        return RuntimeError("W4AFP8 GEMM requires CUDA Python bindings with NVRTC.")
+    return None
 
 
 def _validate_fp8_linear_input(x: torch.Tensor, weight_device: torch.device, k: int) -> None:
@@ -265,19 +174,31 @@ def fp8_linear_prepacked(q: torch.Tensor, row_scale: torch.Tensor,
     _validate_prepacked_fp8_input(q, row_scale, weight_e4m3.device, k, scales, bias)
     rows = q.shape[0]
     output = torch.empty((rows, n), device=q.device, dtype=output_dtype)
-    if not rows:
+    if not rows or not n:
         return output
     # The GEMM addresses every operand with dense row or element offsets.
     q = q.contiguous()
+    if q.data_ptr() % 4:
+        q = q.clone()
     row_scale = row_scale.contiguous()
     weight_e4m3 = weight_e4m3.contiguous()
     scales = scales.contiguous()
     if bias is not None:
         bias = bias.contiguous()
-    tile_n = 32 if n % 64 else 64
-    with _launch_device(q.device):
-        cutlass_grouped_fp8_gemm[(triton.cdiv(rows, 16), triton.cdiv(n, tile_n))](
-            q, weight_e4m3, scales, row_scale, bias, output,
-            rows, n, k, bias is not None, packed_weight, 16, tile_n, num_warps=4,
-        )
+    if not packed_weight and weight_e4m3.dtype != torch.float8_e4m3fn:
+        raise ValueError("Expected E4M3 or packed INT32 weight.")
+    if scales.numel() != k // 128 * n or (bias is not None and bias.numel() != n):
+        raise ValueError("FP8 group scales and bias must match the weight dimensions.")
+    aligned = n % 4 == 0 and weight_e4m3.data_ptr() % 4 == 0
+    with torch.cuda.device(q.device):
+        _, kernel = _gemm(q.device, packed_weight, scales.dtype, torch.float32 if bias is None else bias.dtype, output_dtype, aligned)
+        args = (q.data_ptr(), weight_e4m3.data_ptr(), scales.data_ptr(), row_scale.data_ptr(),
+                bias.data_ptr() if bias is not None else 0, output.data_ptr(), rows, n, k)
+        stream = torch.cuda.current_stream(q.device).cuda_stream
+        threads = 32 if rows <= 16 else 128
+        tiles = (rows + threads // 2 - 1) // (threads // 2)
+        grid = ((n + 31) // 32, min(tiles, 65535), (tiles + 65534) // 65535)
+        if not packed_weight and 4096 < n <= 65535 * 32 and rows > 16 and tiles <= 65535:
+            grid = (tiles, grid[0], 1)
+        _check(driver.cuLaunchKernel(kernel, *grid, threads, 1, 1, 0, stream, (args, _GEMM), 0))
     return output

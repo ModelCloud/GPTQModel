@@ -183,8 +183,20 @@ The standalone replay kernel extracts wrapping ten-bit codebook indices
 from 2-, 3- or 4-bit symbols and adds the scaled four-bit mean before
 inverse rotation. It writes block-major packed rows directly to head-major
 output at the selected token offset. Each warp processes one row. The final
-block skips inactive warps. The separate multi-group paired replay still
-uses Triton. Without CUDA Python bindings, standalone replay uses Torch.
+block skips inactive warps. Paired replay passes up to 16 groups of key and
+value pointers by value as CUDA kernel parameters. Each warp reads one
+packed row, selects the key or value bit width and writes directly into
+the corresponding output tensor. Longer lists use successive launches.
+Neither replay path requires Triton. Without CUDA Python bindings, both
+use Torch. The encoder and packed attention still require Triton.
+
+On NVIDIA GB10, native paired replay matched Triton exactly and lowered
+median latency across 36 BF16 comparisons. The sweep covered widths 64,
+128 and 256, K4V4, K3V2 and K2V4, with 16 rows in one group or 16384 rows
+split over 1, 8 or 16 groups. For K4V4 at width 128, one 16-row group took
+67.22 µs versus 92.99 µs and eight groups totaling 16384 rows took
+227.82 µs versus 275.82 µs. CUDA events timed 30 calls per implementation
+after ten warmups in alternating order.
 
 On NVIDIA GB10, 36 BF16 comparisons covered widths 32, 128 and 256, all
 three symbol widths, 16 and 16384 rows, and both previous Triton launch

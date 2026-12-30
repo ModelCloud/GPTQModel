@@ -35,17 +35,17 @@ class _Attn(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.key_value_heads = config["key_value_heads"]
+        self.kv_heads = config["kv_heads"]
         self.head_dim = width // config["attn_heads"]
-        self.group_size = config["attn_heads"] // self.key_value_heads
+        self.group_size = config["attn_heads"] // self.kv_heads
         self.alibi = config["alibi"]
         self.fused_qkv = packed_linear(
-            config, width, (config["attn_heads"] + 2 * self.key_value_heads) * self.head_dim, group, config["bias"]
+            config, width, (config["attn_heads"] + 2 * self.kv_heads) * self.head_dim, group, config["bias"]
         )
         self.out = packed_linear(config, width, width, group, config["bias"])
 
     def forward(self, x, positions, mask, cache):
-        grouped = self.fused_qkv(x).unflatten(-1, (self.key_value_heads, self.group_size + 2, self.head_dim))
+        grouped = self.fused_qkv(x).unflatten(-1, (self.kv_heads, self.group_size + 2, self.head_dim))
         q = grouped[..., : self.group_size, :].flatten(2, 3).transpose(1, 2)
         k, v = (grouped[..., i, :].transpose(1, 2) for i in (-2, -1))
         if not self.alibi:

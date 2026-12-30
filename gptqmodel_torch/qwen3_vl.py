@@ -183,7 +183,7 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
             "intermediate_size": 22016,
             "layers_hidden": 32,
             "attn_heads": 32,
-            "key_value_heads": 32,
+            "kv_heads": 32,
             "head_dim": 128,
             "vocab": 151936,
             "rms_norm_eps": 1e-6,
@@ -198,8 +198,8 @@ class StandaloneQwen3VL(StandaloneQwen2VL):
         if text.get("model_type") not in text_types or vision.get("model_type") not in vision_types:
             raise ValueError("Unexpected Qwen3-VL text or vision architecture")
         text.pop("architectures", None)
-        if text["key_value_heads"] is None:
-            text["key_value_heads"] = text["attn_heads"]
+        if text["kv_heads"] is None:
+            text["kv_heads"] = text["attn_heads"]
         self.tied_weights = bool(config.get("tie_word_embeddings", False))
         text.update(
             model_type=self.text_type,
@@ -257,7 +257,7 @@ class StandaloneQwen3VLMoe(StandaloneQwen3VL):
         "intermediate_size": 5632,
         "layers_hidden": 24,
         "attn_heads": 16,
-        "key_value_heads": 16,
+        "kv_heads": 16,
         "head_dim": None,
         "moe_intermediate_size": 1408,
         "experts_per_token": 4,
@@ -281,7 +281,7 @@ class StandaloneQwen35VL(StandaloneQwen3VL):
         "vocab": 248320,
         "intermediate_size": 12288,
         "attn_heads": 16,
-        "key_value_heads": 4,
+        "kv_heads": 4,
         "head_dim": 256,
     }
 
@@ -318,7 +318,7 @@ class StandaloneQwen35VLMoe(StandaloneQwen35VL):
         StandaloneQwen35VL.text_defaults,
         hidden_size=2048,
         layers_hidden=40,
-        key_value_heads=2,
+        kv_heads=2,
         moe_intermediate_size=512,
         shared_expert_intermediate_size=512,
     )
@@ -351,7 +351,7 @@ class StandaloneQwen4VL(StandaloneQwen35VL):
     text_type_aliases = ("qwen4_dense_text",)
     vision_uses_family_type = False
     text_class = StandaloneQwen4
-    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, layers_hidden=40, key_value_heads=2)
+    text_defaults = dict(StandaloneQwen35VL.text_defaults, hidden_size=2048, layers_hidden=40, kv_heads=2)
     vision_defaults = {"out_hidden_size": 2048}
     auxiliary_files = tuple(
         "tokenizer-compat/" + name

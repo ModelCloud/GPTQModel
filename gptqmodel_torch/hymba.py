@@ -199,7 +199,7 @@ class StandaloneHymba(_StandaloneDecoder):
     def __init__(self, config):
         config = {
             "hidden_size": 4096, "vocab": 65536, "intermediate_size": 14336, "layers_hidden": 32,
-            "attn_heads": 32, "key_value_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
+            "attn_heads": 32, "kv_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
             "rms_norm_eps": 1e-6, "mamba_dt_rank": "auto", "mamba_expand": 2, "mamba_conv_bias": True,
             "experts": 16, "experts_per_token": 2, "max_position_embeddings": 262144,
             **config,
@@ -208,7 +208,7 @@ class StandaloneHymba(_StandaloneDecoder):
         heads = _positive_int(config["attn_heads"], "attn_heads")
         depth = _positive_int(config["layers_hidden"], "layers_hidden")
         width = int(_positive_float(config["mamba_expand"], "mamba_expand") * hidden)
-        config["key_value_heads"] = config["key_value_heads"] or heads
+        config["kv_heads"] = config["kv_heads"] or heads
         if width < heads or hidden % heads or width % heads:
             raise ValueError("Hymba attention heads must divide both hidden and Mamba widths")
         if (

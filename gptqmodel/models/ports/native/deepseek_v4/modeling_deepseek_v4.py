@@ -146,7 +146,7 @@ class DeepseekV4Attn(ops.V4AttnForward, nn.Module):
         self.layer_type = config.layer_types[layer_idx]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = config.attn_heads
+        self.kv_groups = config.attn_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.attn_heads))

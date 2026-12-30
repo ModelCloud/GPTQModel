@@ -34,7 +34,7 @@ def oracle(model, ids, mask):
             F.linear(h, att.q.weight).reshape(batch, length, att.attn_heads, att.head_dim), att.q_norm
         ).transpose(1, 2)
         k = norm(
-            F.linear(h, att.k.weight).reshape(batch, length, att.key_value_heads, att.head_dim), att.k_norm
+            F.linear(h, att.k.weight).reshape(batch, length, att.kv_heads, att.head_dim), att.k_norm
         ).transpose(1, 2)
         value_input = h
         if model.config.use_valres:
@@ -42,7 +42,7 @@ def oracle(model, ids, mask):
             value_input = seed + blend * (h - seed)
         v = (
             F.linear(value_input, att.v.weight)
-            .reshape(batch, length, att.key_value_heads, att.head_dim)
+            .reshape(batch, length, att.kv_heads, att.head_dim)
             .transpose(1, 2)
         )
         if att.layer_type == "sliding_attention":
@@ -56,8 +56,8 @@ def oracle(model, ids, mask):
                 return z * cos + torch.cat([-b, a], dim=-1) * sin
 
             q, k = rotate(q), rotate(k)
-        k = torch.repeat_interleave(k, att.num_kv_groups, dim=1)
-        v = torch.repeat_interleave(v, att.num_kv_groups, dim=1)
+        k = torch.repeat_interleave(k, att.kv_groups, dim=1)
+        v = torch.repeat_interleave(v, att.kv_groups, dim=1)
         scores = q @ k.transpose(-1, -2) / math.sqrt(att.head_dim)
         allowed = pos[:, None] >= pos[None, :]
         if att.layer_type == "sliding_attention" and model.config.sliding_window is not None:

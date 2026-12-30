@@ -34,7 +34,7 @@ from .configuration_lfm2 import Lfm2Config
 def eager_attn_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
     def grouped(x):
         b, h, t, d = x.shape
-        return x.unsqueeze(2).expand(b, h, module.num_key_value_groups, t, d).reshape(b, -1, t, d)
+        return x.unsqueeze(2).expand(b, h, module.kv_groups, t, d).reshape(b, -1, t, d)
 
     scores = torch.matmul(q, grouped(k).transpose(-1, -2)) * scaling
     if attention_mask is not None:
@@ -93,8 +93,8 @@ class Lfm2Attn(nn.Module):
         h = c.hidden_size
         heads = c.attn_heads_per_layer[index]
         q = heads * self.head_dim
-        kv = c.key_value_heads * self.head_dim
-        self.num_key_value_groups = heads // c.key_value_heads
+        kv = c.kv_heads * self.head_dim
+        self.kv_groups = heads // c.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = (

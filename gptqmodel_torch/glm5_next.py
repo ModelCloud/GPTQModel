@@ -31,7 +31,7 @@ _LINEAR_DEFAULTS = {
 }
 _TEXT_DEFAULTS = {
     "model_type": "glm5_next_text", "vocab": 154880, "hidden_size": 4096, "intermediate_size": 12288,
-    "layers_hidden": 45, "attn_heads": 64, "key_value_heads": 64, "n_routed_experts": 288,
+    "layers_hidden": 45, "attn_heads": 64, "kv_heads": 64, "n_routed_experts": 288,
     "n_shared_experts": 1, "experts_per_token": 8, "n_group": 1, "topk_group": 1,
     "norm_topk_prob": True, "routed_scaling_factor": 2.5, "moe_intermediate_size": 2048,
     "first_k_dense_replace": 3, "rms_norm_eps": 1e-5, "q_lora_rank": 1536, "kv_lora_rank": 512,
@@ -81,7 +81,7 @@ def _text_config(options, packed):
     limit = _positive_int(settings["index_topk"], "GLM-5 Next index_topk")
     if (
         settings["model_type"] != "glm5_next_text" or settings["qk_rope_head_dim"] != 0 or limit % group
-        or settings["attn_heads"] != settings["key_value_heads"]
+        or settings["attn_heads"] != settings["kv_heads"]
         or not settings.get("mla_use_nope", True) or not settings.get("index_kpool_compress", True)
     ):
         raise ValueError("GLM-5 Next requires grouped KPool with equal NoPE MLA query and key/value heads")

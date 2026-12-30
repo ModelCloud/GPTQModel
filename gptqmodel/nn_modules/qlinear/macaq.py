@@ -25,6 +25,7 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization import macaq as macaq_core
+from ...utils import macaq_cuda
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.macaq_triton import (
@@ -584,11 +585,15 @@ class MacaqLinear(WeightOnlyQuantLinear):
     def dequantize(self, *, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         """Decode the packed MXFP4 weight in the rotated frame (current call only)."""
 
+        dtype = self.compute_dtype if dtype is None else dtype
+        if (not dynamo_is_compiling() and self.W_packed.shape[1] * 2 == self.in_features
+                and macaq_cuda.supported(self.W_packed.device, dtype)):
+            return macaq_cuda.decode(self.W_packed, self.W_scales, dtype)
         return macaq_core.dequantize_mxfp4(
             self.W_packed,
             self.W_scales,
             self.in_features,
-            dtype=self.compute_dtype if dtype is None else dtype,
+            dtype=dtype,
         )
 
     @torch.no_grad()

@@ -328,7 +328,7 @@
   "status": "verbatim"
  },
  "falcon/configuration_falcon.py": {
-  "sha256": "7f4cbcd631aa7af23c3bfa7100f9b1eb26955c6398c984a8433d1946f404e362",
+  "sha256": "40be2d08f5b6a5bceec801bb7d323608d31662da3c82c60ded5cfafc948f7e1a",
   "status": "patched"
  },
  "falcon_h1/__init__.py": {

@@ -978,6 +978,40 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("key_bits", (2, 3, 4))
+@pytest.mark.parametrize("value_bits", (2, 3, 4))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_cuda_paired_replay_crosses_group_limit(key_bits, value_bits, dtype, monkeypatch):
+    """Check mixed bit widths, field order, token offset and the second launch."""
+    from gptqmodel.utils import sealkv_cuda
+
+    width = 64
+    monkeypatch.setattr(sealkv_cuda, "tl", None)
+    if not sealkv_cuda._cuda_rows_supported(torch.empty(width, device="cuda")) or sealkv_cuda.driver is None:
+        pytest.skip("requires native CUDA replay")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        signs = torch.randn(width, device="cuda").sign()
+        book = torch.randn(1024, device="cuda")
+        groups = [{} for _ in range(17)]
+        outputs = tuple(torch.full((2, 3, 104, width), -7, device="cuda", dtype=dtype) for _ in range(2))
+        expected = tuple(out.clone() for out in outputs)
+        for name, bits, dest in zip(("k", "v"), (key_bits, value_bits), expected, strict=True):
+            prefix = (34, 2, 3)
+            packed = {
+                name + "_codes": torch.randint(256, (*prefix, 3, width * bits // 8), dtype=torch.uint8, device="cuda"),
+                name + "_mean": torch.randint(256, (*prefix, 1, width // 2), dtype=torch.uint8, device="cuda"),
+                name + "_scale": torch.rand(*prefix, 3, 1, dtype=torch.bfloat16, device="cuda"),
+                name + "_step": torch.rand(*prefix, 1, 1, dtype=torch.bfloat16, device="cuda"),
+            }
+            for field, source in packed.items():
+                for group, part in zip(groups, source.chunk(17), strict=True):
+                    group[field] = part
+            sealkv_cuda.replay(packed, name, bits, book, signs, dtype, out=dest, token_offset=1)
+        sealkv_cuda.replay_pairs(groups, key_bits, value_bits, book, signs, dtype, out=outputs, token_offset=1)
+        torch.testing.assert_close(outputs, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

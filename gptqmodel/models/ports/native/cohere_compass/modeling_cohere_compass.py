@@ -258,7 +258,7 @@ class CohereCompassVisionAttn(nn.Module):
         self.attn_heads = config.attn_heads
         self.head_dim = self.dim // self.attn_heads
         self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.attention_dropout = 0.0
         self.fused_qkv = nn.Linear(self.dim, 3 * self.dim)

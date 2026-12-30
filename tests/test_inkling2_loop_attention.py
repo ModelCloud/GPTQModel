@@ -20,9 +20,9 @@ def _inputs(dtype, repeats):
     return query, key, value, bias, sinks
 
 
-def _reference_attn(query, key, value, mask, scaling, position_bias, sinks, num_key_value_groups, dropout):
-    keys = key.repeat_interleave(num_key_value_groups, dim=1)
-    values = value.repeat_interleave(num_key_value_groups, dim=1)
+def _reference_attn(query, key, value, mask, scaling, position_bias, sinks, kv_groups, dropout):
+    keys = key.repeat_interleave(kv_groups, dim=1)
+    values = value.repeat_interleave(kv_groups, dim=1)
     scores = (query @ keys.transpose(2, 3)) * scaling + position_bias + mask
     if sinks is not None:
         scores = torch.cat((scores, sinks), dim=-1)
@@ -81,6 +81,6 @@ def test_eager_attention_releases_scores_and_repeated_keys_before_softmax(monkey
     monkeypatch.setattr(F, "softmax", inspect_softmax)
     monkeypatch.setattr(modeling, "_repeat_key_value", record_repeat)
     with torch.inference_mode():
-        output = modeling._attend(query, key, value, None, 8**-0.5, bias, sinks, num_key_value_groups=3)
+        output = modeling._attend(query, key, value, None, 8**-0.5, bias, sinks, kv_groups=3)
     assert output.shape == (2, 7, 6, 8)
     assert len(repeated) == 2

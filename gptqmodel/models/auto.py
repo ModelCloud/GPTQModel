@@ -501,6 +501,7 @@ from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
 from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
+from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -668,6 +669,7 @@ MODEL_MAP = {
     "rt_detr": RTDetrQModel,
     "pp_doclayout_v2": PPDocLayoutV2QModel,
     "pp_doclayout_v3": PPDocLayoutV3QModel,
+    "pp_doclayout_v4": PPDocLayoutV4QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
@@ -1847,7 +1849,7 @@ class GPTQModel:
             sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
             flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
             for module in model.modules():
-                if hasattr(module, "num_key_value_groups"):
+                if hasattr(module, "kv_groups"):
                     module._sdpa_force_gqa = sdpa_force_gqa
                 if hasattr(module, "config"):
                     module._flash_attention_deterministic = flash_attention_deterministic

@@ -161,18 +161,18 @@ class _Attn(nn.Module):
     def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False, rotary_fp32=True):
         super().__init__()
         self.attn_heads = heads
-        self.key_value_heads = heads if kv_heads is None else kv_heads
-        if type(self.key_value_heads) is not int or self.key_value_heads < 1 or heads % self.key_value_heads:
+        self.kv_heads = heads if kv_heads is None else kv_heads
+        if type(self.kv_heads) is not int or self.kv_heads < 1 or heads % self.kv_heads:
             raise ValueError("Vision attention heads must divide evenly into key/value groups")
         self.head_dim = width // heads
         self.split_qkv = split_qkv
         self.rotary_fp32 = rotary_fp32
         if split_qkv:
             self.q = nn.Linear(width, heads * self.head_dim, bias=bias)
-            self.k = nn.Linear(width, self.key_value_heads * self.head_dim, bias=bias)
-            self.v = nn.Linear(width, self.key_value_heads * self.head_dim, bias=bias)
+            self.k = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
+            self.v = nn.Linear(width, self.kv_heads * self.head_dim, bias=bias)
         else:
-            self.fused_qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.key_value_heads), bias=bias)
+            self.fused_qkv = nn.Linear(width, self.head_dim * (heads + 2 * self.kv_heads), bias=bias)
         self.proj = nn.Linear(width, width, bias=bias)
         self.q_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
         self.k_norm = _RMSNorm(self.head_dim, qk_norm_eps) if qk_norm_eps is not None else nn.Identity()
@@ -182,13 +182,13 @@ class _Attn(nn.Module):
             q, k, v = (projection(x).reshape(x.size(0), -1, self.head_dim) for projection in (self.q, self.k, self.v))
         else:
             q, k, v = self.fused_qkv(x).reshape(x.size(0), -1, self.head_dim).split(
-                (self.attn_heads, self.key_value_heads, self.key_value_heads), dim=1,
+                (self.attn_heads, self.kv_heads, self.kv_heads), dim=1,
             )
         q, k = (
             apply_rotary_prefix(z.float() if self.rotary_fp32 else z, *tables).to(z.dtype)
             for z in (self.q_norm(q), self.k_norm(k))
         )
-        attended = _segmented_vision_attn(q, k, v, lengths, enable_gqa=self.attn_heads != self.key_value_heads)
+        attended = _segmented_vision_attn(q, k, v, lengths, enable_gqa=self.attn_heads != self.kv_heads)
         return self.proj(attended.reshape_as(x))
 
 

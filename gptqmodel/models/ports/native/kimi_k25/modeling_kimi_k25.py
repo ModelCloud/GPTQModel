@@ -112,7 +112,7 @@ class Kimi_K25VisionAttn(nn.Module):
         self.config = config
         self.head_dim = config.hidden_size // config.attn_heads
         self.is_causal = False
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(config.hidden_size, config.hidden_size)

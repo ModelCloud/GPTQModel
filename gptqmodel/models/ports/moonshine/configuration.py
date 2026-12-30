@@ -36,9 +36,9 @@ class MoonshineTowerConfig(ModelingConfig):
             if remainder:
                 raise ValueError("Invalid Moonshine attention head geometry")
             self.head_dim = head_dim
-        self.num_key_value_heads = self.key_value_heads or self.attn_heads
+        self.num_key_value_heads = self.kv_heads or self.attn_heads
         multiple = self.pad_head_dim_to_multiple_of or 1
-        if self.head_dim < 1 or self.attn_heads % self.key_value_heads or multiple < 1:
+        if self.head_dim < 1 or self.attn_heads % self.kv_heads or multiple < 1:
             raise ValueError("Invalid Moonshine attention head geometry")
         self.head_dim_padding = (-self.head_dim) % multiple
         if self.attention_output_bias is None:

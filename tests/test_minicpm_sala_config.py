@@ -121,7 +121,7 @@ def test_release_config_fields_and_hybrid_layer_schedule():
         for index in range(32)
     ]
     assert config.lightning.attn_heads == 32
-    assert config.lightning.key_value_heads == 32
+    assert config.lightning.kv_heads == 32
     assert isinstance(config.eos_token_id, list)
 
 
@@ -138,7 +138,7 @@ def test_lightning_group_flat_roundtrip_and_conflicts():
     )
     lightning = config.lightning
     assert lightning.attn_heads == 6
-    assert lightning.key_value_heads == 2
+    assert lightning.kv_heads == 2
     assert lightning.head_dim == 8
     assert lightning.scale == "1/d"
     assert lightning.use_rope is False
@@ -176,7 +176,7 @@ def test_lightning_group_flat_roundtrip_and_conflicts():
         **base,
         lightning={
             "attn_heads": 6,
-            "key_value_heads": 2,
+            "kv_heads": 2,
             "head_dim": 8,
             "scale": "1/d",
             "use_rope": False,

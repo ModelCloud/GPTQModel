@@ -107,7 +107,7 @@ class KimiVLTextConfig(ModelingConfig):
         expert_width = _positive_int("moe_intermediate_size", self.moe_intermediate_size)
         layers_hidden = _positive_int("num_hidden_layers", self.num_hidden_layers)
         attn_heads = _positive_int("num_attention_heads", self.num_attention_heads)
-        key_value_heads = _positive_int("num_key_value_heads", self.num_key_value_heads)
+        kv_heads = _positive_int("num_key_value_heads", self.num_key_value_heads)
         routed_experts = _positive_int("n_routed_experts", self.n_routed_experts)
         shared_experts = _nonnegative_int("n_shared_experts", self.n_shared_experts)
         experts_per_token = _positive_int("num_experts_per_tok", self.num_experts_per_tok)
@@ -122,9 +122,9 @@ class KimiVLTextConfig(ModelingConfig):
 
         if self.q_lora_rank is not None:
             raise ValueError("Kimi-VL A3B-Instruct requires a direct q projection (q_lora_rank=None)")
-        if attn_heads % key_value_heads:
+        if attn_heads % kv_heads:
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
-        if key_value_heads != attn_heads:
+        if kv_heads != attn_heads:
             raise ValueError("Kimi-VL MLA requires num_key_value_heads == num_attention_heads")
         if qk_rope_head_dim % 2:
             raise ValueError("qk_rope_head_dim must be even")
@@ -153,7 +153,7 @@ class KimiVLTextConfig(ModelingConfig):
         self.moe_intermediate_size = expert_width
         self.num_hidden_layers = layers_hidden
         self.num_attention_heads = attn_heads
-        self.num_key_value_heads = key_value_heads
+        self.num_key_value_heads = kv_heads
         self.n_routed_experts = routed_experts
         self.n_shared_experts = shared_experts
         self.num_experts_per_tok = experts_per_token

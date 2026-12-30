@@ -23,12 +23,9 @@ log = setup_logger()
 # reject the checkpoint instead of selecting another backend: dropping the
 # policy silently changes the model's arithmetic.
 W4A_ROCM_UNSUPPORTED = (
-    "W4A activation policies are CUDA-only: the FP8 GEMM is a Gluon `mma_v2` "
-    "kernel that lowers to `ttg.nvidia_mma`, and the INT4->E4M3 packers emit "
-    "PTX (`cvt.rn.satfinite.e4m3x2.f32`). HIP supports neither, so these "
-    "checkpoints cannot run on ROCm (`Unsupported DotOp` on gfx1201). Re-export "
-    "the weights without a W4A activation policy and load them with "
-    "`backend=BACKEND.TORCH`."
+    "W4A activation policies require NVIDIA CUDA FP8 MMA and PTX E4M3 conversion. "
+    "ROCm cannot run this checkpoint. Re-export the weights without a W4A activation "
+    "policy and load them with backend=BACKEND.TORCH."
 )
 
 
@@ -88,13 +85,10 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
-        try:
-            import triton  # noqa: F401
+        from .w4a_cuda import native_fp8_gemm_error
 
-            from . import w4a_triton  # noqa: F401
-        except (ImportError, OSError) as exc:
-            return False, RuntimeError(f"{cls.__name__} needs Triton with FP8 support: {exc}")
-        return True, None
+        error = native_fp8_gemm_error()
+        return error is None, error
 
     @classmethod
     def _validate_compute_capability(cls, ordinal: int) -> Tuple[bool, Optional[Exception]]:
@@ -112,13 +106,7 @@ class W4AFP8Linear(PackableQuantLinear):
     def _rocm_unsupported_error(cls, device=None) -> Optional[NotImplementedError]:
         """Why this kernel cannot run on ``device``, or ``None`` when it can.
 
-        The FP8 GEMM is a Gluon ``mma_v2`` kernel: its operands carry
-        ``NVMMADistributedLayout``, so Triton emits ``ttg.nvidia_mma`` and the
-        AMD backend aborts with "Unsupported DotOp found when converting
-        TritonGPU to LLVM" (measured on gfx1201 / RDNA4). The INT4->E4M3
-        packer additionally emits PTX (``cvt.rn.satfinite.e4m3x2.f32``), which
-        hipcc cannot assemble. Both are CUDA-only by construction, so a HIP
-        host must load the checkpoint with the portable Torch GPTQ kernel.
+        Native FP8 MMA and E4M3 conversion both require NVIDIA PTX.
 
         The family comes from ``normalize_device`` so the decision is about the
         requested target, not about which vendor this process happens to run
@@ -136,7 +124,7 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        # Unlike BaseQuantLinear.validate, the Triton probe in
+        # Unlike BaseQuantLinear.validate, the CUDA bindings probe in
         # cached_validate_once() runs last, and only once a CUDA device passed
         # the checks below. Kept as-is; changing it is a selection change.
         ok, err = cls._validate(**args)
@@ -340,7 +328,7 @@ class W4AFP8Linear(PackableQuantLinear):
         This Torch form is no longer the inference path on CUDA. It is the
         reference the fused kernel is pinned against and the fallback for CPU
         and meta weights: ``fp8_weight_operand`` decodes through
-        ``w4a_triton.unpack_int4_to_e4m3`` when the packed words live on a CUDA
+        ``w4a_cuda.unpack_int4_to_e4m3`` when the packed words live on a CUDA
         device, and that kernel reads ``qweight`` and writes E4M3 in one pass,
         so no intermediate plane is allocated at all (1 B/weight peak instead
         of 3). Keep this decode exact and readable; it is the oracle.
@@ -419,7 +407,7 @@ class W4AFP8Linear(PackableQuantLinear):
         """
         self._require_current_weights()
         if self.qweight.device.type == "cuda" and self.qweight.dtype == torch.int32:
-            from .w4a_triton import unpack_int4_to_e4m3
+            from .w4a_cuda import unpack_int4_to_e4m3
 
             return unpack_int4_to_e4m3(
                 # The fused unpack kernel already addresses packed words through
@@ -435,17 +423,20 @@ class W4AFP8Linear(PackableQuantLinear):
         return self._centered_int4_codes().to(torch.float8_e4m3fn)
 
     def _fp8_gemm_weight(self, rows: int) -> torch.Tensor:
-        if (
-            0 < rows <= 16 and self.in_features >= 4096 and self.out_features >= 4096
-            and self.qweight.dtype == torch.int32 and cuda_capability(self.qweight.device) == (8, 9)
-        ):
-            return self.qweight
+        if self.qweight.is_cuda and self.qweight.dtype == torch.int32:
+            capability = cuda_capability(self.qweight.device)
+            # GB10 consumes the packed checkpoint directly for both decode and prefill.
+            if capability == (12, 1) or (
+                capability == (8, 9) and 0 < rows <= 16 and self.in_features >= 4096 and self.out_features >= 4096
+            ):
+                self._require_current_weights()
+                return self.qweight
         return self.fp8_weight_operand()
 
     def _forward_fp8_operand(self, x) -> torch.Tensor:
         """Consume the FP8 activation carrier used by both W4A linears."""
         from .w4a_activation import pack_activation
-        from .w4a_triton import fp8_linear_prepacked
+        from .w4a_cuda import fp8_linear_prepacked
 
         if x.mode != "w4afp8" or x.shape[-1] != self.in_features:
             raise ValueError("W4AFP8 requires a matching scale-aware FP8 activation.")
@@ -454,7 +445,7 @@ class W4AFP8Linear(PackableQuantLinear):
             raise ValueError("This FP8 operand was rotated for a different Linear contract.")
         output_shape = x.shape[:-1] + (self.out_features,)
         if x.codes.shape[0] == 0:
-            from .w4a_triton import _validate_prepacked_fp8_input
+            from .w4a_cuda import _validate_prepacked_fp8_input
 
             _validate_prepacked_fp8_input(
                 x.codes, x.scales, self.qweight.device, self.in_features, self.scales, self.bias,
@@ -471,11 +462,7 @@ class W4AFP8Linear(PackableQuantLinear):
 
     @torch.compiler.disable
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # The Gluon FP8 GEMM is emitted as a Triton kernel that Inductor
-        # codegens without its `gl` namespace, so compiling this module fails
-        # with `NameError: name 'gl' is not defined`. The layout revalidation
-        # below also compares data pointers, which Dynamo cannot trace. Run the
-        # launch eagerly and let the surrounding graph break instead.
+        # Keep raw CUDA pointers and the layout checks outside the compiled graph.
         if not getattr(self, "_w4a_weights_ready", False):
             raise RuntimeError("W4AFP8 weights are not initialized; call post_init() after loading or packing.")
         if not self._weights_are_current():
@@ -485,7 +472,7 @@ class W4AFP8Linear(PackableQuantLinear):
         if not self._layout_token_is_observable():
             self._warn_unobservable_layout()
         from .w4a_activation import W4AActivation
-        from .w4a_triton import fp8_linear
+        from .w4a_cuda import fp8_linear
 
         if isinstance(x, W4AActivation):
             return self._forward_fp8_operand(x)
@@ -493,7 +480,7 @@ class W4AFP8Linear(PackableQuantLinear):
             raise TypeError("This W4AFP8 Linear requires encoded FP8 input with token scales.")
 
         if x.ndim and self.input_rows(x) == 0:
-            from .w4a_triton import _validate_fp8_linear_input
+            from .w4a_cuda import _validate_fp8_linear_input
 
             _validate_fp8_linear_input(x, self.qweight.device, self.in_features)
             return x.new_empty(x.shape[:-1] + (self.out_features,))

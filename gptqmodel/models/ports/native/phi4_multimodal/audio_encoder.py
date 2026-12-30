@@ -51,7 +51,7 @@ class Phi4MultimodalAudioAttn(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout_rate
         self.is_causal = True
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
         self.v = nn.Linear(config.hidden_size, config.hidden_size)

@@ -74,11 +74,11 @@ class MiniCPM5Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         query_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
         self.q_gate_proj = nn.Linear(config.hidden_size, query_width * 2, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)

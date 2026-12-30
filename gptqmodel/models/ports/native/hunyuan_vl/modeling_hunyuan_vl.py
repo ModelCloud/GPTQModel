@@ -111,13 +111,13 @@ class HunYuanVLVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.hidden_size // config.attn_heads
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         width = config.hidden_size
         self.q = nn.Linear(width, width)
-        self.k = nn.Linear(width, self.head_dim * config.key_value_heads)
-        self.v = nn.Linear(width, self.head_dim * config.key_value_heads)
+        self.k = nn.Linear(width, self.head_dim * config.kv_heads)
+        self.v = nn.Linear(width, self.head_dim * config.kv_heads)
         self.out = nn.Linear(width, width)
 
     def forward(self, hidden_states, cu_seqlens, **kwargs):

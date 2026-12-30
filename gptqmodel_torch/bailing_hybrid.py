@@ -125,7 +125,7 @@ class StandaloneBailingHybrid(_BailingHybridDecoder):
         if (
             type(dense) is not int or not 0 <= dense <= layers or type(mtp) is not int or not 0 <= mtp <= 1
             or heads * head_dim % groups or settings.get("kv_heads_for_linear_attn", heads) != heads
-            or settings.get("key_value_heads", heads) != heads
+            or settings.get("kv_heads", heads) != heads
         ):
             raise ValueError("Invalid Bailing 2.6 layer or attention geometry")
         if any(settings.get(key) for key in (

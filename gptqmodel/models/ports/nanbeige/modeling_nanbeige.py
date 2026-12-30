@@ -119,14 +119,14 @@ def _apply_loop_shared_kv(
     return loop_share_kv_cache[layer_idx]
 
 
-def _reduce_query_to_kv_groups(query: torch.Tensor, num_kv_groups: int) -> torch.Tensor:
-    num_query_heads = query.shape[1]
-    if num_query_heads == num_kv_groups:
+def _reduce_query_to_kv_heads(query: torch.Tensor, kv_heads: int) -> torch.Tensor:
+    attn_heads = query.shape[1]
+    if attn_heads == kv_heads:
         return query
-    if num_query_heads % num_kv_groups != 0:
-        raise ValueError(f"query heads ({num_query_heads}) must be divisible by KV groups ({num_kv_groups}).")
+    if attn_heads % kv_heads != 0:
+        raise ValueError(f"query heads ({attn_heads}) must be divisible by KV heads ({kv_heads}).")
     return query.reshape(
-        query.shape[0], num_kv_groups, num_query_heads // num_kv_groups, query.shape[2], query.shape[3]
+        query.shape[0], kv_heads, attn_heads // kv_heads, query.shape[2], query.shape[3]
     ).mean(dim=2)
 
 
@@ -140,8 +140,8 @@ def _depth_attn_mix_value(
     source_kv = list(source_kv)
     if not source_kv:
         return current_value
-    num_kv_groups = current_key.shape[1]
-    query_for_kv = _reduce_query_to_kv_groups(query, num_kv_groups)
+    kv_heads = current_key.shape[1]
+    query_for_kv = _reduce_query_to_kv_heads(query, kv_heads)
     if query_for_kv.shape != current_key.shape:
         raise ValueError(f"query/K shape mismatch after GQA grouping: {query_for_kv.shape} vs {current_key.shape}.")
     keys = [key for key, _ in source_kv] + [current_key]
@@ -249,8 +249,8 @@ def _get_double_loop_split_layer_order_with_mhc_loop_indices(
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
+    key_states = repeat_kv(key, module.kv_groups)
+    value_states = repeat_kv(value, module.kv_groups)
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
     if attention_mask is not None:
         if attention_mask.dtype == torch.bool:
@@ -783,15 +783,15 @@ class NanbeigeAttn(nn.Module):
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.rope_theta = config.rope_theta
         self.is_causal = True
         self.scaling = self.head_dim ** (-0.5)
         self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
         self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         if config.qk_layernorm:
             self.q_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -843,8 +843,8 @@ class NanbeigeAttn(nn.Module):
         depth_attention_kv_cache = kwargs.pop("depth_attention_kv_cache", None)
         bsz, q_len, _ = hidden_states.size()
         query_states = self.q(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k(hidden_states).view(bsz, q_len, self.key_value_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v(hidden_states).view(bsz, q_len, self.key_value_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.kv_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.kv_heads, self.head_dim).transpose(1, 2)
         if self.q_norm is not None:
             query_states = self.q_norm(query_states)
         if self.k_norm is not None:

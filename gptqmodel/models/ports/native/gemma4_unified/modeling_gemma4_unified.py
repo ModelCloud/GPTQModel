@@ -61,7 +61,7 @@ class Gemma4UnifiedTextAttn(nn.Module):
         self.scaling = 1.0
         self.head_dim = layer.head_dim
         self.attention_dropout = config.attention_dropout
-        self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
+        self.kv_groups = layer.num_attention_heads // layer.num_key_value_heads
         self.use_alternative_attention = config.attention_k_eq_v and not self.is_sliding
         first_shared = config.layers_hidden - config.kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared

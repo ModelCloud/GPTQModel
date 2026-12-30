@@ -45,7 +45,7 @@ class Olmo3Attn(DenseGqaAttn):
         self.attention_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.attention_type == "sliding_attention" else None
         self.q_norm = Olmo3RMSNorm(config.attn_heads * self.head_dim, config.rms_norm_eps)
-        self.k_norm = Olmo3RMSNorm(config.key_value_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = Olmo3RMSNorm(config.kv_heads * self.head_dim, config.rms_norm_eps)
 
     @lpcd_gqa(norm_layout="flat")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):

@@ -3724,6 +3724,10 @@
       "definition": "PPDocLayoutV3QModel",
       "reason": "PP-DocLayoutV3 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
     },
+    "pp_doclayout_v4": {
+      "definition": "PPDocLayoutV4QModel",
+      "reason": "PP-DocLayoutV4 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
     "rt_detr_v2": {
       "definition": "RTDetrV2QModel",
       "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."

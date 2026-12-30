@@ -37,7 +37,7 @@ class _Attn(nn.Module):
         width = cfg["hidden_size"]
         self.dim = layer["head_dim"]
         self.attn_heads = layer["attn_heads"]
-        kv = layer["key_value_heads"]
+        kv = layer["kv_heads"]
         eps = cfg["rms_norm_eps"]
         bias = cfg["attention_bias"]
         self.q = packed_linear(cfg, width, self.attn_heads * self.dim, group, bias)

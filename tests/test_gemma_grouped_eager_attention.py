@@ -17,7 +17,7 @@ def device(request):
 
 def test_unmasked_vision_attention_is_bidirectional(device):
     config = SimpleNamespace(
-        hidden_size=16, head_dim=4, attn_heads=4, key_value_heads=2,
+        hidden_size=16, head_dim=4, attn_heads=4, kv_heads=2,
         attention_dropout=1.0, rms_norm_eps=1e-6, use_clipped_linears=False,
     )
     torch.manual_seed(17)

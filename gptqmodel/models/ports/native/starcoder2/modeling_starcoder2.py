@@ -42,13 +42,13 @@ class Starcoder2Attn(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.residual_dropout = config.residual_dropout
         self.is_causal = True
         q_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(width, q_width, bias=config.use_bias)
         self.k = nn.Linear(width, kv_width, bias=config.use_bias)
         self.v = nn.Linear(width, kv_width, bias=config.use_bias)
