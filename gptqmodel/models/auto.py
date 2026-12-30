@@ -494,7 +494,7 @@ from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
-from .definitions.detr import DetrQModel, TableTransformerQModel  # noqa: E402
+from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -1286,6 +1286,9 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
+
+    if model_type == "detr":
+        return detr_definition(getattr(config, "architectures", None))
 
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))

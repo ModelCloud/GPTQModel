@@ -266,6 +266,10 @@ def local_model_loader_for_config(payload):
         from .definitions.segformer import segformer_definition
 
         return segformer_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "detr":
+        from .definitions.detr import detr_definition
+
+        return detr_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "mobilevit":
         from .definitions.mobilevit import mobilevit_definition
 

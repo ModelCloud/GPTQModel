@@ -46,11 +46,15 @@ class DetrBackbone(nn.Module):
             self.add_module(f"layer{i + 1}", nn.Sequential(*blocks))
         self.output_channels = width
 
-    def feature_maps(self, pixels):
+    def pyramid(self, pixels):
         stem = F.max_pool2d(self.bn1(self.conv1(pixels)).relu(), 3, 2, 1)
-        first = self.layer2(self.layer1(stem))
+        base = self.layer1(stem)
+        first = self.layer2(base)
         second = self.layer3(first)
-        return first, second, self.layer4(second)
+        return base, first, second, self.layer4(second)
+
+    def feature_maps(self, pixels):
+        return self.pyramid(pixels)[1:]
 
     def forward(self, pixels):
         return self.feature_maps(pixels)[-1]
@@ -176,6 +180,9 @@ class DetrModel(nn.Module):
 
     def forward(self, pixels, pixel_mask):
         features = self.input_projection(self.backbone(pixels))
+        return self.decode_features(features, pixel_mask)[:2]
+
+    def decode_features(self, features, pixel_mask):
         batch = features.shape[0]
         positions, mask = spatial_inputs(features, pixel_mask)
         memory = self.encoder(features.flatten(2).transpose(1, 2), position_embeddings=positions, attention_mask=mask)
@@ -187,7 +194,7 @@ class DetrModel(nn.Module):
             memory=memory,
             spatial=positions,
         )
-        return result, memory
+        return result, memory, mask
 
 
 @dataclass
@@ -205,9 +212,12 @@ class DetrForObjectDetection(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.model_class(config)
+        self.build_heads(config)
+        self.post_init()
+
+    def build_heads(self, config):
         self.class_labels_classifier = nn.Linear(config.hidden_size, config.num_labels + self.background_classes)
         self.bbox_predictor = RegressionHead(config.hidden_size, config.hidden_size, 4, 3)
-        self.post_init()
 
     @can_return_tuple
     def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
