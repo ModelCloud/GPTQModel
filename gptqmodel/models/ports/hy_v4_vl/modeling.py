@@ -184,7 +184,7 @@ class _IndexedAttn(nn.Module):
         ).ne(0)
         if mask is not None:
             allowed = mask[:, 0]
-            allowed = allowed if allowed.dtype == torch.bool else allowed == 0
+            allowed = allowed if allowed.dtype == torch.bool else allowed > torch.finfo(allowed.dtype).min
             selected = selected & allowed
         scores = torch.cat([q0, qr], -1) @ keys.transpose(-2, -1) * self.scaling
         if mask is not None:
