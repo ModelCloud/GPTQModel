@@ -130,6 +130,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [KronQ bidirectional incoherence quantization](kronq.md)
 - [OWQ outlier-aware weak-column quantization](owq.md)
 - [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
+- [SliM-LLM salience-driven mixed-precision quantization](slim-llm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [AffineQuant equivalent affine transformation](affinequant.md)

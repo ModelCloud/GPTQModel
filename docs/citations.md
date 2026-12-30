@@ -25,6 +25,7 @@
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [Reference implementation](https://github.com/xvyaward/owq) · [OWQ guide](owq.md)
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
+* **SliM-LLM** by Wei Huang, Haotong Qin, Yangdong Liu, Yawei Li, Qinshuo Liu, Xianglong Liu, Luca Benini, Michele Magno, Shiming Zhang, and Xiaojuan Qi introduced salience-determined bit allocation (SBA) and salience-weighted quantizer calibration (SQC) for mixed-precision LLM quantization. GPT-QModel independently implements the method and defines its own `slim-llm-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2405.14917v2) · [Reference implementation](https://github.com/Aaronhuang-778/SliM-LLM) · [SliM-LLM guide](slim-llm.md)
 * **SpQR** by Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh introduced a sparse-quantized representation for near-lossless LLM weight compression. GPT-QModel independently implements the method and defines its own `spqr-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2306.03078) · [Reference implementation](https://github.com/Vahe1994/SpQR) · [SpQR guide](spqr.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **AAAC** by Beshr IslamBouli and David Jin introduced activation-aware adaptive codebook quantization with two shared codebooks selected per weight group. GPT-QModel independently implements the published algorithm and defines its own `aaac-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2605.08692v2) · [GPT-QModel guide](aaac.md)
@@ -134,6 +135,16 @@
   pages={23901--23923},
   year={2024},
   url={https://proceedings.mlr.press/v235/kim24f.html}
+}
+
+# SliM-LLM
+@inproceedings{huang2025slimllm,
+  title={{SliM-LLM}: Salience-Driven Mixed-Precision Quantization for Large Language Models},
+  author={Huang, Wei and Qin, Haotong and Liu, Yangdong and Li, Yawei and Liu, Qinshuo and Liu, Xianglong and Benini, Luca and Magno, Michele and Zhang, Shiming and Qi, Xiaojuan},
+  booktitle={Proceedings of the 42nd International Conference on Machine Learning},
+  pages={25672--25692},
+  year={2025},
+  url={https://proceedings.mlr.press/v267/huang25aa.html}
 }
 
 # SpQR
