@@ -450,7 +450,7 @@ from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
-from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
+from .definitions.vit_msn import ViTFeaturesQModel, ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
@@ -1397,6 +1397,8 @@ def select_model_definition(model_type: str, config) -> type:
         return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
         return dpt_definition(getattr(config, "architectures", None))
+    if model_type == "vit" and getattr(config, "architectures", None) == ["ViTModel"]:
+        return ViTFeaturesQModel
     if model_type == "data2vec-vision":
         return data2vec_vision_definition(getattr(config, "architectures", None))
     if model_type == "beit":

@@ -29,6 +29,7 @@ from gptqmodel.models.ports.ijepa.configuration import IJepaConfig
 from gptqmodel.models.ports.ijepa.modeling import IJepaModel
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
+from gptqmodel.models.ports.vit.features import ViTModel
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
 from gptqmodel.models.ports.vit_msn.checkpoint import checkpoint_key as msn_key
 from gptqmodel.models.ports.vit_msn.configuration import ViTMSNConfig
@@ -63,11 +64,12 @@ _VARIANTS = pytest.mark.parametrize(
         (Data2VecVisionConfig, Data2VecVisionForImageClassification, data2vec_vision_key, "data2vec_vision.", "logits"),
         (Data2VecVisionConfig, Data2VecVisionModel, data2vec_vision_key, "", "last_hidden_state"),
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
+        (ViTConfig, ViTModel, msn_key, "", "pooler_output"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (IJepaConfig, IJepaModel, msn_key, "", "last_hidden_state"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "deit", "ijepa", "vit_msn"],
+    ids=["beit", "data2vec_vision", "data2vec_features", "vit", "vit_features", "deit", "ijepa", "vit_msn"],
 )
 
 
@@ -185,6 +187,8 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
 def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
+    if model_cls is ViTModel:
+        options = {"architectures": ["ViTModel"]}
     dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
     if model_cls is Data2VecVisionModel:
         with torch.no_grad():

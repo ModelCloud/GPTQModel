@@ -19,3 +19,12 @@ class ViTMSNQModel(ViTQModel):
     calibration_device_modules = ("embedder",)
     lm_head = "final_layernorm"
     module_tree = ViTQModel.module_tree[1:]
+
+
+class ViTFeaturesQModel(ViTMSNQModel):
+    loader = DecoderCheckpointLoader(
+        config_class=ViTQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.vit.features.ViTModel",
+        processor_class=ViTQModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )
