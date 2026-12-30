@@ -3943,6 +3943,124 @@ to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
 measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
 not run.
 
+## Paro and SINQ wide row-chunked reductions
+
+The [Paro dense fallback weight tiles](#paro-dense-fallback-weight-tiles) and
+the [SINQ tiled decoder](sinq.md#tiled-decode-flow) bound the reconstructed
+weight plane, but their wide reductions still materialized the full
+compute-dtype activation and product planes for the whole flattened batch. A
+2048-row prefill on a 4096x14336 Paro layer produced a 112 MiB FP32 product,
+and a 16384-row SINQ decode materialized a full FP32 activation copy before
+the first output tile. Both scales grew with the batch instead of the tile
+policy.
+
+`ParoLinear._dense_matmul_for_dtype`, `ParoLinear._dense_matmul_tiled`,
+`ParoLinear._forward_dense_batch`, `ParoLinear._forward_dense_batch_tiled`,
+`ParoTritonLinear._forward_triton_dense` and `SinqLinear._forward_tiled`
+(inference path) now write the wide reduction in bounded row chunks into one
+preallocated activation-dtype output. The tiled Paro path halves its row batch
+when the batch is large enough, SINQ casts each activation row chunk per
+output-column tile, and the Triton dense epilogue chunks the FP32 product only
+above its row and output-byte gates. No scratch survives the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full activation and product planes"]
+        X1["x: M x K, activation dtype"] --> C1["cast whole activation to FP32"]
+        C1 --> M1["torch.mm: M x N FP32 product"]
+        W1["dequantized weight or column tile"] --> M1
+        M1 --> B1["add bias and cast whole output"]
+        S1["SINQ: x: M x K"] --> C2["cast whole activation to FP32"]
+        C2 --> M2["torch.mm per output-column tile"]
+        M2 --> P1["full M x tile FP32 product"]
+        P1 --> O1["copy into visible output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row chunks into one preallocated output"]
+        X2["x: M x K, activation dtype"] --> G{"row chunk beneficial and bias 1D?"}
+        G -- "No" --> F["full-width fast path"]
+        G -- "Yes" --> E["torch.empty: M x N activation dtype"]
+        E --> R["for row_start in range(0, rows, chunk_rows)"]
+        R --> C3["cast chunk rows to FP32"]
+        C3 --> M3["torch.mm chunk x weight"]
+        W2["dequantized weight or column tile"] --> M3
+        M3 --> B2["add bias in FP32"]
+        B2 --> P2["copy chunk into output rows"]
+        P2 --> N{"more row chunks?"}
+        N -- "Yes" --> R
+        N -- "No" --> D["return activation-dtype output"]
+        G -- "grad or 2D bias" --> F
+    end
+    classDef fallback fill:#fef3c7,stroke:#b45309,color:#78350f
+    class F fallback
+```
+
+`paro_row_chunk_rows` derives the chunk from the combined per-row activation
+and product width (`in_features + out_features` or the tile width) so the
+estimated peak is strictly lower than the full-plane path; otherwise the
+existing full-width path runs unchanged. The Triton wide epilogue checks the
+same trade-off in `_wide_row_chunk_rows`.
+
+| Path | Chunk budget | Minimum rows | Gate |
+| --- | --- | --- | --- |
+| `ParoLinear._dense_matmul_for_dtype` | 24 MiB GPU / 128 MiB CPU | 256 GPU / 1024 CPU | `chunk_rows < rows`, estimated scratch smaller, bias `None` or 1D |
+| `ParoLinear._dense_matmul_tiled` | halves the row batch | 1024 GPU / 2048 CPU | rows at or above the floor |
+| `ParoLinear._forward_dense_batch` | 8 MiB | 256 | `chunk_rows < rows`, estimated scratch smaller, bias `None` or 1D |
+| `ParoLinear._forward_dense_batch_tiled` | 8 MiB per column tile | 256 | chunked whenever the row chunk is smaller |
+| `ParoTritonLinear._forward_triton_dense` | 64 MiB, at most four chunks | 64 | rows at least 2048, full FP32 product at least 64 MiB, chunked peak lower |
+| `SinqLinear._forward_tiled` | 8 MiB CUDA / 16 MiB CPU | 1 | inference path; autograd keeps the concatenated full plane |
+
+Measured on RTX 4090 (SM 8.9, GPU 3), torch 2.15.0+cu132, Triton 3.9.0 with
+`CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. python scripts/bench_qlinear_row_chunk_memory.py --cuda-only --rounds 6 --iters 5 --warmup 2`.
+Both arms run in the same process with interleaved rounds; the A/A self-check
+reported 1.00x with a 3.0% noise floor. The GPU was shared with other agents
+and was otherwise idle during the run.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Change (MiB) | Latency after / before |
+| --- | ---: | ---: | ---: | ---: |
+| Paro dense non-tiled 2048x8192, rows 2048 | 152.16 | 128.14 | -24.02 | 0.97x (at noise floor) |
+| Paro dense tiled 4096x14336, rows 2048 | 192.18 | 160.18 | -32.00 | 0.96x |
+| Paro batch tiled 4096x14336, rows 2048 | 129.05 | 105.05 | -24.00 | 1.06x |
+| Paro Triton dense 4096x14336, rows 2048 | 225.00 | 197.00 | -28.00 | 1.06x |
+| SINQ uniform 4096x4096, rows 2048 | 62.28 | 36.78 | -25.50 | 1.04x |
+| SINQ uniform 4096x4096, rows 8192 | 212.28 | 84.78 | -127.50 | 0.90x |
+
+CPU measurements use the `TorchDispatchMode` live-storage probe with the input
+activation ignored and `--threads 4` to damp shared-host contention. On the
+loaded host the default-thread timings varied by more than 100%; the pinned
+run reported:
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency after / before |
+| --- | ---: | ---: | ---: |
+| SINQ uniform 512x512, rows 16384 | 81.14 | 49.14 | 1.04x (within 5.7% noise) |
+| Paro dense tiled 128x256, rows 2048 | 3.08 | 2.08 | 0.84x |
+
+The regression tests live in
+[tests/kernels/test_qlinear_row_chunk_memory.py](../tests/kernels/test_qlinear_row_chunk_memory.py).
+They compare Paro dense, tiled, batch and Triton outputs against an independent
+FP64 packed-code oracle and compare SINQ against an FP64 decoded-weight
+oracle; row-chunked results stay within 1-2 FP16 ULP or 2-4 BF16 ULP of the
+unchunked path, and the FP64 oracle error is unchanged or slightly smaller.
+Peak-memory assertions cover Paro dense non-tiled, dense tiled, batch tiled,
+Triton wide, SINQ CPU and SINQ CUDA. On the unmodified base commit, seven
+memory-bound tests fail at the intended peaks: Paro dense non-tiled 152.1 MiB
+(limit 140), dense tiled 120.2 MiB (limit 108), batch tiled 104.1 MiB (limit
+92), Triton wide 97.0 MiB (limit 88), SINQ CPU 80.3 MiB (limit 60), SINQ CUDA
+68.2 MiB (limit 50) and Paro dense tiled CPU 3.1 MiB (limit 2.5); the nine
+oracle/parity tests pass on the base.
+
+Limitations: row chunking changes the FP32 GEMM M dimension, so it is not
+bitwise identical to the unchunked path even though column tiling remains
+bitwise. The Paro Triton dense plan still materializes one full activation-dtype
+weight for rows above 64 when the weight is below the tile threshold. The
+Paro dense tiled CPU path trades 16% latency for a 1 MiB reduction on a
+128x256 layer, and SINQ at 8192 rows is about 10% slower at the 8 MiB chunk
+budget. The GPU numbers cover SM 8.9 only; CPU numbers ran on the shared host
+with four Torch threads.
+
 ## GPTQ quantization block scratch
 
 Plain GPTQ quantizes one working projection at a time, but the block pass used
@@ -8505,10 +8623,14 @@ Scratch contract:
   bias, and the per-layer Stream-K locks buffer remain retained.
 - BitBLAS forward staging casts and bias additions are local to the call; the
   adapter path still receives `x` in the module dtype.
-- SINQ's tiled inference forward writes each rounded tile into the visible
-  output; it does not retain a full compute-dtype output or a tile cache. The
-  autograd path keeps the concatenated reduction. The tile decoder keeps only
-  one bounded tile of zero-point and scale scratch.
+- SINQ's tiled inference forward casts and multiplies the activation in bounded
+  row chunks, then writes each rounded chunk into the visible output; it does
+  not retain a full compute-dtype activation, output or tile cache. The
+  autograd path keeps the concatenated full-plane reduction. The tile decoder
+  keeps only one bounded tile of zero-point and scale scratch.
+- Paro's wide dense fallbacks (dense matmul, tiled matmul, batch fallback and
+  Triton dense epilogue) bound the FP32 activation and product planes by row
+  chunks above their row and byte gates; no chunk scratch survives the call.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is

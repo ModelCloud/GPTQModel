@@ -377,7 +377,11 @@ represent, and the NF4/NF3 codebooks have no affine kernel at all. Both use
 tile's block scale, reduce the tile in FP32 or FP64, add the stored bias once
 to the completed reduction, and round once to the activation dtype.
 `DECODE_TILE_VALUES` bounds the decoded tile (default `1 << 20` FP32 values,
-about 4 MiB); a final tile may be narrower.
+about 4 MiB); a final tile may be narrower. On the inference path the
+activation is also cast and multiplied in row chunks bounded by
+`DECODE_ACT_CHUNK_BYTES` (8 MiB on CUDA, `DECODE_ACT_CHUNK_BYTES_CPU` 16 MiB on
+CPU), and each chunk product is copied straight into the visible output. See
+[Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions).
 
 ```mermaid
 flowchart TD
@@ -454,6 +458,7 @@ instead of `in_features * out_features`.
 | Weight materialization | One full `[in, out]` FP32 decode per forward | One `[in, tile]` FP32 decode per tile, released after its reduction |
 | Column scale | Folded into the full weight by `effective_weight` | Folded into each tile; a 2D tile crossing a row block applies each block's row |
 | Reduction | `linear_wide_bias` over the full weight | `torch.mm` per tile; the inference path writes each tile into the visible output |
+| Activation and product planes | Full compute-dtype activation cast and full `rows x tile` product per tile | Inference casts activation rows and writes row chunks bounded by `DECODE_ACT_CHUNK_BYTES` / `DECODE_ACT_CHUNK_BYTES_CPU`; autograd keeps the full plane |
 | Bias and rounding | Bias added in FP32, one cast to the activation dtype | Bias and rounding stay in the compute dtype per tile on the inference path; autograd concatenates first and adds the bias once |
 
 Old flow:
@@ -476,10 +481,14 @@ flowchart LR
     C -- "yes" --> D["_decode_weight_tile: unpack only start to stop"]
     D --> E["fold zeros, scales and codebook levels in place"]
     E --> F["_apply_column_scale: 1D or per row block"]
-    F --> G["torch.mm; release the tile"]
-    G --> H{"autograd tracked?"}
-    H -- "yes" --> I["append the wide product"]
-    H -- "no" --> J["add bias slice; copy to visible output"]
+    F --> G{"autograd tracked?"}
+    G -- "yes" --> I["torch.mm on the full activation; append the wide product"]
+    G -- "no" --> RC["_decode_row_chunk_rows: DECODE_ACT_CHUNK_BYTES / row bytes"]
+    RC --> RC1["for each row chunk: cast activation rows, torch.mm"]
+    RC1 --> RC2["add bias slice; copy chunk into visible output"]
+    RC2 --> RC3{"more row chunks?"}
+    RC3 -- "yes" --> RC1
+    RC3 -- "no" --> J["release the weight tile"]
     I --> C
     J --> C
     C -- "no" --> K["grad path: concat products, add bias once, round once"]
@@ -667,7 +676,9 @@ before casting the weight. The dense fallback folds in FP32 or FP64 and
 uses the activation dtype for the weight only when the folded range fits. 2D tiling
 and the NF4/NF3 codebook path use `_forward_tiled`: each bounded
 output-column tile is decoded and scaled in FP32, reduced in FP32 or FP64,
-and the stored bias is added once before the single output round. Bias is
+and the stored bias is added once before the single output round. On the
+inference path the activation is cast in bounded row chunks per output-column
+tile instead of materializing the whole FP32 activation plane. Bias is
 added in the wide reduction and the output is rounded to the input dtype.
 `SinqLinear.effective_weight` returns the same reconstruction for in-memory
 dequantization. `gptqmodel.utils.model_dequant.dequantize_model` also reconstructs

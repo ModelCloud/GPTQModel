@@ -190,15 +190,15 @@ flowchart TD
     N2 --> N3["cast once to activation dtype"]
     P --> P1{"Weight > 64 MiB and rows tileable?"}
     P1 -- "No" --> P2["dequantize weight at activation dtype"]
-    P2 --> P3["torch.mm out_dtype=float32, release weight"]
+    P2 --> P3["row-chunked torch.mm out_dtype=float32, release weight"]
     P3 --> P4["in-place FP32 bias add, cast once"]
     P1 -- "Yes" --> P5["for each output-column tile"]
-    P5 --> P6["dequantize tile, mm, add bias slice, copy into output"]
+    P5 --> P6["dequantize tile, row-chunked mm, bias slice, copy into output"]
     D --> D1{"Grad required?"}
     D1 -- "Yes" --> D2["linear_wide_bias autograd path"]
     D1 -- "No" --> D3{"FP32 weight > 64 MiB and rows tileable?"}
     D3 -- "No" --> D4["dequantize full compute-dtype weight, mm, release, bias add, cast"]
-    D3 -- "Yes" --> D5["for each output-column tile: dequantize, mm, bias slice, copy"]
+    D3 -- "Yes" --> D5["for each output-column tile: dequantize, row-chunked mm, bias slice, copy"]
 ```
 
 | Path | Old transient peak | Current transient peak |
@@ -209,6 +209,7 @@ flowchart TD
 | Dense fallback (`_dense_matmul_for_dtype`, inference) | FP32 reconstructed weight held through the bias add and cast | FP32 reconstructed weight released after the matmul; bias added in place into the FP32 result; training keeps the autograd `linear_wide_bias` path |
 | Triton dense plan with FP32 scales | Full FP32 weight, then a full FP16/BF16 copy | Kernel writes the activation dtype directly; one activation-width weight, or bounded tiles above 64 MiB |
 | Triton dense plan with another dtype mismatch | Full source-dtype weight, then a full target-dtype copy | 32 MiB source-dtype decode tiles stream into one target-dtype buffer |
+| Wide row batches in the dense fallbacks | Full FP32 activation and product planes for every flattened row | Bounded row chunks written into one preallocated activation-dtype output; see [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions) |
 
 Each in-place epilogue is bitwise identical to the previous out-of-place
 expression because it performs the same FP32 addition before the single
@@ -216,7 +217,10 @@ activation-dtype cast.  The tests in
 `tests/kernels/test_paro_memory.py` compare the dense fallback to an
 independent packed-code oracle and the epilogues to their out-of-place forms,
 and assert peak-memory bounds for the dense-batch, native-bias and Triton
-dense paths.
+dense paths.  Row chunking changes the FP32 GEMM M dimension, so its outputs
+can differ from the unchunked path by a few FP16/BF16 ULP; the FP64 oracle gate
+and parity bounds are recorded in
+[tests/kernels/test_qlinear_row_chunk_memory.py](../tests/kernels/test_qlinear_row_chunk_memory.py).
 
 ### Dense fallback tiling and kernel contract
 
@@ -238,16 +242,25 @@ releases the reconstructed weight before the output cast for `rows >= 512`.
 with `0 <= col_start <= col_stop <= out_features`; a full-range call is
 bitwise identical to the pre-change kernel.
 
+Long row batches also bound the activation and product planes. Above 1024 rows
+on CUDA (2048 on CPU), `_dense_matmul_tiled` halves the row batch;
+`_dense_matmul_for_dtype` uses `paro_row_chunk_rows` with a 24 MiB GPU / 128
+MiB CPU budget, and `_forward_dense_batch` (tiled or not) uses an 8 MiB chunk
+budget. `_forward_triton_dense` chunks its FP32 product only for batches of at
+least 2048 rows whose full product exceeds 64 MiB, at most four chunks of
+64 MiB. See
+[Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions).
+
 | Contract field | Dense fallback and column-range decode |
 | --- | --- |
 | Operation | Dequantize packed INT4 AWQ weights (`qweight`, `qzeros`, `scales`) and compute `y = x W + bias`; optional output-column range decodes only the selected tile columns from the full packed operands |
 | Regimes | Decode rows 1-16 and prefill rows 512-2048+; shapes 2048x8192, 4096x14336, 8192x8192, 8192x28672; 4-bit weights, group sizes 32/64/128/-1 for Triton decode, 128/32 for the tests; FP16 and BF16 activations, FP16/BF16/FP32 scales and bias |
-| Dispatch domain | `ParoLinear._dense_matmul_for_dtype` and `_forward_dense_batch` inference when no differentiable operand requires grad, `bits == 4`, bias is `None` or 1D, and reconstructed weight exceeds 64 MiB; `ParoTritonLinear._forward_triton_dense` when the Triton plan selects dense and rows are at most 64 for tiling; fallback to full-weight path below the threshold or when a guard fails; autograd uses `linear_wide_bias` |
+| Dispatch domain | `ParoLinear._dense_matmul_for_dtype` and `_forward_dense_batch` inference when no differentiable operand requires grad, `bits == 4`, bias is `None` or 1D, and reconstructed weight exceeds 64 MiB; `ParoTritonLinear._forward_triton_dense` when the Triton plan selects dense and rows are at most 64 for tiling; long batches additionally row-chunk the activation and product planes; fallback to full-weight path below the threshold or when a guard fails; autograd uses `linear_wide_bias` |
 | Layouts | `qweight`/`qzeros` are contiguous `int32` `[in_features, out_features/8]`; `scales` is `[in_features/group_size, out_features]`; output is contiguous `[..., out_features]` in the activation dtype; no auto padding or post-init repack |
-| Numerics | FP32 reconstruction and reduction for the compute-dtype dense fallback; activation-dtype reconstructed tiles with FP32 `torch.mm` output for the batch and Triton fallbacks; bias added in FP32 before one activation-dtype cast; tiled results are bitwise identical to the full path for the same input; FP64 oracle gate is 2e-3 relative/absolute |
+| Numerics | FP32 reconstruction and reduction for the compute-dtype dense fallback; activation-dtype reconstructed tiles with FP32 `torch.mm` output for the batch and Triton fallbacks; bias added in FP32 before one activation-dtype cast; column tiles preserve the reduction order and are bitwise identical to the full path when the row batch is unchanged; row-chunked wide reductions change the FP32 GEMM M dimension and stay within 1-2 FP16 ULP or 2-4 BF16 ULP of the unchunked path; FP64 oracle gate is 2e-3 relative/absolute |
 | Determinism | Fixed ascending tile order, no atomics; repeated runs are bitwise identical and independent of tile launch scheduling |
 | Arch coverage | Run on SM 8.9 (RTX 4090) and SM 12.0 (RTX 5090), torch 2.15.0+cu132, Triton 3.9.0; ROCm and other architectures were not run |
-| Resources | Transient weight tiles bounded by 64 MiB compute / 64 MiB and 32 MiB activation budgets and 4096-column batch cap; 32 MiB streamed mismatch tiles; no persistent scratch or weight cache |
+| Resources | Transient weight tiles bounded by 64 MiB compute / 64 MiB and 32 MiB activation budgets and 4096-column batch cap; 32 MiB streamed mismatch tiles; row chunks bounded by 24 MiB GPU / 128 MiB CPU compute, 8 MiB batch and 64 MiB Triton budgets; no persistent scratch or weight cache |
 | Runtime contract | Shape and row-count decisions only, no host sync or data-dependent branch; existing graph-capture and stream behaviour unchanged; dense fallback is eager |
 | Selectability | `backend=BACKEND.PARO` or `BACKEND.PARO_TRITON` selects the module; full-weight fallback is selected below 64 MiB or when the tile predicate is false; no environment switch is added |
 
