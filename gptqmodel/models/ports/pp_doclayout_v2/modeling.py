@@ -133,14 +133,14 @@ class PPDocLayoutV2ForObjectDetection(RTDetrV2ForObjectDetection):
     def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
         outputs = super().forward(pixel_values, pixel_mask=pixel_mask, labels=labels, return_dict=True)
         scores, classes = outputs.logits.sigmoid().max(-1)
-        mask = scores > scores.new_tensor(self.config.class_thresholds)[classes]
+        mask = scores >= scores.new_tensor(self.config.class_thresholds)[classes]
         # Match the released query permutation, including the unselected tail.
         indices = mask.int().argsort(dim=-1, descending=True)
         active = mask.gather(1, indices)
         for key in ("logits", "pred_boxes"):
             value = outputs[key]
             outputs[key] = value.gather(1, indices.unsqueeze(-1).expand_as(value))
-        corners = center_to_corners_format(outputs.pred_boxes) * 1000
+        corners = (center_to_corners_format(outputs.pred_boxes) * 1000).clamp_(0.0, 1000.0)
         order = classes.new_tensor(self.config.class_order)[classes.gather(1, indices) * active]
-        order_logits = self.reading_order(corners * active.unsqueeze(-1), order, active)
+        order_logits = self.reading_order(corners * active.unsqueeze(-1), order, mask)
         return PPDocLayoutV2DetectionOutput(**outputs, order_logits=order_logits)

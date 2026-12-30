@@ -333,3 +333,60 @@ def test_layout_v4_successor_links_keep_chains_together_and_break_cycles():
     successor[1, 4] = 6
     successor[4, 3] = 2
     assert _reading_ranks(relative, successor).argsort().tolist() == [0, 2, 3, 1, 4]
+
+
+def _layout_v2_reference_pair(thresholds):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from gptqmodel.models.ports.pp_doclayout_v2.configuration import PPDocLayoutV2Config
+    from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObjectDetection
+
+    settings = {**_release_config(PPDocLayoutV2ForObjectDetection), "num_queries": 12, "class_thresholds": thresholds}
+    with torch.random.fork_rng():
+        torch.manual_seed(4)
+        reference_config = transformers.PPDocLayoutV2Config(**settings)
+        reference_config._attn_implementation = "eager"
+        reference = transformers.PPDocLayoutV2ForObjectDetection(reference_config).eval()
+    local = PPDocLayoutV2ForObjectDetection(
+        PPDocLayoutV2Config(**settings, attn_implementation="eager")
+    ).eval()
+    mapped = {layout_key(name): value for name, value in reference.state_dict().items()}
+    local.load_state_dict(
+        {name: value for name, value in mapped.items() if name in local.state_dict()},
+        strict=False,
+    )
+    return reference, local
+
+
+def _zero_layout_heads(model):
+    for module in model.model.decoder.class_embed:
+        for parameter in module.parameters():
+            parameter.data.zero_()
+    for module in model.model.decoder.bbox_embed:
+        for parameter in module.parameters():
+            parameter.data.zero_()
+
+
+@torch.inference_mode()
+def test_layout_v2_includes_probabilities_equal_to_threshold():
+    reference, local = _layout_v2_reference_pair([0.5] * 25)
+    _zero_layout_heads(reference)
+    _zero_layout_heads(local)
+    pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+    assert (actual.order_logits > -9999).sum() == (expected.order_logits > -9999).sum() == 132
+
+
+@torch.inference_mode()
+def test_layout_v2_clamps_reading_order_boxes():
+    reference, local = _layout_v2_reference_pair([0.0] * 25)
+    for model in (reference, local):
+        _zero_layout_heads(model)
+        for head in model.model.decoder.bbox_embed:
+            head.layers[-1].bias.data.copy_(torch.tensor([0.5, 0.5, 2.0, 2.0]))
+    pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=0, rtol=0)
