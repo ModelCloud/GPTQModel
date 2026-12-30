@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize VideoMAE classifier encoder blocks."""
+"""Quantize VideoMAE encoder blocks."""
+
+from dataclasses import replace
 
 from ...utils.model import MODALITY
 from ..local import LocalModelLoader
@@ -20,3 +22,20 @@ class VideoMAEQModel(ViTQModel):
     modality = [MODALITY.VIDEO_CLASSIFICATION]
     calibration_device_modules = ("videomae.embedder",)
     module_tree = ["videomae", *ViTQModel.module_tree[1:]]
+
+
+class VideoMAEPreTrainingQModel(VideoMAEQModel):
+    loader = replace(
+        VideoMAEQModel.loader,
+        model_class="gptqmodel.models.ports.videomae.modeling.VideoMAEForPreTraining",
+    )
+    modality = [MODALITY.MASKED_VIDEO_MODELING]
+    lm_head = "decoder.prediction"
+
+
+def videomae_definition(architectures):
+    if architectures and list(architectures) == ["VideoMAEForPreTraining"]:
+        return VideoMAEPreTrainingQModel
+    if architectures and list(architectures) != ["VideoMAEForVideoClassification"]:
+        raise ValueError("Unsupported VideoMAE architecture")
+    return VideoMAEQModel

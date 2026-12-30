@@ -272,6 +272,11 @@ def local_model_loader_for_config(payload):
 
         return dinov2_definition(payload["model_type"], payload.get("architectures")).loader
 
+    if payload.get("model_type") == "videomae":
+        from .definitions.videomae import videomae_definition
+
+        return videomae_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
 

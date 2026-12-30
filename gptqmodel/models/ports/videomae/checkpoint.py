@@ -4,6 +4,17 @@ from ..vit.checkpoint import checkpoint_key as vit_key
 
 
 def checkpoint_key(name):
+    if name.startswith("decoder.decoder_layers."):
+        block = checkpoint_key("videomae.encoder.layer." + name.removeprefix("decoder.decoder_layers."))
+        return "decoder." + block.removeprefix("videomae.encoder.")
+    if name == "mask_token":
+        return "decoder.mask_embedding"
+    if name == "encoder_to_decoder.weight":
+        return "decoder.input_projection.weight"
+    if name.startswith("decoder.norm."):
+        return "decoder.final_layernorm." + name.removeprefix("decoder.norm.")
+    if name.startswith("decoder.head."):
+        return "decoder.prediction." + name.removeprefix("decoder.head.")
     if name.startswith("videomae."):
         path = name.removeprefix("videomae.")
         path = path.replace(".attention.attention.q_bias", ".attention.attention.query.bias")

@@ -4116,6 +4116,7 @@ def check_requires_version(requires_version, current_version):
 
 class MODALITY(str, Enum):
     TEXT = "text"
+    MASKED_VIDEO_MODELING = "masked_video_modeling"
     VIDEO_CLASSIFICATION = "video_classification"
     IMAGE_CLASSIFICATION = "image_classification"
     MASKED_IMAGE_MODELING = "masked_image_modeling"
