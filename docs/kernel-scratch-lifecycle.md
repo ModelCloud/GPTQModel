@@ -10035,8 +10035,8 @@ bias and gate stages.  `selective_state_update` drops `dA` before allocating
 All of these paths remain bitwise identical to the previous full-plane
 implementation for the measured CPU and CUDA cases, including complex
 selective scan and indexed state updates.  The scratch limits are covered by
-`tests/test_hf_kernels_scratch.py` (16 nodes on CPU and CUDA; 14 memory-bound
-nodes fail on the base commit and all 16 pass after the change).
+`tests/test_hf_kernels_scratch.py` (22 nodes on CPU and CUDA; 18 memory-bound
+nodes fail on the base commit and all 22 pass after the change).
 
 Measured with `scripts/bench_hf_kernels_scratch.py` on an NVIDIA GeForce RTX
 4090 (48 GiB, idle shared host), torch 2.15.0+cu132, FP32, `--length 1024

@@ -210,25 +210,55 @@ def test_selective_scan_inputs_unchanged_and_parity_with_bias_d_z(device):
 
 
 @pytest.mark.parametrize("device", _DEVICES)
+def test_selective_scan_complex_parity_with_variable_groups(device):
+    torch.manual_seed(21)
+    batch, dim, length, dstate = 1, 16, 24, 4
+    u = torch.randn(batch, dim, length, device=device)
+    delta = torch.randn(batch, dim, length, device=device) * 0.05
+    A = torch.complex(
+        torch.randn(dim, dstate, device=device) * 0.05,
+        torch.randn(dim, dstate, device=device) * 0.05,
+    )
+    B = torch.randn(batch, dstate, 2 * length, device=device) * 0.05
+    C = torch.randn(batch, dstate, 2 * length, device=device) * 0.05
+
+    out, last_state = selective_scan_ref(
+        u, delta, A, B, C, return_last_state=True
+    )
+    expected = _selective_scan_reference(u, delta, A, B, C)
+    assert torch.equal(out, expected)
+    expected_last = A.new_zeros((batch, dim, dstate))
+    delta_work = delta.float()
+    deltaA = torch.exp(torch.einsum("bdl,dn->bdln", delta_work, A))
+    deltaB_u = torch.einsum(
+        "bdl,bnl,bdl->bdln", delta_work, _complex_from_pairs(B), u.float()
+    )
+    for idx in range(length):
+        expected_last = deltaA[:, :, idx] * expected_last + deltaB_u[:, :, idx]
+    assert torch.equal(last_state, expected_last)
+
+
+@pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("use_indices", [False, True])
-def test_selective_state_update_scratch_and_bitwise_reference(device, use_indices):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_selective_state_update_scratch_and_bitwise_reference(device, use_indices, dtype):
     torch.manual_seed(3)
     batch, nheads, headdim, dstate, ngroups = 16, 8, 32, 8, 2
     state = torch.randn(batch, nheads, headdim, dstate, device=device)
-    x = torch.randn(batch, nheads, headdim, device=device)
-    dt = torch.randn(batch, nheads, headdim, device=device) * 0.05
+    x = torch.randn(batch, nheads, headdim, device=device, dtype=dtype)
+    dt = torch.randn(batch, nheads, headdim, device=device, dtype=dtype) * 0.05
 
     A = torch.randn(nheads, headdim, dstate, device=device) * 0.05
 
-    B = torch.randn(batch, ngroups, dstate, device=device) * 0.05
+    B = torch.randn(batch, ngroups, dstate, device=device, dtype=dtype) * 0.05
 
-    C = torch.randn(batch, ngroups, dstate, device=device) * 0.05
+    C = torch.randn(batch, ngroups, dstate, device=device, dtype=dtype) * 0.05
 
-    D = torch.randn(nheads, headdim, device=device)
+    D = torch.randn(nheads, headdim, device=device, dtype=dtype)
 
-    z = torch.randn(batch, nheads, headdim, device=device)
+    z = torch.randn(batch, nheads, headdim, device=device, dtype=dtype)
 
-    dt_bias = torch.randn(nheads, headdim, device=device) * 0.05
+    dt_bias = torch.randn(nheads, headdim, device=device, dtype=dtype) * 0.05
 
     indices = torch.arange(batch, dtype=torch.int32, device=device).flip(0) if use_indices else None
 
