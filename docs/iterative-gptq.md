@@ -1,0 +1,122 @@
+# Iterative-GPTQ
+
+[Documentation index](README.md) · [Preprint](https://doi.org/10.5281/zenodo.25743846) · [Reference code](https://github.com/bryanzhang/Iterative-GPTQ)
+
+Iterative-GPTQ refines a symmetric GPTQ solution independently for each output
+row. It fits the scales of all groups in the row together, keeping cross-group
+correlations. It spends extra time during quantization and adds no iterative
+work to inference. Export settings can still change which kernel a runtime selects.
+
+## Configuration
+
+```python
+from gptqmodel import GPTQConfig, IterativeGPTQConfig
+
+config = GPTQConfig(
+    bits=4,
+    group_size=128,
+    sym=True,
+    act_group_aware=True,
+    desc_act=False,
+    iterative_gptq=IterativeGPTQConfig(max_rounds=None, export_mode="mirror"),
+)
+```
+
+Pass this configuration to the usual calibrated GPTQ workflow.
+`iterative_gptq=True` uses the same defaults. Omitting the option or setting
+`max_rounds=0` runs plain GPTQ. A cap of 1 only refits the initial scales.
+A larger cap includes the first fit and counts attempted rounds. With
+`None`, rejection ends the search separately for each row. A dynamic rule
+can set `iterative_gptq` to `None` to skip refinement for a projection.
+
+Use W3 or W4, complete contiguous groups of 128, dynamic group fitting,
+group-aware ordering, and a linear layer on a device with FP64 support
+(CPU or CUDA). Both modes use symmetric initialization. Asymmetric starting
+grids, global activation order, static groups, padding and simultaneous solver
+refinements such as JointQ are unsupported. Use GPTQ or GPTQ v2 storage.
+Mid-quantization checkpoint recovery is unavailable for this refinement.
+
+## Choosing an export mode
+
+| Mode | Saved `sym` | Behavior for a negative scale |
+| --- | --- | --- |
+| `"mirror"` (default) | `false` | Reflect both the code and zero point. Reconstructed weights are unchanged. Select a backend that reads per-group zero points. |
+| `"symmetric"` | `true` | Keep the midpoint. Negate the centered codes and re-evaluate any unrepresentable endpoint. Useful for kernels requiring symmetric weights. |
+
+For a stored code `q`, zero point `z`, negative scale `s`, and
+`M = 2**bits - 1`, the mirror identity is
+`((M - q) - (M - z)) * abs(s) = (q - z) * s`. The zero point changes
+from 8 to 7 for W4 and from 4 to 3 for W3. Positive scales pass through.
+If any enabled rule uses mirror export, the whole checkpoint declares
+explicit zero points, even for layers that only use the midpoint.
+
+With a fixed midpoint, negating W4 code −8 would require +8, outside
+the range [−8, 7]. For W3 the same issue arises at −4. For an affected
+row the symmetric exporter tries saturation with the current scales and
+saturation with a joint refit, keeping the old positive scale wherever the
+refit returns a negative one. It scores both complete rows after rounding
+the steps to FP16. The best symmetric result starts at the GPTQ solution
+and changes only on strict improvement. This preserves the signed search
+trajectory while providing a valid rollback point. The two modes can
+therefore produce different weights and perplexities.
+
+## Quantization flow
+
+Ordinary GPTQ hands its solution directly to replay and packing. With the
+option enabled, the same warm start feeds the following per-row loop.
+The score is the calibration mean squared output error, computed using
+the original undamped input Gram matrix. Damping affects GPTQ's code
+proposal. The fit uses FP64 and a CPU fallback for singular or out-of-range
+systems. The solver retains the last accepted row on ties.
+
+| Decision | Before, at `fd2308b78` | With this option |
+| --- | --- | --- |
+| Packing policy | [default_pack_backend](https://github.com/ModelCloud/GPTQModel/blob/fd2308b78a402e2fb17d1e2366d2f2d5f574641a/gptqmodel/models/base.py#L3812-L3829) reads the original configuration | `iterative_gptq_storage_config` supplies the saved zero-point policy before backend selection |
+| Solver | [GPTQProcessor dispatch](https://github.com/ModelCloud/GPTQModel/blob/fd2308b78a402e2fb17d1e2366d2f2d5f574641a/gptqmodel/looper/gptq_processor.py#L479-L484) selects GPTQ for an ordinary projection | `clone_gptq_config_for_module` restores symmetric initialization. Enabled projections use `IterativeGPTQ` |
+
+```mermaid
+flowchart TD
+    V{validate_iterative_gptq} -->|Unsupported| X[Raise ValueError]
+    V -->|Valid| A[GPTQ._quantize_guarded]
+    A --> B{Refinement enabled and calibrated?}
+    B -->|No| P[Use original GPTQ handoff]
+    B -->|Yes| F[_fit_scales and round to FP16]
+    F --> D{Strictly lower _row_loss?}
+    D -->|No| E[Stop and keep best exportable row]
+    D -->|Yes| U[Update signed row in _refine_rows]
+    U -->|symmetric| S[_symmetric_candidate]
+    S --> T{Better complete row?}
+    T -->|No| K[Retain previous symmetric row]
+    T -->|Yes| H[Replace symmetric row]
+    U -->|mirror| C{Attempt cap reached?}
+    K --> C
+    H --> C
+    C -->|No| G[_reencode via _FixedGrid]
+    G --> F
+    C -->|Yes| E
+    E --> R[_export_grid and finalize_replay_pack]
+    P --> W[GPTQ replay and packing]
+    R --> W
+    classDef reject fill:#fde2e2,stroke:#982020,color:#461313
+    classDef success fill:#dcfce7,stroke:#166534,color:#062f18
+    class X,K reject
+    class W success
+```
+
+The saved tensors remain `qweight`, `qzeros`, `scales` and `g_idx`.
+For FP16 steps and G128 the unpadded storage per weight is
+`bits + (bits + 16) / 128` bits plus the shared group indices.
+There is no additional sign tensor or inference-time solver.
+Check the selected backend on the target hardware before comparing latency.
+
+## Verification
+
+`tests/test_iterative_gptq_solver.py` checks projected errors against
+direct calibration inputs, endpoint handling, stopping and rollback.
+`tests/test_iterative_gptq_e2e.py` covers model quantization, saving,
+reloading, logits and another save. To isolate the two representations
+on one Torch backend, run
+`PYTHONPATH=. python tests/benchmark/benchmark_iterative_gptq.py`.
+This synthetic benchmark uses exactly representable reflections and reports
+median forward times for one and 128 tokens. It does not benchmark automatic
+kernel selection or end-to-end generation.

@@ -1,0 +1,304 @@
+# SPDX-FileCopyrightText: 2026 Junhao Zhang
+# SPDX-License-Identifier: Apache-2.0
+"""Iterative-GPTQ for symmetric, contiguous groups of 128 inputs.
+
+Adapted from bryanzhang/Iterative-GPTQ (bab63ce, DOI 10.5281/zenodo.25743846).
+This integration uses the upstream GPTQ pass and its replay handoff. Signed
+steps are internal. A candidate must improve after FP16 rounding. Export
+can reflect both integers and zero points or preserve the fixed midpoint.
+"""
+
+import time
+
+import torch
+from torch import nn
+
+from ..utils.fallback import should_use_fallback
+from ..utils.p2p import safe_move_to
+from .gar import compute_global_perm, compute_local_perms
+from .gptq import GPTQ
+from .quantizer import SCALE_STORAGE_FLOOR, WeightGrid
+
+
+_GROUP = 128
+_ROWS = 256
+
+
+def _bounded_solve(matrix, rhs, previous, limit):
+    """Active-set fallback for singular or out-of-box rows, in FP64 on CPU."""
+    matrix = matrix.cpu()
+    rhs = rhs.cpu()
+    x = previous.double().cpu().clamp(-limit, limit)
+    active = torch.zeros_like(x)
+    for _ in range(10 * x.numel() + 10):
+        free = active == 0
+        y = x.clone()
+        if free.any():
+            residual = rhs[free] - matrix[free][:, ~free] @ x[~free]
+            y[free] = torch.linalg.lstsq(matrix[free][:, free], residual, driver="gelsd").solution
+        outside = y.abs() > limit
+        if outside.any():
+            # Walk to the first bound along the feasible segment.
+            indices = outside.nonzero().flatten()
+            bounds = y[indices].sign() * limit
+            alpha = (bounds - x[indices]) / (y[indices] - x[indices])
+            step = alpha.argmin()
+            k = indices[step]
+            x = (x + alpha[step].clamp_min(0) * (y - x)).clamp(-limit, limit)
+            x[k] = bounds[step]
+            active[k] = y[k].sign()
+        else:
+            x = y
+            violation = (matrix @ x - rhs) * active
+            if violation.max() <= 1e-11 * rhs.abs().max().clamp_min(1e-16):
+                return x
+            active[violation.argmax()] = 0
+    raise ArithmeticError("Iterative-GPTQ scale fit did not converge.")
+
+
+def _fit_scales(codes, previous, gram, weight_gram, midpoint):
+    """Solve Bᵀ G B s = Bᵀ G w without forming a dense B for each row."""
+    rows, groups, size = codes.shape
+    basis = codes.double()
+    rhs = (basis * weight_gram.view_as(basis)).sum(-1)
+    system = basis.new_empty(rows, groups, groups)
+    for index, block in enumerate(gram.split(size)):
+        projected = (basis[:, index] @ block).view_as(basis)
+        system[:, index] = (projected * basis).sum(-1)
+    system = (system + system.mT) * 0.5
+    # A zero projected column leaves its step unconstrained.
+    dead = system.diagonal(dim1=1, dim2=2) == 0
+    system.masked_fill_(dead.unsqueeze(1) | dead.unsqueeze(2), 0)
+    system.diagonal(dim1=1, dim2=2).masked_fill_(dead, 1)
+    rhs = torch.where(dead, previous.double(), rhs)
+
+    limit = torch.finfo(torch.float16).max / midpoint
+    steps, info = torch.linalg.solve_ex(system, rhs.unsqueeze(-1))
+    steps = steps.squeeze(-1)
+    bad = (info != 0) | ((steps.abs() > limit) | ~torch.isfinite(steps)).any(1)
+    for row in bad.nonzero().flatten().tolist():
+        steps[row] = _bounded_solve(system[row], rhs[row], previous[row], limit).to(steps.device)
+
+    # A zero after storage rounding would make the next GPTQ grid invalid.
+    sign = torch.where(steps == 0, previous.double(), steps)
+    stored = steps.half().float().abs().clamp_min_(SCALE_STORAGE_FLOOR)
+    return torch.copysign(stored, sign.float())
+
+
+def _export_grid(codes, steps, midpoint):
+    """Emit |s| and z' so the standard packer recovers M-q for s < 0.
+
+    M = 2*midpoint-1. With q' = M-q and z' = M-z the reconstruction is
+    exactly s*(q-z), including q=0. No clipping or re-scoring is necessary.
+    """
+    zeros = midpoint - (steps < 0).float()
+    return (codes * steps.unsqueeze(-1)).flatten(1), steps.abs(), zeros
+
+
+def _row_loss(weight, gram, codes, scales):
+    error = (codes * scales.unsqueeze(-1)).flatten(1).double() - weight
+    return ((error @ gram) * error).sum(1)
+
+
+def _symmetric_candidate(codes, steps, loss, target, gram, weight_gram, midpoint):
+    """Reflect centered codes. Only -midpoint can overflow on reflection."""
+    reflected = torch.where((steps < 0).unsqueeze(-1), -codes, codes)
+    positive = steps.abs()
+    overflow = (reflected == midpoint).any(dim=(1, 2))
+    if overflow.any():
+        # The endpoint +midpoint cannot be stored. Try saturation both
+        # with the current steps and with a joint refit on the changed row.
+        clipped = reflected[overflow].clamp_max_(midpoint - 1)
+        old = positive[overflow]
+        refit = _fit_scales(clipped, old, gram, weight_gram[overflow], midpoint)
+        refit = torch.where(refit > 0, refit, old)
+        original = target[overflow]
+        first = _row_loss(original, gram, clipped, old)
+        second = _row_loss(original, gram, clipped, refit)
+        reflected[overflow] = clipped
+        positive[overflow] = torch.where((second < first).unsqueeze(1), refit, old)
+        loss = loss.clone()
+        loss[overflow] = torch.minimum(first, second)
+    return reflected, positive, loss
+
+
+class _FixedGrid(GPTQ):
+    """Reuse GPTQ's ordering and error feedback, substituting a fixed grid."""
+
+    def prepare_block_grid(self, weight, hessian=None, correction=None, *, fit_whole_row=True, energy=None):
+        dead = super().prepare_block_grid(
+            weight, hessian, correction, fit_whole_row=False, energy=energy
+        )
+        # GAR runs after neutralizing silent channels. Follow precisely that
+        # permutation so a group always receives its own step.
+        diagonal = hessian.diagonal()
+        _, values = compute_local_perms(diagonal, _GROUP, return_values=True)
+        self.order = iter(compute_global_perm(diagonal, _GROUP, precomputed_values=values).tolist())
+        return dead
+
+    def _fit_weight_params(self, weight, quantizer=None, limits=None, *, energy=None):
+        if weight.shape[1] != _GROUP or quantizer is not None:
+            raise RuntimeError("Iterative-GPTQ requires one dynamic grid per complete group.")
+        index = next(self.order)
+        q = self.quantizer
+        q._prepared_grid_cache = None
+        q.scale = self.steps[:, index:index + 1].contiguous()
+        q.zero = self.zeros[:, index:index + 1].contiguous()
+        q.code_lo = torch.zeros_like(q.scale)
+        q.code_hi = torch.full_like(q.scale, (1 << self.qcfg.bits) - 1)
+        q._last_grid = WeightGrid(q.scale, q.zero, q.code_lo, q.code_hi)
+        return q._last_grid
+
+    def hessian_inverse(self, H, *, damp_percent_override=None):
+        # This cache is local to one projection with one immutable capture.
+        key = (H.device, damp_percent_override)
+        if key not in self.factors:
+            self.factors[key] = super().hessian_inverse(H, damp_percent_override=damp_percent_override)
+        return self.factors[key]
+
+
+def _reencode(weight, hessian, steps, config, nsamples, factors):
+    """Temporarily reflect the zero point for a negative step during search."""
+    layer = nn.Linear(weight.shape[1], weight.shape[0], device="meta", bias=False)
+    layer.weight = nn.Parameter(weight, requires_grad=False)
+    task = _FixedGrid(layer, qcfg=config)
+    task.quantizer.configure(perchannel=True)
+    task.nsamples = nsamples
+    task.H = hessian.clone()
+    task.factors = factors
+    midpoint = 1 << (config.bits - 1)
+    negative = steps < 0
+    task.steps = steps.abs()
+    task.zeros = midpoint - negative.float()
+    try:
+        reconstructed, scales, zeros, _, _, loss, _, _ = task.quantize(blocksize=_GROUP)
+        if isinstance(loss, str) or not torch.equal(scales, task.steps) or not torch.equal(zeros, task.zeros):
+            raise RuntimeError("Iterative-GPTQ re-encoding did not use the supplied grid.")
+        # The scratch layer is FP32. Dividing by a signed step recovers the
+        # logical centered integer even for a reflected search grid.
+        return (reconstructed.view(*steps.shape, _GROUP) / steps.unsqueeze(-1)).round().to(torch.int8)
+    finally:
+        task.release_replay_pack()
+
+
+def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factors, diagnostics):
+    midpoint = 1 << (config.bits - 1)
+    cap = config.iterative_gptq.max_rounds
+    # GPTQ recovers integers with the unrounded grid, then stores scales
+    # in FP16. Evaluate even the warm start on the actual storage grid.
+    codes = (initial.float().reshape(*steps.shape, _GROUP) / steps.unsqueeze(-1)).round().to(torch.int8)
+    steps = steps.half().float()
+    if not bool(((steps > 0) & torch.isfinite(steps)).all()):
+        raise ValueError("Iterative-GPTQ requires finite positive FP16 initial scales.")
+    target = weight.double()
+    weight_gram = target @ gram
+    current = _row_loss(target, gram, codes, steps)
+    symmetric = config.iterative_gptq.export_mode == "symmetric"
+    if symmetric:
+        # Track a second incumbent to keep the signed search independent
+        # of export. The warm start is always a legal rollback point.
+        best_codes, best_steps, best_loss = codes.clone(), steps.clone(), current.clone()
+    active = torch.arange(len(weight), device=weight.device)
+    attempt = 0
+    while active.numel() and (cap is None or attempt < cap):
+        old_codes, old_steps = codes[active], steps[active]
+        proposal = old_codes if attempt == 0 else _reencode(
+            weight[active], hessian, old_steps, config, nsamples, factors
+        )
+        fit = _fit_scales(proposal, old_steps, gram, weight_gram[active], midpoint)
+        loss = _row_loss(target[active], gram, proposal, fit)
+        accept = loss < current[active]
+        selected = active[accept]
+        codes[selected] = proposal[accept]
+        steps[selected] = fit[accept]
+        current[selected] = loss[accept]
+        if symmetric and selected.numel():
+            candidate, positive, score = _symmetric_candidate(
+                codes[selected], steps[selected], current[selected], target[selected], gram,
+                weight_gram[selected], midpoint,
+            )
+            improve = score < best_loss[selected]
+            rows = selected[improve]
+            best_codes[rows] = candidate[improve]
+            best_steps[rows] = positive[improve]
+            best_loss[rows] = score[improve]
+        if attempt == len(diagnostics["tried"]):
+            diagnostics["tried"].append(0)
+            diagnostics["accepted"].append(0)
+        diagnostics["tried"][attempt] += active.numel()
+        diagnostics["accepted"][attempt] += selected.numel()
+        active = selected
+        attempt += 1
+
+    if symmetric:
+        codes, steps, current = best_codes, best_steps, best_loss
+    if not bool(((codes >= -midpoint) & (codes < midpoint)).all()):
+        raise RuntimeError("Iterative-GPTQ produced an out-of-grid code.")
+    if not bool(torch.isfinite(current).all()):
+        raise ValueError("Iterative-GPTQ encountered non-finite calibration error.")
+    return (*_export_grid(codes, steps, midpoint), current.sum())
+
+
+class IterativeGPTQ(GPTQ):
+    """Apply row-wise refinement to an ordinary GPTQ warm start."""
+
+    def __init__(self, module, qcfg, region_timer=None):
+        super().__init__(module, qcfg, region_timer=region_timer)
+        qcfg.validate_iterative_gptq()
+        if qcfg.iterative_gptq is None:
+            raise ValueError("IterativeGPTQ requires an enabled iterative_gptq configuration.")
+        if not qcfg.sym:
+            raise ValueError("IterativeGPTQ requires a symmetric solver configuration before export.")
+        if not isinstance(self.module, nn.Linear) or self._tp_pad_cols or self.columns % _GROUP:
+            raise ValueError("Iterative-GPTQ requires linear projections with complete, unpadded G128 groups.")
+        self.iterative_gptq_diagnostics = {}
+
+    def _quantize_guarded(self, blocksize=128):
+        self.iterative_gptq_diagnostics = {"tried": [], "accepted": []}
+        if not self.nsamples or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
+            return super()._quantize_guarded(blocksize)
+
+        start = time.perf_counter()
+        hessian = self.finalize_hessian(target_device=getattr(self.module, "target_device", None))
+        if hessian.device.type not in ("cpu", "cuda"):
+            raise ValueError("Iterative-GPTQ requires CPU or CUDA FP64 arithmetic.")
+        if not bool(torch.isfinite(hessian).all()):
+            raise ValueError("Iterative-GPTQ requires a finite calibration Hessian.")
+        if not bool(hessian.diagonal().any()):
+            return super()._quantize_guarded(blocksize)
+
+        # Keep the original, undamped statistic. GPTQ consumes and permutes
+        # its working copy. An externally supplied module_copy is mutable too.
+        self.H = hessian.clone()
+        weight = self.clone_module(device=hessian.device) if self.module_copy is None else safe_move_to(
+            self.module_copy, hessian.device, dtype=torch.float32, copy=True
+        )
+        base = super()._quantize_guarded(blocksize)
+        if isinstance(base[5], str):
+            return base
+        self.release_replay_pack()
+        initial, scales, zeros, g_idx, _, _, damp, samples = base
+        expected_groups = torch.arange(self.columns, device=g_idx.device) // _GROUP
+        if not torch.equal(g_idx, expected_groups) or not bool((zeros == (1 << (self.qcfg.bits - 1))).all()):
+            raise ValueError("Iterative-GPTQ requires contiguous groups and the symmetric midpoint.")
+
+        device = hessian.device
+        gram = hessian.to(dtype=torch.float64, copy=True).mul_(0.5)
+        output = torch.empty_like(weight)
+        refined = torch.empty_like(scales, device=device, dtype=torch.float32)
+        exported_zeros = torch.empty_like(refined)
+        loss = gram.new_zeros(())
+        factors = {}
+        for i in range(0, self.rows, _ROWS):
+            rows = slice(i, i + _ROWS)
+            output[rows], refined[rows], exported_zeros[rows], error = _refine_rows(
+                weight[rows], hessian, gram, safe_move_to(initial[rows], device),
+                safe_move_to(scales[rows], device, dtype=torch.float32),
+                self.qcfg, samples, factors, self.iterative_gptq_diagnostics,
+            )
+            loss += error
+        replay = self.finalize_replay_pack(output).replay
+        return (
+            safe_move_to(replay, self.module.weight.device), refined, exported_zeros, g_idx,
+            time.perf_counter() - start, loss.item(), damp, samples,
+        )

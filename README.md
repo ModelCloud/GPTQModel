@@ -188,6 +188,7 @@ compatible deployment engine.
 | **[SqueezeLLM](docs/squeezellm.md)** | 3- or 4-bit weight-only quantization with Fisher-weighted codebooks per output row, sparse outlier residuals, and packed Torch inference on CPU, CUDA, and ROCm. |
 | **[TesseraQ](docs/tesseraq.md)** | Block-level reconstruction with progressive adaptive rounding and learned per-group dequantization scales over an asymmetric GPTQ affine grid. Exports standard GPTQ checkpoints for 2, 3, or 4 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
+| **[Iterative-GPTQ](docs/iterative-gptq.md)** | Alternate GPTQ code updates with joint group-scale fitting. Each output row stops independently. Enable with `GPTQConfig(iterative_gptq=True)` for W3/W4 G128. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[MagR](docs/magr.md)** | Calibration-Hessian magnitude preprocessing for GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels; opt-in through `GPTQConfig(magr=MagRConfig(...))`. |
 | **[Astro](docs/astro.md)** | Activation-guided group regularization before GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels. Enable with `GPTQConfig(astro=AstroConfig(...))`. |
@@ -1129,6 +1130,7 @@ details are available in the [citation reference](docs/citations.md).
 | [SqueezeLLM](docs/squeezellm.md) | Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer | [Paper](https://arxiv.org/abs/2306.07629v4) · [Code](https://github.com/SqueezeAILab/SqueezeLLM) |
 | [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
 | [TesseraQ](docs/tesseraq.md) | Yuhang Li and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2410.19103v1) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ) |
+| [Iterative-GPTQ](docs/iterative-gptq.md) | Junhao Zhang | [Paper](https://doi.org/10.5281/zenodo.25743846) · [Code](https://github.com/bryanzhang/Iterative-GPTQ) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [MagR](docs/magr.md) | Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin | [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Code](https://github.com/AozhongZhang/MagR) |
 | [Astro](docs/astro.md) | Xi Chen, Ming Li, Junxi Li, Changsheng Li, Peisong Wang, Lizhong Ding, Ye Yuan, and Guoren Wang | [Paper](https://arxiv.org/abs/2602.07596v1) |

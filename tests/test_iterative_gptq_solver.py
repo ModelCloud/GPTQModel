@@ -1,0 +1,184 @@
+# SPDX-FileCopyrightText: 2026 Junhao Zhang
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+import torch
+from torch import nn
+
+from gptqmodel import GPTQConfig, IterativeGPTQConfig
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.quantization import FORMAT, GPTQ
+from gptqmodel.quantization.iterative_gptq import (
+    IterativeGPTQ,
+    _export_grid,
+    _fit_scales,
+    _reencode,
+    _refine_rows,
+)
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+@pytest.mark.parametrize("method", ["pack_block", "pack_original"])
+def test_mirror_keeps_every_code_and_both_endpoints(bits, method):
+    midpoint = 1 << (bits - 1)
+    codes = (torch.arange(256) % (2 * midpoint) - midpoint).reshape(1, 2, 128).expand(32, -1, -1)
+    signed = torch.tensor([[-0.125, 0.25], [0.125, -0.25]]).repeat(16, 1)
+    expected = (signed.double().unsqueeze(2) * codes).flatten(1)
+    weight, scales, zeros = _export_grid(codes, signed, midpoint)
+    assert torch.equal(weight, expected)
+    assert torch.equal(zeros, torch.where(signed < 0, midpoint - 1, midpoint))
+    layer = nn.Linear(256, 32, bias=False)
+    layer.weight.data.copy_(weight)
+    packed = TorchLinear(
+        bits=bits, group_size=128, desc_act=False, sym=False, in_features=256, out_features=32,
+        bias=False, register_buffers=False, format=FORMAT.GPTQ_V2, name="proj",
+    )
+    idx = torch.arange(256, dtype=torch.int32) // 128
+    kwargs = {"workers": 1} if method == "pack_block" else {}
+    getattr(packed, method)(layer, scales, zeros, idx, **kwargs)
+    packed.post_init()
+    assert torch.equal(packed.unpack_zero_points().T, zeros)
+    assert torch.equal(packed.dequantize_weight(dtype=torch.float32).T, expected)
+
+
+def test_correlated_fit_matches_projected_least_squares():
+    rng = torch.Generator().manual_seed(27)
+    x = torch.randn(513, 256, dtype=torch.double, generator=rng)
+    x[:, 128:] += x[:, :128] * 0.8
+    codes = torch.ones(2, 2, 128, dtype=torch.int8)
+    # A negative least-squares coefficient, a silent group, and a nonzero cross term.
+    codes[1, 1] = 0
+    weight = torch.randn(2, 256, dtype=torch.double, generator=rng)
+    weight[0, :128] -= 1
+    gram = x.T @ x / len(x)
+    previous = torch.full((2, 2), 0.25)
+    actual = _fit_scales(codes, previous, gram, weight @ gram, 4)
+    design = x.view(len(x), 2, 128).sum(2)
+    expected = torch.linalg.lstsq(design, x @ weight[0]).solution
+    assert actual[0, 0] < 0 and actual[1, 1] == previous[1, 1]
+    assert torch.equal(actual[0], expected.half().float())
+
+
+def test_singular_and_box_constrained_fits():
+    codes = torch.ones(2, 2, 128)
+    gram = torch.ones(256, 256, dtype=torch.double)
+    weights = torch.tensor([[1.0], [1e6]], dtype=torch.double).expand(2, 256)
+    actual = _fit_scales(codes, torch.ones(2, 2), gram, weights @ gram, 8)
+    assert actual[0].sum() == 2
+    assert actual[1].tolist() == [8188, 8188]
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+def test_reencode_reflected_grid_group_order_and_ties(bits):
+    z = 1 << (bits - 1)
+    cfg = GPTQConfig(bits=bits, group_size=128, iterative_gptq=True)
+    s = torch.tensor([[-0.5, 0.125], [0.25, -0.25]])
+    w = torch.linspace(-3, 3, 256).repeat(2, 1)
+    midpoint = torch.tensor(0.25)
+    w[:, :3] = torch.stack([midpoint.nextafter(torch.tensor(0.)), midpoint, midpoint.nextafter(torch.tensor(1.))])
+    h = torch.diag(torch.tensor([1., 2.]).repeat_interleave(128))
+    factors = {}
+    for source in [w, -w]:
+        actual = _reencode(source, h, s, cfg, 256, factors)
+        expected = (source.view(2, 2, 128).double() / s.unsqueeze(-1)).round().clamp(-z, z - 1)
+        assert torch.equal(actual, expected)
+    assert len(factors) == 1
+
+
+def test_rounded_tie_rejected_and_negative_step_accepted():
+    cfg = GPTQConfig(bits=3, group_size=128, iterative_gptq=IterativeGPTQConfig(1))
+    initial = torch.ones(2, 128)
+    initial[0, 0] = -4
+    weight = initial * torch.tensor([[-0.5], [1.0001]])
+    stats = {"tried": [], "accepted": []}
+    out, steps, zeros, _ = _refine_rows(
+        weight, torch.eye(128) * 2, torch.eye(128, dtype=torch.double),
+        initial, torch.ones(2, 1), cfg, 128, {}, stats,
+    )
+    assert stats == {"tried": [2], "accepted": [1]}
+    assert torch.equal(out[0], weight[0]) and torch.equal(out[1], initial[1])
+    assert steps[:, 0].tolist() == [0.5, 1.0]
+    assert zeros[:, 0].tolist() == [3, 4]
+
+
+def _solve(layer, x, bits, option):
+    cfg = GPTQConfig(bits=bits, group_size=128, iterative_gptq=option, offload_to_disk=False)
+    task = (IterativeGPTQ if option else GPTQ)(layer, cfg)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(x, layer(x))
+    result = task.quantize()
+    assert task.take_replay_pack().replay is result[0]
+    return result, getattr(task, "iterative_gptq_diagnostics", None)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("bits", [3, 4])
+def test_projection_mse_and_natural_termination(bits, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    gen = torch.Generator().manual_seed(42)
+    x = torch.randn(320, 256, generator=gen)
+    x[:, 0] = 0
+    x[:, 128:] += 0.25 * x[:, :128]
+    x = x.to(device)
+    layer = nn.Linear(256, 32, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(32, 256, generator=gen) / 16)
+    original = layer.weight.detach().clone()
+    prev = None
+    for cap in (0, 1, 2, None):
+        result, stats = _solve(layer, x, bits, IterativeGPTQConfig(cap) if cap != 0 else None)
+        q, s, z, idx, _, loss, _, _ = result
+        centered = (q.view(32, -1, 128) / s.unsqueeze(-1)).round()
+        decoded = (centered.double() * s.half().double().unsqueeze(-1)).flatten(1)
+        direct = (x.double() @ (decoded - original).T).square().mean(0)
+        assert (s > 0).all() and torch.equal(idx, torch.arange(256, device=device) // 128)
+        if cap == 0:
+            first_codes = centered
+        else:
+            if cap == 1:
+                logical = torch.where((z == (1 << (bits - 1))).unsqueeze(-1), centered, -centered)
+                assert torch.equal(logical, first_codes)
+            assert torch.all(direct <= prev + 1e-10)
+            assert loss == pytest.approx(direct.sum().item(), rel=1e-6)
+            assert stats["tried"][0] == 32
+            assert stats["tried"][1:] == stats["accepted"][:-1]
+            if cap is None:
+                assert stats["accepted"][-1] == 0
+            else:
+                assert len(stats["tried"]) == cap and stats["accepted"][0] > 0
+        assert torch.equal(layer.weight, original)
+        prev = direct
+
+
+@pytest.mark.parametrize("bits", [3, 4])
+def test_symmetric_export_exact_refit_and_rollback(bits):
+    mid = 1 << (bits - 1)
+    initial = torch.zeros(3, 128)
+    initial[:, 0] = torch.tensor([1, -mid, -mid])
+    initial[:, 1] = 1
+    target = -0.25 * initial
+    # This component is orthogonal to the original codes, but dominates
+    # the error when +mid is clipped. Only the third row should roll back.
+    target[2, :2] += torch.tensor([300, 300 * mid])
+    gram = torch.eye(128, dtype=torch.double)
+    results = {}
+    for mode in ("mirror", "symmetric"):
+        cfg = GPTQConfig(bits=bits, iterative_gptq=IterativeGPTQConfig(1, export_mode=mode))
+        stats = {"tried": [], "accepted": []}
+        q, s, z, loss = _refine_rows(
+            target, 2 * gram.float(), gram, initial, torch.ones(3, 1), cfg, 128, {}, stats,
+        )
+        assert stats["accepted"] == [3]  # Identical signed search.
+        error = (q.double() - target).square().sum(1)
+        assert torch.all(error <= (initial.double() - target).square().sum(1))
+        assert loss == error.sum()
+        assert torch.all(s > 0)
+        assert torch.all(z == (mid if mode == "symmetric" else mid - 1))
+        results[mode] = q, s, error
+    mirror, _, reference = results["mirror"]
+    fixed, steps, losses = results["symmetric"]
+    assert torch.equal(fixed[0], mirror[0])
+    assert steps[1] > 0.25
+    assert reference[1] < losses[1] < 0.25 ** 2
+    assert torch.equal(fixed[2], initial[2])
+    assert reference[2] < losses[2]

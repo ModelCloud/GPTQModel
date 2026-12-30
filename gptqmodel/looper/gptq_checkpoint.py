@@ -23,6 +23,7 @@ from ..adapter.adapter import Lora
 from ..models.ports.runtime import config_format_version
 from ..quantization.config import (
     METHOD,
+    _normalize_iterative_gptq,
     _rescomp_active_from_override,
     resolve_model_rotation,
 )
@@ -391,11 +392,13 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or getattr(config, "qronos", None) is not None
         or getattr(config, "foem", None) is not None
         or _rescomp_active_from_override(getattr(config, "rescomp", None))
+        or getattr(config, "iterative_gptq", None) is not None
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping)
             and (
-                rule.get("jointq") not in (None, False)
+                _normalize_iterative_gptq(rule.get("iterative_gptq")) is not None
+                or rule.get("jointq") not in (None, False)
                 or rule.get("qronos") not in (None, False)
             )
             for pattern, rule in (config.dynamic or {}).items()
@@ -414,7 +417,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos "
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp/Qronos/Iterative-GPTQ "
             "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
