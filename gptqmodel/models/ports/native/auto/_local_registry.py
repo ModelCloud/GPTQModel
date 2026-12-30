@@ -193,6 +193,8 @@ CONFIG = vendored.CONFIG | _entries({
     "table-transformer": "detr.configuration.TableTransformerConfig",
     "deformable_detr": "deformable_detr.configuration.DeformableDetrConfig",
     "conditional_detr": "conditional_detr.configuration.ConditionalDetrConfig",
+    "rf_detr": "rf_detr.configuration.RfDetrConfig",
+    "rf_detr_dinov2": "rf_detr.configuration.RfBackboneConfig",
     "dab-detr": "dab_detr.configuration.DabDetrConfig",
     "detr": "detr.configuration.DetrConfig",
     "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
@@ -521,7 +523,7 @@ CTC = _entries({
     "sew-d": "sew_d.modeling.SEWDForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
-DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
+DECISION = _entries(dict.fromkeys(("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text"), "jev.JevForDecision"))
 SEMANTIC_SEGMENTATION = _entries({
     "beit": "beit.segmentation.BeitForSemanticSegmentation",
     "segformer": "segformer.modeling.SegformerForSemanticSegmentation",
@@ -546,6 +548,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "table-transformer": "detr.processing.DetrProcessor",
     "deformable_detr": "conditional_detr.processing.ConditionalDetrProcessor",
     "conditional_detr": "conditional_detr.processing.ConditionalDetrProcessor",
+    "rf_detr": "rf_detr.processing.RfDetrProcessor",
     "dab-detr": "conditional_detr.processing.ConditionalDetrProcessor",
     "detr": "detr.processing.DetrProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
@@ -677,6 +680,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "table-transformer",
     "deformable_detr",
     "conditional_detr",
+    "rf_detr",
     "dab-detr",
     "detr",
     "rt_detr",
@@ -746,7 +750,7 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
     "molmo2": "molmo2.processing.Molmo2VideoProcessor",
     "molmo3": "molmo3.video_processing_molmo3.Molmo3VideoProcessor",
-}) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
+}) | dict.fromkeys(("qwen4", "qwen4_moe"), vendored.VIDEO_PROCESSOR["qwen3_vl"])
 
 DEFAULT_TOKENIZERS = tokenizer_defaults(vendored.CONFIG, vendored.TOKENIZER_CLASSES)
 TOKENIZER = DEFAULT_TOKENIZERS | _entries({
@@ -810,6 +814,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "table-transformer": "detr.processing.DetrImageProcessor",
     "deformable_detr": "conditional_detr.processing.ConditionalDetrImageProcessor",
     "conditional_detr": "conditional_detr.processing.ConditionalDetrImageProcessor",
+    "rf_detr": "rf_detr.processing.RfDetrImageProcessor",
     "dab-detr": "conditional_detr.processing.ConditionalDetrImageProcessor",
     "detr": "detr.processing.DetrImageProcessor",
     "zoedepth": "zoedepth.processing.ZoeDepthImageProcessor",
@@ -848,7 +853,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "molmo2": "molmo2.processing.Molmo2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
-}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
+}) | dict.fromkeys(("qwen4", "qwen4_moe"), vendored.IMAGE_PROCESSOR["qwen3_vl"]) | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "audioflamingo3": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
     "musicflamingo": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",

@@ -505,6 +505,7 @@ layout alone does not authorize it.
 | `refinedWebModel` | `RwgQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |
 | `reformer` | `ReformerQModel` | Definition does not opt this model type into projection fusion. |
 | `rembert` | `RemBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rf_detr` | `RfDetrQModel` | RF-DETR uses bidirectional DINOv2 attention. Projection fusion remains unqualified. |
 | `ricursive` | `RicursiveQModel` | Package-owned Ricursive hybrid sliding/full attention with value residuals, gated attention and PeriNorm; fusion executor has not been qualified. |
 | `roberta` | `RobertaDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |

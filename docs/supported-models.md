@@ -233,6 +233,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
+| [RF-DETR Nano](#rf-detr-nano) | `rf_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -1867,6 +1868,29 @@ flowchart LR
     Encoder --> Decoder[Content and spatial cross-attention]
     Decoder --> Scores[Independent class scores]
     Decoder --> Boxes[Boxes relative to reference points]
+```
+
+### RF-DETR Nano
+
+Load [Roboflow RF-DETR Nano](https://huggingface.co/Roboflow/rf-detr-nano/tree/9f201577d9415f0378084748d27e68586e6b3600)
+with the [RT-DETRv2 example](#rt-detrv2-r18). Use the released processor
+to resize each RGB image to 384 × 384. Pass original image sizes to
+`post_process_object_detection` to recover pixel coordinates. This port
+supports single-level detection with unpadded inputs.
+
+GPTQ and plain AWQ pack the 72 query, key, value, output and MLP
+projections in the twelve DINOv2 blocks. The projector, proposal banks,
+decoder and output heads stay dense. Inference uses the first query group.
+
+```mermaid
+flowchart LR
+    A[Patch windows] --> B[Local and global DINOv2 blocks]
+    B --> C[Four stage outputs]
+    C --> D[Single feature map]
+    D --> E[Top 300 proposals]
+    E --> F[Two decoder layers]
+    D --> F
+    F --> G[Class scores and boxes]
 ```
 
 ### DAB-DETR ResNet-50

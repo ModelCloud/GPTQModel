@@ -493,6 +493,7 @@ from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrQModel  # noqa: E402
+from .definitions.rf_detr import RfDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
@@ -653,6 +654,7 @@ MODEL_MAP = {
     "table-transformer": TableTransformerQModel,
     "deformable_detr": DeformableDetrQModel,
     "conditional_detr": ConditionalDetrQModel,
+    "rf_detr": RfDetrQModel,
     "dab-detr": DabDetrQModel,
     "detr": DetrQModel,
     "rt_detr": RTDetrQModel,

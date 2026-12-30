@@ -1058,6 +1058,16 @@
       }
     }
   },
+  "rf_detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rf_detr/config.json"},
+      "layers": {
+        "backbone.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "depth_anything": {
     "default": {
       "spec": {"fixture": "fixtures/ports/depth_anything/config.json"},
