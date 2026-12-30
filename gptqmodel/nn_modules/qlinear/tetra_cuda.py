@@ -66,6 +66,7 @@ class TetraCudaLinear(TetraLinear):
     def clear_weight_cache(self) -> None:
         """No decoded-weight cache is retained; the kernel decodes on the fly."""
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         self._validate_input_width(x)
         if self.input_rows(x) == 0:

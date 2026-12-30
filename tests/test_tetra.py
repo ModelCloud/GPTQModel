@@ -581,6 +581,49 @@ def test_tetra_packed_quiet_row_uses_its_actual_scale(device):
     torch.testing.assert_close(output[1], output[0], atol=0, rtol=1e-6)
 
 
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+
+    torch.manual_seed(11683)
+    width, height = 192, 5
+    layer = nn.Linear(width, height, bias=True)
+    task = Tetra(
+        layer,
+        TetraConfig(search_effort="fast", rotation_seed=5, offload_to_disk=False),
+    )
+    task.add_batch(torch.randn(64, width))
+    result, *_ = task.quantize()
+    module = TetraLinear(
+        bits=2,
+        in_features=width,
+        out_features=height,
+        bias=True,
+        dtype=torch.float32,
+    )
+    module.pack(layer, tetra_result=result)
+    module = module.eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_MAX_THREADS = 1 << 20
+        module.DECODE_TILE_VALUES = tile_rows * width
+    x = torch.randn(2, width, requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    assert not saved_shapes
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
 @pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
 def test_tetra_reconstruction_loss_scores_original_dead_column_weights(device, dtype):

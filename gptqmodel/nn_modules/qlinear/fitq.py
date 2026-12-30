@@ -543,14 +543,6 @@ class FITQLinear(WeightOnlyQuantLinear):
         tile_rows = (rows_per_tile // codec.TILE) * codec.TILE
         if self.out_features <= tile_rows:
             return torch.nn.functional.linear(xr, self._rotated_rows(0, self.out_features))
-        if torch.is_grad_enabled() and xr.requires_grad:
-            outputs = []
-            for start in range(0, self.out_features, tile_rows):
-                end = min(start + tile_rows, self.out_features)
-                weight = self._rotated_rows(start, end)
-                outputs.append(torch.nn.functional.linear(xr, weight))
-                del weight
-            return torch.cat(outputs, dim=-1)
 
         # Write each rounded tile straight into the visible output instead of
         # retaining every tile until ``torch.cat`` duplicates the full output.
@@ -570,6 +562,7 @@ class FITQLinear(WeightOnlyQuantLinear):
         return output
 
     # ------------------------------------------------------------------ forward
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
@@ -587,29 +580,15 @@ class FITQLinear(WeightOnlyQuantLinear):
                 # second full-size activation tensor.
                 xr = torch.empty(x.shape, dtype=torch.float32, device=x.device)
                 xr.copy_(x)
-                if torch.is_grad_enabled() and (
-                    x.requires_grad or (sign_in is not None and sign_in.requires_grad)
-                ):
-                    xr = codec.rotate(xr, sign_in, self.rot_in)
-                else:
-                    xr = codec._rotate_owned(xr, sign_in, self.rot_in)
+                xr = codec._rotate_owned(xr, sign_in, self.rot_in)
             del sign_in
             y = self._linear_rotated(xr)
             del xr
-            if self.rot_out == 1:
-                pass
-            elif torch.is_grad_enabled() and (
-                y.requires_grad or (sign_out is not None and sign_out.requires_grad)
-            ):
-                y = codec.unrotate(y, sign_out, self.rot_out)
-            else:
+            if self.rot_out != 1:
                 y = codec._unrotate_owned(y, sign_out, self.rot_out)
             del sign_out
             if self.bias is not None:
-                if torch.is_grad_enabled() and (y.requires_grad or self.bias.requires_grad):
-                    y = y + self.bias.float()
-                else:
-                    y.add_(self.bias.float())
+                y.add_(self.bias.float())
         if self.adapter is not None:
             y = self.adapter.apply(x=x, out=y)
         return y.to(dtype)
@@ -838,6 +817,7 @@ class FITQCudaLinear(FITQLinear):
             cache[rows] = splits
         return splits
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)

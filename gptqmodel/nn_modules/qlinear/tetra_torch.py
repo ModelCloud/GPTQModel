@@ -694,6 +694,7 @@ class TetraLinear(WeightOnlyQuantLinear):
                 f"{self.in_features}, got {x.shape[-1]}."
             )
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         self._validate_input_width(x)
         if self.input_rows(x) == 0:
