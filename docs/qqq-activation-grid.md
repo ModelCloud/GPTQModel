@@ -39,10 +39,10 @@ them is decided from `a`, never from the quotient:
   quotient rounds to zero, which requires `a < 63.5 * 2**-149`, so every code
   on that path is bounded by `63`.
 
-`QQQLinear.dynamic_quant` uses the frozen Torch path when the Triton quantizer is
-unavailable, and the Triton (`qqq_triton.py`) and Metal (`mlx_qqq.py`) kernels
+`QQQLinear.dynamic_quant` uses the frozen Torch path when the CUDA quantizer is
+unavailable, and the CUDA (`qqq_cuda.py`) and Metal (`mlx_qqq.py`) kernels
 evaluate the same expression with FP32 operands. The Torch path is the
-reference those kernels are compared against. The Triton kernel mirrors both
+reference those kernels are compared against. The CUDA kernel mirrors both
 the zero-row decision and the floor.
 
 ### Not covered: the Metal quantizer
@@ -57,9 +57,32 @@ zero-row branch with an already-zero maximum, while a preserving backend
 evaluates `maxima[0] / 127.0f` to `0` and would emit a zero scale, which the
 failure contract below rejects. The same floor therefore belongs in that kernel
 if a Metal device preserves the inputs, together with a device test; until then
-the floor is limited to the Torch and Triton paths. Stored FP16 activations
+the floor is limited to the Torch and CUDA paths. Stored FP16 activations
 cannot reach this boundary because their smallest subnormal (`2**-24`) widens
 to a normal FP32 value.
+
+## CUDA activation quantization
+
+On NVIDIA SM80+ with CUDA Python bindings and NVRTC, QQQ dispatches contiguous
+FP16, BF16 and FP32 rows of width 1–32768 to one block per row. The kernel
+uses the input device's current stream and 64-bit row offsets. Aligned rows
+with width divisible by four use vector loads and stores. Other rows use
+scalar accesses. Each row produces INT8 codes and one FP32 scale, which
+propagates NaNs. A custom operator keeps pointer handling outside compiled graphs.
+ROCm, older GPUs, missing bindings and unsupported layouts use the Torch path.
+
+On NVIDIA GB10, the CUDA quantizer matched Torch exactly and reduced median
+latency across 36 combinations of 1, 16, 512 and 2048 rows, widths 4096,
+11008 and 32768, and all three dtypes. CUDA events timed each quantizer
+in alternating order with 10 warmups and 50 measured calls per case.
+These timings cover activation quantization alone.
+
+| Input | Rows × width | Triton (µs) | CUDA (µs) |
+| --- | --- | ---: | ---: |
+| FP16 | 1 × 4096 | 63.23 | 49.82 |
+| FP16 | 2048 × 11008 | 326.91 | 312.67 |
+| BF16 | 2048 × 32768 | 872.35 | 860.35 |
+| FP32 | 2048 × 4096 | 347.14 | 205.33 |
 
 ## Calibration moment precision
 
@@ -120,8 +143,8 @@ FP32 scale and the moments, and the FP64 oracle in
 ```mermaid
 flowchart TD
     X["activation rows, last axis = in_features"] --> H{"QQQLinear.dynamic_quant"}
-    H -- "CUDA, contiguous, Triton built" --> T["qqq_triton.dynamic_quant<br/>FP32 codes + FP32 scale"]
-    H -- "otherwise" --> S["qqq_activation_quantize<br/>FP32 codes + FP32 scale"]
+    H -- "CUDA, contiguous, NVRTC available" --> T["qqq_cuda.dynamic_quant<br/>INT8 codes + FP32 scale"]
+    H -- "otherwise" --> S["qqq_activation_quantize<br/>INT8 codes + FP32 scale"]
     X --> C["qqq_calibration_moments"]
     C --> S
     S --> M["Hq = Xq.T @ Xq<br/>D = (Xteacher - Xq).T @ Xq"]
@@ -131,9 +154,9 @@ flowchart TD
     style S fill:#d1e7dd,stroke:#198754,stroke-width:2px
 ```
 
-The Triton and Metal kernels are separate implementations of the same grid, so
+The CUDA and Metal kernels are separate implementations of the same grid, so
 they are qualified by their own tests rather than by routing through the Torch
-helper. `tests/test_gsq_qqq_activation_contract.py::test_triton_quantizer_matches_the_torch_grid`
+helper. `tests/test_gsq_qqq_activation_contract.py::test_cuda_quantizer_matches_the_torch_grid`
 compares their codes and scales for supported dtypes; `tests/test_nan_activation_quantizers_4220.py`
 covers nonfinite rows, where the scale is poisoned instead of folded into a code.
 
@@ -152,7 +175,7 @@ covers nonfinite rows, where the scale is poisoned instead of folded into a code
 | Consumer | Location | Guarantee |
 | --- | --- | --- |
 | Portable kernel | `gptqmodel/nn_modules/qlinear/qqq.py::QQQLinear.dynamic_quant` | uses the shared helper |
-| Triton kernel | `gptqmodel/nn_modules/qlinear/qqq_triton.py::dynamic_quant` | matches codes/scale |
+| CUDA kernel | `gptqmodel/nn_modules/qlinear/qqq_cuda.py::dynamic_quant` | matches codes/scale |
 | GSQ moments | `gptqmodel/quantization/gsq_qqq.py::qqq_calibration_moments` | uses the shared helper |
 | GSQ fitter | `gptqmodel/quantization/gsq_qqq.py::refine_qqq_codes` | consumes the moments unchanged |
 

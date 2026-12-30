@@ -168,7 +168,7 @@ CONTRACT_REFS = (
      "_exllamav3_checkpoint_passthrough_plan", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq.py",
      "QQQLinear", SYMBOL_CITATION),
-    ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq_triton.py",
+    ("docs/qqq-activation-grid.md", "gptqmodel/nn_modules/qlinear/qqq_cuda.py",
      "dynamic_quant", SYMBOL_CITATION),
     ("docs/qqq-activation-grid.md", "gptqmodel/quantization/gsq_qqq.py",
      "qqq_calibration_moments", SYMBOL_CITATION),

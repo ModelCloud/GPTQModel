@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Triton activation quantizers must not fold NaN into a finite code (#4220).
+"""Activation quantizers must not fold NaN into a finite code (#4220).
 
-``tl.max`` ignores NaN, so ``amax`` stays finite, the clamp turns the NaN
+If a reduction ignores NaN, ``amax`` stays finite, the clamp turns the NaN
 quotient into a saturated code, and the NaN disappears.  Both quantizers now
 poison the row scale so the NaN reaches the caller (the Torch reference
 ``fp8_token_qdq`` rejects such a row outright).
@@ -14,7 +14,7 @@ import torch
 from gptqmodel.utils.rocm import IS_ROCM
 
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton quantizers are CUDA-only")
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="Activation quantizers require a GPU")
 
 
 def _nan_row_input(rows=2, width=128):
@@ -23,8 +23,8 @@ def _nan_row_input(rows=2, width=128):
     return x
 
 
-def test_qqq_triton_quantizer_propagates_nan():
-    from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant
+def test_qqq_cuda_quantizer_propagates_nan():
+    from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant
 
     x = _nan_row_input()
     codes, scales = dynamic_quant(x)
