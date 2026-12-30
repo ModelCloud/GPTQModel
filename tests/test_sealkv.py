@@ -2642,3 +2642,21 @@ def test_sealkv_encode_pointer_cache_does_not_pin_scratch(monkeypatch):
             assert tensor.untyped_storage().data_ptr() not in scratch_storages, (
                 "encode pointer cache retained a shared scratch plane"
             )
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width,rows", [(32, 4096), (128, 512)])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_standalone_trellis_native_crossover(width, rows, bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _codec_tables
+
+    x = torch.randn(rows, width, device="cuda")
+    if sealkv_cuda.driver is None or not sealkv_cuda.supported(x):
+        pytest.skip("requires SM80+, CUDA bindings and Triton")
+    _, book = _codec_tables(width, 0, "cptc")
+    book = book.cuda()
+    assert sealkv_cuda._NATIVE_ENCODE_MAX_ROWS[width] == rows
+    actual = sealkv_cuda.encode(x, bits, book)
+    monkeypatch.setattr(sealkv_cuda, "driver", None)
+    assert torch.equal(actual, sealkv_cuda.encode(x, bits, book))

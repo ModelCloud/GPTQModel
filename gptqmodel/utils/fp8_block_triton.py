@@ -19,7 +19,6 @@ from .fp8_block_cuda import FP8_BLOCK_FORMATS, fp8_block_decode, fp8_block_decod
 
 
 try:  # pragma: no cover - import availability is environment dependent
-    import triton
     import triton.language as tl
     from triton import knobs as _triton_knobs
     from triton.runtime import driver as _triton_driver
@@ -28,7 +27,6 @@ try:  # pragma: no cover - import availability is environment dependent
 
     TRITON_AVAILABLE = True
 except Exception:  # pragma: no cover
-    triton = None
     tl = None
     _triton_knobs = None
     _triton_driver = None
