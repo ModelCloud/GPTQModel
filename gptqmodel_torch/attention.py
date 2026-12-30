@@ -141,7 +141,10 @@ def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0
         scores = (scores / softcap).tanh() * softcap
     if attention_mask is not None:
         scores = scores + attention_mask
-    weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
+    if getattr(module, "model_dtype_softmax", False):
+        weights = scores.softmax(dim=-1)
+    else:
+        weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
     context = weights @ repeat_kv(value, module.kv_groups)
     return context.transpose(1, 2).contiguous(), weights

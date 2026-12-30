@@ -12,8 +12,12 @@ from gptqmodel.models.definitions.donut import DonutQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.donut.checkpoint import checkpoint_key
-from gptqmodel.models.ports.donut.configuration import DonutConfig
-from gptqmodel.models.ports.donut.modeling import DonutForConditionalGeneration
+from gptqmodel.models.ports.donut.configuration import DonutConfig, DonutVisionConfig
+from gptqmodel.models.ports.donut.modeling import (
+    DonutForConditionalGeneration,
+    DonutVisionEncoder,
+    DonutWindowAttn,
+)
 from gptqmodel.models.ports.donut.processing import DonutImageProcessor, DonutProcessor
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -114,6 +118,91 @@ def test_rectangular_document_matches_reference_and_cache():
     uncached = native.generate(pixel_values=pixels, decoder_input_ids=ids, max_new_tokens=4, use_cache=False)
     assert torch.equal(generated, uncached)
     assert torch.equal(generated[:, :ids.size(1)], ids)
+
+
+def test_encoder_defaults_to_eager_and_rejects_sdpa():
+    config = DonutVisionConfig(
+        image_size=16, patch_size=2, embed_dim=16, depths=[1], num_heads=[2], window_size=4,
+    )
+    encoder = DonutVisionEncoder(config)
+    assert encoder.config._attn_implementation == "eager"
+    with pytest.raises(ValueError):
+        DonutVisionEncoder(DonutVisionConfig(
+            image_size=16, patch_size=2, embed_dim=16, depths=[1], num_heads=[2], window_size=4,
+            attn_implementation="sdpa",
+        ))
+    options = _options()
+    options.pop("attn_implementation")
+    model = DonutForConditionalGeneration(DonutConfig.from_dict(options))
+    assert model.config._attn_implementation == "sdpa"
+    assert model.encoder.config._attn_implementation == "eager"
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_window_attention_matches_reference_scaling_and_softmax(dtype):
+    lib = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.donut.modeling_donut_swin import DonutSwinAttention
+
+    width, heads, window = 16, 2, 4
+    config = DonutVisionConfig(
+        image_size=16, patch_size=2, embed_dim=width, depths=[1], num_heads=[heads],
+        window_size=window, qkv_bias=True, attention_dropout=0.0, attn_implementation="eager",
+    )
+    torch.manual_seed(7)
+    reference = DonutSwinAttention(
+        lib.DonutSwinConfig(
+            window_size=window, attention_probs_dropout_prob=0.0, qkv_bias=True,
+            attn_implementation="eager",
+        ),
+        width, heads, window,
+    ).eval()
+    local = DonutWindowAttn(
+        config, width, heads, window_size=window, **DonutVisionEncoder._stage_kwargs(None, config, 0)
+    ).eval()
+    with torch.no_grad():
+        for target, source in (("q", "query"), ("k", "key"), ("v", "value")):
+            getattr(local, target).weight.copy_(getattr(reference.self, source).weight)
+            getattr(local, target).bias.copy_(getattr(reference.self, source).bias)
+        local.out.weight.copy_(reference.output.dense.weight)
+        local.out.bias.copy_(reference.output.dense.bias)
+        local.relative_position_bias.copy_(reference.self.relative_position_bias_table)
+        for parameter in local.parameters():
+            parameter.mul_(4)
+        for target, source in (("q", "query"), ("k", "key"), ("v", "value")):
+            getattr(reference.self, source).weight.copy_(getattr(local, target).weight)
+            getattr(reference.self, source).bias.copy_(getattr(local, target).bias)
+        reference.output.dense.weight.copy_(local.out.weight)
+        reference.output.dense.bias.copy_(local.out.bias)
+    inputs = torch.randn(2, window * window, width)
+    actual, actual_weights = local.to(dtype)(inputs.to(dtype))
+    expected = reference.to(dtype)(inputs.to(dtype), output_attentions=True)
+    torch.testing.assert_close(actual.float(), expected[0].float(), atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights.float(), expected[1].float(), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_default_encoder_half_precision_matches_reference(dtype):
+    lib = pytest.importorskip("transformers", minversion="5.26.0")
+    config = lib.VisionEncoderDecoderConfig.from_encoder_decoder_configs(
+        lib.DonutSwinConfig(**_vision_options()), lib.MBartConfig(**_text_options()),
+        decoder_start_token_id=0, pad_token_id=1, eos_token_id=2,
+    )
+    with torch.random.fork_rng():
+        torch.manual_seed(674)
+        reference = lib.VisionEncoderDecoderModel(config).eval()
+    options = _options()
+    options.pop("attn_implementation")
+    native = DonutForConditionalGeneration(DonutConfig.from_dict(options)).eval()
+    native.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()}, strict=True)
+    reference = reference.to(dtype)
+    native = native.to(dtype)
+    pixels = torch.sin(torch.arange(2 * 3 * 29 * 37).view(2, 3, 29, 37) / 100).to(dtype)
+    ids = torch.tensor([[55, 13, 10], [56, 14, 11]])
+    with torch.no_grad():
+        expected = reference(pixel_values=pixels, decoder_input_ids=ids, use_cache=False)
+        actual = native(pixel_values=pixels, decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state, atol=0, rtol=0)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("align", [False, True])

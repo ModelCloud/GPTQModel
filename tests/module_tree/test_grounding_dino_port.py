@@ -179,3 +179,32 @@ def test_packed_detector_preserves_dense_owners_and_processor(checkpoint, tmp_pa
         output = packed(**inputs)
     assert output.logits[..., :inputs.input_ids.size(1)].isfinite().all()
     assert output.pred_boxes.isfinite().all()
+
+
+def test_grounding_dino_backend_matches_reference():
+    lib = pytest.importorskip("transformers", minversion="5.26.0")
+    options = {
+        "d_model": 32, "encoder_layers": 1, "decoder_layers": 2, "encoder_attention_heads": 4,
+        "decoder_attention_heads": 4, "encoder_ffn_dim": 64, "decoder_ffn_dim": 64,
+        "num_queries": 4, "max_text_len": 16,
+        "backbone_config": {
+            "model_type": "swin", "patch_size": 2, "embed_dim": 8, "depths": [1, 1, 1, 1],
+            "num_heads": [1, 2, 4, 8], "window_size": 2,
+        },
+        "text_config": {
+            "model_type": "bert", "vocab_size": 32, "hidden_size": 16, "num_attention_heads": 2,
+            "num_hidden_layers": 1, "intermediate_size": 32, "max_position_embeddings": 16,
+        },
+    }
+    reference = lib.GroundingDinoForObjectDetection(lib.GroundingDinoConfig(**options))
+    native = GroundingDinoForObjectDetection(GroundingDinoConfig(**options))
+    assert reference.config._attn_implementation == "eager"
+    assert native.config._attn_implementation == "eager"
+    assert reference.model.backbone.conv_encoder.model.config._attn_implementation == "sdpa"
+    assert native.model.vision_backbone.config._attn_implementation == "sdpa"
+    with pytest.raises(ValueError):
+        lib.GroundingDinoForObjectDetection(
+            lib.GroundingDinoConfig(**options, attn_implementation="sdpa")
+        )
+    with pytest.raises(ValueError):
+        GroundingDinoForObjectDetection(GroundingDinoConfig(**options, attn_implementation="sdpa"))
