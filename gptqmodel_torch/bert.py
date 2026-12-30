@@ -179,9 +179,10 @@ class _LMHead(nn.Module):
             x = self.layer_norm(F.gelu(self.dense(x)))
         elif self.has_transform:
             x = self.transform(x)
-        # Production restores the canonical prediction bias even when an older
-        # writer also serialized a separate decoder.bias tensor.
-        return F.linear(x, self.decoder.weight, self.bias)
+        # Untied Roberta-family heads can carry both lm_head.bias and
+        # decoder.bias; the reference forward uses the projection's bias.
+        bias = self.decoder.bias if self.decoder.bias is not None else self.bias
+        return F.linear(x, self.decoder.weight, bias)
 
 
 class StandaloneBert(_StandaloneDecoder):

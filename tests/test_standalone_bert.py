@@ -243,3 +243,31 @@ def test_big_bird_rejects_sparse_attention(options):
 
     with pytest.raises(ValueError, match="original_full"):
         StandaloneBert({"model_type": "big_bird", "is_decoder": True, **options})
+
+
+@pytest.mark.parametrize("family", ["data2vec-text", "roberta"])
+def test_untied_roberta_head_uses_decoder_bias(family):
+    from gptqmodel_torch.bert import StandaloneBert
+
+    vocab = 16
+    model = StandaloneBert({
+        "model_type": family,
+        "is_decoder": True,
+        "hidden_size": 8,
+        "intermediate_size": 16,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 2,
+        "vocab_size": vocab,
+        "max_position_embeddings": 8,
+        "tie_word_embeddings": False,
+        "quantization_config": {
+            "quant_method": "awq", "bits": 4, "group_size": 8, "sym": False,
+        },
+    }).eval()
+    expected = torch.arange(vocab, dtype=torch.float32) / 10
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+        model.lm_head.decoder.bias.copy_(expected)
+        logits = model(input_ids=torch.tensor([[1, 2]])).logits
+    torch.testing.assert_close(logits, expected.expand(1, 2, vocab), atol=0, rtol=0)
