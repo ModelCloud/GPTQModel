@@ -5913,6 +5913,111 @@ bound on CUDA. On base commit
 `4de17d186` the memory assertions fail at 128.0 MiB against the 100.0 MiB
 bound; the parity and autograd cases pass.
 
+## ExLlamaV2 dense fallback column tiles
+
+`ExllamaV2Linear` and `AwqExllamaV2Linear` route FP16 rows above
+`MAX_Q_GEMM_ROWS` and every BF16/FP32 call through the extension's dense
+fallback. That fallback used to reconstruct the whole `K x N` weight matrix,
+then run one GEMM. For a `4096 x 11008` layer the FP16 reconstruction was
+86 MiB and the FP32 reconstruction was 172 MiB. The BF16/FP32 path also kept a
+full `M x K` FP32 activation cast and a full `M x N` FP32 matmul result before
+copying into the output. At `M = 2048` the FP32 weight, activation cast, product
+and output made the measured peak 341 MiB.
+
+The fallback now reconstructs one output-column tile at a time. The FP16
+weight tile budget is 16 MiB and the FP32 weight tile budget is 64 MiB; column
+widths are rounded down to a multiple of 128 (at least four packed columns) so
+the GPTQ reconstruct kernel's four-column loads stay aligned. A BF16/FP32 call
+casts at most 32 MiB of activation rows and materializes at most 16 MiB of
+FP32 product per tile. Each tile is released before the next column tile is
+allocated, and the output is copied into the caller's column slice. The FP16
+path keeps FP16 operands with FP32 accumulation in cuBLAS, as before, and runs
+`repair_gptq_prefill` once after every column tile has been written.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full dense weight fallback"]
+        X0["x: M x K"] --> B0{"FP16 and M <= 50?"}
+        B0 -- Yes --> Q0["native packed GEMM"]
+        B0 -- "FP16, M > 50" --> W0["reconstruct full K x N FP16 weight<br/>86 MiB at 4096 x 11008"]
+        W0 --> G0["cuBLAS GEMM into c"]
+        B0 -- "BF16 / FP32" --> W1["reconstruct full K x N FP32 weight<br/>172 MiB at 4096 x 11008"]
+        X0 --> C0["full M x K FP32 activation cast"]
+        C0 --> G1["FP32 matmul"]
+        W1 --> G1
+        G1 --> P1["full M x N FP32 product"]
+        P1 --> O1["copy into output c"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded column tiles"]
+        X1["x: M x K"] --> B1{"Dense fallback?"}
+        B1 -- No --> Q1["native packed GEMM"]
+        B1 -- "FP16, M > 50" --> T1["reconstruct one FP16 column tile<br/>16 MiB budget"]
+        T1 --> G1["cuBLAS FP16 GEMM into c tile"]
+        B1 -- "BF16 / FP32" --> T2["reconstruct one FP32 column tile<br/>64 MiB budget"]
+        X1 --> A1["cached FP32 activation chunk<br/>32 MiB budget"]
+        A1 --> G2["at::mm"]
+        T2 --> G2
+        G2 --> P2["FP32 product tile<br/>16 MiB budget"]
+        P2 --> C2["copy into c column slice"]
+        G1 --> C1["c column slice"]
+        C1 -.-> NEXT["next column tile"]
+        C2 -.-> NEXT
+    end
+```
+
+The GPTQ reconstruct kernels share a block barrier before inactive columns
+return, so a partial column tile (for example the final `2816`-column tile of
+an `11008`-column layer) does not leave some threads blocked on a barrier that
+active threads never reach. No tile, activation cast or product survives the
+call: only the packed weights, scales, zeros and the caller's output remain.
+
+Measured with
+[`scripts/bench_exllamav2_dense_scratch.py`](../scripts/bench_exllamav2_dense_scratch.py)
+on an RTX 4090 (SM89, torch 2.15.0+cu132, shared host, GPU 3 idle at the start,
+`bench_ab.py` A/A noise floor 3.0%), `K = 4096`, `N = 11008`, group 128, no
+bias. Peak is the `torch.cuda.max_memory_allocated` delta around one forward
+(including the required output and the platform's ~8 MiB cuBLAS workspace);
+latency is the median of five synchronized CUDA-event batches. The baseline is
+the untouched `origin/main` tree in a separate process.
+
+| Variant | M | Before peak | After peak | Saved | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| GPTQ FP16 | 16 | 21.84 MiB | 21.84 MiB | 0.0 MiB | 52.5 us | 52.3 us | unchanged, packed path |
+| GPTQ FP16 | 64 | 87.34 MiB | 17.34 MiB | 70.0 MiB | 197.2 us | 137.6 us | 1.43x faster |
+| GPTQ FP16 | 512 | 96.75 MiB | 26.75 MiB | 70.0 MiB | 443.0 us | 325.6 us | 1.36x faster |
+| GPTQ FP16 | 2048 | 129.00 MiB | 59.00 MiB | 70.0 MiB | 1415.4 us | 1164.7 us | 1.22x faster |
+| GPTQ BF16 | 1 | 180.20 MiB | 72.18 MiB | 108.0 MiB | 470.7 us | 286.0 us | 1.65x faster |
+| GPTQ BF16 | 512 | 220.38 MiB | 98.88 MiB | 121.5 MiB | 1085.0 us | 1101.8 us | 0.98x, within 3.0% noise |
+| GPTQ BF16 | 2048 | 341.12 MiB | 147.12 MiB | 194.0 MiB | 3725.8 us | 3595.0 us | 1.04x faster |
+| GPTQ FP32 | 1 | 180.21 MiB | 72.18 MiB | 108.0 MiB | 469.7 us | 264.7 us | 1.77x faster |
+| GPTQ FP32 | 512 | 223.12 MiB | 101.62 MiB | 121.5 MiB | 1081.2 us | 1068.0 us | 1.01x faster |
+| AWQ FP16 | 64 | 87.34 MiB | 17.34 MiB | 70.0 MiB | 195.8 us | 119.9 us | 1.63x faster |
+| AWQ FP16 | 2048 | 129.00 MiB | 59.00 MiB | 70.0 MiB | 1406.0 us | 1116.7 us | 1.26x faster |
+| AWQ BF16 | 2048 | 341.12 MiB | 147.12 MiB | 194.0 MiB | 3714.6 us | 3757.8 us | 0.99x, within 3.0% noise |
+
+The output and bias epilogue remain the required activation-dtype result; a
+biased prefill still holds the call-local FP32 output and final cast, so its
+peak is the larger of those two planes and the bounded dense scratch. The
+residual FP16 packed split-K buffer is capped separately at 32 MiB and was not
+changed here because row-tiling it regressed 12-16-row decode by 12-16%.
+
+[`tests/kernels/test_exllamav2_dense_scratch.py`](../tests/kernels/test_exllamav2_dense_scratch.py)
+pins GPTQ and AWQ memory bounds for FP16 prefill and BF16/FP32 calls, exact
+Torch-oracle parity on deterministic packed fixtures, and CUDA Graph
+capture/replay with changed input. On the pre-fix tree all 12 memory assertions
+fail: FP16 `4096 x 4096` peaks at 32.5/33.0 MiB against 24.0 MiB, and the
+`4096 x 8192` FP32 reconstruction peaks at 136.4 MiB against 80.0 MiB. The four
+graph tests pass on both trees. On the branch all 16 cases pass. A separate
+random fixture against an FP64 Torch oracle stayed within one output ULP
+(maximum absolute drift `0.001953125` FP16, `0.00390625` BF16, `1.07e-6` FP32);
+the BF16/FP32 outputs are bitwise equal to the pre-change tree, while FP16
+column tiling can select a different cuBLAS kernel and differs by at most one
+FP16 ULP.
+
 ## Tetra and LLVQ portable forward scratch
 
 `TetraLinear` is the portable Torch decoder for both Tetra and LLVQ

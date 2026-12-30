@@ -326,7 +326,7 @@ Mixed-width Hadamard repair runs in place on NVIDIA CUDA and tiles the non-nativ
 Native fast Hadamard transforms reuse the padded output buffer for unaligned widths and mask the tail inside the kernel; see [native fast Hadamard launcher staging](docs/kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging).
 
 
-ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue).
+ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue). Dense-fallback reconstruction and activation scratch are bounded by output-column tiles; see [ExLlamaV2 dense fallback column tiles](docs/kernel-scratch-lifecycle.md#exllamav2-dense-fallback-column-tiles).
 
 EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.5 with `q4nx`. [Native half-bit EXL3 rates](docs/exl3-runtime-weights.md#native-mul1-half-bit-rates) · [Q4NX layout and CUDA dispatch](docs/exl3-native-decode.md#q4nx) · [Q4NX Ada launch table](docs/exl3-native-decode.md#q4nx-launch-table-on-ada) · [RDNA4 AUTO selection](docs/exl3-native-decode.md#auto-selection-on-rdna4) · [DeepSeek V4.1 Flash Q4NX](docs/deepseek-v41-module-inventory.md#selected-projection-q4nx-exl3)
 

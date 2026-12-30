@@ -31,7 +31,9 @@ void gemm_half_half_cuda
     int size_m,
     int size_n,
     int size_k,
-    bool clear
+    bool clear,
+    int weight_ld = 0,
+    int out_ld = 0
 );
 
 // Same FP16 operands as gemm_half_half_cuda, but the FP32 accumulator is
@@ -47,7 +49,9 @@ void gemm_half_half_float_cuda
     int size_m,
     int size_n,
     int size_k,
-    bool clear
+    bool clear,
+    int weight_ld = 0,
+    int out_ld = 0
 );
 
 void clear_tensor_cuda
