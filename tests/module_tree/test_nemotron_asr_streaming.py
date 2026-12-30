@@ -10,12 +10,12 @@ import torch
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig, SDPAttn
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.native.parakeet.tokenization_parakeet import ParakeetTokenizer
 from gptqmodel.models.ports.nemotron_asr_streaming.checkpoint import checkpoint_key_for_load
 from gptqmodel.models.ports.nemotron_asr_streaming.processing import (
     NemotronAsrStreamingFeatureExtractor,
     NemotronAsrStreamingProcessor,
 )
-from gptqmodel.models.ports.native.parakeet.tokenization_parakeet import ParakeetTokenizer
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
