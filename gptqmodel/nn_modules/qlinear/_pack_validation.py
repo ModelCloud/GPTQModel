@@ -18,13 +18,15 @@ def validate_pack_tensor(
     shape: Tuple[int, ...],
     dtype: Optional[torch.dtype],
 ) -> torch.Tensor:
-    """Require an exact payload tensor shape and, when given, dtype."""
+    """Require a materialized strided tensor with the specified shape and dtype."""
 
     if not isinstance(value, torch.Tensor):
         raise ValueError(
             f"{context}: buffer `{field}` must be a torch.Tensor, "
             f"got {type(value).__name__}."
         )
+    if value.is_meta or value.layout != torch.strided:
+        raise ValueError(f"{context}: buffer `{field}` must be a materialized strided tensor.")
     if tuple(value.shape) != tuple(shape):
         raise ValueError(
             f"{context}: buffer `{field}` must have shape {tuple(shape)}, "

@@ -232,3 +232,68 @@ def test_fitq_pack_rejects_truncated_bias_without_mutating_buffers(fitq_fixture)
         module.pack(linear=truncated, fitq_result=result)
 
     _assert_unchanged(module, before)
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["deferred", "packed"])
+def test_tetra_pack_rejects_missing_required_tail(tetra_fixture, packed):
+    linear, result = tetra_fixture
+    module = _tetra_module(linear)
+    if packed:
+        module.pack(linear, tetra_result=result)
+    before = _snapshot(module)
+
+    with pytest.raises(ValueError, match="buffer `tail`"):
+        module.pack(linear, tetra_result=replace(result, tail=None))
+
+    _assert_unchanged(module, before)
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["deferred", "packed"])
+@pytest.mark.parametrize("unit", [2.0**-150, 2.0**128], ids=["underflow", "overflow"])
+def test_fitq_pack_validates_stored_unit(fitq_fixture, packed, unit):
+    linear, result = fitq_fixture
+    module = _fitq_module(linear)
+    if packed:
+        module.pack(linear, fitq_result=result)
+    before = _snapshot(module)
+
+    with pytest.raises(ValueError, match="unit must be positive and finite"):
+        module.pack(linear, fitq_result=replace(result, unit=unit))
+
+    _assert_unchanged(module, before)
+    smallest = 2.0**-149
+    module.pack(linear, fitq_result=replace(result, unit=smallest))
+    module.post_init()
+    assert module.unit == smallest
+
+
+def test_fitq_pack_rejects_meta_streams_before_allocating_buffers(fitq_fixture):
+    linear, result = fitq_fixture
+    module = _fitq_module(linear)
+    invalid = replace(result, streams=torch.empty_like(result.streams, device="meta"))
+
+    with pytest.raises(ValueError, match="buffer `fitq_streams`"):
+        module.pack(linear, fitq_result=invalid)
+
+    _assert_unchanged(module, {})
+
+
+def test_llvq_pack_rejects_invalid_indices_before_writing(tetra_fixture):
+    from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
+    from gptqmodel.quantization.llvq_codec import SHAPE_COUNT
+
+    linear, result = tetra_fixture
+    module = LLVQLinear(bits=2, in_features=26, out_features=8, bias=True)
+    before = _snapshot(module)
+    assert module.nblocks == 1
+    codes = torch.zeros_like(result.codes)
+    codes[0, 0] = torch.tensor(list(SHAPE_COUNT.to_bytes(6, "little")), dtype=torch.uint8)
+
+    with pytest.raises(ValueError, match="invalid shell index"):
+        module.pack(linear, tetra_result=replace(result, codes=codes))
+
+    _assert_unchanged(module, before)
+    codes.zero_()
+    module.pack(linear, tetra_result=replace(result, codes=codes))
+    module.post_init()
+    assert torch.equal(module.shell_codes, codes)

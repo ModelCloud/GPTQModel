@@ -344,7 +344,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             shape=(self.rotation_k, self.rotation_k),
             dtype=float_dtype,
         )
-        if tail is not None:
+        if self.tail_len or tail is not None:
             validate_pack_tensor(
                 tail,
                 context=context,
@@ -389,11 +389,15 @@ class TetraLinear(WeightOnlyQuantLinear):
                 raise ValueError(
                     f"{context}: bias contains non-finite values."
                 )
+        self._validate_packed_codes(codes, gain_centroids)
         self._validate_decoded_range(
             codes=codes,
             row_scales=row_scales,
             gain_centroids=gain_centroids,
         )
+
+    def _validate_packed_codes(self, codes: torch.Tensor, gain_centroids: torch.Tensor) -> None:
+        """Tetra accepts every 48-bit word. Subclasses may reserve some values."""
 
     def _validate_decoded_range(self, *, codes=None, row_scales=None, gain_centroids=None) -> None:
         """Reject row/gain products whose FP32 decode overflows."""
@@ -417,6 +421,8 @@ class TetraLinear(WeightOnlyQuantLinear):
         block = self.nblocks * DIM
         chunk = max(1, (1 << 20) // max(1, block))
         tables = self.codec_tables(codes.device)
+        row_scales = row_scales.to(device=codes.device)
+        gain_centroids = gain_centroids.to(device=codes.device)
         for start in range(0, self.out_features, chunk):
             end = min(self.out_features, start + chunk)
             decoded = self._decode_tensor_rows(
@@ -511,7 +517,7 @@ class TetraLinear(WeightOnlyQuantLinear):
                     f"{context}: bias must have shape {(self.out_features,)}, "
                     f"got {tuple(bias.shape)}."
                 )
-            source = bias.detach()
+            source = bias.detach().to(device="cpu")
             stored = source.to(torch.float32)
             if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
                 raise ValueError(
@@ -521,14 +527,17 @@ class TetraLinear(WeightOnlyQuantLinear):
                 raise ValueError(f"{context}: bias must be finite.")
             stored_bias = stored
 
-        device = self.codes.device if hasattr(self, "codes") else torch.get_default_device()
+        allocate = not hasattr(self, "codes")
+        device = torch.get_default_device() if allocate else self.codes.device
         codes = tetra_result.codes.to(device=device)
         row_scales = tetra_result.row_scales.to(device=device)
         gain_centroids = tetra_result.gain_centroids.to(device=device)
         rotation_signs = tetra_result.rotation_signs.to(device=device)
         rotation_small = tetra_result.rotation_small.to(device=device)
-        tail = tetra_result.tail.to(device=device)
-        if not hasattr(self, "codes"):
+        tail = tetra_result.tail.to(device=device) if self.tail_len else None
+        if stored_bias is not None:
+            stored_bias = stored_bias.to(device=device)
+        if allocate:
             self._allocate_buffers(bias=bias is not None)
         self.codes.data.copy_(codes)
         self.row_scales.data.copy_(row_scales)
@@ -538,8 +547,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         if self.tail_len:
             self.tail.data.copy_(tail)
         if stored_bias is not None:
-            self.bias.data.copy_(stored_bias.to(device=device))
-        self._validate_loaded_state()
+            self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
 
     @staticmethod
