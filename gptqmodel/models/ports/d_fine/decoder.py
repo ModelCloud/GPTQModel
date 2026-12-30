@@ -11,6 +11,8 @@ from .encoder import DFineFeedForward, DFineSelfAttn
 
 
 class RegressionHead(nn.Module):
+    activation = staticmethod(torch.relu)
+
     def __init__(self, inputs, width, outputs, depth):
         super().__init__()
         widths = (inputs, *((width,) * (depth - 1)), outputs)
@@ -18,7 +20,7 @@ class RegressionHead(nn.Module):
 
     def forward(self, state):
         for layer in self.layers[:-1]:
-            state = layer(state).relu()
+            state = self.activation(layer(state))
         return self.layers[-1](state)
 
 
@@ -52,10 +54,10 @@ class DFineCrossAttn(nn.Module):
 
 
 class DFineResidualGate(nn.Module):
-    def __init__(self, width, epsilon):
+    def __init__(self, width, epsilon, norm_class=nn.LayerNorm):
         super().__init__()
         self.gate = nn.Linear(2 * width, 2 * width)
-        self.norm = nn.LayerNorm(width, eps=epsilon)
+        self.norm = norm_class(width, eps=epsilon)
 
     def forward(self, state, update):
         gates = self.gate(torch.cat((state, update), dim=-1)).sigmoid()
@@ -64,15 +66,23 @@ class DFineResidualGate(nn.Module):
 
 
 class DFineDecoderLayer(nn.Module):
+    norm_class = nn.LayerNorm
+    norm_eps = None
+
+    @staticmethod
+    def make_mlp(config):
+        return DFineFeedForward(config.hidden_size, config.decoder_ffn_dim, config.decoder_activation_function)
+
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
         self.self_attn = DFineSelfAttn(config, width, config.decoder_attention_heads, config.attention_dropout)
-        self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        epsilon = self.norm_eps or config.layer_norm_eps
+        self.input_layernorm = self.norm_class(width, eps=epsilon)
         self.cross_attn = DFineCrossAttn(config)
-        self.gateway = DFineResidualGate(width, config.layer_norm_eps)
-        self.mlp = DFineFeedForward(width, config.decoder_ffn_dim, config.decoder_activation_function)
-        self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.gateway = DFineResidualGate(width, epsilon, self.norm_class)
+        self.mlp = self.make_mlp(config)
+        self.pre_mlp_layernorm = self.norm_class(width, eps=epsilon)
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, state, positions, boxes, memory, spatial_shapes):
@@ -110,13 +120,19 @@ def refine_edges(anchor, distances, scale):
 
 
 class DFineDecoder(nn.Module):
+    layer_class = DFineDecoderLayer
+
+    @staticmethod
+    def make_position_head(width):
+        return RegressionHead(4, 2 * width, width, 2)
+
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
         self.eval_layer = config.inference_layer
         self.bins = config.max_num_bins + 1
-        self.layers = nn.ModuleList(DFineDecoderLayer(config) for _ in range(config.decoder_layers))
-        self.query_pos_head = RegressionHead(4, 2 * width, width, 2)
+        self.layers = nn.ModuleList(self.layer_class(config) for _ in range(config.decoder_layers))
+        self.query_pos_head = self.make_position_head(width)
         self.pre_bbox_head = RegressionHead(width, width, 4, 3)
         self.bbox_embed = nn.ModuleList(
             RegressionHead(width, width, 4 * self.bins, 3) for _ in self.layers

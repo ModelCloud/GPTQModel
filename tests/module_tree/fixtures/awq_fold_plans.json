@@ -550,6 +550,16 @@
       }
     }
   },
+  "deimv2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/deimv2/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "data2vec-audio": {
     "default": {
       "layers": {

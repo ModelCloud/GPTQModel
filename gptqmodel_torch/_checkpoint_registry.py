@@ -464,6 +464,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.d_fine.configuration.DFineConfig": [
         "d_fine"
     ],
+    "gptqmodel.models.ports.deimv2.configuration.Deimv2Config": [
+        "deimv2"
+    ],
     "gptqmodel.models.ports.fsmt.configuration.FSMTConfig": [
         "fsmt"
     ],

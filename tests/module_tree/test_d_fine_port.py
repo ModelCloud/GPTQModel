@@ -10,37 +10,55 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.d_fine import DFineQModel
+from gptqmodel.models.definitions.deimv2 import Deimv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
-from gptqmodel.models.ports.d_fine.configuration import DFineConfig
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
+from gptqmodel.models.ports.deimv2.checkpoint import checkpoint_key as deim_key
+from gptqmodel.models.ports.deimv2.modeling import Deimv2ForObjectDetection
 from gptqmodel.models.ports.runtime.vision import deformable_bilinear_sample
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
-RELEASE = Path(__file__).resolve().parents[1] / "fixtures/ports/d_fine/config.json"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports"
+DETECTORS = pytest.mark.parametrize("definition, detector, translate", [
+    (DFineQModel, DFineForObjectDetection, checkpoint_key),
+    (Deimv2QModel, Deimv2ForObjectDetection, deim_key),
+])
 TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
 
 
-def _release_config():
-    return json.loads(RELEASE.read_text())
+def _release_config(detector):
+    return json.loads((FIXTURES / detector.config_class.model_type / "config.json").read_text())
 
 
-def test_d_fine_released_tensor_inventory_and_projection_plan():
+@DETECTORS
+def test_d_fine_released_tensor_inventory_and_projection_plan(definition, detector, translate):
     with torch.device("meta"):
-        model = DFineForObjectDetection(DFineConfig.from_dict(_release_config()))
+        model = detector(detector.config_class.from_dict(_release_config(detector)))
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert len(owners) == 644
-    assert digest == "4802a97e9feedd33241169db759aa43261313d61793305e0c8db451ddcbc5c9e"
-    plan = ModulePlan.from_tree(DFineQModel.module_tree)
+    if definition is Deimv2QModel:
+        assert len(owners) == 619
+        assert digest == "67dea682b57b528092b9e0516db146b1bac9e67051d6d49c7e36f52d349548c7"
+    else:
+        assert len(owners) == 644
+        assert digest == "4802a97e9feedd33241169db759aa43261313d61793305e0c8db451ddcbc5c9e"
+    plan = ModulePlan.from_tree(definition.module_tree)
     layer = model.model.encoder.layers[0]
     paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
     assert all(plan.find(path) is not None for path in paths)
     assert {path for path in paths if plan.find(path).quantize} == TARGETS
     assert plan.find("self_attn.query_position") is None
-    wrapper = object.__new__(DFineQModel)
+    wrapper = object.__new__(definition)
     assert wrapper.awq_fold_declarations(layer) == []
+
+
+@pytest.mark.parametrize("layout", [{"encoder_type": "lite"}, {"use_gateway": False}, {"num_feature_levels": 3}])
+def test_deimv2_rejects_unsupported_feature_layouts(layout):
+    settings = {**_release_config(Deimv2ForObjectDetection), **layout}
+    with pytest.raises(ValueError, match="Nano HGNetV2"):
+        Deimv2ForObjectDetection.config_class.from_dict(settings)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
@@ -54,18 +72,19 @@ def test_deformable_sampler_with_unequal_points_and_zero_padding(dtype):
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
+@DETECTORS
 @torch.inference_mode()
-def test_d_fine_rectangular_logits_and_boxes_match_reference():
+def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detector, translate):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
-    settings = {**_release_config(), "num_queries": 12}
+    settings = {**_release_config(detector), "num_queries": 12}
     with torch.random.fork_rng():
         torch.manual_seed(4)
-        reference_cfg = transformers.DFineConfig(**settings)
+        reference_cfg = getattr(transformers, detector.config_class.__name__)(**settings)
         reference_cfg._attn_implementation = "eager"
-        reference = transformers.DFineForObjectDetection(reference_cfg).eval()
-    native = DFineForObjectDetection(DFineConfig(**settings, attn_implementation="eager")).eval()
+        reference = getattr(transformers, detector.__name__)(reference_cfg).eval()
+    native = detector(detector.config_class(**settings, attn_implementation="eager")).eval()
     state = {
-        checkpoint_key(name): weight for name, weight in reference.state_dict().items()
+        translate(name): weight for name, weight in reference.state_dict().items()
         if not name.startswith(("class_embed.", "bbox_embed."))
     }
     native.load_state_dict(state, strict=True)
@@ -76,8 +95,9 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference():
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
 
 
+@DETECTORS
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method):
+def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definition, detector, translate):
     pytest.importorskip("torchvision")
     from PIL import Image
 
@@ -86,7 +106,12 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method):
     source = tmp_path / "variants/nano"
     with torch.random.fork_rng():
         torch.manual_seed(12)
-        native = DFineForObjectDetection(DFineConfig(**{**_release_config(), "num_queries": 12})).eval()
+        settings = {**_release_config(detector), "num_queries": 12}
+        native = detector(detector.config_class(**settings)).eval()
+        # Keep synthetic HGNet features large enough to square in the FP32 Hessian.
+        for module in native.model.backbone.modules():
+            if isinstance(module, torch.nn.Conv2d):
+                torch.nn.init.kaiming_normal_(module.weight)
     released_aliases = {
         "model.backbone.model.embedder.stem1.convolution.weight": "model.backbone.stem.layers.0.conv.weight",
         "model.encoder.encoder.0.layers.0.self_attn.q_proj.weight": "model.encoder.layers.0.self_attn.q.weight",
@@ -94,9 +119,16 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method):
         "model.decoder.layers.0.encoder_attn.attention_weights.weight":
             "model.decoder.layers.0.cross_attn.sampling_weights.weight",
     }
+    if definition is Deimv2QModel:
+        released_aliases = {
+            "model.conv_encoder.model.embedder.stem1.convolution.weight": "model.backbone.stem.layers.0.conv.weight",
+            "model.conv_encoder.encoder_input_proj.0.conv.weight": "model.encoder_input_proj.0.0.weight",
+            "model.encoder.aifi.0.layers.0.self_attn.q_proj.weight": "model.encoder.layers.0.self_attn.q.weight",
+            "model.decoder.layers.0.mlp.gate_proj.weight": "model.decoder.layers.0.mlp.gate.weight",
+        }
     state = native.state_dict()
     for released, owner in released_aliases.items():
-        assert checkpoint_key(released) == owner
+        assert translate(released) == owner
         state[released] = state.pop(owner)
     native.save(source, state_dict=state)
     DFineProcessor(DFineImageProcessor(size={"height": 192, "width": 224})).save(source)

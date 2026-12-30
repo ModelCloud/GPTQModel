@@ -38,6 +38,9 @@ def encoder_anchors(spatial_shapes, memory):
 
 
 class DFineDetector(nn.Module):
+    encoder_class = DFineHybridEncoder
+    decoder_class = DFineDecoder
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -48,7 +51,7 @@ class DFineDetector(nn.Module):
                           nn.BatchNorm2d(config.encoder_hidden_dim))
             for inputs in config.encoder_in_channels
         )
-        self.encoder = DFineHybridEncoder(config)
+        self.encoder = self.encoder_class(config)
         self.decoder_input_proj = nn.ModuleList(
             nn.Identity() if inputs == width else nn.Sequential(
                 nn.Conv2d(inputs, width, 1, bias=False), nn.BatchNorm2d(width, eps=config.batch_norm_eps),
@@ -58,7 +61,7 @@ class DFineDetector(nn.Module):
         self.enc_output = nn.Sequential(nn.Linear(width, width), nn.LayerNorm(width, eps=config.layer_norm_eps))
         self.enc_score_head = nn.Linear(width, config.num_labels)
         self.enc_bbox_head = RegressionHead(width, width, 4, 3)
-        self.decoder = DFineDecoder(config)
+        self.decoder = self.decoder_class(config)
         self.denoising_class_embed = (nn.Embedding(config.num_labels + 1, width, padding_idx=config.num_labels)
                                       if config.num_denoising else None)
         self.weight_embedding = nn.Embedding(config.num_queries, width) if config.learn_initial_query else None
@@ -93,13 +96,14 @@ class DFineDetector(nn.Module):
 
 class DFineForObjectDetection(TypedModelBase):
     config_class = DFineConfig
+    detector_class = DFineDetector
     main_input_name = "pixel_values"
     _supports_sdpa = True
     _no_split_modules = ["DFineEncoderLayer", "DFineDecoderLayer"]
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = DFineDetector(config)
+        self.model = self.detector_class(config)
         self.post_init()
 
     @can_return_tuple
