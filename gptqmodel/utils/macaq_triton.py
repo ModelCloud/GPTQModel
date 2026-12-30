@@ -56,6 +56,14 @@ except Exception:  # pragma: no cover
 
 MXFP4_BLOCK = 32
 _E2M1_MAG = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+# One FP32 work plane for the non-32-block W4A4 fallback. The row tile keeps
+# the pre-scale and rotation planes bounded without changing per-element math.
+_MACAQ_FALLBACK_WORK_BYTES = 16 * 1024 * 1024
+# BF16 W4A16 prefill keeps one bounded output-column tile of the decoded
+# weight live at a time. Small decode batches and FP16/FP32 inputs stay on the
+# single-call path because splitting their GEMM measured slower.
+_W4A16_TILE_MIN_ROWS = 2048
+_W4A16_TILE_WIDTH = 1024
 
 
 def _launch_device(device: torch.device):
@@ -185,10 +193,11 @@ if TRITON_AVAILABLE:
 
 
     @triton_jit
-    def _quant_mxfp4_kernel(x_ptr, pk_ptr, sc_ptr, K,
+    def _quant_mxfp4_kernel(x_ptr, pk_ptr, sc_ptr, ps_ptr, K,
                             stride_xr, stride_pr, stride_sr,
                             BLOCK_G: tl.constexpr, RNE: tl.constexpr = False,
-                            ROUND_BF16: tl.constexpr = False):
+                            ROUND_BF16: tl.constexpr = False,
+                            HAS_PRE_SCALE: tl.constexpr = False):
         """One program = ``BLOCK_G`` scale groups (of 32) of one row."""
 
         # rows * K can exceed 2^31 for one large prefill batch; a 32-bit row
@@ -201,6 +210,12 @@ if TRITON_AVAILABLE:
         col_hi = col_lo + 1
         xl = tl.load(x_ptr + row * stride_xr + col_lo, mask=gid[:, None] < K // 32, other=0)
         xh = tl.load(x_ptr + row * stride_xr + col_hi, mask=gid[:, None] < K // 32, other=0)
+        if HAS_PRE_SCALE:
+            ps_mask = gid[:, None] < K // 32
+            ps_lo = tl.load(ps_ptr + col_lo, mask=ps_mask, other=0).to(tl.float32)
+            ps_hi = tl.load(ps_ptr + col_hi, mask=ps_mask, other=0).to(tl.float32)
+            xl = xl.to(tl.float32) * ps_lo
+            xh = xh.to(tl.float32) * ps_hi
         # The W4A4 activation grid rounds to BF16 even when the caller passes
         # FP16/FP32. Doing that cast in the kernel removes a full activation
         # copy that used to be materialized before the launch.
@@ -344,10 +359,11 @@ def _quantize_mxfp4_rows(
     *,
     rounding: str,
     round_bf16: bool = False,
+    pre_scale: Optional[torch.Tensor] = None,
 ) -> None:
     """Quantize ``x`` into caller-owned packed/E8M0 row buffers."""
 
-    if (not IS_ROCM and not torch.compiler.is_compiling()
+    if (pre_scale is None and not IS_ROCM and not torch.compiler.is_compiling()
             and macaq_cuda.supported(x.device, torch.bfloat16)
             and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and packed.is_contiguous() and e8m0.is_contiguous() and packed.data_ptr() % 4 == 0):
@@ -356,12 +372,15 @@ def _quantize_mxfp4_rows(
     groups = k // MXFP4_BLOCK
     block_groups = min(triton.next_power_of_2(groups), 16)
     grid = (rows, triton.cdiv(groups, block_groups))
+    if pre_scale is not None and pre_scale.stride(-1) != 1:
+        pre_scale = pre_scale.contiguous()
+    scale_arg = x if pre_scale is None else pre_scale
     with _launch_device(x.device):
         _quant_mxfp4_kernel[grid](
-            x, packed, e8m0, k,
+            x, packed, e8m0, scale_arg, k,
             x.stride(0), packed.stride(0), e8m0.stride(0),
             BLOCK_G=block_groups, RNE=rounding == "rne",
-            ROUND_BF16=round_bf16,
+            ROUND_BF16=round_bf16, HAS_PRE_SCALE=pre_scale is not None,
         )
 
 
@@ -403,6 +422,8 @@ def _quantize_transformed_mxfp4(
     Each element still follows the same arithmetic order, but the multiply and
     the BF16 round trips reuse one owned FP32 plane, and the quantizer applies
     the final BF16 round in registers instead of materializing another plane.
+    Pre-scale-only inputs fuse the multiply into the packer; wider rotations
+    walk bounded row chunks so the FP32 work plane stays local to one chunk.
     """
 
     rows, k = x.shape
@@ -411,38 +432,67 @@ def _quantize_transformed_mxfp4(
             torch.empty(0, k // 2, dtype=torch.uint8, device=x.device),
             torch.empty(0, k // MXFP4_BLOCK, dtype=torch.uint8, device=x.device),
         )
-    scale = pre_scale.float() if pre_scale is not None else None
-    bh_work = bh.float() if bh is not None else None
-
-    if scale is not None and x.dtype in (torch.float16, torch.bfloat16, torch.float32):
-        # Mixed FP16/BF16 x FP32 promotion produces the FP32 product directly,
-        # avoiding a separate ``x.float()`` plane beside the multiply result.
-        work = x * scale
-    elif scale is not None:
-        work = x.to(torch.float32) * scale
-    else:
-        work = x.to(torch.float32)
-
-    if bh_work is not None:
-        if scale is None and work is x:
-            # Round through BF16 into a fresh FP32 plane without mutating x.
-            work = x.to(torch.bfloat16).to(torch.float32)
-        else:
-            # The pre-rotation activation is rounded through BF16.
-            rounded = work.to(torch.bfloat16)
-            work.copy_(rounded)
-            del rounded
-        rotated = rotate_blocks(work, bh_work)
-        del work
-        work = rotated
-
     groups = k // MXFP4_BLOCK
     packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
-    # The kernel applies the final BF16 round before MXFP4 quantization.
-    _quantize_mxfp4_rows(
-        work, packed, e8m0, rounding=rounding, round_bf16=True
-    )
+    if (
+        bh is None
+        and pre_scale is not None
+        and tuple(pre_scale.shape) == (k,)
+        and pre_scale.device == x.device
+        and pre_scale.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and x.stride(-1) == 1
+    ):
+        # The packer applies the FP32 pre-scale and BF16 round in registers.
+        _quantize_mxfp4_rows(
+            x, packed, e8m0, rounding=rounding, round_bf16=True,
+            pre_scale=pre_scale,
+        )
+        return packed, e8m0
+
+    scale = pre_scale.float() if pre_scale is not None else None
+    bh_work = bh.float() if bh is not None else None
+    tile_rows = max(1, _MACAQ_FALLBACK_WORK_BYTES // (4 * max(1, k)))
+    tile_rows = min(rows, tile_rows)
+    for start in range(0, rows, tile_rows):
+        stop = min(rows, start + tile_rows)
+        chunk = x[start:stop]
+        if scale is not None and chunk.dtype in (
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+        ):
+            # Mixed FP16/BF16 x FP32 promotion produces the FP32 product
+            # directly, avoiding a separate ``x.float()`` plane beside it.
+            work = chunk * scale
+        elif scale is not None:
+            work = chunk.to(torch.float32) * scale
+        else:
+            work = chunk.to(torch.float32)
+
+        if bh_work is not None:
+            if scale is None and work is chunk:
+                # Round through BF16 into a fresh FP32 plane without mutating x.
+                work = chunk.to(torch.bfloat16).to(torch.float32)
+            else:
+                # The pre-rotation activation is rounded through BF16.
+                rounded = work.to(torch.bfloat16)
+                work.copy_(rounded)
+                del rounded
+            rotated = rotate_blocks(work, bh_work)
+            del work
+            work = rotated
+
+        # The kernel applies the final BF16 round before MXFP4 quantization.
+        _quantize_mxfp4_rows(
+            work,
+            packed[start:stop],
+            e8m0[start:stop],
+            rounding=rounding,
+            round_bf16=True,
+        )
+        del work
     return packed, e8m0
 
 
@@ -692,6 +742,47 @@ def mxfp8_scaled_linear(activations, activation_scales, weight, weight_scales, *
     return out
 
 
+def _w4a16_tile_width(rows: int, out_features: int) -> int:
+    """Output-column tile for one decoded W4A16 weight panel, or ``out_features``."""
+
+    if rows < _W4A16_TILE_MIN_ROWS or out_features <= 2 * _W4A16_TILE_WIDTH:
+        return out_features
+    return _W4A16_TILE_WIDTH
+
+
+def _mxfp4_w4a16_tiled(
+    x: torch.Tensor,
+    w_packed: torch.Tensor,
+    w_scales: torch.Tensor,
+    bias: Optional[torch.Tensor],
+    weight_dtype: torch.dtype,
+    tile_width: int,
+) -> torch.Tensor:
+    """Decode one bounded weight panel at a time and fill the output slice."""
+
+    lead = x.shape[:-1]
+    k = x.shape[-1]
+    n = w_packed.shape[0]
+    x_flat = x.reshape(-1, k)
+    out = torch.empty((*lead, n), dtype=x.dtype, device=x.device)
+    out_flat = out.reshape(-1, n)
+    for start in range(0, n, tile_width):
+        stop = min(n, start + tile_width)
+        if weight_dtype == torch.bfloat16:
+            weight = dequant_w4_to_bf16(
+                w_packed[start:stop], w_scales[start:stop]
+            )
+        else:
+            weight = _dequant_w4(
+                w_packed[start:stop], w_scales[start:stop], dtype=weight_dtype
+            )
+        bias_tile = None if bias is None else bias[start:stop]
+        tile = linear_fp32_reduce(x_flat, weight, bias_tile)
+        out_flat[:, start:stop].copy_(tile)
+        del weight, tile
+    return out
+
+
 def mxfp4_w4a16_linear(
     x: torch.Tensor,
     w_packed: torch.Tensor,
@@ -712,6 +803,29 @@ def mxfp4_w4a16_linear(
     if bh is not None:
         xb = rotate_blocks(xb, bh)
     weight_dtype = torch.float32 if wide_weight else compute_dtype
+    out_features = w_packed.shape[0]
+    if (
+        not wide_weight
+        and weight_dtype == torch.bfloat16
+        and not IS_ROCM
+        and xb.device.type == "cuda"
+        and out_features > 2 * _W4A16_TILE_WIDTH
+        and xb.numel() >= _W4A16_TILE_MIN_ROWS * xb.shape[-1]
+        and (
+            bias is None
+            or (bias.ndim == 1 and bias.shape[0] == out_features)
+        )
+        and not (
+            torch.is_grad_enabled()
+            and (xb.requires_grad or (bias is not None and bias.requires_grad))
+        )
+    ):
+        rows = xb.numel() // xb.shape[-1]
+        tile_width = _w4a16_tile_width(rows, out_features)
+        if tile_width < out_features:
+            return _mxfp4_w4a16_tiled(
+                xb, w_packed, w_scales, bias, weight_dtype, tile_width
+            )
     if weight_dtype == torch.bfloat16:
         weight = dequant_w4_to_bf16(w_packed, w_scales)
     else:
