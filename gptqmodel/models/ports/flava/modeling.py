@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import math
 from dataclasses import dataclass
 
 import torch
@@ -10,55 +9,11 @@ from torch.nn import functional as F
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPOutput
+from ..native.clip.modeling_clip import CLIPOutput
 from ..runtime import BaseModelOutputWithPooling
 from ..runtime import initialization as init
-from ..vit.modeling import ViTBackbone
+from ..vit.modeling import ManualViTBackbone, ManualViTEncoder
 from .configuration import FlavaConfig
-
-
-class FlavaAttn(CLIPAttn):
-    def __init__(self, config):
-        super().__init__(config)
-        self.attn_dropout = nn.Dropout(self.dropout)
-        self.hidden_dropout = nn.Dropout(config.hidden_dropout_prob)
-
-    def forward(self, hidden_states, attention_mask=None, **kwargs):
-        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
-        query = self.q(hidden_states).view(shape).transpose(1, 2)
-        key = self.k(hidden_states).view(shape).transpose(1, 2)
-        value = self.v(hidden_states).view(shape).transpose(1, 2)
-        scores = torch.matmul(query, key.transpose(-1, -2)) / math.sqrt(self.head_dim)
-        if attention_mask is not None:
-            scores = scores + attention_mask
-        weights = self.attn_dropout(scores.softmax(dim=-1))
-        context = torch.matmul(weights, value).transpose(1, 2).contiguous().view_as(hidden_states)
-        return self.hidden_dropout(self.out(context)), weights
-
-
-class FlavaMLP(CLIPMLP):
-    def __init__(self, config):
-        super().__init__(config)
-        self.hidden_dropout = nn.Dropout(config.hidden_dropout_prob)
-
-    def forward(self, hidden_states):
-        return self.hidden_dropout(super().forward(hidden_states))
-
-
-class FlavaEncoderLayer(CLIPEncoderLayer):
-    attn_class = FlavaAttn
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.mlp = FlavaMLP(config)
-
-
-class FlavaEncoder(CLIPEncoder):
-    layer_class = FlavaEncoderLayer
-
-
-class FlavaImageBackbone(ViTBackbone):
-    encoder_class = FlavaEncoder
 
 
 class FlavaTextEncoder(nn.Module):
@@ -71,7 +26,7 @@ class FlavaTextEncoder(nn.Module):
         self.embeddings.token_type_embeddings = nn.Embedding(config.type_vocab_size, width)
         self.embeddings.LayerNorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.embeddings.dropout = nn.Dropout(config.hidden_dropout_prob)
-        self.encoder = FlavaEncoder(config)
+        self.encoder = ManualViTEncoder(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 
     def forward(self, ids, mask, types, *, normalize=True):
@@ -98,7 +53,7 @@ class FlavaMultimodalEncoder(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.class_embedding = nn.Parameter(torch.zeros(1, 1, width)) if config.use_cls_token else None
-        self.encoder = FlavaEncoder(config)
+        self.encoder = ManualViTEncoder(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.pooler = nn.Module()
         self.pooler.dense = nn.Linear(width, width)
@@ -137,7 +92,7 @@ class FlavaModel(TypedModelBase):
         for subconfig in (config.image_config, config.text_config, config.multimodal_config):
             if subconfig is not None and subconfig._attn_implementation is None:
                 subconfig._attn_implementation = config._attn_implementation
-        self.image_model = FlavaImageBackbone(config.image_config)
+        self.image_model = ManualViTBackbone(config.image_config)
         self.text_model = FlavaTextEncoder(config.text_config)
         self.image_projection = nn.Linear(config.image_config.hidden_size, config.projection_dim)
         self.text_projection = nn.Linear(config.text_config.hidden_size, config.projection_dim)

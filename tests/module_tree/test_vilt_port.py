@@ -132,3 +132,40 @@ def test_vilt_retrieval_matches_reference():
         torch.testing.assert_close(native(**inputs).logits, expected)
         with pytest.raises(ValueError, match="one image"):
             native(ids, pixels[:1])
+
+
+def test_vilt_defaults_to_eager_and_rejects_sdpa():
+    config = dict(**TINY["vision_config"], vocab_size=64)
+    model = ViltForImageAndTextRetrieval(ViltConfig(**config))
+    assert model.config._attn_implementation == "eager"
+    with pytest.raises(ValueError, match="does not support"):
+        ViltForImageAndTextRetrieval(ViltConfig(**config, attn_implementation="sdpa"))
+
+
+def test_vilt_training_dropout_matches_reference(monkeypatch):
+    reference = pytest.importorskip("transformers")
+    base = dict(**TINY["vision_config"], vocab_size=64, layer_norm_eps=1e-12)
+    oracle = reference.ViltForImageAndTextRetrieval(
+        reference.ViltConfig(**base, hidden_dropout_prob=0.5, attention_probs_dropout_prob=0.5)
+    )
+    native = ViltForImageAndTextRetrieval(ViltConfig(**base, hidden_dropout_prob=0.5, attention_dropout=0.5))
+    state = native._normalize_checkpoint_state_dict(oracle.state_dict())
+    state["vilt.embedder.text_embeddings.position_ids"] = torch.arange(40)[None]
+    native.load_state_dict(state, strict=True)
+    oracle.train()
+    native.train()
+    pixels = torch.randn(2, 3, 64, 80, generator=torch.Generator().manual_seed(4))
+    ids = torch.tensor([[1, 2, 0], [1, 4, 2]])
+    mask = ids.ne(0).long()
+    # The reference visual embedder samples an arbitrary patch order through
+    # multinomial, consuming RNG before dropout. Keep patch order fixed so the
+    # dropout call sequence can be compared deterministically.
+    monkeypatch.setattr(
+        torch, "multinomial",
+        lambda input, num_samples, replacement=False, **kwargs: torch.arange(num_samples, device=input.device),
+    )
+    torch.manual_seed(55)
+    expected = oracle(input_ids=ids, pixel_values=pixels, attention_mask=mask).logits
+    torch.manual_seed(55)
+    actual = native(ids, pixels, attention_mask=mask).logits
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
