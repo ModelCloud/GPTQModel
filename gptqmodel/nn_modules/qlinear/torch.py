@@ -34,6 +34,7 @@ from ...utils.logger import setup_logger
 from ...utils.planar_packing import planar_decode_rows
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, model_execution_device_scope, model_global_state_lock, torch_compile
+from ._adapter_output import adapter_base_dtype, apply_adapter_output, lora_prefill_tile
 from ._checkpoint_layout import gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import (
@@ -1125,17 +1126,7 @@ class TorchLinear(PackableQuantLinear):
         out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
         if out is not None:
             return out
-        if (
-            type(self) is TorchLinear
-            and type(self.adapter) is Lora
-            and x.is_cuda
-            and x.shape[0] >= 512
-            and not torch.is_grad_enabled()
-            and not dynamo_is_compiling()
-            and x.dtype == torch.float16
-            and self.bias is None
-            and input_scale is None
-        ):
+        if type(self) is TorchLinear and self.adapter is not None and input_scale is None:
             tile = self._lora_prefill_tile(x, streaming)
             if tile:
                 return self._forward_lora_tiles(x, tile).reshape(out_shape)
@@ -1296,35 +1287,14 @@ class TorchLinear(PackableQuantLinear):
         return result.to(x.dtype) if round_to_x else result
 
     def _apply_adapter(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        """Apply the adapter and return the module's activation dtype."""
         if self.adapter is None:
             return out
-        if (
-            type(self) is TorchLinear
-            and type(self.adapter) is Lora
-            and x.shape == (1, 4096)
-            and x.is_cuda
-            and not torch.is_grad_enabled()
-            and not dynamo_is_compiling()
-            and _fused_arch_key(x.device) in ("sm_89", "sm_121")
-        ):
-            from .lora_cuda import lora16_decode
-
-            result = lora16_decode(x, out, self.adapter)
-            if result is not None:
-                return result
-        out = self.adapter.apply(x=x, out=out)
-        if out.dtype != x.dtype:
-            out = out.to(dtype=x.dtype)
-        return out
+        return apply_adapter_output(
+            x, out, self.adapter, arch_key=_fused_arch_key if type(self) is TorchLinear else None,
+        )
 
     def _adapter_base_dtype(self, x: torch.Tensor) -> torch.dtype:
-        """Keep the reduced base at least as wide as its bias until LoRA adds."""
-        if self.adapter is None or x.dtype not in (torch.float16, torch.bfloat16):
-            return x.dtype
-        if self.bias is None:
-            return torch.float32
-        return torch.promote_types(torch.float32, self.bias.dtype)
+        return adapter_base_dtype(x, self.bias, self.adapter)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:
@@ -1569,47 +1539,7 @@ class TorchLinear(PackableQuantLinear):
         return max(64, min(self._stream_tile_cols, self.out_features))
 
     def _lora_prefill_tile(self, x, streaming):
-        """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
-        arch = _fused_arch_key(x.device)
-        if arch not in ("gfx1201", "sm_89"):
-            return 0
-        if streaming:
-            tile = self._stream_tile_width()
-            if x.shape[0] < 2048 or not 512 <= tile <= 2048:
-                return 0
-        elif x.shape[0] in (512, 2048) and x.shape[1] == self.out_features == 4096:
-            # At 512 rows on CUDA a second launch costs more than the
-            # smaller workspace saves. Release the weight before allocating out.
-            tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
-        else:
-            return 0
-        adapter = self.adapter
-        if (
-            self.bits == 4
-            and self.pack_dtype == torch.int32
-            and self._triton_dequant_enabled
-            and self._can_use_triton_dequant()
-            and self.scales.dtype == x.dtype
-            and self.g_idx.shape == (self.in_features,)
-            and self.qweight.shape == (math.ceil(self.in_features / 8), self.out_features)
-            and self.qzeros.shape == (self.scales.shape[0], self.out_features // 8)
-            and max(self.in_features * tile, self.qweight.numel(), self.scales.numel()) < 2**31
-            and self.qweight.device == self.qzeros.device == self.scales.device == x.device
-            and self._decoded_weight_fits(x.dtype)
-            and adapter._lora_scale_folded
-            and adapter.lora_A is not None
-            and adapter.lora_A.dtype == x.dtype
-            and adapter.lora_A.shape == (self.in_features, 16)
-            and adapter.lora_B is not None
-            and adapter.lora_B.shape == (16, self.out_features)
-            and adapter.lora_B.dtype == x.dtype
-            and adapter.lora_B.is_contiguous()
-            and x.shape[0] % 32 == 0
-            and self.out_features % 64 == tile % 64 == 0
-            and x.shape[0] * self.out_features < 2**31
-        ):
-            return tile
-        return 0
+        return lora_prefill_tile(self, x, streaming, _fused_arch_key)
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""

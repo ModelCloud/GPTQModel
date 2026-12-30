@@ -99,3 +99,21 @@ and 118.80 versus 121.58 µs at 2048 × 2048 under the same timing protocol.
 The larger tile difference is small. These figures exclude weight decoding
 and the base GEMM. The two implementations can differ in the last FP16
 bit because of FP32 reduction order.
+
+## Adapter output contract
+
+The previous Torch implementation selected the prefill tile and decode
+epilogue in separate methods on the layer. The shared helpers in
+`qlinear/_adapter_output.py` now check the live binding, retain the wide base
+through the adapter addition and round the result to the input dtype.
+Backend code still owns weight decoding and the lifetime of each tile.
+
+| Stage | Dispatch |
+| --- | --- |
+| Base reduction | For half activations with an adapter, request at least FP32 and preserve wider bias precision. Add bias once in the base path. |
+| Prefill | After the normal fused kernel check, only the exact Torch layer and LoRA type can enter tiled rank-16 inference. Both factors must already reside on the input device. Preserve the existing FP16, bias-free, scale, packed-layout, architecture and shape guards. |
+| Decode | The exact Torch layer can opt into rank-16 decode on SM89 and SM121. The CUDA helper checks tensor layouts and may decline the call. |
+| Fallback | For an active binding, call its `apply` once on the input and reduced output. With no binding, return the base result directly. |
+
+The helpers retain no weight or binding state across calls. Changing an
+adapter selection cannot reuse an earlier tile decision.
