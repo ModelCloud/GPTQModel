@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.hiera import HieraQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hiera.checkpoint import checkpoint_key, normalize_checkpoint_state
 from gptqmodel.models.ports.hiera.configuration import HieraConfig
-from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification
+from gptqmodel.models.ports.hiera.modeling import HieraForImageClassification, HieraForPreTraining
 from gptqmodel.weight_loader import safe_open
 
 
@@ -44,8 +44,9 @@ def test_hiera_released_projection_plan():
     with pytest.raises(ValueError, match="mask units"):
         HieraConfig(image_size=[56, 64])
     with pytest.raises(ValueError, match="Multiple Hiera"):
-        normalize_checkpoint_state({"encoder.layers.1.self_attn.out.bias": 1,
-                                    "hiera.encoder.stages.1.layers.0.attn.proj.bias": 2})
+        normalize_checkpoint_state(
+            {"encoder.layers.1.self_attn.out.bias": 1, "hiera.encoder.stages.1.layers.0.attn.proj.bias": 2}
+        )
 
 
 @torch.inference_mode()
@@ -62,12 +63,21 @@ def test_hiera_matches_reference():
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe):
+@pytest.mark.parametrize("masked", [True, False])
+def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe, masked):
     source = tmp_path / "variants/base"
-    dense = HieraForImageClassification(HieraConfig(**_TINY)).eval().bfloat16()
+    dense = (
+        (HieraForPreTraining(_masked_config()) if masked else HieraForImageClassification(HieraConfig(**_TINY)))
+        .eval()
+        .bfloat16()
+    )
     state = dense.state_dict()
-    for name in ("hiera.embeddings.position_embeddings", "hiera.encoder.stages.1.layers.0.proj.bias",
-                 "hiera.encoder.stages.2.layers.6.attn.qkv.weight", "hiera.encoder.stages.3.layers.1.mlp.fc2.weight"):
+    for name in (
+        "hiera.embeddings.position_embeddings",
+        "hiera.encoder.stages.1.layers.0.proj.bias",
+        "hiera.encoder.stages.2.layers.6.attn.qkv.weight",
+        "hiera.encoder.stages.3.layers.1.mlp.fc2.weight",
+    ):
         state[name] = state.pop(checkpoint_key(name))
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 64, "crop_size": 64}), encoding="utf-8")
@@ -90,5 +100,48 @@ def test_hiera_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 64, 64)
+    if masked:
+        inputs["noise"] = torch.rand(1, 4, generator=rng)
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)
+
+
+def _masked_config():
+    return HieraConfig(
+        **_TINY,
+        architectures=["HieraForPreTraining"],
+        num_query_pool=2,
+        decoder_hidden_size=32,
+        decoder_depth=1,
+        decoder_num_heads=2,
+        mask_ratio=0.5,
+    )
+
+
+@torch.inference_mode()
+def test_hiera_masked_reconstruction():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    release = HieraConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "hiera" / "mae")
+    with torch.device("meta"):
+        assert len(HieraForPreTraining(release).state_dict()) == 263
+    reference = oracle.HieraForPreTraining(
+        oracle.HieraConfig(
+            **_TINY,
+            num_query_pool=2,
+            decoder_hidden_size=32,
+            decoder_depth=1,
+            decoder_num_heads=2,
+            mask_ratio=0.5,
+            attn_implementation="eager",
+        )
+    ).eval()
+    native = HieraForPreTraining(_masked_config()).eval()
+    native.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=True)
+    x = torch.randn(2, 3, 64, 64, generator=torch.Generator().manual_seed(43))
+    noise = torch.tensor([[0.4, 0.1, 0.3, 0.2], [0.3, 0.4, 0.2, 0.1]])
+    actual = native(x, noise=noise)
+    expected = reference(x, noise=noise)
+    for key in ("logits", "loss", "ids_restore", "bool_masked_pos"):
+        torch.testing.assert_close(actual[key], expected[key], rtol=2e-5, atol=2e-6)
+    with pytest.raises(ValueError, match="noise"):
+        native(x, noise=noise[:1])
