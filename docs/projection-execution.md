@@ -74,8 +74,9 @@ coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
 | LoRA | Each projection held a single adapter | Opted-in targets resolve a concrete adapter in the request context |
 | Projection fusion | Any adapter disabled the group | Fully covered static Torch GPTQ groups share a base projection |
 | Continuous text | Workers lacked an explicit adapter choice | Each request retains its selection across decode steps and prefix reuse |
-| VPTQ CUDA | Reduction kernels handled optional bias at runtime | Host dispatch selects a compiled bias or bias-free reduction |
+| VPTQ CUDA | Reduction kernels handled optional bias at runtime | An opt-in [build](vptq.md) selects a compiled bias or bias-free reduction |
 | Local normalization | 52 implementations were allowlisted | Shared operators own the reductions and the guard rejects local copies |
+| Klear routed experts | Expert projections were excluded | The explicit `expert_gate_up` override can pair frozen Torch GPTQ LoRA leaves within each expert |
 | Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
 
 ```mermaid

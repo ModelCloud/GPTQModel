@@ -860,11 +860,13 @@ values before packed reduction and need no temporary status tensor.
 
 ### CUDA linear output bias
 
-The direct CUDA linear operator selects a bias specialization after checking
-tensor metadata. The same Torch operator accepts an optional contiguous
+The default build keeps one kernel per layout with a runtime bias check.
+Set `GPTQMODEL_VPTQ_SPECIALIZE_BIAS=1` before starting a fresh process to
+build the experimental split epilogues. Host dispatch selects the variant
+after checking tensor metadata. The same Torch operator accepts an optional contiguous
 activation-dtype or FP32 bias of length `out_features` on the activation
-device. Both scalar and four-component reductions previously checked a
-pointer on the device. Their bias-free specializations now omit the output
+device. In the experimental build, scalar and four-component
+bias-free specializations omit the output
 bias load and addition at compile time. Codebook normalization still uses
 `weight_bias` whenever enabled.
 
@@ -883,3 +885,10 @@ The vectorized path handles four-component vectors without outliers. All
 other supported layouts use the scalar reduction. Both paths keep the
 existing accumulator width, packed operands and activation output dtype.
 The Python module's larger-batch dequantization and GEMM path is unchanged.
+
+The split build remains opt-in. On GB10 the initial FP16 1024 × 1024
+prototype increased the extension from 3.156 to 3.822 MB. Median bias-free
+one-row latency held at 6.01 µs for vector length four and rose from 15.59
+to 15.84 µs for length eight. Four-row times rose from 15.30 to 15.51 µs
+and 54.30 to 55.92 µs respectively. These are direct operator measurements
+using CUDA events over 31 graph samples of ten calls each.

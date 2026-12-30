@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import torch
@@ -36,13 +37,16 @@ def _vptq_extra_cflags() -> list[str]:
 
 
 def _vptq_extra_cuda_cflags() -> list[str]:
-    return default_jit_cuda_cflags(
+    flags = default_jit_cuda_cflags(
         enable_bf16=True,
         include_lineinfo=True,
         include_nvcc_threads=True,
         include_ptxas_optimizations=True,
         include_diag_suppress=True,
     )
+    if os.environ.get("GPTQMODEL_VPTQ_SPECIALIZE_BIAS") == "1":
+        return [*flags, "-DGPTQMODEL_VPTQ_SPECIALIZE_BIAS"]
+    return flags
 
 
 _VPTQ_TORCH_OPS_EXTENSION = TorchOpsJitExtension(

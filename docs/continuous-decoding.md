@@ -26,7 +26,8 @@ standalone Llama decoder to show exactly when a shared prefix saves work.
 stores each layer's keys and values in pages. A bounded radix index maps a
 parent page and the next token IDs to an immutable page. Requests on the same
 dispatcher can use those pages without running the model again for the shared
-tokens. Use one dispatcher per immutable model, adapter and cache policy.
+tokens. Use one dispatcher per immutable model and cache policy. Select named
+LoRA registrations explicitly per text request as described below.
 Ordinary `generate()` calls do not share this index.
 
 For example, with four tokens per page, warm the index with
