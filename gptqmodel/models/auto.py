@@ -498,6 +498,7 @@ from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definitio
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
+from .definitions.deimv2 import Deimv2QModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
 from .definitions.mbart import mbart_definition
@@ -658,6 +659,7 @@ MODEL_MAP = {
     "rt_detr_v2": RTDetrV2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
+    "deimv2": Deimv2QModel,
     "fsmt": FSMTQModel,
     "marian": MarianQModel,
     "mbart": MBartQModel,

@@ -117,6 +117,7 @@
     "rt_detr_v2": "RTDetrV2QModel",
     "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
+    "deimv2": "Deimv2QModel",
     "fsmt": "FSMTQModel",
     "vits": "VitsQModel",
     "m2m_100": "M2M100QModel",
@@ -1307,6 +1308,18 @@
       ]
     },
     "DFineQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Deimv2QModel/gptq": {
       "layers": ["model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

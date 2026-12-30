@@ -180,6 +180,12 @@ def position_grid(height, width, channels, temperature, source):
 
 
 class DFineHybridEncoder(nn.Module):
+    fusion_class = DFineFeatureFusion
+
+    @staticmethod
+    def combine(first, second):
+        return torch.cat((first, second), dim=1)
+
     def __init__(self, config):
         super().__init__()
         self.layers = nn.ModuleList(DFineEncoderLayer(config) for _ in range(config.encoder_layers))
@@ -189,9 +195,9 @@ class DFineHybridEncoder(nn.Module):
         width = config.encoder_hidden_dim
         stages = config.num_feature_levels - 1
         self.lateral_convs = nn.ModuleList(DFineConv(config, width, width, 1) for _ in range(stages))
-        self.fpn_blocks = nn.ModuleList(DFineFeatureFusion(config) for _ in range(stages))
+        self.fpn_blocks = nn.ModuleList(self.fusion_class(config) for _ in range(stages))
         self.downsample_convs = nn.ModuleList(DFineDownsample(config) for _ in range(stages))
-        self.pan_blocks = nn.ModuleList(DFineFeatureFusion(config) for _ in range(stages))
+        self.pan_blocks = nn.ModuleList(self.fusion_class(config) for _ in range(stages))
 
     def forward(self, features):
         selected = features[self.feature_index]
@@ -209,9 +215,9 @@ class DFineHybridEncoder(nn.Module):
             top = lateral(pyramid[-1])
             pyramid[-1] = top
             enlarged = F.interpolate(top, size=low.shape[-2:], mode="nearest")
-            pyramid.append(fusion(torch.cat((enlarged, low), dim=1)))
+            pyramid.append(fusion(self.combine(enlarged, low)))
 
         pan = [pyramid[-1]]
         for level, downsample, fusion in zip(reversed(pyramid[:-1]), self.downsample_convs, self.pan_blocks, strict=True):
-            pan.append(fusion(torch.cat((downsample(pan[-1]), level), dim=1)))
+            pan.append(fusion(self.combine(downsample(pan[-1]), level)))
         return pan

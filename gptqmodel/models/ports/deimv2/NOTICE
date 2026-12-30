@@ -1,0 +1,5 @@
+GPT-QModel independently implements DEIMv2 Nano detection and encoder quantization.
+
+Behavior references:
+- https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/deimv2
+- https://huggingface.co/harshaljanjani/DEIMv2_HGNetv2_N_COCO_Transformers/tree/b23bfb92684c98e1adf60939fdef28e409991f68

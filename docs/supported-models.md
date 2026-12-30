@@ -229,6 +229,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
@@ -1762,6 +1763,19 @@ retained both cat and dog detections at a 0.45 threshold. AWQ produced an
 extra overlapping dog box. With six calibration images and symmetric group
 size 32, both methods lost the dog detections. Check scores and box overlap
 on your own validation images.
+
+### DEIMv2 Nano
+
+The [DEIMv2 Nano COCO checkpoint](https://huggingface.co/harshaljanjani/DEIMv2_HGNetv2_N_COCO_Transformers/tree/b23bfb92684c98e1adf60939fdef28e409991f68)
+uses HGNetV2 and adds feature maps across scales. Use the [D-FINE detection
+example](#d-fine-nano) below with
+`harshaljanjani/DEIMv2_HGNetv2_N_COCO_Transformers` as the model ID.
+The processor resizes to 640 × 640 and returns one image batch to use as a
+calibration row. Set `batch_size=1`. GPTQ and plain AWQ pack the six
+self-attention and MLP projections of the hybrid encoder. The backbone,
+feature pyramid, gated refinement decoder and detection heads remain dense.
+This port covers Nano inference. Lite encoders and DINOv3 backbones require
+different layouts.
 
 ### D-FINE Nano
 
