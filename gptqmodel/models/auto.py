@@ -430,6 +430,7 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.clip import CLIPQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
@@ -627,6 +628,7 @@ MODEL_MAP = {
     "vivit": VivitQModel,
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
+    "clip": CLIPQModel,
     "clipseg": CLIPSegQModel,
     "vit": ViTQModel,
     "ijepa": IJepaQModel,

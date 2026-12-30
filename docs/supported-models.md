@@ -207,6 +207,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
+| [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
@@ -1572,6 +1573,24 @@ prediction errors over those positions. Use dictionaries containing
 `pixel_values` and optional `noise` for calibration. GPTQ and AWQ pack the
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
+
+### CLIP ViT-B/32
+
+Use the [OpenAI CLIP ViT-B/32 safetensors conversion](https://huggingface.co/openai/clip-vit-base-patch32/tree/c237dc49a33fc61debc9276459120b7eac67e7ef)
+with the release tokenizer and image processing assets. The original PyTorch
+archive has noncontiguous weights that DataShoal rejects. Load the local
+snapshot with `model = GPTQModel.load(snapshot, device="cpu")`.
+
+Prepare an RGB image with `pixels = model.processor(image).pixel_values` and
+prompts with `tokens = model.tokenizer(["a cat", "a dog"], padding=True, return_tensors="pt")`.
+Pass `pixel_values=pixels`, `input_ids=tokens["input_ids"]` and
+`attention_mask=tokens["attention_mask"]` to `model.model` on the same device.
+Each row of `logits_per_image` scores the prompts in input order.
+
+Calibrate with image-only rows such as `dict(model.processor(image))`.
+GPTQ and plain AWQ pack the four attention and two MLP projections in each
+of 12 vision blocks. The text tower, embedding layers, norms, both output
+projections and logit scale stay dense. No AWQ scales are folded.
 
 ### CLIPSeg RD64 refined
 
