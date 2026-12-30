@@ -47,10 +47,9 @@ class LLVQLinear(TetraLinear):
     def decode_weights(words, scales, gains, tables):
         return llvq_decode_words(words, scales, gains, tables)[0]
 
-    def _validate_loaded_state(self):
-        super()._validate_loaded_state()
-        gain_count = self.gain_centroids.numel()
-        for tile in self.codes.split(32):
-            invalid = _invalid_llvq_word_kind(self._unpack_words(tile), gain_count)
+    def _validate_packed_codes(self, codes, gain_centroids):
+        gain_count = gain_centroids.numel()
+        for tile in codes.split(32):
+            invalid = _invalid_llvq_word_kind(self._unpack_codes(tile), gain_count)
             if invalid is not None:
                 raise ValueError(f"LLVQ checkpoint contains an invalid {invalid} index.")
