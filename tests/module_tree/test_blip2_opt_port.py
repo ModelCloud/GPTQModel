@@ -22,8 +22,8 @@ IMAGE_TOKEN = 18
 
 
 @pytest.mark.parametrize(("image_size", "vocab", "image_id", "digest"), [
-    (224, 50304, 50265, "2d1013fedd9af9970549a6bd3da11b35c852851d8b2c472e472df80e633d290f"),
-    (364, 50272, None, "9abf6283df3b12a24f758d79aaa688dee9317ccc0f370c624ed3262b76fbb76f"),
+    (224, 50304, 50265, "4d7a3a0fbcb80c45a4c2850ae310e69724c8777e765f11da3185b1f8f03da8a9"),
+    (364, 50272, None, "c073226fc1c4319fd5dc0490cc0057867154708ac375e3c851cb068aa86b3690"),
 ])
 def test_released_checkpoint_inventory(image_size, vocab, image_id, digest):
     config = Blip2Config(

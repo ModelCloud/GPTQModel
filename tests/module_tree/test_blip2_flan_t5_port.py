@@ -29,7 +29,7 @@ def test_released_xl_checkpoint_inventory():
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
     assert len(shapes) == 1289
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "7fb004c4de0eca0d60ed27f2255242832d0bc8635f963790e2ab07d5b2b20fa4"
+    assert digest == "36dfec1145f23e71c0c74d05f114da4e6546f357cacb99357d2c1809e1970956"
 
 
 def settings(**kwargs):

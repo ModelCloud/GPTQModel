@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native BLIP captioning with a patch encoder and cross-attentive text decoder."""
+"""Native BLIP captioning and image-text retrieval."""
 
 from dataclasses import dataclass
 
@@ -158,8 +158,8 @@ class BlipMultimodalLayer(GradientCheckpointingLayer):
 
 
 class BlipTextLayer(BlipMultimodalLayer):
-    def __init__(self, config, layer_idx):
-        super().__init__(config, is_causal=True, cross_attention=True, layer_idx=layer_idx)
+    def __init__(self, config, layer_idx, *, is_causal=True):
+        super().__init__(config, is_causal=is_causal, cross_attention=True, layer_idx=layer_idx)
 
     def forward(
         self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
@@ -345,3 +345,60 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
         return self.text_decoder.generate(
             input_ids=prompt, attention_mask=attention_mask, encoder_hidden_states=vision, **kwargs,
         )
+
+
+class BlipTextEncoder(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.embeddings = BlipTextEmbeddings(config)
+        self.layers = nn.ModuleList(
+            BlipTextLayer(config, index, is_causal=False) for index in range(config.layers_hidden)
+        )
+
+    def forward(self, input_ids, attention_mask, images):
+        text = self.embeddings(input_ids)
+        mask = create_bidirectional_padding_mask(self.config, text, attention_mask)
+        for layer in self.layers:
+            text = layer(text, attention_mask=mask, encoder_hidden_states=images, is_causal=False)
+        return text
+
+
+@dataclass
+class BlipRetrievalOutput(ModelOutput):
+    itm_score: torch.Tensor | None = None
+    last_hidden_state: torch.Tensor | None = None
+    question_embeds: torch.Tensor | None = None
+
+
+class BlipForImageTextRetrieval(TypedModelBase):
+    config_class = BlipConfig
+    main_input_name = "pixel_values"
+    _supports_sdpa = True
+    _keys_to_ignore_on_load_unexpected = [r"^text_encoder\.embeddings\.position_ids$"]
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.vision_model = BlipVisionModel(config.vision_config)
+        self.text_encoder = BlipTextEncoder(config.text_config)
+        self.vision_proj = nn.Linear(config.vision_config.hidden_size, config.image_text_hidden_size)
+        self.text_proj = nn.Linear(config.text_config.hidden_size, config.image_text_hidden_size)
+        self.itm_head = nn.Linear(config.text_config.hidden_size, 2)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.text_encoder.embeddings.token_embedding
+
+    @can_return_tuple
+    def forward(
+        self, input_ids, pixel_values, attention_mask=None, use_itm_head=True, interpolate_pos_encoding=False, **kwargs,
+    ):
+        images = self.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding).last_hidden_state
+        text = self.text_encoder(input_ids, attention_mask, images if use_itm_head else None)
+        if use_itm_head:
+            scores = self.itm_head(text[:, 0])
+        else:
+            image_features = F.normalize(self.vision_proj(images[:, 0]), dim=-1)
+            text_features = F.normalize(self.text_proj(text[:, 0]), dim=-1)
+            scores = image_features @ text_features.T
+        return BlipRetrievalOutput(itm_score=scores, last_hidden_state=images, question_embeds=text)

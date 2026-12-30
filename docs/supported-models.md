@@ -24,7 +24,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
-| [BLIP image captioning](#blip-image-captioning) | `blip` |
+| [BLIP captioning and retrieval](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
 | [UDOP](#udop) | `udop` |
@@ -815,6 +815,20 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+#### BLIP image-text retrieval
+
+Load [BLIP ITM Base COCO](https://huggingface.co/Salesforce/blip-itm-base-coco/tree/bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c)
+with `model = GPTQModel.load("Salesforce/blip-itm-base-coco", device="cpu", convert_bin=True)`.
+DataShoal caches the converted weights. Prepare paired images and captions with
+`inputs = model.processor(images=images, text=captions, padding=True, return_tensors="pt")`.
+Use `model.model(**inputs).itm_score` for two logits per pair, with the match
+score in column 1. Pass `use_itm_head=False` to score every image against
+every caption using cosine similarity. The two batch sizes can then differ.
+
+For this checkpoint, calibrate with image batches. GPTQ and plain AWQ pack
+48 vision projections across 12 blocks. Text attention, both feature
+projections and the matching head remain dense.
 
 ### DeepSeek-VL Hybrid
 
