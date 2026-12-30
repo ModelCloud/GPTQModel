@@ -292,6 +292,8 @@ GPU linear algebra bounds large feature-axis norm fallbacks by reading FP16/BF16
 
 Rotation and Hadamard transforms use bounded butterfly scratch, row-tiled mixed-width factors, and streamed weight and norm-fold tiles; see [rotation and Hadamard scratch](docs/kernel-scratch-lifecycle.md#rotation-and-hadamard-scratch).
 
+Mixed-width Hadamard repair runs in place on NVIDIA CUDA and tiles the non-native FP64 recovery while releasing the transformed plane early; see [mixed Hadamard repair scratch](docs/kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch).
+
 
 ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue).
 

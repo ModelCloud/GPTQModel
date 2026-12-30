@@ -7769,6 +7769,147 @@ formulation bit for bit.
 | Runtime contract | Grad-requiring operands keep the differentiable reference path; graph capture and compile paths are unchanged; no environment switch or global registration |
 | Selectability | No new backend or config field; existing rotation/online-Hadamard flags and `backend=` selections are unchanged |
 
+## Mixed Hadamard repair scratch
+
+Mixed-width online Hadamard and weight rotation
+(`matmul_hadU_cuda` in
+[`hadamard_utils.py`](../gptqmodel/quantization/rotation/hadamard_utils.py))
+apply a small Hadamard factor over the Walsh-transformed rows. FP16, BF16 and
+FP32 cancellation can overflow individual outputs; those entries are
+recomputed in FP64. On NVIDIA CUDA SM80+ the in-place kernel
+`cutlass_hadamard_repair`
+([`hadamard_repair.cu`](../gptqmodel_torch/csrc/hadamard_repair.cu)) repairs
+only the failed entries and allocates no tensor scratch. The wrapper
+([`hadamard_cuda.py`](../gptqmodel_torch/hadamard_cuda.py)) compiles the
+kernel once per `(device, dtype)` and launches it on the current stream.
+
+Everywhere else — CPU, non-NVIDIA CUDA, pre-SM80 and paths that cannot launch
+the custom kernel — the previous fallback materialized a full `isfinite`
+mask, then a full FP64 input copy, a full FP64 butterfly plane, the FP64
+factor product, a cast plane and a `torch.where` plane while `transformed`
+was still live. The new fallback releases `transformed` before repair and
+streams rows through `_REPAIR_TILE_ELEMENTS` (2 Mi elements, 16 MiB per FP64
+plane). CPU scans finiteness per tile and skips all-finite tiles; CUDA does
+one device-side scan and then tiles only the FP64 recovery, avoiding a host
+synchronization per tile.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane repair fallback"]
+        A0["matmul_hadU_cuda"] --> B0["transformed = transform(original)"]
+        B0 --> C0["result = factor @ transformed"]
+        C0 --> D0{"CUDA SM80+?"}
+        D0 -- "yes" --> E0["repair_mixed_output in place"]
+        D0 -- "no" --> F0["finite = isfinite(result)<br/>full boolean plane"]
+        F0 --> G0{"any nonfinite?"}
+        G0 -- "no" --> Z0["return result"]
+        G0 -- "yes" --> H0["wide = transform(original.double())<br/>full FP64 plane"]
+        H0 --> I0["recovered = factor @ wide<br/>full FP64 plane"]
+        I0 --> J0["torch.where full plane<br/>while transformed is live"]
+        J0 --> Z0
+        F0 -. "full-plane fallback" .-> X0["peak: result + transformed + full FP64 planes"]
+        classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+        class X0 failure
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded repair fallback"]
+        A1["matmul_hadU_cuda"] --> B1["transformed = transform(original)"]
+        B1 --> C1["result = factor @ transformed"]
+        C1 --> D1["del transformed"]
+        D1 --> E1{"CUDA SM80+?"}
+        E1 -- "yes" --> F1["repair_mixed_output in place<br/>zero tensor scratch"]
+        E1 -- "no" --> G1["_repair_mixed_fallback"]
+        G1 --> H1{"device"}
+        H1 -- "cpu" --> I1["per-tile isfinite<br/>skip finite tiles"]
+        H1 -- "cuda" --> J1["one device-side isfinite scan<br/>return when all finite"]
+        I1 --> K1["tile_rows = 2 Mi elements / width"]
+        J1 --> K1
+        K1 --> L1["FP64 tile butterfly, factor product and cast"]
+        L1 --> M1["torch.where into result slice"]
+        M1 --> N1{"more tiles?"}
+        N1 -- "yes" --> K1
+        N1 -- "no" --> Z1["return result"]
+        F1 --> Z1
+        L1 -. "nonfinite tile" .-> X1["tile scratch bounded by 16 MiB per FP64 plane"]
+        classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+        class X1 failure
+    end
+```
+
+### Scratch contract
+
+| Area | Before | After | Code |
+| --- | --- | --- | --- |
+| Native CUDA repair | In-place kernel, no tensor scratch | Unchanged; audited zero tensor scratch | `hadamard_repair.cu` `cutlass_hadamard_repair`, `hadamard_cuda.py` `repair_mixed_output` |
+| Transformed plane lifetime | Held through the fallback repair | Released after the factor product | `hadamard_utils.py` `matmul_hadU_cuda` |
+| Finiteness scan | Full boolean mask and full-size CPU temporaries | CPU per-tile mask that skips finite rows; CUDA one device-side mask | `hadamard_utils.py` `_repair_mixed_fallback` |
+| FP64 recovery | Full FP64 input copy, butterfly, factor product, cast and `where` planes | Row tiles of `_REPAIR_TILE_ELEMENTS` = 2 Mi elements (16 MiB per FP64 plane) | `hadamard_utils.py` `_repair_mixed_fallback` |
+| BF16 cast | `cvt.rn.bf16.f64` fails to compile below SM90 | SM90+ keeps the native instruction; SM80/SM89 converts through FP32 with RNE | `hadamard_repair.cu` `cast_value` |
+| Retained state | None | Only the read-only factor cache and compiled kernel modules; no tensor cache | `get_hadK`, `_kernel` |
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Repair nonfinite mixed-width factor outputs in place; fallback recomputes the affected rows in FP64 and preserves all finite bits |
+| Regimes | Mixed-width online Hadamard and weight rotation; small-M decode and large-M prefill activation batches |
+| Dispatch domain | Native kernel for contiguous FP16/BF16/FP32 CUDA tensors on SM80+ NVIDIA; CPU and non-native CUDA use the row-tiled fallback. No new config or environment switch |
+| Layouts | Contiguous `(rows, K, inner)` original and output, `(K, K)` factor with arbitrary strides; input shapes and output dtype unchanged |
+| Numerics | Native kernel preserves finite output bits and recomputes failed entries in FP64; CPU and tested CUDA fallback outputs match the removed full-plane formulation bit for bit; forward dtype contract preserved |
+| Determinism | No atomics or split reductions; failed entries are processed in deterministic block order and each dot product reduces in fixed order |
+| Arch coverage | RTX 5090 (sm_120) and RTX 4090 (sm_89) exercised; SM80 and ROCm were not run |
+| Resources | Native kernel uses 96 bytes static shared memory and no tensor scratch; fallback tile uses at most 16 MiB per FP64 plane; no persistent dense cache |
+| Runtime contract | Graph capture and replay tested on CUDA; no host sync or environment switch; CPU fallback scans finiteness in tiles and CUDA fallback does one device-side scan before tiled recovery |
+| Selectability | Existing `backend=` and rotation flags are unchanged; native repair is selected by device/dtype/contiguity, with the tiled fallback as the documented fallback |
+
+### Measured impact
+
+Peak memory is the extra allocation above pre-existing inputs. CPU uses a
+`TorchDispatchMode` live-storage probe with inputs excluded and 8 CPU threads;
+CUDA uses `torch.cuda.max_memory_allocated() - baseline`. Latencies are the
+`scripts/bench_ab.py` alternating medians and noise floors. The CUDA rows use
+an RTX 5090 (sm_120, CUDA device 4) with torch `2.15.0+cu132`; the host was
+shared with other jobs and the CPU results carry the measured noise floor.
+The fallback rows disable `repair_mixed_output` for both arms to exercise the
+CPU/ROCm/pre-SM80 path.
+
+| Case | Device | Peak extra MiB before | Peak extra MiB after | Latency before | Latency after | Noise / verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Online Hadamard FP16 M=16 W=5120 finite | RTX 5090 | 32.31 | 32.31 | 56.3 us | 56.5 us | 6.2%, within noise |
+| Online Hadamard FP16 M=16 W=11008 overflow | RTX 5090 | 32.67 | 32.67 | 62.4 us | 62.4 us | 3.1%, within noise |
+| Online Hadamard BF16 M=16 W=11008 finite | RTX 5090 | 32.67 | 32.67 | 55.2 us | 55.5 us | 4.4%, within noise |
+| Online Hadamard FP16 M=2048 W=11008 finite | RTX 5090 | 118.00 | 118.00 | 297.9 us | 297.8 us | 3.0%, no change |
+| Online Hadamard FP16 M=8192 W=11008 finite | RTX 5090 | 376.00 | 376.00 | 1549.3 us | 1549.6 us | 3.0%, no change |
+| Online Hadamard FP16 M=8192 W=11008 overflow | RTX 5090 | 376.00 | 376.00 | 1825.8 us | 1824.2 us | 3.0%, no change |
+| Online Hadamard FP32 M=2048 W=11008 finite | RTX 5090 | 204.00 | 204.00 | 468.8 us | 468.9 us | 3.0%, no change |
+| Fallback repair FP16 M=2048 W=5120 finite | RTX 5090 | 90.00 | 72.00 | 137.8 us | 126.5 us | 4.2%, 1.09x faster |
+| Fallback repair FP16 M=2048 W=5120 overflow | RTX 5090 | 242.01 | 97.96 | 2481.7 us | 2262.7 us | 3.0%, 1.10x faster |
+| Fallback repair FP16 M=2048 W=11008 overflow | RTX 5090 | 494.50 | 150.50 | 8352.0 us | 8410.3 us | 3.0%, no change |
+| Fallback repair FP32 M=2048 W=11008 overflow | RTX 5090 | 623.50 | 236.50 | 19051.9 us | 19013.1 us | 3.0%, no change |
+| CPU repair FP32 M=16 W=5120 finite | CPU 8 threads | 0.70 | 0.62 | 522.2 us | 523.6 us | 4.7%, within noise |
+| CPU repair FP16 M=16 W=5120 overflow | CPU 8 threads | 1.95 | 1.80 | 2237.8 us | 2214.3 us | 35.9%, within noise |
+| CPU repair FP32 M=2048 11008 finite | CPU 8 threads | 193.50 | 172.00 | 78.03 ms | 57.72 ms | 3.5%, 1.35x faster |
+| CPU repair FP32 M=2048 11008 overflow | CPU 8 threads | 623.50 | 258.00 | 313.60 ms | 199.76 ms | 6.5%, 1.57x faster |
+| CPU repair FP16 M=2048 11008 overflow | CPU 8 threads | 494.50 | 129.00 | 1586.6 ms | 1477.2 ms | 3.0%, 1.07x faster |
+
+The native CUDA repair kernel itself has zero tensor scratch, so its peak is
+unchanged: the measured peak is the two mixed-width planes plus the 32 MiB
+cuBLAS workspace that PyTorch allocates for the factor matmul. The CUDA
+fallback rows (ROCm, pre-SM80 or tracing) drop from 90–624 MiB to 72–237 MiB.
+CPU overflow rows drop because the full FP64 planes are gone; the remaining
+258 MiB FP32 CPU peak is the portable transform's own FP64 widening for
+extreme FP32 inputs, outside this repair scope.
+
+The transient-memory, bitwise-parity and SM89 BF16 checks live in
+[`tests/test_hadamard_repair_scratch.py`](../tests/test_hadamard_repair_scratch.py)
+and the before/after harness is
+[`scripts/bench_hadamard_repair_scratch.py`](../scripts/bench_hadamard_repair_scratch.py).
+
 ## ADMM-Q solve scratch
 
 `ADMMQ._admm_weight_solve` runs entirely during quantization. It retains no
