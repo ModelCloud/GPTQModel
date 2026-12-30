@@ -29,6 +29,8 @@ def _legacy_head_member(node, *, modeling=False, attn=False):
         name = node.args[1].value
     else:
         return None
+    if name in {"k_head_dim", "v_head_dim"} and (attn or modeling):
+        return name
     if attn and name in {
         "heads", "n_heads", "num_heads", "num_attention_heads",
         "head_width", "dim_head", "dim", "depth", "key_dim", "value_dim",
@@ -78,6 +80,8 @@ class VisionAttn:
         self.head_dim = config.dim_head
         self.key_head_dim = config.linear_key_head_dim
         self.value_head_dim = config.value_dim
+        self.k_head_dim = config.k_head_dim
+        self.v_head_dim = config.v_head_dim
         self.dim = config.head_dim
         self.head_width = config.dim_head
         self.key_dim = config.linear_key_head_dim
@@ -86,7 +90,9 @@ class RotaryEmbedding:
     def __init__(self, dim):
         self.dim = dim
 """)
-    assert sorted(name for _, name in _attn_head_aliases(tree)) == ["dim", "head_width", "key_dim", "value_dim"]
+    assert sorted(name for _, name in _attn_head_aliases(tree)) == [
+        "dim", "head_width", "k_head_dim", "key_dim", "v_head_dim", "value_dim",
+    ]
 
 
 def test_head_dim_contract_preserves_external_config():
@@ -179,10 +185,10 @@ def test_attention_module_vocabulary():
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            modeling = path.name.startswith("modeling")
+            modeling = path.name.startswith("modeling") or path == models / "ports/runtime/cache.py"
             check_attn = "Attn" in source
             if not check_attn and not any(
-                token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")
+                token in source for token in (*legacy_names, "k_head_dim", "v_head_dim", "head_size", "self.width", "num_key_value_heads")
             ):
                 continue
             tree = ast.parse(source)
