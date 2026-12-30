@@ -69,6 +69,9 @@ def _cache(config=None, cb_config=None, dtype=torch.float32):
     return PagedAttnCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
 
 
+@pytest.mark.parametrize("parent", [
+    "model.layers.*.self_attn", "layers.*.attn", "h.*.attn", "layers.*.global_attn", "layers.*.mixer",
+])
 @pytest.mark.parametrize(("names", "style", "expected"), [
     (("k", "v"), "colwise", 2),
     (("fused_qkv",), "colwise", 2),
@@ -77,8 +80,8 @@ def _cache(config=None, cb_config=None, dtype=torch.float32):
     (("k", "v"), "colwise_gather_output", 4),
     (("fused_qkv",), "colwise_gather_output", 4),
 ])
-def test_paged_cache_per_rank_kv_heads(monkeypatch, names, style, expected):
-    plan = {f"model.layers.*.self_attn.{name}": style for name in names}
+def test_paged_cache_per_rank_kv_heads(monkeypatch, parent, names, style, expected):
+    plan = {f"{parent}.{name}": style for name in names}
     helper = DistributedHelper(None, None, tp_plan=plan)
     helper.tp_size = 2
     monkeypatch.setattr(helper, "tp_all_reduce_min", lambda value: value)

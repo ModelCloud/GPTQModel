@@ -313,16 +313,27 @@ def test_cache_layer_kind_only_matches_native_classes():
         assert cache_layer_kind(framework_cls) is None, name
 
 
-@pytest.mark.parametrize("projection", ["k", "fused_qkv"])
-def test_static_cache_per_layer_kv_heads(projection):
+@pytest.mark.parametrize("plan", [
+    {"layers.*.self_attn.k": "colwise", "layers.*.global_attn.v": "colwise"},
+    {"layers.*.attn.k": "colwise", "layers.*.attn.v": "colwise_gather_output"},
+    {"layers.*.mlp.k": "colwise", "layers.*.mlp.v": "colwise"},
+])
+def test_cache_requires_matching_kv_projections(plan):
+    from gptqmodel.models.ports.runtime.distributed_parallel import get_kv_heads_per_rank
+
+    assert get_kv_heads_per_rank(plan, [4, 8], 2) == [4, 8]
+
+
+@pytest.mark.parametrize("projections", [("k", "v"), ("fused_qkv",)])
+def test_static_cache_per_layer_kv_heads(projections):
     from gptqmodel.models.ports.runtime.distributed_parallel import get_kv_heads_per_rank
 
     layers = [cache.StaticLayer(max_cache_len=5) for _ in range(2)]
     storage = cache.Cache(layers=layers)
-    key = f"layers.*.self_attn.{projection}"
-    counts = get_kv_heads_per_rank(tp_plan={key: "colwise"}, kv_heads=[4, 8], tp_size=2)
-    assert get_kv_heads_per_rank({key: "colwise"}, 3, 2) is None
-    assert get_kv_heads_per_rank({key: "colwise_gather_output"}, 4, 2) == 4
+    plan = {f"layers.*.self_attn.{projection}": "colwise" for projection in projections}
+    counts = get_kv_heads_per_rank(tp_plan=plan, kv_heads=[4, 8], tp_size=2)
+    assert get_kv_heads_per_rank(plan, 3, 2) is None
+    assert get_kv_heads_per_rank(dict.fromkeys(plan, "colwise_gather_output"), 4, 2) == 4
     args = {"batch_size": 1, "kv_heads": counts, "dtype": torch.float32, "device": torch.device("cpu")}
     with pytest.raises(ValueError, match="head_dim.*length 1"):
         storage.early_initialization(head_dim=[8], **args)

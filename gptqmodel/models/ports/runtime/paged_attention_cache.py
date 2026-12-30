@@ -31,6 +31,7 @@ import pcre
 import torch
 
 from .configuration import ConfigBase
+from .distributed_parallel import get_kv_heads_per_rank
 from .generation_config import ContinuousBatchingConfig
 from .generic import is_flash_attn_requested
 from .import_utils import is_torch_distributed_available, is_torch_xpu_available
@@ -524,19 +525,6 @@ class DistributedHelper:
         if self.global_rank == 0 and seed is None:
             logger.info(f"Found no user-specified seed in the config. Setting the config seed to: {tp_seed}.")
         torch.manual_seed(tp_seed + self.dp_rank)
-
-    def kv_heads_are_sharded(self) -> bool:
-        for key, style in self.tp_plan.items():
-            parent, _, projection = key.rpartition(".")
-            if style != "colwise" or not parent.endswith("layers.*.self_attn"):
-                continue
-            if projection in {"fused_qkv", "qkv_proj", "query_key_value"}:
-                return True
-            if projection in {"k", "k_proj"}:
-                value = "v" if projection == "k" else "v_proj"
-                if self.tp_plan.get(f"{parent}.{value}") == "colwise":
-                    return True
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -1228,21 +1216,19 @@ class PagedAttnCache:
         self._block_table_key: str | None = None
 
         kv_heads = find_kv_heads(config)
-        kv_tp_size = 1
-        if distributed_helper.tp_size > 1 and distributed_helper.kv_heads_are_sharded():
-            if kv_heads % distributed_helper.tp_size != 0:
-                raise ValueError(
-                    f"Number of key value heads {kv_heads} must be divisible by tensor parallel size "
-                    f"{distributed_helper.tp_size}."
-                )
-            kv_tp_size = distributed_helper.tp_size
-            kv_heads //= kv_tp_size
+        rank_kv_heads = get_kv_heads_per_rank(distributed_helper.tp_plan, kv_heads, distributed_helper.tp_size)
+        if rank_kv_heads is None:
+            raise ValueError(
+                f"Number of key value heads {kv_heads} must be divisible by tensor parallel size "
+                f"{distributed_helper.tp_size}."
+            )
+        kv_tp_size = distributed_helper.tp_size if rank_kv_heads != kv_heads else 1
 
         self.cache_allocators: dict[str, CacheAllocator] = {}
         self.layer_to_allocator: dict[int, CacheAllocator] = {}
         for index, (attn_type, layer_indices) in enumerate(group_layers_by_attn_type(config).items()):
             allocator = self._create_allocator(
-                continuous_batching_config, attn_type, index, layer_indices, kv_heads
+                continuous_batching_config, attn_type, index, layer_indices, rank_kv_heads
             )
             self.cache_allocators[attn_type] = allocator
             self.layer_to_allocator = self.layer_to_allocator | dict.fromkeys(layer_indices, allocator)
