@@ -19,7 +19,8 @@ except ImportError:
 _SOURCE = Path(__file__).resolve().parents[3] / "gptqmodel_ext/bitsandbytes/dequant.cu"
 _OUTPUTS = (torch.float32, torch.float16, torch.bfloat16)
 _ABSMAX_ARGS = (ctypes.c_void_p,) * 5 + (ctypes.c_longlong,)
-_DECODE_ARGS = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,)
+_DECODE_ARGS = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 2
+_COMPRESSED_DECODE_ARGS = (ctypes.c_void_p,) * 7 + (ctypes.c_longlong,) * 2
 # Elements expanded per chunk by the portable compressed-scale fallback.
 # Keeping this bounded avoids materializing a full-width INT64 index tensor
 # beside the FP32 scale vector on ROCm, CPU and installations without NVRTC.
@@ -33,20 +34,33 @@ def _supported(device):
 
 
 @functools.cache
-def _kernel(device, kind, blocksize):
+def _kernel(device, kind, blocksize, compressed=False, nested_blocksize=1):
     major, minor = torch.cuda.get_device_capability(device)
-    return compile_cuda(_SOURCE, b"cutlass_bnb_decode" if kind else b"cutlass_bnb_absmax", [
+    flags = [
         f"-arch=sm_{major}{minor}", f"-DTYPE={kind}", f"-DBS={blocksize}",
-    ])
+        f"-DCOMPRESSED={1 if compressed else 0}",
+    ]
+    if compressed:
+        flags.append(f"-DNBS={nested_blocksize}")
+    return compile_cuda(
+        _SOURCE, b"cutlass_bnb_decode" if kind else b"cutlass_bnb_absmax", flags
+    )
 
 
-def _launch(out, kind, blocksize, args):
+def _launch(out, kind, blocksize, args, *, compressed=False, nested_blocksize=1):
     with torch.cuda.device(out.device):
-        _, kernel = _kernel(out.device, kind, blocksize)
+        _, kernel = _kernel(
+            out.device, kind, blocksize, compressed, nested_blocksize if compressed else 1
+        )
         stream = torch.cuda.current_stream(out.device).cuda_stream
         tile = 1024 if kind else 256
         blocks = (out.numel() + tile - 1) // tile
-        types = _DECODE_ARGS if kind else _ABSMAX_ARGS
+        if not kind:
+            types = _ABSMAX_ARGS
+        elif compressed:
+            types = _COMPRESSED_DECODE_ARGS
+        else:
+            types = _DECODE_ARGS
         _check(driver.cuLaunchKernel(kernel, blocks, 1, 1, 256, 1, 1, 0, stream, (args, types), 0))
 
 
@@ -141,6 +155,45 @@ def _codebook(quant_state, device) -> torch.Tensor:
     return code.to(device=device, dtype=torch.float32).reshape(-1).contiguous()
 
 
+def _uniform_flat_stride(tensor: torch.Tensor) -> Optional[int]:
+    """Return the element stride for a uniform flat view, or ``None``."""
+
+    if tensor.numel() <= 1:
+        return 1
+    if tensor.is_contiguous():
+        return 1
+    if any(stride <= 0 for stride in tensor.stride()):
+        return None
+    base = None
+    expected = None
+    for dim in range(tensor.ndim - 1, -1, -1):
+        if tensor.shape[dim] == 1:
+            continue
+        stride = tensor.stride(dim)
+        if base is None:
+            base = stride
+            expected = stride * tensor.shape[dim]
+        elif stride != expected:
+            return None
+        else:
+            expected *= tensor.shape[dim]
+    return base if base is not None else 1
+
+
+def _packed_bytes(qweight: torch.Tensor):
+    """Return a byte-addressable packed view and its element stride.
+
+    Contiguous or uniformly strided ``uint8`` weights are passed to the kernel
+    directly.  Other storage layouts keep the previous contiguous copy.
+    """
+
+    if qweight.dtype == torch.uint8:
+        stride = _uniform_flat_stride(qweight)
+        if stride is not None:
+            return qweight, stride
+    return qweight.reshape(-1).contiguous().view(torch.uint8), 1
+
+
 def dequantize_4bit(qweight: torch.Tensor, quant_state, out_dtype: Optional[torch.dtype] = None) -> torch.Tensor:
     """Dequantize a bitsandbytes 4-bit weight in global nibble order."""
 
@@ -150,20 +203,57 @@ def dequantize_4bit(qweight: torch.Tensor, quant_state, out_dtype: Optional[torc
     count = out.numel()
     if not count:
         return out
-    packed = qweight.reshape(-1).contiguous().view(torch.uint8)
+    packed, packed_stride = _packed_bytes(qweight)
     blocksize = int(quant_state.blocksize)
-    scales = _absmax_fp32(quant_state)
+    absmax = quant_state.absmax
+    compressed = absmax.dtype == torch.uint8
+    metadata = _compressed_scale_metadata(quant_state) if compressed else None
     table = _codebook(quant_state, qweight.device)
     if (blocksize <= 0 or packed.numel() * 2 < count or table.numel() < 16
-            or scales.numel() * blocksize < count or scales.device != packed.device):
+            or absmax.numel() * blocksize < count or absmax.device != packed.device):
         raise ValueError("Invalid bitsandbytes packed weight, codebook or scales")
-    if _supported(out.device) and dtype in _OUTPUTS and blocksize % 4 == 0:
-        _launch(out, _OUTPUTS.index(dtype) + 1, blocksize, (
-            packed.data_ptr(), table.data_ptr(), scales.data_ptr(), out.data_ptr(), count,
+    kind = _OUTPUTS.index(dtype) + 1 if dtype in _OUTPUTS else None
+    if _supported(out.device) and kind is not None and blocksize % 4 == 0:
+        if compressed:
+            code, nested, offset, nested_blocksize = metadata
+            if (
+                isinstance(offset, torch.Tensor) and offset.ndim == 0
+                and offset.dtype == torch.float32
+                and absmax.is_contiguous()
+                and code.device == packed.device == nested.device == offset.device
+                and code.is_contiguous() and code.ndim == 1 and code.numel() >= 256
+                and code.dtype == torch.float32
+                and nested.is_contiguous() and nested.dtype == torch.float32
+            ):
+                _launch(out, kind, blocksize, (
+                    packed.data_ptr(), table.data_ptr(), absmax.data_ptr(),
+                    code.data_ptr(), nested.data_ptr(), offset.data_ptr(),
+                    out.data_ptr(), count, packed_stride,
+                ), compressed=True, nested_blocksize=nested_blocksize)
+                return out
+        elif (
+            absmax.dtype == torch.float32 and absmax.is_contiguous()
+            and absmax.device == packed.device
+        ):
+            _launch(out, kind, blocksize, (
+                packed.data_ptr(), table.data_ptr(), absmax.data_ptr(),
+                out.data_ptr(), count, packed_stride,
+            ))
+            return out
+        scales = _absmax_fp32(quant_state)
+        if scales.numel() * blocksize < count or scales.device != packed.device:
+            raise ValueError("Invalid bitsandbytes packed weight, codebook or scales")
+        _launch(out, kind, blocksize, (
+            packed.data_ptr(), table.data_ptr(), scales.data_ptr(),
+            out.data_ptr(), count, packed_stride,
         ))
         return out
 
     # Bound temporary indices on ROCm, CPU and installations without NVRTC.
+    scales = _absmax_fp32(quant_state)
+    if scales.numel() * blocksize < count or scales.device != packed.device:
+        raise ValueError("Invalid bitsandbytes packed weight, codebook or scales")
+    packed = qweight.reshape(-1).contiguous().view(torch.uint8)
     flat = out.view(-1)
     for start in range(0, count, 1 << 20):
         stop = min(count, start + (1 << 20))

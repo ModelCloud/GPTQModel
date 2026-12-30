@@ -21,9 +21,9 @@ odd element in the low nibble. ``absmax`` is indexed by
 ``absmax`` is itself blockwise quantized. The fused Triton GEMM reads the
 ``uint8`` block index, nested codebook, nested scale and offset directly in
 its K loop, loading one scale per block when the row width and K tile align.
-The standalone CUDA decode path still expands scales to FP32 once; the
-portable fallback gathers nested codes then broadcasts scales in bounded
-chunks.
+The standalone CUDA decode path also reads standard compressed metadata
+directly and accepts a uniform packed-byte stride; the portable fallback
+gathers nested codes then broadcasts scales in bounded chunks.
 
 Measured on an AMD Radeon AI PRO R9700 (gfx1201, wave32, HIP 7.16.26385,
 torch 2.16.0.dev20261025+rocm10.1, bitsandbytes 0.50.2, FP16, median of 50

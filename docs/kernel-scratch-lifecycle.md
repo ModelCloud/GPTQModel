@@ -4279,6 +4279,82 @@ strided operands, graph replay, the portable chunked fallback, and the four
 peak ceilings that fail on the base revision.  NVIDIA SM 89 was measured;
 ROCm and other NVIDIA architectures were not run.
 
+## BitsAndBytes CUDA 4-bit decode scratch
+
+The standalone decoder in
+[`gptqmodel/nn_modules/qlinear/bitsandbytes_cuda.py`](../gptqmodel/nn_modules/qlinear/bitsandbytes_cuda.py)
+used to call `_absmax_fp32` before launching `cutlass_bnb_decode` whenever
+`compress_statistics` was set.  That expanded the stored `uint8` block scales
+into a full FP32 `[blocks]` vector beside the requested dense output.  The
+launcher also ran `qweight.reshape(-1).contiguous()` before the launch, which
+copied a non-contiguous packed weight.  The native kernel now reads the
+`uint8` scale index, nested codebook, nested scale and offset directly when the
+nested state is standard contiguous FP32 metadata, and the launcher passes a
+uniform flat byte stride for strided `uint8` packed weights.  Non-standard
+compressed state still falls back to `_absmax_fp32`'s native or bounded
+portable FP32 expansion, and the decoder keeps the same separately rounded
+multiply-then-offset scale math as the portable path.  The requested output
+remains full size; only the transient scratch beside it is removed.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: expand scales and copy packed bytes"]
+        Q1["packed uint8"] --> QC["reshape + contiguous copy"]
+        A1["uint8 absmax"] --> E1["_absmax_fp32<br/>full FP32 scale vector"]
+        E1 --> K1["cutlass_bnb_decode<br/>reads scales"]
+        QC --> K1
+        K1 --> O1["output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: read scales and packed bytes in place"]
+        Q2["packed uint8 and flat stride"] --> K2["cutlass_bnb_decode"]
+        A2["uint8 absmax, nested codebook and scale, offset"] --> K2
+        K2 --> O2["output"]
+        A2 -. "non-standard compressed state" .-> F["_absmax_fp32<br/>FP32 scale expansion"]
+        F -.-> K2
+    end
+```
+
+| Scratch or copy | Before | After |
+| --- | --- | --- |
+| Compressed block scales | Full FP32 `[blocks]` vector expanded by `cutlass_bnb_absmax` | Decode kernel reads the `uint8` index, nested codebook, nested scale and offset directly |
+| Strided packed weight | `reshape(-1).contiguous()` copy | Uniform flat byte stride passed to the kernel |
+| Requested output | Full `out_features x in_features` tensor | Unchanged |
+| Persistent state | None | None |
+
+Measured on an idle NVIDIA GeForce RTX 4090 (GPU 0, SM 89), torch
+2.15.0+cu132, CUDA 13.2, bitsandbytes 0.50.2, FP16, shared host.  Peak is the
+`torch.cuda.max_memory_allocated` delta around one call after warmup and
+`empty_cache`, and includes the requested output.  Latency is the median of 30
+CUDA-event iterations after 5 warmups, taken from two alternating baseline and
+candidate rounds.  Reproduce with
+[`scripts/bench_bitsandbytes_cuda_scratch.py`](../scripts/bench_bitsandbytes_cuda_scratch.py)
+and `--repo` pointing at a baseline worktree.
+
+| Shape (out x in) | Input | Peak before | Peak after | Saved | Latency before | Latency after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 11008 x 4096 | FP16, compressed | 88.69 MiB | 86.00 MiB | 2.69 MiB | 0.1467 ms | 0.1469 ms |
+| 4096 x 4096 | FP16, compressed | 33.00 MiB | 32.00 MiB | 1.00 MiB | 0.0410 ms | 0.0338 ms |
+| 4096 x 4096 | FP16, uncompressed | 32.00 MiB | 32.00 MiB | 0.00 MiB | 0.0301 ms | 0.0286 ms |
+| 4096 x 4096 | FP16 compressed, stride-2 packed | 41.00 MiB | 32.00 MiB (output only) | 9.00 MiB | 0.0471 ms | 0.0330 ms |
+
+The two compressed rows drop their FP32 scale vector and the uncompressed row
+stays at its output size; the stride-2 row removes the 8 MiB packed copy and
+the 1 MiB scale vector.  The 11008 x 4096 latency is within run-to-run
+variation, while the smaller compressed and strided shapes also lose the extra
+expansion kernel launch.
+
+[Tests](../tests/kernels/test_bitsandbytes_cuda_scratch.py) cover independent
+FP32 and FP64 oracles across block sizes and output dtypes, compressed and
+uncompressed state, strided packed bytes, the forbidden scale-expansion call,
+and the peak ceilings that fail on the base revision.
+[Standalone decode tests](../tests/kernels/test_bitsandbytes_cuda_decode.py)
+continue to cover short buffers, tails, graph replay and re-read scales.
+NVIDIA SM 89 was measured; ROCm and other NVIDIA architectures were not run.
+
 ## BitsAndBytes INT8 FP32 activation and epilogue scratch
 
 `BitsAndBytesLinear` handles BF16/FP32 activations through a portable INT8
@@ -12315,6 +12391,10 @@ contract and numerics are in [VPTQ CUDA dense decode tiling](vptq.md#cuda-dense-
   passes activation, packed-weight, codebook, scale and bias strides to the
   kernel; no expanded FP32 scale vector or contiguous operand copy survives
   the call, and the portable fallback expands bounded 65,536-element chunks.
+- BitsAndBytes CUDA 4-bit decode reads compressed block scales and uniformly
+  strided packed bytes directly; no expanded FP32 scale vector or contiguous
+  packed copy survives the call, and non-standard compressed state falls back
+  to `_absmax_fp32`, whose portable path expands bounded 65,536-element chunks.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.

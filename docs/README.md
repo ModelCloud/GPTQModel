@@ -275,6 +275,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [TritonV2 dense fallback scratch](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch)
 - [BitsAndBytes Triton 4-bit GEMM scratch](kernel-scratch-lifecycle.md#bitsandbytes-triton-4-bit-gemm-scratch)
 - [VPTQ CUDA dense decode scratch](kernel-scratch-lifecycle.md#vptq-cuda-dense-decode-scratch)
+- [BitsAndBytes CUDA 4-bit decode scratch](kernel-scratch-lifecycle.md#bitsandbytes-cuda-4-bit-decode-scratch)
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
 - [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
