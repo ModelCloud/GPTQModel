@@ -138,7 +138,7 @@ def test_refinement_retries_only_uncommitted_rows(monkeypatch, device, mode):
     layer = nn.Linear(256, 320, bias=False, device=device)
     layer.weight.data.copy_(torch.randn(320, 256, generator=gen) / 16)
     source = layer.weight.detach().clone()
-    option = IterativeGPTQConfig(max_rounds=3, export_mode=mode)
+    option = IterativeGPTQConfig(max_rounds=3, mode=mode)
     refine = iq._refine_rows
     batches = []
     failure = None
@@ -236,7 +236,7 @@ def test_symmetric_export_exact_refit_and_rollback(bits):
     gram = torch.eye(128, dtype=torch.double)
     results = {}
     for mode in ("mirror", "symmetric"):
-        cfg = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(1, export_mode=mode))
+        cfg = GPTQConfig(bits=bits, iterative=IterativeGPTQConfig(1, mode=mode))
         stats = {"tried": [], "accepted": []}
         q, s, z, loss = _refine_rows(
             target, 2 * gram.float(), gram, initial, torch.ones(3, 1), cfg, 128, {}, stats,

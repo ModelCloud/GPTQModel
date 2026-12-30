@@ -38,6 +38,8 @@ Mid-quantization checkpoint recovery is unavailable for this refinement.
 
 ## Choosing an export mode
 
+Set `IterativeGPTQConfig(mode="symmetric")` to keep the midpoint fixed. The default is `mode="mirror"`.
+
 | Mode | Saved `sym` | Behavior for a negative scale |
 | --- | --- | --- |
 | `"mirror"` (default) | `false` | Reflect both the code and zero point. Reconstructed weights are unchanged. Select a backend that reads per-group zero points. |
@@ -165,7 +167,7 @@ kernel selection or end-to-end generation.
 
 To measure quantization separately, run
 `PYTHONPATH=. python tests/benchmark/benchmark_iterative_gptq.py --solver --device cuda --width 2048 --repeats 4`.
-Add `--export-mode symmetric` to measure fixed-midpoint export. The solver
+Add `--mode symmetric` to measure fixed-midpoint export. The solver
 benchmark excludes calibration capture, warms up once, and reports median
 time, peak allocated CUDA memory and calibration loss for up to three rounds.
 It includes the initial GPTQ pass. Scale fitting computes one triangle of

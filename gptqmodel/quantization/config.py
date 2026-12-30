@@ -3511,11 +3511,11 @@ class IterativeGPTQConfig:
     """
 
     max_rounds: Optional[int] = None
-    export_mode: str = "mirror"
+    mode: str = "mirror"
 
     def __post_init__(self):
-        if self.export_mode not in ("mirror", "symmetric"):
-            raise ValueError("IterativeGPTQConfig: export_mode must be 'mirror' or 'symmetric'.")
+        if self.mode not in ("mirror", "symmetric"):
+            raise ValueError("IterativeGPTQConfig: mode must be 'mirror' or 'symmetric'.")
         if self.max_rounds is not None and (type(self.max_rounds) is not int or self.max_rounds < 0):
             raise ValueError("IterativeGPTQConfig: max_rounds must be a nonnegative integer or None.")
 
@@ -11376,11 +11376,11 @@ class GPTQConfig(PreProcessorConfig):
         """Account for module overrides before choosing a checkpoint-wide kernel."""
         rules = [rule for key, rule in (self.dynamic or {}).items()
                  if not key.startswith("-") and isinstance(rule, Mapping)]
-        modes = {self.iterative.export_mode} if self.iterative is not None else set()
+        modes = {self.iterative.mode} if self.iterative is not None else set()
         for rule in rules:
             option = _normalize_iterative_gptq(rule.get("iterative"))
             if option is not None:
-                modes.add(option.export_mode)
+                modes.add(option.mode)
         if modes and any("sym" in rule for rule in rules):
             raise ValueError("iterative does not support dynamic sym overrides.")
         return modes

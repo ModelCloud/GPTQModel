@@ -67,7 +67,7 @@ def test_osaq_and_iterative_gptq_orders_conflict():
 
 
 def test_symmetric_export_and_dynamic_mirror_override():
-    option = IterativeGPTQConfig(export_mode="symmetric")
+    option = IterativeGPTQConfig(mode="symmetric")
     cfg = GPTQConfig(bits=4, iterative=option)
     assert cfg.iterative_gptq_storage_config() is cfg
     restored = QuantizeConfig.from_quant_config(json.loads(json.dumps(cfg.to_dict())))
@@ -75,14 +75,14 @@ def test_symmetric_export_and_dynamic_mirror_override():
     mixed = GPTQConfig(bits=4, iterative=option, dynamic={"proj": {"iterative": True}})
     storage = mixed.iterative_gptq_storage_config()
     assert not storage.sym
-    assert clone_gptq_config_for_module(storage, "proj").iterative.export_mode == "mirror"
+    assert clone_gptq_config_for_module(storage, "proj").iterative.mode == "mirror"
     assert clone_gptq_config_for_module(storage, "other").iterative == option
 
 
 @pytest.mark.parametrize("mode", [0, "signed", None, "Symmetric"])
-def test_unknown_export_mode(mode):
-    with pytest.raises(ValueError, match="export_mode"):
-        IterativeGPTQConfig(export_mode=mode)
+def test_unknown_mode(mode):
+    with pytest.raises(ValueError, match="mode"):
+        IterativeGPTQConfig(mode=mode)
 
 
 def test_checkpoint_gate_follows_enabled_dynamic_rules():

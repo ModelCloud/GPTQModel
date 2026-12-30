@@ -78,7 +78,7 @@ def measure_solver(bits, args):
     x = torch.randn(2 * n, n, device=device)
     config = GPTQConfig(
         bits=bits, group_size=128, offload_to_disk=False,
-        iterative=IterativeGPTQConfig(max_rounds=3, export_mode=args.export_mode),
+        iterative=IterativeGPTQConfig(max_rounds=3, mode=args.mode),
     )
     elapsed, peaks = [], []
     for trial in range(args.repeats + 1):
@@ -100,13 +100,13 @@ def measure_solver(bits, args):
         task.release_replay_pack()
         del result, task
     peak = f"{max(peaks):.2f} MiB" if peaks else "n/a"
-    print(f"W{bits} {args.export_mode} median {statistics.median(elapsed):.2f} ms, peak {peak}, loss {loss}")
+    print(f"W{bits} {args.mode} median {statistics.median(elapsed):.2f} ms, peak {peak}, loss {loss}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--solver", action="store_true", help="Benchmark three solver rounds after calibration capture")
-    parser.add_argument("--export-mode", choices=("mirror", "symmetric"), default="mirror")
+    parser.add_argument("--mode", "--export-mode", choices=("mirror", "symmetric"), default="mirror")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--width", type=int, default=1024)
     parser.add_argument("--repeats", type=int, default=100)

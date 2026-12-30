@@ -208,7 +208,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     target = weight.double()
     weight_gram = target @ gram
     current = _row_loss(target, gram, codes, steps)
-    symmetric = config.iterative.export_mode == "symmetric"
+    symmetric = config.iterative.mode == "symmetric"
     if symmetric:
         # Track a second incumbent to keep the signed search independent
         # of export. The warm start is always a legal rollback point.
