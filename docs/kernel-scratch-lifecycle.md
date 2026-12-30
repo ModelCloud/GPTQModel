@@ -12764,6 +12764,122 @@ decoded weight panel is 64 KiB (NF28) or 128 KiB (NF57).  The regression
 the previous `m * width` allocation and checks tiled output against an
 independent FP64 oracle plus bitwise row-tile invariance.
 
+## Portable Torch helper scratch
+
+The portable Torch helpers in `gptqmodel_torch/mx.py`,
+`gptqmodel_torch/bitnet_ops.py`, `gptqmodel_torch/gptq.py` and
+`gptqmodel_torch/nn.py` previously materialized full-tensor intermediate planes
+beside their returned output: nibble/code planes, FP32 casts, expanded scale
+planes, FP32 BitNet work planes, full INT32 packing planes, full output lists
+and a full decoded GPTQ grid for finiteness validation.  They now allocate one
+owned output and fill it from bounded row or output-column tiles, releasing
+each tile before the next.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-tensor intermediate planes"]
+        W0["packed FP4/FP8 weights"] --> C0["full nibble or code plane"]
+        C0 --> V0["full table-gather or FP32 cast"]
+        V0 --> P0["full scale product plane"]
+        P0 --> O0["full output cast"]
+        B0["BitNet input or weights"] --> F0["full FP32 abs/scale plane"]
+        F0 --> R0["full rounded plane"]
+        Q0["GPTQ codes"] --> I0["full INT32 cast and shift plane"]
+        I0 --> K0["full packed plane"]
+        G0["GPTQ qweight and scales"] --> D0["tile decode plus full output list"]
+        D0 --> T0["full torch.cat output"]
+        D0 --> X0["full decoded grid check"]
+        X0 -. nonfinite .-> E0["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row and output tiles"]
+        W1["packed FP4/FP8 weights"] --> L1{"row tile budget reached?"}
+        L1 -- no --> R1["next row tile"]
+        R1 --> V1["gather or cast into bounded tile"]
+        V1 --> P1["in-place scale multiply"]
+        P1 --> O1["write output slice"]
+        O1 --> L1
+        L1 -- yes --> DONE["release tile; return one output"]
+        B1["BitNet input or weights"] --> F1["one owned FP32 plane"]
+        F1 --> R1B["in-place abs, scale, round and clamp"]
+        R1B --> O1B["release plane; write result"]
+        Q1["GPTQ codes"] --> P1B["pack row tile; shift and sum in place"]
+        P1B --> O1Q["write packed slice"]
+        G1["GPTQ layer"] --> T1["decode one output tile"]
+        T1 --> G1B["group up to eight tile outputs"]
+        G1B --> O1G["write output slice"]
+        G1B --> F1B["endpoint grid finiteness check"]
+        F1B -. nonfinite .-> E1["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E1 failure
+```
+
+| Helper | Old transient planes | Current lifetime |
+| --- | --- | --- |
+| `decode_e2m1_rows` | Full nibble codes, full wide table gather and full scaled output | 4M-output-element row tiles; wide dtypes write the tile directly into the returned output |
+| `decode_weight` (`fp4=False`) | Full FP32 cast, full factor plane and full product | FP32 output is multiplied in place; narrower outputs fill 8M-element row tiles |
+| `decode_mxfp8_rows` | Full FP32 cast, full expanded E8M0 factor plane and product | FP32 output is multiplied in place; narrower outputs fill 4M-element row tiles |
+| `nearest_e2m1` | Full magnitude, uint8 code and seven mask planes | 4M-element row tiles; masks fill one FP32 tile in place and copy into the returned output |
+| `E8M0Linear.forward` | Per-tile outputs collected in a list and concatenated into a second full output | Preallocated output written in up to four-tile staging groups; one decoded weight tile lives at a time |
+| `ternary_weights` | Full FP32 copy, abs, scaled, rounded, clamped and divided planes | One owned FP32 abs plane for the scalar scale, released before 2M-element row tiles |
+| `bitnet_input` | Full FP32 value and rounded planes beside the activation output | One owned FP32 plane mutated in place, then cast to the input dtype; straight-through gradient is preserved |
+| `_pack_last` | Full INT32 code plane plus full shift and sum planes | 8M-code row tiles copied before the in-place shift/sum, leaving caller codes untouched |
+| `GPTQLinear.forward` | Full decoded tile plus full output list and final concatenation | One output tile decoded and released at a time; outputs are staged in groups of eight into a preallocated result |
+| `quantize_gptq_weight` | Full decoded `(code - zero) * scale` plane for the finiteness check | Input finiteness plus finite decoded min/max code endpoints per group; no full decoded plane |
+| `fixed_row_projection` | Per-row-tile output list followed by a full concatenation | Preallocated result filled row tile by row tile |
+
+The forward dtype contract is unchanged: decoders return the requested dtype,
+`nearest_e2m1` keeps its promoted FP32/FP64 result, and `bitnet_input` returns
+the activation dtype.  Math and reduction order are unchanged, so outputs and
+gradients stay bitwise identical to the previous implementation.  No dense
+weight, decoded grid or tile scratch is cached; no environment switch, global
+monkeypatch or regular-expression dependency is added.
+
+The peak-memory tests in
+`tests/test_torch_helpers_scratch_memory.py` fail on the base commit and pass
+after the change.  They use a `TorchDispatchMode` live-storage probe that
+excludes resident inputs and module buffers, and cover both CPU and CUDA where
+the shapes fit in memory.  Independent FP64 oracles and the old full-plane
+formulas verify bitwise parity across chunk boundaries, non-contiguous views,
+empty inputs, signed zero, NaN, infinities, tie boundaries, FP64 accumulation
+and autograd.
+
+Measured with `scripts/bench_torch_helpers_scratch.py` on an NVIDIA GeForce RTX
+4090 (48 GiB), torch 2.15.0+cu132, CUDA 13.2, five alternating candidate/base
+rounds of 40 CUDA-event iterations after 8 warmups on GPU 1.  The host was
+shared and loaded (load average 8-13 during the final rounds; other agents ran
+on other GPUs).
+`Peak` is the probe's live-storage peak in MiB; `cuda_peak_mib` in the JSON
+includes any allocator or cuBLAS workspace and is reported separately.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `mx_decode_e2m1_bf16_4096` | 208.00 | 56.00 | 0.665 | 0.182 |
+| `mx_decode_e2m1_fp64_4096` | 276.00 | 136.00 | 0.807 | 0.267 |
+| `mx_decode_weight_fp8_bf16_4096` | 160.00 | 64.00 | 0.310 | 0.149 |
+| `mx_decode_mxfp8_bf16_4096` | 130.00 | 48.50 | 0.302 | 0.139 |
+| `mx_nearest_e2m1_fp32_4096` | 272.00 | 104.00 | 1.842 | 0.755 |
+| `mx_e8m0_linear_bf16_m2048` | 66.02 | 53.02 | 3.673 | 3.729 |
+| `bitnet_ternary_bf16_4096` | 128.00 | 64.00 | 1.040 | 0.480 |
+| `bitnet_input_bf16_m2048` | 96.01 | 64.01 | 0.205 | 0.148 |
+| `gptq_linear_bf16_m1` | 14.09 | 8.09 | 4.342 | 4.543 |
+| `gptq_linear_bf16_m2048` | 118.06 | 72.03 | 5.289 | 5.313 |
+| `gptq_quantize_bf16_2048x4096` | 80.38 | 56.62 | 0.585 | 0.592 |
+| `gptq_quantize_bf16_14336x4096` | 562.62 | 393.75 | 4.991 | 3.227 |
+
+The decoders, `nearest_e2m1`, `ternary_weights` and `bitnet_input` are faster
+as well as smaller.  `E8M0Linear` and the GPTQ matmul paths stay within the
+shared-host noise floor on latency (within a few percent) while cutting peak
+scratch; the wide 14336x4096 GPTQ packing case also drops latency.  The
+benchmark JSON includes both `peak_live_mib` and `cuda_peak_mib` for every
+case.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
