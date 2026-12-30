@@ -2,3 +2,6 @@ SegFormer B0 independently implements the multiscale image encoder and
 semantic segmentation head described in arXiv:2105.15203. Behavior checked
 against Transformers 5.26 and nvidia/segformer-b0-finetuned-ade-512-512
 revision 489d5cd81a0b59fab9b7ea758d3548ebe99677da.
+The image classification head averages the last spatial feature map.
+Verified against SegformerForImageClassification in Transformers 5.26 and
+nvidia/mit-b0 revision 80983a413c30d36a39c20203974ae7807835e2b4.

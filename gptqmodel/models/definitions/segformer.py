@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize the final Segformer segmentation stage."""
+"""Quantize the final Segformer encoder stage."""
+
+from dataclasses import replace
 
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -34,3 +36,20 @@ class SegformerQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+
+class SegformerClassificationQModel(SegformerQModel):
+    loader = replace(
+        SegformerQModel.loader,
+        model_class="gptqmodel.models.ports.segformer.modeling.SegformerForImageClassification",
+    )
+    modality = [MODALITY.IMAGE_CLASSIFICATION]
+    lm_head = "classifier"
+
+
+def segformer_definition(architectures):
+    if architectures and list(architectures) == ["SegformerForImageClassification"]:
+        return SegformerClassificationQModel
+    if architectures and list(architectures) != ["SegformerForSemanticSegmentation"]:
+        raise ValueError("Unsupported SegFormer architecture")
+    return SegformerQModel

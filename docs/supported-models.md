@@ -210,7 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
-| [SegFormer B0](#segformer-b0) | `segformer` |
+| [SegFormer B0](#segformer-b0), [MiT-B0](#mit-b0) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
 | [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
@@ -1553,6 +1553,19 @@ For GPTQ or plain AWQ, supply one `dict(model.processor(image))` per calibration
 image. Both methods pack the two MLP projections in each of the 18 backbone
 blocks. Convolutions, residual scales, stage norms and both segmentation heads
 remain dense. The auxiliary training head is preserved on export.
+
+### MiT-B0
+
+The [MiT-B0 ImageNet classifier](https://huggingface.co/nvidia/mit-b0/tree/80983a413c30d36a39c20203974ae7807835e2b4)
+shares the SegFormer B0 encoder. Load the legacy weights with
+`model = GPTQModel.load("nvidia/mit-b0", convert_bin=True, device="cpu")`.
+For an RGB image, `model(**model.processor(image)).logits` returns one
+score per ImageNet class. The processor resizes each image to 512 × 512.
+The classifier averages the final spatial features before scoring 1,000 classes.
+
+Calibrate with image processor batches. GPTQ and plain AWQ pack the final
+stage's 12 attention and MLP projections. The classifier, first three stages,
+patch embeddings, depthwise convolutions and norms stay dense.
 
 ### SegFormer B0
 

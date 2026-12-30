@@ -1,3 +1,3 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native SegFormer semantic segmentation."""
+"""Native SegFormer image classification and semantic segmentation."""
