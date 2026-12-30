@@ -465,6 +465,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def load_quant_result(self, result, bias: Optional[torch.Tensor] = None) -> None:
+        require_no_forward(self, "load a MACaQ quantization result")
         if bias is not None and self.bias is None:
             raise ValueError(
                 f"MacaqLinear `{self.name}`: received a bias for a module built without one."

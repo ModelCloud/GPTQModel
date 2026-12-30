@@ -92,3 +92,23 @@ def test_load_quant_result_rejects_bias_for_biasless_module_before_writing():
 
     for name, value in before.items():
         assert torch.equal(target._buffers[name], value)
+
+
+def test_load_quant_result_rejects_repacking_after_forward_before_writing():
+    source = _source(bias=True)
+    target = _target(bias=True, register_buffers=True)
+    target.load_quant_result(_result(source), bias=source.bias.to(torch.bfloat16))
+
+    x = torch.ones((1, IN_FEATURES), dtype=torch.bfloat16)
+    expected = torch.full((1, OUT_FEATURES), -224.0, dtype=x.dtype)
+    torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
+    before = {name: tensor.clone() for name, tensor in target.named_buffers()}
+
+    source.weight.data.fill_(2.0)
+    with pytest.raises(RuntimeError, match="first forward"):
+        target.load_quant_result(_result(source), bias=source.bias)
+
+    assert set(dict(target.named_buffers())) == before.keys()
+    for name, value in before.items():
+        torch.testing.assert_close(target.get_buffer(name), value, rtol=0, atol=0)
+    torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
