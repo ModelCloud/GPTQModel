@@ -150,6 +150,7 @@ python -m tests.kernels.gen_compile_matrix
 | `ReCastLinear` | `recast` | `EAGER` | `EAGER` | no | no | ReCast decodes uniform tiles inside forward. |
 | `SINQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
+| `SpQRLinear` | `spqr` | `EAGER` | `EAGER` | no | no | SpQR decodes two-level packed tiles and sparse CSR entries inside forward. |
 | `SqueezeLLMLinear` | `squeezellm` | `EAGER` | `EAGER` | no | no | SqueezeLLM decodes codebook rows and sparse residuals per output tile inside forward. |
 | `SwordfishLinear` | `swordfish` | `EAGER` | `EAGER` | no | no | - |
 | `TTBlockfloatLinear` | `tt_blockfloat` | `EAGER` | `INDUCTOR` | no | no | static-cache generate() auto-compile stays off: the portable CPU block-float decode has no measured static-cache win (#4984). |

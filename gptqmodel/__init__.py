@@ -543,6 +543,7 @@ from .quantization import (
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    SpQRConfig,
     SqueezeLLMConfig,
     T,
     TelemetryConfig,

@@ -79,6 +79,7 @@ _UNDECODABLE_METHODS = frozenset(
         "squeezellm",
         "recast",
         "gptvq",
+        "spqr",
         "exl3",
         "tt_blockfloat",
     }

@@ -26,6 +26,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     ReCastConfig,
     RTNConfig,
+    SpQRConfig,
     TesseraQConfig,
     TSGOConfig,
     VPTQConfig,
@@ -47,6 +48,7 @@ SUPPORTED_BITS = {
     QQQConfig: (4,),
     ReCastConfig: (2, 3, 4),
     GPTVQConfig: (2,),
+    SpQRConfig: (3,),
     ParoConfig: (4,),
     FP8Config: (8,),
     BitsAndBytesConfig: (4, 8),
@@ -65,11 +67,12 @@ def _build(config_cls, bits, **kwargs):
 @pytest.mark.parametrize("config_cls", list(SUPPORTED_BITS))
 @pytest.mark.parametrize("bits", [2.5, 2.25, 4.5, "2.5"])
 def test_fractional_bits_is_rejected(config_cls, bits):
-    match = (
-        "not an integer trellis width"
-        if config_cls is EXL3Config
-        else "not an integer bit width"
-    )
+    if config_cls is EXL3Config:
+        match = "not an integer trellis width"
+    elif config_cls is SpQRConfig:
+        match = "must be one of"
+    else:
+        match = "not an integer bit width"
     with pytest.raises(ValueError, match=match):
         _build(config_cls, bits)
 
@@ -80,11 +83,12 @@ def test_bits_outside_method_support_is_rejected(config_cls, supported, bits):
     if bits in supported:
         _build(config_cls, bits)
     else:
-        match = (
-            "between 1.0 and 8.0"
-            if config_cls is EXL3Config
-            else "supported bit widths"
-        )
+        if config_cls is EXL3Config:
+            match = "between 1.0 and 8.0"
+        elif config_cls is SpQRConfig:
+            match = "must be one of"
+        else:
+            match = "supported bit widths"
         with pytest.raises(ValueError, match=match):
             _build(config_cls, bits)
 
@@ -184,6 +188,21 @@ def test_bitsandbytes_dynamic_bits_is_validated_without_int_truncation():
     )
 
 
+def test_spqr_dynamic_bits_must_be_three():
+    with pytest.raises(ValueError, match="must be one of"):
+        _build(
+            SpQRConfig,
+            3,
+            dynamic={"model.layers.0.mlp.down_proj": {"bits": 4}},
+        )
+
+    _build(
+        SpQRConfig,
+        3,
+        dynamic={"model.layers.0.mlp.down_proj": {"bits": 3}},
+    )
+
+
 def test_dynamic_error_names_the_layer_and_field():
     with pytest.raises(
         ValueError,
@@ -217,6 +236,12 @@ def test_quantize_config_dispatcher_uses_method_support():
 
     cfg = QuantizeConfig(quant_method=METHOD.AWQ, bits=4, offload_to_disk=False)
     assert isinstance(cfg, AWQConfig)
+
+    with pytest.raises(ValueError, match="must be one of"):
+        QuantizeConfig(quant_method=METHOD.SPQR, bits=4, offload_to_disk=False)
+
+    cfg = QuantizeConfig(quant_method=METHOD.SPQR, bits=3, offload_to_disk=False)
+    assert isinstance(cfg, SpQRConfig)
 
     for bits in (2, 3):
         assert isinstance(QuantizeConfig(quant_method=METHOD.AWQ, bits=bits, offload_to_disk=False), AWQConfig)

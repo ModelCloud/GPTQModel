@@ -76,6 +76,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "recast": "ReCastConfig",
     "rptq": "RPTQConfig",
     "gptvq": "GPTVQConfig",
+    "spqr": "SpQRConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",

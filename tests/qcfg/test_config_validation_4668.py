@@ -38,6 +38,7 @@ from gptqmodel.quantization.config import (
     SmootherConfig,
     SmoothMAD,
     SmoothPercentile,
+    SpQRConfig,
     VPTQConfig,
 )
 
@@ -57,6 +58,7 @@ _CONFIG_FACTORIES = (
     (ReCastConfig, {"bits": 2, "group_size": 128}),
     (RPTQConfig, {}),
     (GPTVQConfig, {"bits": 2}),
+    (SpQRConfig, {"bits": 3, "group_size": 16}),
 )
 
 
@@ -140,6 +142,24 @@ def test_dynamic_accepts_known_and_legacy_keys():
 
     GPTQConfig(bits=4, group_size=128, dynamic={r".*down_proj": {"bits": 8, "group_size": 32}})
     GPTQConfig(bits=4, group_size=128, dynamic={r".*proj": {"bits": 8, "fmt": "gemm"}})
+
+
+def test_spqr_dynamic_only_allows_supported_bits():
+    SpQRConfig(bits=3, group_size=16, dynamic={r".*down_proj": {"bits": 3}})
+
+    with pytest.raises(ValueError, match="may only set `bits`"):
+        SpQRConfig(
+            bits=3,
+            group_size=16,
+            dynamic={r".*down_proj": {"bits": 3, "group_size": 16}},
+        )
+
+    with pytest.raises(ValueError, match="must be one of"):
+        SpQRConfig(
+            bits=3,
+            group_size=16,
+            dynamic={r".*down_proj": {"bits": 4}},
+        )
 
 
 def test_dynamic_rejects_an_uncompilable_pattern_at_construction():

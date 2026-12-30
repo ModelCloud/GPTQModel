@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+import inspect
 from collections import OrderedDict
 from types import SimpleNamespace
 
@@ -142,7 +143,7 @@ def test_pick_device_on_rocm_does_not_probe_nvidia_capability(monkeypatch, suppo
 
 
 def _pick_group_size(cls):
-    group_sizes = list(getattr(cls, "SUPPORTS_GROUP_SIZE", []))
+    group_sizes = list(getattr(cls, "SUPPORTS_GROUP_SIZE", None) or [])
     # 128 is the common denominator across CPU and accelerator kernels; the
     # first declared value can be a kernel-family-only size (TorchFused
     # declares 16 for XPU, which its CPU int4pack op rejects).
@@ -151,7 +152,16 @@ def _pick_group_size(cls):
     for candidate in group_sizes:
         if candidate != -1:
             return candidate
-    return group_sizes[0] if group_sizes else -1
+    if group_sizes:
+        return group_sizes[0]
+    # Some kernels pin their group size in `validate()` instead of declaring
+    # SUPPORTS_GROUP_SIZE (GPTVQ, SpQR). Ask the selector signature.
+    parameter = inspect.signature(cls.validate).parameters.get("group_size")
+    if parameter is not None and isinstance(parameter.default, int) and not isinstance(
+        parameter.default, bool
+    ):
+        return parameter.default
+    return -1
 
 
 def _pick_desc_act(cls):

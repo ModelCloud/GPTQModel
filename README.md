@@ -186,6 +186,7 @@ compatible deployment engine.
 | **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[OmniQuant](docs/omniquant.md)** | Block-wise learnable weight clipping and equivalent transformations trained against the clean block output, then folded into the weights and exported as standard GPTQ W2–W8 A16 checkpoints for Llama/Qwen2. |
 | **[SqueezeLLM](docs/squeezellm.md)** | 3- or 4-bit weight-only quantization with Fisher-weighted codebooks per output row, sparse outlier residuals, and packed Torch inference on CPU, CUDA, and ROCm. |
+| **[SpQR](docs/spqr.md)** | Calibrated 3-bit weight quantization with two-level affine grids, FP16 sparse outliers, and portable Torch inference. |
 | **[TesseraQ](docs/tesseraq.md)** | Block-level reconstruction with progressive adaptive rounding and learned per-group dequantization scales over an asymmetric GPTQ affine grid. Exports standard GPTQ checkpoints for 2, 3, or 4 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
@@ -1132,6 +1133,7 @@ details are available in the [citation reference](docs/citations.md).
 | [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
 | [OmniQuant](docs/omniquant.md) | Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu, Lirui Zhao, Zhiqian Li, Kaipeng Zhang, Peng Gao, Yu Qiao, and Ping Luo | [Paper](https://arxiv.org/abs/2308.13137v3) · [Code](https://github.com/OpenGVLab/OmniQuant) |
 | [SqueezeLLM](docs/squeezellm.md) | Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer | [Paper](https://arxiv.org/abs/2306.07629v4) · [Code](https://github.com/SqueezeAILab/SqueezeLLM) |
+| [SpQR](docs/spqr.md) | Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh | [Paper](https://arxiv.org/abs/2306.03078) · [Code](https://github.com/Vahe1994/SpQR) |
 | [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
 | [TesseraQ](docs/tesseraq.md) | Yuhang Li and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2410.19103v1) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
