@@ -96,6 +96,16 @@ class NemotronHPuzzleQModel(NemotronHQModel):
         # The shared mixer prefix also names sequence-sensitive Mamba/attention blocks.
         return None
 
+    def _build_layer_type_attn_mask(
+        self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+    ):
+        # Puzzle uses an additive causal mask with either attention backend.
+        if layer_type == "full_attention":
+            return self._prepare_attn_replay_mask(raw_attention_mask, hidden_states)
+        return super()._build_layer_type_attn_mask(
+            text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+        )
+
     @staticmethod
     def _prepare_attn_replay_mask(attention_mask, hidden_states):
         batch_size, sequence_length = hidden_states.shape[:2]

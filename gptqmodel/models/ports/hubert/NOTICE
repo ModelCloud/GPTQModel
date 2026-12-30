@@ -1,0 +1,11 @@
+HuBERT sequence classification
+
+Independent integration of the native HuBERT encoder with the shared
+Wav2Vec2 waveform processor and sequence classifier.
+
+Published checkpoint, configuration and preprocessing settings
+https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667
+
+Behavioral references
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/hubert
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/wav2vec2

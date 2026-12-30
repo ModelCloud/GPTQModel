@@ -23,7 +23,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
                 "intermediate_size": 3072,
                 "layers_hidden": 16,
                 "attn_heads": 12,
-                "key_value_heads": 12,
+                "kv_heads": 12,
                 "head_dim": 64,
                 "hidden_activation": "gelu_pytorch_tanh",
                 "rms_norm_eps": 1e-6,

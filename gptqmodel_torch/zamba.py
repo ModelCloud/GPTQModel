@@ -56,9 +56,9 @@ class _MemoryAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         size = cfg["hidden_size"]
-        heads, kv_heads = cfg["attn_heads"], cfg["key_value_heads"]
+        heads, kv_heads = cfg["attn_heads"], cfg["kv_heads"]
         self.head_dim = cfg["attention_head_dim"]
-        self.groups = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.scale = (self.head_dim / 2) ** -0.5
         self.q = nn.Linear(2 * size, heads * self.head_dim, bias=False)
         self.k = nn.Linear(2 * size, kv_heads * self.head_dim, bias=False)
@@ -78,8 +78,8 @@ class _MemoryAttn(nn.Module):
             k, v = cache.update(k, v, index)
         y = F.scaled_dot_product_attention(
             q,
-            repeat_kv(k, self.groups),
-            repeat_kv(v, self.groups),
+            repeat_kv(k, self.kv_groups),
+            repeat_kv(v, self.kv_groups),
             attn_mask=mask,
             is_causal=mask is None and q.size(2) > 1,
             scale=self.scale,

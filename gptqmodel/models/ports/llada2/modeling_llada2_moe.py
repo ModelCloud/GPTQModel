@@ -251,13 +251,13 @@ class LLaDA2MoeAttn(nn.Module):
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim ** (-0.5)
         # Diffusion decoding: visibility comes entirely from the prepared (block) mask.
         self.is_causal = False
         self.fused_qkv = nn.Linear(
-            self.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim, bias=config.use_qkv_bias
+            self.hidden_size, (self.attn_heads + 2 * self.kv_heads) * self.head_dim, bias=config.use_qkv_bias
         )
         if self.config.use_qk_norm:
             self.query_layernorm = LLaDA2MoeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -275,9 +275,9 @@ class LLaDA2MoeAttn(nn.Module):
         input_shape = hidden_states.shape[:-1]
         bsz, q_len, _ = hidden_states.size()
         qkv = self.fused_qkv(hidden_states)
-        qkv = qkv.view(bsz, q_len, self.attn_heads + 2 * self.key_value_heads, self.head_dim)
+        qkv = qkv.view(bsz, q_len, self.attn_heads + 2 * self.kv_heads, self.head_dim)
         query_states, key_states, value_states = qkv.split(
-            [self.attn_heads, self.key_value_heads, self.key_value_heads], dim=-2
+            [self.attn_heads, self.kv_heads, self.kv_heads], dim=-2
         )
         query_states = query_states.transpose(1, 2)
         key_states = key_states.transpose(1, 2)

@@ -278,8 +278,8 @@ class DeepseekV4Compressor(_Compression):
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     scores = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask

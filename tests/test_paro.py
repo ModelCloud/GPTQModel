@@ -7000,6 +7000,256 @@ def test_paro_pair_grad_is_launch_plan_invariant(rows):
             assert torch.equal(actual, expected), f"{name} differs for launch plan {plan}"
 
 
+@pytest.mark.parametrize("krot", [1, 8])
+def test_paro_pair_grad_chunked_partials_match_per_slot_fold(krot):
+    """Guard the bounded rotation-gradient partials against a re-associated sum.
+
+    Above the partial budget the sweep groups 4-row granules into chunks, and
+    each chunk CTA folds its granules in ascending order before writing one
+    partial. The reduce then walks the chunk axis in ascending order. That is
+    only legal while a chunked call stays bit-equal to calling the non-chunked
+    op on each chunk and summing those per-chunk results in ascending order.
+    """
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=krot,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 2048
+    group_size = 128
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(17)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    # 2048 rows => 512 granules, above the 256-chunk cap, so the chunked kernel
+    # runs with 128 slots of 16 rows each.
+    rows = 2048
+    slot_rows = 16
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    out_x, out_g, grad_theta = pair_grad(
+        rotated, grad_out, pairs, theta, group_size, 8, 2
+    )
+
+    folded = torch.zeros_like(grad_theta)
+    slot_xs = []
+    slot_gs = []
+    for slot in range(rows // slot_rows):
+        start = slot * slot_rows
+        slot_x, slot_g, slot_grad = pair_grad(
+            rotated[start : start + slot_rows].contiguous(),
+            grad_out[start : start + slot_rows].contiguous(),
+            pairs,
+            theta,
+            group_size,
+            8,
+            2,
+        )
+        folded = folded + slot_grad
+        slot_xs.append(slot_x)
+        slot_gs.append(slot_g)
+
+    assert torch.equal(grad_theta, folded)
+    assert torch.equal(out_x, torch.cat(slot_xs, dim=0))
+    assert torch.equal(out_g, torch.cat(slot_gs, dim=0))
+
+    # A long shape below the chunk gate still folds the per-granule partials.
+    short_rows = 512
+    short_rotated = torch.randn((short_rows, in_features), generator=generator).to(
+        device="cuda"
+    )
+    short_grad = torch.randn((short_rows, in_features), generator=generator).to(device="cuda")
+    _x, _g, short_grad_theta = pair_grad(
+        short_rotated, short_grad, pairs, theta, group_size, 8, 2
+    )
+    per_granule = torch.zeros_like(short_grad_theta)
+    for granule in range(short_rows // 4):
+        start = granule * 4
+        _x, _g, part = pair_grad(
+            short_rotated[start : start + 4].contiguous(),
+            short_grad[start : start + 4].contiguous(),
+            pairs,
+            theta,
+            group_size,
+            8,
+            2,
+        )
+        per_granule = per_granule + part
+    assert torch.equal(short_grad_theta, per_granule)
+
+
+def test_paro_pair_grad_chunked_launch_plan_invariant():
+    """A chunked shape must stay bit-identical across every launch plan."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 2048
+    group_size = 128
+    krot = 8
+    # 1044 rows => 261 granules, above the 256-chunk cap, so every plan runs
+    # through the chunked sweep with 65 slots, four slots of which carry five
+    # granules (20 rows) to cover a partial CTA tail inside a chunk.
+    rows = 1044
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=41,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(19)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    results = {
+        (cta_m, row_pad): pair_grad(rotated, grad_out, pairs, theta, group_size, cta_m, row_pad)
+        for cta_m in (4, 8, 16)
+        for row_pad in (0, 2)
+    }
+    reference = results[(4, 0)]
+    for plan, outputs in results.items():
+        for name, actual, expected in zip(("x", "grad", "theta_grad"), outputs, reference):
+            assert torch.equal(actual, expected), f"{name} differs for launch plan {plan}"
+
+
+def test_paro_pair_grad_chunked_matches_fp64_oracle():
+    """A chunked prefill gradient must stay within the fp64 autograd tolerance."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    # 8192 hidden => at most 128 chunks, so 520 rows (130 granules) is chunked.
+    in_features = 8192
+    group_size = 128
+    krot = 8
+    rows = 520
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(23)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.8, 0.8, generator=generator)
+    theta = theta.to(device="cuda")
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(29)
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+    out_x, _out_g, grad_theta = pair_grad(
+        rotated, grad_out, pairs, theta, group_size, 8, 2
+    )
+
+    theta64 = theta.double().requires_grad_(True)
+    reference = apply_paro_rotation_reference(
+        out_x.double(), pairs, theta64, group_size=group_size
+    )
+    (reference * grad_out.double()).sum().backward()
+    torch.testing.assert_close(grad_theta.double(), theta64.grad, rtol=1e-4, atol=1e-3)
+
+
+def test_paro_pair_grad_chunked_scratch_is_bounded():
+    """Peak transient scratch for a long prefill must stay under the partial budget."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to measure the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 4096
+    group_size = 128
+    krot = 8
+    rows = 2048
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(29)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    for _ in range(2):
+        warm = pair_grad(rotated, grad_out, pairs, theta, group_size, 8, 2)
+        del warm
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    outputs = pair_grad(rotated, grad_out, pairs, theta, group_size, 8, 2)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del outputs
+
+    # Required outputs are 64 MiB; the bounded partials add at most 16 MiB. The
+    # previous per-granule partials for this shape added 32 MiB (96 MiB peak).
+    assert peak <= 80 * 1024**2, f"pair-grad peak {peak / 1024**2:.2f} MiB exceeded bound"
+
+
 def test_paro_rotation_cache_preserves_bf16(monkeypatch):
     """Guard that cached BF16 rotation metadata preserves the runtime dtype and values."""
     if not torch.cuda.is_available():

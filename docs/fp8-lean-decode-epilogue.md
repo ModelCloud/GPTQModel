@@ -81,6 +81,15 @@ in FP64 after the large-term GEMM has completed, preserving them when large
 terms cancel. Nonfinite results recompute the dot from the original operands.
 Both native CUDA kernels make these decisions on device, including during graph replay.
 
+Output columns are independent in that reduction, so `_forward_lean_scaled_matmul`
+no longer casts the whole weight or holds the whole FP32 product.  It selects a
+bounded output-column tile (`_lean_tile_columns`) and runs
+`fp8_lean_epilogue_tiled`: cast the weight panel, run one FP32 GEMM for that
+panel, and write the epilogue result into the strided output view
+`out[:, start:stop]`.  The epilogue kernel takes an explicit output row stride
+`os`, so the returned contiguous `[M, out]` tensor is filled without a second
+copy.  The prescaled activation operand and final output stay whole.
+
 The prior Torch flow used `_prescale_lean_activations` to concatenate large
 and small BF16 contributions into a `2M`-row operand for one GEMM and restore
 each contribution in the epilogue. That flow serves compile traces, input
@@ -92,7 +101,11 @@ the reduction. Those cast the exact codes to the activation dtype and divide
 them in place with the scale kept in FP32; the mixed-dtype op promotes to FP32,
 divides there and rounds once. That is the same arithmetic as
 `weight.float() / scale` followed by `.to(dtype)`, without the FP32 weight
-temporary or the transpose copy.
+temporary or the transpose copy.  Native NVIDIA block payloads instead use the
+one-pass decode and fused W8A16 product in
+[FP8 block-scale decode](fp8-block-scale-decode.md); the single-pass decode
+bounds its decoded weight and FP32 product with
+[output-column panels](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling).
 
 ```mermaid
 flowchart TD
@@ -103,27 +116,35 @@ flowchart TD
     C -- "native cast not bit-exact, E8M0,<br/>autocast, zero scale, padded block,<br/>autograd, not range-safe" --> F["dequantize_weight<br/>reference path"]
     D --> D1{"BF16, eager or captured, supported width and bias,<br/>native CUDA kernels available"}
     D1 -- "yes" --> P["fp8_lean_prescale<br/>shift high-magnitude rows"]
-    P --> D2["one M-row FP32 GEMM"]
+    P --> T{"_lean_tile_columns<br/>full panel within budget?"}
+    T -- "yes" --> D2["full-width cast + one M-row FP32 GEMM"]
+    T -- "no" --> TL["fp8_lean_epilogue_tiled<br/>per tile: cast codes, FP32 GEMM,<br/>epilogue into out[:, start:stop]"]
     D2 --> S["fp8_lean_epilogue<br/>restore, scale and add bias"]
+    TL --> S2["cutlass_fp8_lean_epilogue<br/>same repair per output tile"]
     S --> R{"Nonfinite result or small terms<br/>at risk from the shift"}
+    S2 --> R
     R -- "yes" --> W["FP64 repair from original operands<br/>withheld small terms or nonfinite dot"]
     W --> G["BF16 output, rounded once"]
     R -- "no" --> G
     D1 -- "no" --> D3["Torch epilogue<br/>_prescale_lean_activations for BF16"]
     D3 --> G2["FP64 scale and bias for biased BF16<br/>Round to activation dtype"]
+    TL -- "unsupported width/stride" --> X["RuntimeError / ValueError<br/>caller keeps Torch fallback"]
     E --> H["matmul_fp32_reduce"]
     F --> I["existing dequantize-then-matmul"]
     classDef fallback fill:#ffd,stroke:#a60,color:#000
     classDef repair fill:#e8f,stroke:#60a,color:#000
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
     class F,I fallback
     class D3 fallback
     class W repair
+    class X failure
 ```
 
 | Mechanism | Before | After |
 | --- | --- | --- |
 | BF16 row/tensor GEMM | `2M`-row operand from `_prescale_lean_activations` | `M`-row operand from `fp8_lean_prescale` in `_forward_lean_scaled_matmul`, `gptqmodel/nn_modules/qlinear/fp8.py:1387` |
 | BF16 range protection | Restore the large and small partial products | Restore shifted rows and repair exceptional elements in `fp8_lean_epilogue`, `gptqmodel/utils/fp8_lean_cuda.py` |
+| BF16 code cast and FP32 product | Whole `[out, in]` cast plus `[M, out]` FP32 product | Power-of-two output-column tiles under `_FP8_LEAN_TILE_*`; `fp8_lean_epilogue_tiled` writes into one strided output |
 | Torch BF16 fallback | `_prescale_lean_activations` | `_prescale_lean_activations`, `gptqmodel/nn_modules/qlinear/fp8.py:1501` |
 
 ## BF16 range-guard contract
@@ -131,13 +152,13 @@ flowchart TD
 | Field | Contract |
 | --- | --- |
 | Operation | `y = (x @ codes.T) / s` for inverse scales or `y = (x @ codes.T) * s` for multiplier scales, plus optional FP32 bias, rounded once to BF16. |
-| Regimes | Any `M` (decode `M=1` through large prefill); row and tensor scales; inverse and multiplier semantics; `K` from the layer's `in_features`. |
-| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with NVIDIA SM80+, CUDA Python bindings and NVRTC, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. |
-| Layouts | The `[out, in]` FP8 codes use a call-local BF16 cast. Activations and codes accept arbitrary 2-D strides. Scale and bias may be per output feature or broadcast from one element. Output is contiguous BF16 `[M, out]`. |
-| Numerics | One FP32 GEMM. Shifted rows and near bias cancellation use FP64 restore, scale and bias arithmetic. The epilogue sums withheld small terms separately and recomputes nonfinite elements in FP64 before rounding to BF16. |
-| Determinism | The repair is element-local, without atomics. The same input, layout and device use the same reduction order. The FP64 repair and the FP32 GEMM can use different reduction orders. |
+| Regimes | Any `M` (decode `M=1` through large prefill); row and tensor scales; inverse and multiplier semantics; `K` from the layer's `in_features`. Output-column tiles use 48 MiB total / 32 MiB code budgets for `M <= 256`, and 64 MiB / 64 MiB above that. |
+| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with NVIDIA SM80+, CUDA Python bindings and NVRTC, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. The full-width path runs when the whole code+product panel fits the row budget; otherwise a power-of-two tile width (4096 down to 512, 128 fallback) is chosen from the budgets. |
+| Layouts | The `[out, in]` FP8 codes use a call-local BF16 cast, now per output-column tile. Activations and codes accept arbitrary 2-D strides. Scale and bias may be per output feature or broadcast from one element. Output is contiguous BF16 `[M, out]`; the tiled epilogue writes a row-strided view of it. |
+| Numerics | One FP32 GEMM per output-column tile. Shifted rows and near bias cancellation use FP64 restore, scale and bias arithmetic. The epilogue sums withheld small terms separately and recomputes nonfinite elements in FP64 before rounding to BF16. Tiling can select a different cuBLAS reduction order for the FP32 sum; measured BF16 results differ from the full-width path by at most one BF16 ULP and keep the same FP64-oracle error class. |
+| Determinism | The repair is element-local, without atomics. The tile width depends only on `(rows, out_features, in_features)`, so a shape uses one deterministic reduction order. The FP64 repair and the FP32 GEMM can use different reduction orders. |
 | Arch coverage | Native prescale tested on NVIDIA GB10. ROCm, older GPUs and installations without CUDA bindings use the Torch fallback. |
-| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. Each CUDA thread repairs its own output when a nonfinite dot or withheld terms require it. One CUDA block reduces each row on the current stream. Aligned 32768-wide rows use 128-bit loads and stores. Misaligned rows use scalar accesses. Non-unit column strides require a contiguous input copy. |
+| Resources | A temporary BF16 `[M, in]` prescaled operand, one FP32 restore factor per row, one bounded `[C, in]` BF16 code tile and `[M, C]` FP32 product per tile, and the BF16 `[M, out]` output. Each CUDA thread repairs its own output when a nonfinite dot or withheld terms require it. One CUDA block reduces each row on the current stream. Aligned 32768-wide rows use 128-bit loads and stores. Misaligned rows use scalar accesses. Non-unit column strides require a contiguous input copy. |
 | Runtime contract | No host sync or data-dependent Python branch; supports explicit CUDA-graph capture. `torch.compile` traces use the Torch fallback because the CUDA launch is opaque to dynamo. |
 | Selectability | n/a; internal epilogue of `TorchFP8Linear`'s lean path. The Torch prescale path is the reference fallback when compiling or when native CUDA is unavailable. |
 
@@ -184,10 +205,12 @@ rounding. It reads no scale values on the host during CUDA/ROCm graph capture.
 ## Storage contract
 
 `_forward_lean_scaled_matmul` allocates the cast codes for the current call and
-releases them when the call returns. Block scaling mutates that fresh tensor in
-place; it never mutates the packed weight. No decoded tensor is stored in a
-module attribute, buffer, closure or compiled graph constant, so repeated
-forwards re-read the packed payload and observe any mutation of it.
+releases them when the call returns.  When output-column tiling is active, each
+tile's code panel and FP32 product are released before the next tile is
+allocated.  Block scaling mutates that fresh tensor in place; it never mutates
+the packed weight.  No decoded tensor is stored in a module attribute, buffer,
+closure or compiled graph constant, so repeated forwards re-read the packed
+payload and observe any mutation of it.
 
 ## Validation
 
@@ -203,6 +226,12 @@ forwards re-read the packed payload and observe any mutation of it.
 | `tests/kernels/test_fp8_bf16_lean_10896.py::test_fp8_bf16_lean_path_is_cuda_graph_capturable` | Eager and captured BF16 forwards match before and after replay with changed input |
 | `tests/kernels/test_fp8_bf16_lean_10896.py::test_fp8_bf16_lean_path_is_fullgraph_compilable` | The compile-time Torch fallback traces as one graph and matches eager |
 | `scripts/benchmark_fp8_bf16_lean_10896.py` | Interleaved A/B and FP64-oracle check for M=1, 256 and 2048, with `--activation` for high-magnitude fixtures |
+| `tests/kernels/test_fp8_lean_tile_scratch.py::test_fp8_lean_tile_policy_selects_bounded_power_of_two_panels` | Row-dependent total/code budgets select only power-of-two output-column tiles, keeping the 4096 x 4096 decode panel whole and capping wide panels |
+| `tests/kernels/test_fp8_lean_tile_scratch.py::test_fp8_bf16_lean_tiled_path_bounds_peak_scratch` | At M=1 and M=2048, a 14336 x 4096 layer's peak transient allocation falls below 60% of the full-panel path and outputs stay bitwise equal on the exact fixture |
+| `tests/kernels/test_fp8_lean_tile_scratch.py::test_fp8_bf16_lean_tiled_path_matches_fp64_oracle` | Row/tensor scales, inverse/multiplier semantics, per-feature bias and both tile boundaries match an independent FP64 oracle |
+| `tests/kernels/test_fp8_lean_tile_scratch.py::test_fp8_bf16_lean_tiled_path_repairs_mixed_range_rows` | Mixed-range extreme rows and bias cancellation are repaired inside a tiled forward and match the FP64 oracle exactly |
+| `tests/kernels/test_fp8_lean_tile_scratch.py::test_fp8_bf16_lean_tiled_path_is_cuda_graph_capturable` | Tiled forward capture/replay matches eager before and after changing the static input |
+| `scripts/bench_fp8_lean_scratch.py` | Interleaved full-panel vs tiled A/B for decode and prefill shapes with peak-memory and latency output |
 | `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_matches_torch_oracle_bitwise` | The prescale output and restore vector match an independent Torch oracle bitwise for widths 1, 17, 4096, 14336 and 32768, including inf, NaN, signed zero and mixed-range rows |
 | `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_wide_row_has_no_register_spills` | The CUDA driver reports zero local bytes per thread for an aligned 32768-element row |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_default_forward_is_w8a16` | Default W8A16 output matches the FP64 oracle at `rtol=atol=2e-3` |
@@ -248,3 +277,28 @@ bias, one row took 50.90 µs versus 55.36 µs for Triton. For a mixed row
 with a nonfinite dot, the same shape took 237.92 µs versus 363.94 µs.
 CUDA events measured medians in alternating order after ten warmups, with
 50 calls per ordinary case and 15 per repair case. Timings exclude GEMM.
+
+### Bounded output-column tiles
+
+On an idle RTX 4090 (SM 89, `torch 2.15.0+cu132`, CUDA 13.2), measured with
+`scripts/bench_fp8_lean_scratch.py` in one process with alternating arm order.
+Peak is the `torch.cuda.max_memory_allocated` delta including the required
+output; latency is the interleaved median of eight rounds of 20 calls.
+
+| Layer N x K | M | Peak before | Peak after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 14336 x 4096 | 1 | 120.19 MiB | 40.18 MiB | 0.3296 ms | 0.2779 ms |
+| 14336 x 4096 | 2048 | 280.01 MiB | 112.13 MiB | 1.7337 ms | 1.3910 ms |
+| 11008 x 4096 | 1 | 94.18 MiB | 40.17 MiB | 0.2537 ms | 0.2091 ms |
+| 11008 x 4096 | 2048 | 215.01 MiB | 99.13 MiB | 1.3477 ms | 1.0936 ms |
+| 4096 x 14336 | 1 | 120.17 MiB | 36.16 MiB | 0.3324 ms | 0.2776 ms |
+| 4096 x 14336 | 2048 | 208.13 MiB | 116.13 MiB | 1.7067 ms | 1.7401 ms |
+| 4096 x 11008 | 1 | 94.16 MiB | 29.66 MiB | 0.2540 ms | 0.2151 ms |
+| 4096 x 11008 | 2048 | 169.13 MiB | 126.13 MiB | 1.3268 ms | 1.3380 ms |
+| 4096 x 4096 | 1 | 40.15 MiB | 40.15 MiB | 0.0904 ms | 0.0904 ms |
+| 4096 x 4096 | 2048 | 88.13 MiB | 72.13 MiB | 0.5049 ms | 0.4280 ms |
+
+All cells stayed within the 3-6% measured noise floor or improved.  The
+4096 x 4096 decode case is below the 48 MiB small-row budget and keeps the
+single-panel path.  The wider memory-lifecycle comparison and diagrams are in
+[FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling).

@@ -26,7 +26,7 @@ class StandaloneVoxtral(_AudioTokenDecoder):
         }
         text = {
             "model_type": "llama", "hidden_size": 3072, "intermediate_size": 8192, "attn_heads": 32,
-            "key_value_heads": 8, "layers_hidden": 30, "head_dim": 128, "vocab": 131072,
+            "kv_heads": 8, "layers_hidden": 30, "head_dim": 128, "vocab": 131072,
             "rms_norm_eps": 1e-5, "rope_theta": 100000000.0, **(config.get("text_config") or {}),
             "quantization_config": config.get("quantization_config"), "tie_word_embeddings": self.tied_weights,
         }

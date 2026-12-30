@@ -199,7 +199,7 @@ def test_looped_capture_records_every_physical_layer_pass():
         assert "replay_global_key_value" not in first
         global_key, global_value = later["replay_global_key_value"]
         assert global_key.shape[0] == 1
-        assert global_key.shape[1] == model.config.key_value_heads
+        assert global_key.shape[1] == model.config.kv_heads
         assert global_key.shape[2] == 6
         assert global_value.shape == global_key.shape
         for inputs, mask, kwargs in zip(

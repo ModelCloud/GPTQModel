@@ -61,11 +61,11 @@ class Qwen3VLTextAttn(Qwen3Attn):
         self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         query_width = self.head_dim * config.attn_heads
-        key_width = self.head_dim * config.key_value_heads
+        key_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)

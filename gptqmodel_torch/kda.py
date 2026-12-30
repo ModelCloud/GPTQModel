@@ -22,8 +22,8 @@ class KimiDeltaAttn(nn.Module):
         linear = config["linear_attn_config"]
         self.index = index
         self.attn_heads = linear.attn_heads
-        self.key_value_heads = linear.key_value_heads
-        self.dim = linear.head_dim
+        self.kv_heads = linear.kv_heads
+        self.head_dim = linear.head_dim
         self.kernel = linear.conv_kernel
         kimi = config["model_type"] == "kimi_linear"
         ling = config["model_type"] == "bailing_hybrid"
@@ -37,7 +37,7 @@ class KimiDeltaAttn(nn.Module):
         self.beta_scale = 2 if config["kda_allow_neg_eigval"] else 1
 
         hidden = config["hidden_size"]
-        width, kv_width = self.attn_heads * self.dim, self.key_value_heads * self.dim
+        width, kv_width = self.attn_heads * self.head_dim, self.kv_heads * self.head_dim
         self.q = packed_linear(config, hidden, width, group, False)
         self.k = packed_linear(config, hidden, kv_width, group, False)
         self.v = packed_linear(config, hidden, kv_width, group, False)
@@ -51,12 +51,12 @@ class KimiDeltaAttn(nn.Module):
             if full:
                 self.add_module(f"{gate}_proj", packed_linear(config, hidden, width, full_group, False))
             else:
-                self.add_module(f"{gate}_a_proj", packed_linear(config, hidden, self.dim, gate_group, False))
-                self.add_module(f"{gate}_b_proj", packed_linear(config, self.dim, width, gate_group, False))
+                self.add_module(f"{gate}_a_proj", packed_linear(config, hidden, self.head_dim, gate_group, False))
+                self.add_module(f"{gate}_b_proj", packed_linear(config, self.head_dim, width, gate_group, False))
         decay_shape = (self.attn_heads,) if ling else (1, 1, self.attn_heads, 1)
         self.A_log = nn.Parameter(torch.zeros(decay_shape))
         self.dt_bias = nn.Parameter(torch.zeros(width))
-        self.o_norm = _RMSNorm(self.dim, config["rms_norm_eps"])
+        self.o_norm = _RMSNorm(self.head_dim, config["rms_norm_eps"])
 
     def convolve(self, signal):
         weights = torch.cat((self.q_conv1d.weight, self.k_conv1d.weight, self.v_conv1d.weight))
@@ -91,11 +91,11 @@ class KimiDeltaAttn(nn.Module):
             mixed = causal_convolution(self.convolve, self.kernel, signal, cache, self.index)
         else:
             mixed = self.masked_convolution(signal, lengths, cache)
-        widths = (self.attn_heads * self.dim, self.key_value_heads * self.dim, self.key_value_heads * self.dim)
-        q, k, v = (t.unflatten(-1, (-1, self.dim)) for t in F.silu(mixed).transpose(1, 2).split(widths, dim=-1))
-        if self.attn_heads != self.key_value_heads:
-            repeat = self.attn_heads // self.key_value_heads
-            k, v = (t.repeat_interleave(repeat, dim=2) for t in (k, v))
+        widths = (self.attn_heads * self.head_dim, self.kv_heads * self.head_dim, self.kv_heads * self.head_dim)
+        q, k, v = (t.unflatten(-1, (-1, self.head_dim)) for t in F.silu(mixed).transpose(1, 2).split(widths, dim=-1))
+        if self.attn_heads != self.kv_heads:
+            kv_groups = self.attn_heads // self.kv_heads
+            k, v = (t.repeat_interleave(kv_groups, dim=2) for t in (k, v))
 
         decay = self.f_proj(x) if self.full_forget_projection else self.f_b_proj(self.f_a_proj(x))
         output_gate = self.g_proj(x) if self.full_gate_projection else self.g_b_proj(self.g_a_proj(x))
@@ -105,7 +105,7 @@ class KimiDeltaAttn(nn.Module):
         if self.fp32_beta:
             rate = rate.float()
         rate = rate.sigmoid() * self.beta_scale
-        decay = (decay.float() + self.dt_bias.float()).unflatten(-1, (self.attn_heads, self.dim))
+        decay = (decay.float() + self.dt_bias.float()).unflatten(-1, (self.attn_heads, self.head_dim))
         scale = self.A_log.float().view(1, 1, self.attn_heads, 1).exp()
         if self.safe_gate:
             log_decay = self.lower_bound * (scale * decay).sigmoid()
@@ -118,7 +118,7 @@ class KimiDeltaAttn(nn.Module):
             rate = rate.masked_fill(~valid[..., None], 0)
             log_decay = log_decay.masked_fill(~valid[..., None, None], 0)
 
-        q, k = l2norm(q).float() * self.dim**-0.5, l2norm(k).float()
+        q, k = l2norm(q).float() * self.head_dim**-0.5, l2norm(k).float()
         q, k, v, log_decay, rate = (t.transpose(1, 2).float() for t in (q, k, v, log_decay, rate))
         state = cache.get_recurrent_state(self.index) if cache is not None else None
         output, state = recurrent_delta(q, k, v, log_decay, rate, state)
@@ -162,7 +162,7 @@ class _KDADecoder(HybridDecoder, _GroupedExpertDecoder):
             raise ValueError("layer_types must declare full or linear attention for each decoder layer")
         linear = config["linear_attn_config"]
         heads = _positive_int(linear.attn_heads, "linear_attn_config.num_heads")
-        kv_heads = _positive_int(linear.key_value_heads, "linear_attn_config.num_kv_heads")
+        kv_heads = _positive_int(linear.kv_heads, "linear_attn_config.num_kv_heads")
         if heads % kv_heads:
             raise ValueError("KDA query heads must be divisible by key/value heads")
         _positive_int(linear.head_dim, "linear_attn_config.head_dim")

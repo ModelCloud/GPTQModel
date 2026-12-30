@@ -34,14 +34,15 @@ ROCM_KERNELS = set("""
     TorchLinear TorchQuantEmbeddings AwqTorchLinear QQQTorchLinear SinqLinear
     AQLMLinear
     GGUFTorchLinear ParoLinear ParoTritonLinear VPTQLinear NF12Linear CPTCLinear
-    MacaqLinear MacaqTritonLinear TetraLinear TetraTritonLinear TwlaTorchLinear
+    MacaqLinear MacaqTritonLinear TetraLinear TwlaTorchLinear
     FITQLinear FITQCudaLinear FTQModelLinear LLVQLinear CDQuantLinear RPTQLinear KronQLinear OWQLinear MDBFLinear MDBFTritonLinear
-    MDBFNativeLinear ReCastLinear SqueezeLLMLinear GPTVQLinear AAACLinear
+    MDBFNativeLinear ReCastLinear AffineQuantLinear SqueezeLLMLinear GPTVQLinear AAACLinear SpQRLinear
     NVFP4Linear
     AwqGEMVFastTorchLinear LLMAwqTorchLinear
     TTBlockfloatLinear
 """.split())
 CUDA_ONLY_KERNELS = set("""
+    TetraCudaLinear
     TritonV2Linear W4AFP8Linear W4ANVFP4Linear ExllamaV2Linear AwqExllamaV2Linear
     MarlinLinear AwqMarlinLinear MacheteLinear AwqMacheteLinear
     SwordfishLinear AwqSwordfishLinear BitblasLinear AWQBitBlasKernel
@@ -249,13 +250,13 @@ def test_llvq_auto_selects_portable_torch_kernel_on_rocm(hip_runtime):
     assert selected is LLVQLinear
 
 
-def test_llvq_triton_gate_accepts_hip_runtime(hip_runtime, monkeypatch):
+def test_llvq_uses_torch_codec_on_hip(hip_runtime, monkeypatch):
     from gptqmodel.quantization import llvq_codec
 
     sentinel = object()
     monkeypatch.setattr(llvq_codec, "_cuda_kernels", lambda: sentinel)
     monkeypatch.setattr(llvq_codec.torch.version, "cuda", None)
-    assert llvq_codec._kernels(SimpleNamespace(is_cuda=True)) is sentinel
+    assert llvq_codec._kernels(SimpleNamespace(is_cuda=True)) is None
     assert llvq_codec._kernels(SimpleNamespace(is_cuda=False)) is None
 
 

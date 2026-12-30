@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.activations import ACT2FN
+
 from ..conditional_detr.modeling import ConditionalDetrForObjectDetection
 from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineConv
@@ -25,10 +27,27 @@ class WindowAttn(DinoV2Attn):
     def __init__(self, config, *, qkv_bias):
         super().__init__(config, qkv_bias=qkv_bias)
         self.k.register_parameter("bias", None)
+        self.dropout = config.dropout_prob
+
+
+class LwDetrMLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
+        self.activation_fn = ACT2FN[config.hidden_act]
+        self.drop = nn.Dropout(config.dropout_prob)
+
+    def forward(self, hidden_states):
+        hidden_states = self.activation_fn(self.up(hidden_states))
+        hidden_states = self.drop(hidden_states)
+        hidden_states = self.down(hidden_states)
+        return self.drop(hidden_states)
 
 
 class LwDetrLayer(WindowLayer):
     attn_class = WindowAttn
+    mlp_class = LwDetrMLP
 
 
 class PatchGrid(nn.Module):

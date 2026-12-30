@@ -270,8 +270,8 @@ class KimiMLAAttn(nn.Module):
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
 
         self.attention_dropout = config.attention_dropout
 
@@ -412,27 +412,24 @@ class KimiDeltaAttn(nn.Module):
         self.conv_size = linear.conv_kernel
         self.head_dim = linear.head_dim
         self.attn_heads = linear.attn_heads
-        self.head_k_dim = self.head_dim
-        self.num_k_heads = self.attn_heads
 
         self.layer_idx = layer_idx
 
         assert self.mode in ["chunk", "fused_recurrent"], f"Not supported mode `{self.mode}`."
 
-        projection_k_size = self.head_k_dim * self.num_k_heads
         projection_size = self.head_dim * self.attn_heads
 
-        self.q = nn.Linear(self.hidden_size, projection_k_size, bias=False)
-        self.k = nn.Linear(self.hidden_size, projection_k_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, projection_size, bias=False)
+        self.k = nn.Linear(self.hidden_size, projection_size, bias=False)
         self.v = nn.Linear(self.hidden_size, projection_size, bias=False)
 
         self.q_conv1d = ShortConvolution(
-            hidden_size=projection_k_size,
+            hidden_size=projection_size,
             kernel_size=self.conv_size,
             activation="silu",
         )
         self.k_conv1d = ShortConvolution(
-            hidden_size=projection_k_size,
+            hidden_size=projection_size,
             kernel_size=self.conv_size,
             activation="silu",
         )
@@ -527,16 +524,16 @@ class KimiDeltaAttn(nn.Module):
         g = g.unflatten(-1, (self.attn_heads, self.head_dim))
         beta = self.b_proj(hidden_states).float()
 
-        q, k = (x.unflatten(-1, (self.attn_heads, self.head_k_dim)) for x in (q, k))
+        q, k = (x.unflatten(-1, (self.attn_heads, self.head_dim)) for x in (q, k))
         v = v.unflatten(-1, (self.attn_heads, self.head_dim))
 
         if state_quant is not None:
             quantizer = quant_layer.leapquant_state(
                 batch_size,
                 self.attn_heads,
-                self.head_k_dim,
                 self.head_dim,
-                gate_dim=self.head_k_dim,
+                self.head_dim,
+                gate_dim=self.head_dim,
                 device=q.device,
             )
             if q_len == 1:

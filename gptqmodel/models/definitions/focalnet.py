@@ -17,9 +17,11 @@ class FocalNetQModel(ViTQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("embeddings",)
     module_tree = ["encoder", "layers", "#", {
+        "downsample:!": (),
         "norm1:!": (),
         # The joint input includes three scalar gates, so its output width is unaligned.
-        "modulation": ("projection_in:!", "projection_out:0"),
+        # The depthwise focal convs and the 1x1 context conv stay in the source dtype.
+        "modulation": ("projection_in:!", "focal_layers:!", "projection_context:!", "projection_out:0"),
         "norm2:!": (),
         "mlp": ("up:1", "down:2"),
     }]

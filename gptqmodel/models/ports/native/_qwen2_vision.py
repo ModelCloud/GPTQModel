@@ -57,7 +57,7 @@ class VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = (width // self.attn_heads) ** -0.5
         self.fused_qkv = nn.Linear(width, width * 3)

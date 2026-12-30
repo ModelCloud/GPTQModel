@@ -15,8 +15,8 @@ class _Attn(nn.Module):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.decoder_attention_heads
-        self.head_dim = width // self.heads
+        self.attn_heads = config.decoder_attention_heads
+        self.head_dim = width // self.attn_heads
         self.layer_idx = idx
         self.query_proj = linear(width, width)
         self.key_proj = linear(width, width)
@@ -25,7 +25,7 @@ class _Attn(nn.Module):
         self.attn_dropout = nn.Dropout(config.attention_dropout)
 
     def split(self, features):
-        return features.unflatten(-1, (self.heads, self.head_dim)).transpose(-3, -2)
+        return features.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(-3, -2)
 
     def attend(self, scores, values, mask):
         scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
@@ -56,18 +56,18 @@ class _FutureAttn(_Attn):
         self.buckets = config.relative_position.buckets
         self.exact_buckets = self.buckets // 2
         self.log_distance_range = math.log(config.relative_position.max_distance / self.exact_buckets)
-        self.relative_pos_embeddings = linear(config.hidden_size, self.buckets * self.heads)
+        self.relative_pos_embeddings = linear(config.hidden_size, self.buckets * self.attn_heads)
 
     def relative_scores(self, hidden, distances):
         exact = self.exact_buckets
         distances = distances.clamp_min(0)
         large = exact + (self.buckets - exact) * (distances.clamp_min(exact) / exact).log() / self.log_distance_range
         indices = torch.where(distances < exact, distances, large.to(torch.long).clamp_max(self.buckets - 1))
-        raw = self.relative_pos_embeddings(hidden).unflatten(-1, (self.buckets, self.heads))
+        raw = self.relative_pos_embeddings(hidden).unflatten(-1, (self.buckets, self.attn_heads))
         if hidden.ndim == 4:
             batch, streams, length, _ = hidden.shape
             # The checkpoint orders predictive bias rows by token, then by stream and head.
-            bias = raw.permute(0, 2, 1, 4, 3).reshape(batch, streams, self.heads, length, self.buckets)
+            bias = raw.permute(0, 2, 1, 4, 3).reshape(batch, streams, self.attn_heads, length, self.buckets)
         else:
             bias = raw.movedim(-1, -3)
         return bias.gather(-1, indices.expand(*bias.shape[:-1], -1))

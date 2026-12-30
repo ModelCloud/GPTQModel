@@ -81,7 +81,7 @@ class _AudioAttn(nn.Module):
         if width % heads or heads % kv_heads:
             raise ValueError("Audio encoder requires head counts that divide its width and query heads")
         self.head_dim = width // heads
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, self.head_dim * kv_heads, bias=key_bias)
         self.v = nn.Linear(width, self.head_dim * kv_heads)
@@ -93,7 +93,7 @@ class _AudioAttn(nn.Module):
         )
         if rotary is not None:
             q, k = apply_rotary_prefix(q, *rotary), apply_rotary_prefix(k, *rotary)
-        frames = F.scaled_dot_product_attention(q, repeat_kv(k, self.repeats), repeat_kv(v, self.repeats), attn_mask=mask)
+        frames = F.scaled_dot_product_attention(q, repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups), attn_mask=mask)
         return getattr(self, self.output_projection_name)(frames.transpose(1, 2).reshape_as(x))
 
 

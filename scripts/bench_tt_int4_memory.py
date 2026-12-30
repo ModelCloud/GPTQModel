@@ -73,7 +73,7 @@ def _cpu_suite(codes_n: int, words_n: int, repeats: int) -> None:
 
 
 def _gpu_suite(k: int, n: int, m: int, repeats: int) -> None:
-    from gptqmodel.utils.tt_blockfloat_triton import linear_out_axis
+    from gptqmodel.utils.tt_blockfloat_out_cuda import linear_out_axis
 
     if not torch.cuda.is_available():
         print("\nCUDA probe skipped: no CUDA device")

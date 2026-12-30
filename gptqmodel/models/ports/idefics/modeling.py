@@ -71,7 +71,7 @@ class IdeficsLMHead(nn.Linear):
 
 class IdeficsCrossAttn(nn.Module):
     is_causal = False
-    num_key_value_groups = 1
+    kv_groups = 1
 
     def __init__(self, config):
         super().__init__()

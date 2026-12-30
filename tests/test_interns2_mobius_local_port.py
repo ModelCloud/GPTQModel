@@ -951,7 +951,7 @@ def test_config_defaults_validation_and_rope_normalization():
     assert text.vocab == 248320
     assert text.layers_hidden == 40
     assert text.attn_heads == 16
-    assert text.key_value_heads == 2
+    assert text.kv_heads == 2
     assert text.head_dim == 256
     assert text.experts == 256
     assert text.experts_per_token == 8

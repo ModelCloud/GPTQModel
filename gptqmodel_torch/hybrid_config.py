@@ -18,7 +18,7 @@ def jamba_config(config):
         "expert_layer_period": 2,
         "experts": 16,
         "experts_per_token": 2,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         "rms_norm_eps": 1e-6,
         **config,
     }
@@ -63,7 +63,7 @@ def _hybrid_ssd_settings(config, default_head_dim):
 
 
 def bamba_config(config):
-    config = {"rms_norm_eps": 1e-5, "key_value_heads": 8, **config}
+    config = {"rms_norm_eps": 1e-5, "kv_heads": 8, **config}
     indices = config.get("attn_layer_indices") or []
     if any(type(i) is not int or i < 0 or i >= config["layers_hidden"] for i in indices) or len(
         set(indices)
@@ -126,7 +126,7 @@ def nemotron_h_config(config):
         "vocab": 131072,
         "hidden_size": 4096,
         "attn_heads": 32,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         "intermediate_size": 21504,
         "ssm_state_size": 128,
         "mamba_num_heads": 128,
@@ -221,7 +221,7 @@ def zamba_config(config):
     cfg = {
         "rms_norm_eps": 1e-5,
         "tie_word_embeddings": True,
-        "key_value_heads": 16,
+        "kv_heads": 16,
         "hidden_act": "gelu",
         **config,
     }
@@ -297,10 +297,10 @@ def zamba2_config(config):
     _positive_int(mixer.conv_kernel, "mamba_d_conv")
     if inner % mamba_heads or cfg.get("mamba_headdim", inner // mamba_heads) != inner // mamba_heads:
         raise ValueError("Zamba2 SSM heads must span the Mamba2 inner width")
-    kv_heads = cfg.get("key_value_heads")
+    kv_heads = cfg.get("kv_heads")
     cfg.update(
         attn_heads=heads, head_dim=dim, attention_head_dim=dim,
-        key_value_heads=heads if kv_heads is None else kv_heads,
+        kv_heads=heads if kv_heads is None else kv_heads,
         intermediate_size=cfg.get("intermediate_size") or 4 * width,
         memory_owners=hybrid[:memories], hybrid_ordinals={index: n for n, index in enumerate(hybrid)},
     )
@@ -352,7 +352,7 @@ def kimi_linear_config(config, *, k3=False):
         "attn_heads": settings.get("linear_num_heads", 32),
         **(settings.get("linear_attn_config") or {}),
     }
-    linear["key_value_heads"] = linear["attn_heads"]
+    linear["kv_heads"] = linear["attn_heads"]
     set_kda_options(settings, linear)
     if k3:
         geometry = settings["linear_attn_config"]
@@ -381,7 +381,7 @@ def solar_open2_config(config):
     settings = {
         "rms_norm_eps": 1e-5,
         "head_dim": 128,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         "n_routed_experts": config.get("local_experts", 320),
         "n_shared_experts": 1,
         "experts_per_token": 8,
@@ -410,8 +410,8 @@ def solar_open2_config(config):
         "attn_heads": settings["attn_heads"],
         **(settings.get("linear_attn_config") or {}),
     }
-    if linear.get("key_value_heads") is None:
-        linear["key_value_heads"] = linear["attn_heads"]
+    if linear.get("kv_heads") is None:
+        linear["kv_heads"] = linear["attn_heads"]
     set_kda_options(settings, linear)
     if settings.get("layer_types") is None:
         count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
@@ -431,7 +431,7 @@ _LARA_LAYER_PATTERN = ("linear_attention", "sliding_attention", "linear_attentio
 def lara_mini_config(config):
     settings = {
         "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "attn_heads": 16,
-        "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
+        "kv_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
         "sliding_window": 512,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "experts": 128,
         "experts_per_token": 4, "norm_topk_prob": True,
@@ -465,7 +465,7 @@ def falcon_h1_config(config):
     if config.get("sliding_window") is not None:
         raise ValueError("Falcon-H1 requires full attention")
     config = {
-        "rms_norm_eps": 1e-5, "key_value_heads": 8,
+        "rms_norm_eps": 1e-5, "kv_heads": 8,
         "ssm_in_multiplier": 1.0, "mamba_norm_before_gate": True, "mamba_rms_norm": False,
         "key_multiplier": 1.0, "attention_in_multiplier": 1.0, "attention_out_multiplier": 1.0,
         "ssm_out_multiplier": 1.0, "embedding_multiplier": 1.0, "lm_head_multiplier": 1.0,

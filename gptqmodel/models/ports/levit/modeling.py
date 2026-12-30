@@ -21,12 +21,12 @@ class LevitAttn(nn.Module):
     def __init__(self, width, side, heads, dim, ratio, target=None):
         super().__init__()
         self.side = side
-        self.heads = heads
-        self.dim = dim
-        self.value_dim = dim * ratio
+        self.attn_heads = heads
+        self.head_dim = dim
+        self.value_head_dim = dim * ratio
         self.subsample = target is not None
         keys = heads * dim
-        values = heads * self.value_dim
+        values = heads * self.value_head_dim
         if self.subsample:
             self.q = nn.Linear(width, keys, bias=False)
             self.q_norm = TokenNorm(keys)
@@ -46,14 +46,14 @@ class LevitAttn(nn.Module):
     def forward(self, x):
         if self.subsample:
             sparse = x.unflatten(1, (self.side, self.side))[:, ::2, ::2].flatten(1, 2)
-            q = self.q_norm(self.q(sparse)).unflatten(-1, (self.heads, self.dim))
-            kv = self.fused_kv_norm(self.fused_kv(x)).unflatten(-1, (self.heads, -1))
-            k, v = kv.split((self.dim, self.value_dim), -1)
+            q = self.q_norm(self.q(sparse)).unflatten(-1, (self.attn_heads, self.head_dim))
+            kv = self.fused_kv_norm(self.fused_kv(x)).unflatten(-1, (self.attn_heads, -1))
+            k, v = kv.split((self.head_dim, self.value_head_dim), -1)
         else:
-            packed = self.qkv_norm(self.fused_qkv(x)).unflatten(-1, (self.heads, -1))
-            q, k, v = packed.split((self.dim, self.dim, self.value_dim), -1)
+            packed = self.qkv_norm(self.fused_qkv(x)).unflatten(-1, (self.attn_heads, -1))
+            q, k, v = packed.split((self.head_dim, self.head_dim, self.value_head_dim), -1)
         scores = q.transpose(1, 2) @ k.permute(0, 2, 3, 1)
-        weights = (scores * self.dim**-0.5 + self.attn_biases[:, self.attn_bias_idxs]).softmax(-1)
+        weights = (scores * self.head_dim**-0.5 + self.attn_biases[:, self.attn_bias_idxs]).softmax(-1)
         values = (weights @ v.transpose(1, 2)).transpose(1, 2).flatten(2)
         return self.out_norm(self.out(F.hardswish(values)))
 

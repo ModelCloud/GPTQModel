@@ -37,15 +37,15 @@ class GigaChatGatedDeltaNet(nn.Module):
         super().__init__()
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_k_heads = config.linear_num_key_heads
-        self.num_v_heads = config.linear_num_value_heads
-        self.head_k_dim = config.linear_key_head_dim
-        self.head_v_dim = config.linear_value_head_dim
-        self.key_dim = self.head_k_dim * self.num_k_heads
-        self.value_dim = self.head_v_dim * self.num_v_heads
+        self.key_heads = config.linear_num_key_heads
+        self.value_heads = config.linear_num_value_heads
+        self.key_head_dim = config.linear_key_head_dim
+        self.value_head_dim = config.linear_value_head_dim
+        self.key_width = self.key_head_dim * self.key_heads
+        self.value_width = self.value_head_dim * self.value_heads
         self.conv_kernel_size = config.linear_conv_kernel_dim
-        self.conv_dim = self.key_dim * 2 + self.value_dim
-        self.ratio = self.num_v_heads // self.num_k_heads
+        self.conv_dim = self.key_width * 2 + self.value_width
+        self.ratio = self.value_heads // self.key_heads
         self.gating_type = config.linear_gating_type
         self.sigmoid_gate_scale = config.linear_sigmoid_gate_scale
 
@@ -57,16 +57,16 @@ class GigaChatGatedDeltaNet(nn.Module):
             bias=False,
         )
         self.in_proj_qkvz = nn.Linear(
-            self.hidden_size, 2 * self.key_dim + 2 * self.value_dim, bias=False
+            self.hidden_size, 2 * self.key_width + 2 * self.value_width, bias=False
         )
-        self.in_proj_ba = nn.Linear(self.hidden_size, 2 * self.num_v_heads, bias=False)
-        self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(0, 16).log_())
-        self.out = nn.Linear(self.value_dim, self.hidden_size, bias=False)
+        self.in_proj_ba = nn.Linear(self.hidden_size, 2 * self.value_heads, bias=False)
+        self.dt_bias = nn.Parameter(torch.ones(self.value_heads))
+        self.A_log = nn.Parameter(torch.empty(self.value_heads).uniform_(0, 16).log_())
+        self.out = nn.Linear(self.value_width, self.hidden_size, bias=False)
 
         if self.gating_type == "gated_rmsnorm":
             self.norm = norm_class(
-                self.head_v_dim,
+                self.value_head_dim,
                 eps=config.linear_attn_o_norm_eps,
                 activation="silu",
                 zero_centered=False,
@@ -76,7 +76,7 @@ class GigaChatGatedDeltaNet(nn.Module):
             "gated_rmsnorm_sigmoid_zero_centered",
         ):
             self.norm = norm_class(
-                self.head_v_dim,
+                self.value_head_dim,
                 eps=config.linear_attn_o_norm_eps,
                 activation="sigmoid",
                 zero_centered=self.gating_type == "gated_rmsnorm_sigmoid_zero_centered",
@@ -89,24 +89,24 @@ class GigaChatGatedDeltaNet(nn.Module):
         qkvz = mixed_qkvz.view(
             batch,
             seq,
-            self.num_k_heads,
-            2 * self.head_k_dim + 2 * self.head_v_dim * self.ratio,
+            self.key_heads,
+            2 * self.key_head_dim + 2 * self.value_head_dim * self.ratio,
         )
-        ba = mixed_ba.view(batch, seq, self.num_k_heads, 2 * self.ratio)
+        ba = mixed_ba.view(batch, seq, self.key_heads, 2 * self.ratio)
         query, key, value, z = qkvz.split(
             [
-                self.head_k_dim,
-                self.head_k_dim,
-                self.head_v_dim * self.ratio,
-                self.head_v_dim * self.ratio,
+                self.key_head_dim,
+                self.key_head_dim,
+                self.value_head_dim * self.ratio,
+                self.value_head_dim * self.ratio,
             ],
             dim=-1,
         )
         b, a = ba.split([self.ratio, self.ratio], dim=-1)
-        value = value.reshape(batch, seq, self.num_v_heads, self.head_v_dim)
-        z = z.reshape(batch, seq, self.num_v_heads, self.head_v_dim)
-        b = b.reshape(batch, seq, self.num_v_heads)
-        a = a.reshape(batch, seq, self.num_v_heads)
+        value = value.reshape(batch, seq, self.value_heads, self.value_head_dim)
+        z = z.reshape(batch, seq, self.value_heads, self.value_head_dim)
+        b = b.reshape(batch, seq, self.value_heads)
+        a = a.reshape(batch, seq, self.value_heads)
         return query, key, value, z, b, a
 
     def _conv(self, mixed: torch.Tensor, cache: Cache | None) -> torch.Tensor:
@@ -125,16 +125,16 @@ class GigaChatGatedDeltaNet(nn.Module):
         batch, seq = core_attn_out.shape[:2]
         if self.gating_type == "gated_rmsnorm":
             output = self.norm(
-                core_attn_out.reshape(-1, self.head_v_dim),
-                z.reshape(-1, self.head_v_dim),
+                core_attn_out.reshape(-1, self.value_head_dim),
+                z.reshape(-1, self.value_head_dim),
             )
         elif self.gating_type in (
             "gated_rmsnorm_sigmoid",
             "gated_rmsnorm_sigmoid_zero_centered",
         ):
             output = self.norm(
-                core_attn_out.reshape(-1, self.head_v_dim),
-                z.reshape(-1, self.head_v_dim),
+                core_attn_out.reshape(-1, self.value_head_dim),
+                z.reshape(-1, self.value_head_dim),
             )
             if self.sigmoid_gate_scale != 1.0:
                 output = output * self.sigmoid_gate_scale
@@ -174,11 +174,11 @@ class GigaChatGatedDeltaNet(nn.Module):
         mixed = self._conv(mixed, cache).transpose(1, 2)
 
         query, key, value = mixed.split(
-            [self.key_dim, self.key_dim, self.value_dim], dim=-1
+            [self.key_width, self.key_width, self.value_width], dim=-1
         )
-        query = query.reshape(batch, seq, self.num_k_heads, self.head_k_dim)
-        key = key.reshape(batch, seq, self.num_k_heads, self.head_k_dim)
-        value = value.reshape(batch, seq, self.num_v_heads, self.head_v_dim)
+        query = query.reshape(batch, seq, self.key_heads, self.key_head_dim)
+        key = key.reshape(batch, seq, self.key_heads, self.key_head_dim)
+        value = value.reshape(batch, seq, self.value_heads, self.value_head_dim)
 
         beta = b.sigmoid()
         g = -self.A_log.to(torch.float32).exp() * F.softplus(

@@ -10,7 +10,7 @@ from safetensors import safe_open
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.ports.rf_detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.rf_detr.configuration import RfBackboneConfig, RfDetrConfig
-from gptqmodel.models.ports.rf_detr.modeling import RfDetrForObjectDetection, refine
+from gptqmodel.models.ports.rf_detr.modeling import QueryAttn, RfDetrForObjectDetection, refine
 from gptqmodel.models.ports.rf_detr.segmentation import RfDetrForInstanceSegmentation
 
 
@@ -141,3 +141,74 @@ def test_masks_follow_query_order_and_spatial_residuals():
         features[:, [3, 0, 2]], size=(3, 3), mode="bilinear", align_corners=False
     )
     torch.testing.assert_close(head(features, queries), expected - 0.25)
+
+
+def _paired_decoder_attn(backend, dtype, *, attention_bias=True, attention_dropout=0.0):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.rf_detr.configuration_rf_detr import RfDetrConfig as ReferenceConfig
+    from transformers.models.rf_detr.modeling_rf_detr import RfDetrAttention as ReferenceAttention
+
+    torch.manual_seed(7)
+    reference_config = ReferenceConfig(
+        d_model=16,
+        hidden_size=16,
+        decoder_self_attention_heads=2,
+        decoder_layers=1,
+        group_detr=1,
+        num_queries=2,
+        attention_bias=attention_bias,
+        attention_dropout=attention_dropout,
+    )
+    reference_config._attn_implementation = backend
+    reference = ReferenceAttention(reference_config, layer_idx=0).to(dtype).eval()
+    config = RfDetrConfig(
+        hidden_size=16,
+        decoder_self_attention_heads=2,
+        decoder_layers=1,
+        group_detr=1,
+        num_queries=2,
+        attention_bias=attention_bias,
+        attention_dropout=attention_dropout,
+    )
+    config._attn_implementation = backend
+    local = QueryAttn(config).to(dtype).eval()
+    state = {
+        "fused_qkv.weight": torch.cat(
+            [reference.q_proj.weight.detach(), reference.k_proj.weight.detach(), reference.v_proj.weight.detach()], 0
+        ),
+        "out.weight": reference.o_proj.weight.detach(),
+    }
+    if attention_bias:
+        state["fused_qkv.bias"] = torch.cat(
+            [reference.q_proj.bias.detach(), reference.k_proj.bias.detach(), reference.v_proj.bias.detach()], 0
+        )
+        state["out.bias"] = reference.o_proj.bias.detach()
+    local.load_state_dict(state, strict=True)
+    return reference, local
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_decoder_self_attention_matches_reference(backend, dtype):
+    reference, local = _paired_decoder_attn(backend, dtype)
+    hidden = torch.randn(2, 4, 16, generator=torch.Generator().manual_seed(3)).to(dtype)
+    position = torch.randn(2, 4, 16, generator=torch.Generator().manual_seed(4)).to(dtype)
+    expected, _ = reference(hidden, position_embeddings=position)
+    torch.testing.assert_close(local(hidden, position).float(), expected.float(), atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_decoder_self_attention_honors_bias_and_dropout_config():
+    reference, local = _paired_decoder_attn("eager", torch.float32, attention_bias=False, attention_dropout=0.5)
+    assert local.fused_qkv.bias is None
+    assert local.out.bias is None
+    hidden = torch.randn(2, 4, 16, generator=torch.Generator().manual_seed(3))
+    position = torch.randn(2, 4, 16, generator=torch.Generator().manual_seed(4))
+    reference.train()
+    local.train()
+    torch.manual_seed(11)
+    expected, _ = reference(hidden, position_embeddings=position)
+    torch.manual_seed(11)
+    actual = local(hidden, position)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)

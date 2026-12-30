@@ -156,3 +156,95 @@ def test_padded_candidates_cannot_displace_real_queries():
     hook.remove()
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=0, rtol=0)
     torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
+
+
+def _vit_dropout_configs():
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.lw_detr.configuration_lw_detr import LwDetrViTConfig
+
+    from gptqmodel.models.ports.lw_detr.configuration import LwDetrVisionConfig
+
+    common = {"hidden_size": 16, "num_attention_heads": 4, "mlp_ratio": 4, "dropout_prob": 0.5, "qkv_bias": True}
+    ref = LwDetrViTConfig(**common)
+    local = LwDetrVisionConfig(
+        **common,
+        patch_size=8,
+        image_size=64,
+        pretrain_image_size=16,
+        num_windows=4,
+        num_windows_side=2,
+        out_indices=[1],
+        window_block_indices=[0],
+    )
+    ref._attn_implementation = "eager"
+    local._attn_implementation = "eager"
+    return ref, local
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_vit_attention_training_dropout_matches_reference(dtype):
+    from transformers.models.lw_detr.modeling_lw_detr import LwDetrViTAttention
+
+    from gptqmodel.models.ports.lw_detr.modeling import WindowAttn
+
+    ref_cfg, local_cfg = _vit_dropout_configs()
+    ref = LwDetrViTAttention(ref_cfg)
+    local = WindowAttn(local_cfg, qkv_bias=True)
+    with torch.no_grad():
+        for parameter in local.parameters():
+            parameter.normal_(0, 0.2)
+    mapping = {
+        "q.weight": "q_proj.weight",
+        "q.bias": "q_proj.bias",
+        "k.weight": "k_proj.weight",
+        "v.weight": "v_proj.weight",
+        "v.bias": "v_proj.bias",
+        "out.weight": "o_proj.weight",
+        "out.bias": "o_proj.bias",
+    }
+    ref_state = ref.state_dict()
+    local_state = local.state_dict()
+    for local_key, ref_key in mapping.items():
+        ref_state[ref_key] = local_state[local_key]
+    ref.load_state_dict(ref_state, strict=True)
+    ref = ref.to(dtype)
+    local = local.to(dtype)
+    states = torch.randn(2, 9, 16, generator=torch.Generator().manual_seed(4), dtype=dtype)
+    ref.train()
+    local.train()
+    torch.manual_seed(7)
+    expected, expected_weights = ref(states)
+    torch.manual_seed(7)
+    actual, actual_weights = local(states)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_vit_mlp_training_dropout_matches_reference(dtype):
+    from transformers.models.lw_detr.modeling_lw_detr import LwDetrViTMlp
+
+    from gptqmodel.models.ports.lw_detr.modeling import LwDetrMLP
+
+    ref_cfg, local_cfg = _vit_dropout_configs()
+    ref = LwDetrViTMlp(ref_cfg, in_features=16, hidden_features=64)
+    local = LwDetrMLP(local_cfg)
+    with torch.no_grad():
+        for parameter in local.parameters():
+            parameter.normal_(0, 0.2)
+    ref_state = ref.state_dict()
+    local_state = local.state_dict()
+    for local_name, ref_name in (("up", "fc1"), ("down", "fc2")):
+        for suffix in ("weight", "bias"):
+            ref_state[f"{ref_name}.{suffix}"] = local_state[f"{local_name}.{suffix}"]
+    ref.load_state_dict(ref_state, strict=True)
+    ref = ref.to(dtype)
+    local = local.to(dtype)
+    states = torch.randn(2, 9, 16, generator=torch.Generator().manual_seed(4), dtype=dtype)
+    ref.train()
+    local.train()
+    torch.manual_seed(7)
+    expected = ref(states)
+    torch.manual_seed(7)
+    actual = local(states)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)

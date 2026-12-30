@@ -205,14 +205,14 @@ class MiniMaxM3VLAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         width = config.hidden_size
         self.q = nn.Linear(width, self.head_dim * config.attn_heads, bias=False)
-        self.k = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
-        self.v = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
+        self.k = nn.Linear(width, self.head_dim * config.kv_heads, bias=False)
+        self.v = nn.Linear(width, self.head_dim * config.kv_heads, bias=False)
         self.out = nn.Linear(self.q.out_features, width, bias=False)
         self.q_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -424,7 +424,7 @@ class MiniMaxM3VLVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = (config.hidden_size // self.attn_heads) ** -0.5
         self.k = nn.Linear(config.hidden_size, config.hidden_size)

@@ -8,11 +8,11 @@ from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig, Llam
 from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
 from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
 from gptqmodel.nn_modules.qlinear.w4a_llama_stream import install_w4a_llama_stream
-from tests.w4a_hardware_marks import FP8_HARDWARE, GLUON_FP8
+from tests.w4a_hardware_marks import CUDA_FP8, FP8_HARDWARE
 
 
 @FP8_HARDWARE
-@GLUON_FP8
+@CUDA_FP8
 @pytest.mark.parametrize("implementation", ["native", "stock"])
 @torch.inference_mode()
 def test_w4a_stream_consumes_packed_llama_projections(implementation):

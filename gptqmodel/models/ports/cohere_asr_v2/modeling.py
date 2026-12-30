@@ -117,26 +117,26 @@ class DecoderAttn(nn.Module):
         self.index = index
         self.cross = cross
         self.attn_heads = cfg.attn_heads
-        self.kv_heads = self.attn_heads if cross else cfg.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.kv_heads
-        self.dim = cfg.head_dim
-        self.q = nn.Linear(cfg.hidden_size, self.attn_heads * self.dim, bias=cfg.attention_bias)
-        self.k = nn.Linear(cfg.hidden_size, self.kv_heads * self.dim, bias=cfg.attention_bias)
-        self.v = nn.Linear(cfg.hidden_size, self.kv_heads * self.dim, bias=cfg.attention_bias)
-        self.out = nn.Linear(self.attn_heads * self.dim, cfg.hidden_size, bias=cfg.attention_bias)
-        self.q_norm = nn.RMSNorm(self.dim, eps=cfg.rms_norm_eps)
-        self.k_norm = nn.RMSNorm(self.dim, eps=cfg.rms_norm_eps)
+        self.kv_heads = self.attn_heads if cross else cfg.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
+        self.head_dim = cfg.head_dim
+        self.q = nn.Linear(cfg.hidden_size, self.attn_heads * self.head_dim, bias=cfg.attention_bias)
+        self.k = nn.Linear(cfg.hidden_size, self.kv_heads * self.head_dim, bias=cfg.attention_bias)
+        self.v = nn.Linear(cfg.hidden_size, self.kv_heads * self.head_dim, bias=cfg.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, cfg.hidden_size, bias=cfg.attention_bias)
+        self.q_norm = nn.RMSNorm(self.head_dim, eps=cfg.rms_norm_eps)
+        self.k_norm = nn.RMSNorm(self.head_dim, eps=cfg.rms_norm_eps)
 
     def forward(self, x, source, mask, tables, cache):
-        q = self.q_norm(self.q(x).unflatten(-1, (self.attn_heads, self.dim))).transpose(1, 2)
+        q = self.q_norm(self.q(x).unflatten(-1, (self.attn_heads, self.head_dim))).transpose(1, 2)
         if not self.cross:
             q = rotate(q, tables)
         if self.cross and cache is not None and cache.is_updated.get(self.index, False):
             layer = cache.cross_attention_cache.layers[self.index]
             k, v = layer.keys, layer.values
         else:
-            k = self.k_norm(self.k(source).unflatten(-1, (self.kv_heads, self.dim))).transpose(1, 2)
-            v = self.v(source).unflatten(-1, (self.kv_heads, self.dim)).transpose(1, 2)
+            k = self.k_norm(self.k(source).unflatten(-1, (self.kv_heads, self.head_dim))).transpose(1, 2)
+            v = self.v(source).unflatten(-1, (self.kv_heads, self.head_dim)).transpose(1, 2)
             if not self.cross:
                 k = rotate(k, tables)
             if cache is not None:

@@ -10,7 +10,7 @@ from torch.nn import functional as F
 class PegasusXGlobalLocalAttn(nn.Module):
     def __init__(self, width, heads, block_size, dropout):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = width // heads
         self.scale = self.head_dim ** -0.5
         self.block_size = block_size
@@ -21,7 +21,7 @@ class PegasusXGlobalLocalAttn(nn.Module):
         self.out = nn.Linear(width, width, bias=False)
 
     def split_heads(self, states):
-        return states.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2).contiguous()
+        return states.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2).contiguous()
 
     def split_blocks(self, projected):
         return projected.unflatten(2, (-1, self.block_size))

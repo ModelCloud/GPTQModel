@@ -86,8 +86,8 @@ def eager_attn_forward(
     sinks: Optional[torch.Tensor] = None,
     **kwargs,
 ):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
+    key_states = repeat_kv(key, module.kv_groups)
+    value_states = repeat_kv(value, module.kv_groups)
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
     if attention_mask is not None:
         causal_mask = attention_mask[:, :, :, : key_states.shape[-2]]
@@ -202,12 +202,12 @@ class MiMoV2Attn(nn.Module):
             self.head_dim = config.sliding_attention.head_dim
             self.v_head_dim = config.sliding_attention.value_dim
             self.attn_heads = config.sliding_attention.attn_heads
-            self.key_value_heads = config.sliding_attention.key_value_heads
+            self.kv_heads = config.sliding_attention.kv_heads
         else:
             self.head_dim = config.head_dim
             self.v_head_dim = config.v_head_dim
             self.attn_heads = config.attn_heads
-            self.key_value_heads = config.key_value_heads
+            self.kv_heads = config.kv_heads
 
         self.rope_dim = int(self.head_dim * config.partial_rotary_factor)
         if self.rope_dim % 2 != 0:
@@ -215,13 +215,13 @@ class MiMoV2Attn(nn.Module):
                 f"MiMoV2 rotary dimension must be even, got {self.rope_dim} from "
                 f"head_dim={self.head_dim} and partial_rotary_factor={config.partial_rotary_factor}"
             )
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.sliding_window = config.sliding_window if is_swa else None
         self.q_size = self.attn_heads * self.head_dim
-        self.k_size = self.key_value_heads * self.head_dim
-        self.v_size = self.key_value_heads * self.v_head_dim
+        self.k_size = self.kv_heads * self.head_dim
+        self.v_size = self.kv_heads * self.v_head_dim
         self.o_hidden_size = self.attn_heads * self.v_head_dim
         self.v_scale = config.attention_value_scale
         self.attn_sink_bias = (
@@ -332,8 +332,8 @@ class MiMoV2Attn(nn.Module):
             value_states = self.v(hidden_states)
 
         query_states = query_states.view(*input_shape, self.attn_heads, self.head_dim).transpose(1, 2)
-        key_states = key_states.view(*input_shape, self.key_value_heads, self.head_dim).transpose(1, 2)
-        value_states = value_states.view(*input_shape, self.key_value_heads, self.v_head_dim).transpose(1, 2)
+        key_states = key_states.view(*input_shape, self.kv_heads, self.head_dim).transpose(1, 2)
+        value_states = value_states.view(*input_shape, self.kv_heads, self.v_head_dim).transpose(1, 2)
         return self._forward_attn(
             query_states,
             key_states,
@@ -561,22 +561,21 @@ class MiMoVisionAttn(nn.Module):
     def __init__(
         self,
         dim: int,
-        num_heads: int,
-        num_kv_heads: int | None = None,
+        attn_heads: int,
+        kv_heads: int | None = None,
         head_dim: int | None = None,
         use_sinks: bool = False,
         window_size: int = -1,
     ):
         super().__init__()
-        self.dim = dim
-        self.attn_heads = num_heads
-        self.key_value_heads = num_kv_heads if num_kv_heads is not None else num_heads
-        self.head_dim = head_dim if head_dim is not None else dim // num_heads
-        self.num_kv_groups = self.attn_heads // self.key_value_heads
+        self.attn_heads = attn_heads
+        self.kv_heads = kv_heads if kv_heads is not None else attn_heads
+        self.head_dim = head_dim if head_dim is not None else dim // attn_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.window_size = window_size
 
-        qkv_dim = (self.attn_heads + 2 * self.key_value_heads) * self.head_dim
+        qkv_dim = (self.attn_heads + 2 * self.kv_heads) * self.head_dim
         self.fused_qkv = nn.Linear(dim, qkv_dim, bias=True)
         self.proj = nn.Linear(self.attn_heads * self.head_dim, dim, bias=True)
         self.sinks = nn.Parameter(torch.zeros(self.attn_heads)) if use_sinks else None
@@ -601,10 +600,10 @@ class MiMoVisionAttn(nn.Module):
         qkv = self.fused_qkv(hidden_states)
 
         q_dim = self.attn_heads * self.head_dim
-        kv_dim = self.key_value_heads * self.head_dim
+        kv_dim = self.kv_heads * self.head_dim
         q = qkv[:, :q_dim].view(seq_len, self.attn_heads, self.head_dim)
-        k = qkv[:, q_dim : q_dim + kv_dim].view(seq_len, self.key_value_heads, self.head_dim)
-        v = qkv[:, q_dim + kv_dim :].view(seq_len, self.key_value_heads, self.head_dim)
+        k = qkv[:, q_dim : q_dim + kv_dim].view(seq_len, self.kv_heads, self.head_dim)
+        v = qkv[:, q_dim + kv_dim :].view(seq_len, self.kv_heads, self.head_dim)
 
         cos, sin = position_embeddings
         q, k = _apply_rotary_pos_emb_vision(q, k, cos, sin)
@@ -620,9 +619,9 @@ class MiMoVisionAttn(nn.Module):
             k_c = k_c.unsqueeze(0).transpose(1, 2)
             v_c = v_c.unsqueeze(0).transpose(1, 2)
 
-            if self.num_kv_groups > 1:
-                k_c = k_c.repeat_interleave(self.num_kv_groups, dim=1)
-                v_c = v_c.repeat_interleave(self.num_kv_groups, dim=1)
+            if self.kv_groups > 1:
+                k_c = k_c.repeat_interleave(self.kv_groups, dim=1)
+                v_c = v_c.repeat_interleave(self.kv_groups, dim=1)
 
             attn_mask = None
             if not full_attn:
@@ -648,8 +647,8 @@ class MiMoVisionBlock(nn.Module):
         self,
         dim: int,
         intermediate_dim: int,
-        num_heads: int,
-        num_kv_heads: int | None = None,
+        attn_heads: int,
+        kv_heads: int | None = None,
         head_dim: int | None = None,
         hidden_act: str = "silu",
         rms_norm_eps: float = 1e-6,
@@ -660,7 +659,7 @@ class MiMoVisionBlock(nn.Module):
         self.input_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.post_attn_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.self_attn = MiMoVisionAttn(
-            dim=dim, num_heads=num_heads, num_kv_heads=num_kv_heads, head_dim=head_dim,
+            dim=dim, attn_heads=attn_heads, kv_heads=kv_heads, head_dim=head_dim,
             use_sinks=use_sinks, window_size=window_size,
         )
         self.mlp = MiMoVisionSwiGLUMLP(dim=dim, intermediate_dim=intermediate_dim, hidden_act=hidden_act)
@@ -701,8 +700,8 @@ class MiMoVisionTransformer(nn.Module):
         self.config = config
         hidden_size = config["hidden_size"]
         depth = config.layers_hidden
-        num_heads = config.attn_heads
-        num_kv_heads = config.key_value_heads
+        attn_heads = config.attn_heads
+        kv_heads = config.kv_heads
         head_dim = config["qk_channels"]
         spatial_merge_size = config["spatial_merge_size"]
         rms_norm_eps = config["rms_norm_eps"]
@@ -728,8 +727,8 @@ class MiMoVisionTransformer(nn.Module):
                 MiMoVisionBlock(
                     dim=hidden_size,
                     intermediate_dim=config["intermediate_size"],
-                    num_heads=num_heads,
-                    num_kv_heads=num_kv_heads,
+                    attn_heads=attn_heads,
+                    kv_heads=kv_heads,
                     head_dim=head_dim,
                     hidden_act=config["hidden_act"],
                     rms_norm_eps=rms_norm_eps,
@@ -859,7 +858,7 @@ class MiMoAudioEncoder(nn.Module):
             hidden_size=config.input_local_dim,
             layers_hidden=config.input_local_layers,
             attn_heads=config.input_local_attn_heads,
-            key_value_heads=config.input_local_attn_heads,
+            kv_heads=config.input_local_attn_heads,
             intermediate_size=config.input_local_intermediate_size,
             attention_dropout=config.input_local_hidden_dropout,
             rope_theta=config.rope_theta,

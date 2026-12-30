@@ -101,7 +101,7 @@ def test_config_normalization_and_validation():
     config = tiny_config()
     assert config.layers_hidden == 4
     assert config.attn_heads == 4
-    assert config.key_value_heads == 2
+    assert config.kv_heads == 2
     assert config.head_dim == 4
     assert config.intermediate_size == 12
     assert config.layer_types == ["full_attention"] * 4

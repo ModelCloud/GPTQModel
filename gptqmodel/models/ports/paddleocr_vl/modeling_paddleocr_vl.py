@@ -77,15 +77,15 @@ class PaddleOCRVLAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.is_causal = True
         self.attention_dropout = 0.0
         self.scaling = self.head_dim**-0.5
         self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=config.use_bias)
-        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.use_bias)
-        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=config.use_bias)
+        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.use_bias)
+        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=config.use_bias)
         self.out = nn.Linear(self.attn_heads * self.head_dim, config.hidden_size, bias=config.use_bias)
 
     def forward(
@@ -99,8 +99,8 @@ class PaddleOCRVLAttn(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, length, _ = hidden_states.shape
         query = self.q(hidden_states).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
-        key = self.k(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
-        value = self.v(hidden_states).view(batch, length, self.key_value_heads, self.head_dim).transpose(1, 2)
+        key = self.k(hidden_states).view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
+        value = self.v(hidden_states).view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
 
         cos, sin = position_embeddings
         cos = cos.unsqueeze(1).to(dtype=query.dtype)
@@ -266,7 +266,7 @@ class PaddleOCRVisionAttn(nn.Module):
         self.config = config
         self.attn_heads = config.attn_heads
         self.head_dim = config.hidden_size // config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5

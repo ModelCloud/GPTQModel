@@ -198,10 +198,10 @@ class DenseAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.attn_heads, self.head_dim = config.attn_heads, config.head_dim
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.fused_qkv = nn.Linear(
-            config.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim,
+            config.hidden_size, (self.attn_heads + 2 * self.kv_heads) * self.head_dim,
             bias=config.use_qkv_bias,
         )
         if config.use_qk_norm:
@@ -211,7 +211,7 @@ class DenseAttn(nn.Module):
 
     def project(self, x, positions):
         qkv = self.fused_qkv(x).view(*x.shape[:-1], -1, self.head_dim)
-        q, k, v = qkv.split((self.attn_heads, self.key_value_heads, self.key_value_heads), dim=2)
+        q, k, v = qkv.split((self.attn_heads, self.kv_heads, self.kv_heads), dim=2)
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if self.config.use_qk_norm:
             q, k = self.query_layernorm(q), self.key_layernorm(k)
@@ -233,7 +233,7 @@ class MLAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         if config.q_lora_rank is None:
             self.q = nn.Linear(config.hidden_size, config.attn_heads * config.qk_head_dim, bias=False)
         else:
@@ -296,8 +296,8 @@ class LinearAttn(DenseAttn):
     def __init__(self, config, layer_idx):
         # Ling's linear branch uses all heads for K/V, regardless of dense GQA.
         super().__init__(config, layer_idx)
-        self.key_value_heads = self.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_heads = self.attn_heads
+        self.kv_groups = 1
         self.fused_qkv = nn.Linear(config.hidden_size, self.attn_heads * 3 * self.head_dim, bias=config.use_qkv_bias)
         self.g_proj = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=False)
         self.g_norm = RMSNorm(self.attn_heads * self.head_dim, config.rms_norm_eps, groups=config.group_norm_size)

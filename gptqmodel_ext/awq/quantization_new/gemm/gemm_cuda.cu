@@ -7,6 +7,7 @@
 #include "../dequantize.cuh"
 #include <torch/extension.h>
 #include <cuda_pipeline_primitives.h>
+#include <optional>
 
 #define kInterleave 4
 #define OP_M 16
@@ -48,7 +49,7 @@
   auto kernel_func = cutlass_gemm_w4a16_T1<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, SPLITK, OUT_T>;                                              \
   cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);                                                        \
   kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(                                                                                        \
-      in_feats, kernel, scales, zeros, partials, reinterpret_cast<OUT_T *>(out_feats), semaphores, num_in_feats, num_out_channels, num_in_channels);
+      in_feats, kernel, scales, zeros, partials, reinterpret_cast<OUT_T *>(out_feats), bias, bias_is_float, semaphores, num_in_feats, num_out_channels, num_in_channels);
 
 // The prefill kernels accumulate the whole reduction (including split-K) in
 // FP32. A caller with a bias to add requests FP32 output so the bias joins the
@@ -61,6 +62,24 @@ static inline __device__ void store_gemm_output(half *ptr, float value)
 static inline __device__ void store_gemm_output(float *ptr, float value)
 {
   *ptr = value;
+}
+
+// Optional bias fused into the FP32 accumulator before the single output
+// rounding. The pointer is null when the caller has no bias; a non-null
+// pointer is either FP16 or FP32 as selected by bias_is_float.
+// Contract: docs/awq-native-gemv-bias-epilogue.md
+static inline __device__ float load_gemm_bias(
+    const void *bias, int col, bool bias_is_float)
+{
+  if (bias == nullptr)
+  {
+    return 0.0f;
+  }
+  if (bias_is_float)
+  {
+    return reinterpret_cast<const float *>(bias)[col];
+  }
+  return __half2float(reinterpret_cast<const half *>(bias)[col]);
 }
 
 template <int N>
@@ -309,7 +328,7 @@ __device__ __inline__ void share_to_reg_one_stage_B(half *src, half *src_scales,
 }
 
 template <int CTA_M, int CTA_N, int CTA_K, int WARP_M, int WARP_N, int WARP_K, int STAGES, int G, int SPLITK, typename output_t>
-__global__ void cutlass_gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, float *__restrict__ C, output_t *__restrict__ output, int *__restrict__ semaphores, int M, int N, int K)
+__global__ void cutlass_gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, float *__restrict__ C, output_t *__restrict__ output, const void *__restrict__ bias, bool bias_is_float, int *__restrict__ semaphores, int M, int N, int K)
 {
   constexpr int NUM_WARPS_MN = CTA_M / WARP_M * CTA_N / WARP_N;
   constexpr int NUM_WARPS = NUM_WARPS_MN * CTA_K / WARP_K;
@@ -578,8 +597,15 @@ __global__ void cutlass_gemm_w4a16_T1(half *__restrict__ A, half *__restrict__ B
             }
             if (blockIdx_z + 1 == SPLITK)
             {
-              store_gemm_output(output + index, value.x);
-              store_gemm_output(output + index + 1, value.y);
+              const int col = cta_offset_n + warp_offset_n + ax1_0_1 * 16 +
+                              (local_id / 4) * 8 + (local_id % 2) +
+                              (threadIdx.x % 4) * 2;
+              store_gemm_output(
+                  output + index,
+                  value.x + load_gemm_bias(bias, col, bias_is_float));
+              store_gemm_output(
+                  output + index + 1,
+                  value.y + load_gemm_bias(bias, col + 1, bias_is_float));
             }
             else
               *reinterpret_cast<float2 *>(C + index) = value;
@@ -765,7 +791,7 @@ __device__ __inline__ void share_to_reg_one_stage_B_T2(half *src, half *src_scal
 }
 
 template <int CTA_M, int CTA_N, int CTA_K, int WARP_M, int WARP_N, int WARP_K, int STAGES, int G, typename output_t>
-__global__ void cutlass_gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, output_t *__restrict__ C, int M, int N, int K)
+__global__ void cutlass_gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B, half *__restrict__ scales, half *__restrict__ zeros, output_t *__restrict__ C, const void *__restrict__ bias, bool bias_is_float, int M, int N, int K)
 {
   constexpr int NUM_WARPS = CTA_M / WARP_M * CTA_N / WARP_N;
   constexpr int CTA_SIZE = NUM_WARPS * WARP_SIZE;
@@ -937,11 +963,18 @@ __global__ void cutlass_gemm_w4a16_T2(half *__restrict__ A, half *__restrict__ B
         {
           const float2 value = *reinterpret_cast<float2 *>(
               C_warp + ax0_0_1 * WARP_N / INTRIN_N * 8 + ax1_0_1 * 8 + local_id);
+          const int col = cta_offset_n + warp_offset_n + ax1_0_1 * 16 +
+                          (local_id / 4) * 8 + (local_id % 2) +
+                          (threadIdx.x % 4) * 2;
           const int64_t store_index = static_cast<int64_t>(write_row) * N + cta_offset_n +
               warp_offset_n + ax1_0_1 * 16 + (local_id / 4) * 8 + (local_id % 2) +
               (threadIdx.x % 4) * 2;
-          store_gemm_output(C + store_index, value.x);
-          store_gemm_output(C + store_index + 1, value.y);
+          store_gemm_output(
+              C + store_index,
+              value.x + load_gemm_bias(bias, col, bias_is_float));
+          store_gemm_output(
+              C + store_index + 1,
+              value.y + load_gemm_bias(bias, col + 1, bias_is_float));
         }
       };
     }
@@ -952,7 +985,8 @@ static void validate_gemv_fast_prefill_args(
     const torch::Tensor& in_feats,
     const torch::Tensor& kernel,
     const torch::Tensor& scales,
-    const torch::Tensor& zeros)
+    const torch::Tensor& zeros,
+    const std::optional<torch::Tensor>& bias)
 {
   TORCH_CHECK(in_feats.is_cuda(), "AWQ GEMV_FAST prefill expects CUDA input activations.");
   TORCH_CHECK(kernel.is_cuda() && scales.is_cuda() && zeros.is_cuda(),
@@ -990,6 +1024,19 @@ static void validate_gemv_fast_prefill_args(
               "AWQ GEMV_FAST prefill scale shape does not match n and k / group_size.");
   TORCH_CHECK(zeros.size(0) >= groups && zeros.size(1) == n,
               "AWQ GEMV_FAST prefill zero-point shape does not match n and k / group_size.");
+  if (bias.has_value()) {
+    const torch::Tensor& bias_tensor = *bias;
+    TORCH_CHECK(bias_tensor.is_cuda() &&
+                    bias_tensor.device() == in_feats.device(),
+                "AWQ GEMV_FAST prefill bias must be on the same CUDA device.");
+    TORCH_CHECK(bias_tensor.dim() == 1 && bias_tensor.size(0) == n,
+                "AWQ GEMV_FAST prefill bias must be a 1D tensor of length n.");
+    TORCH_CHECK(bias_tensor.is_contiguous(),
+                "AWQ GEMV_FAST prefill bias must be contiguous.");
+    TORCH_CHECK(bias_tensor.scalar_type() == at::kHalf ||
+                    bias_tensor.scalar_type() == at::kFloat,
+                "AWQ GEMV_FAST prefill bias must be float16 or float32.");
+  }
 }
 
 torch::Tensor gemm_forward_cuda_prefill(
@@ -997,9 +1044,10 @@ torch::Tensor gemm_forward_cuda_prefill(
     torch::Tensor _kernel,
     torch::Tensor _scales,
     torch::Tensor _zeros,
-    bool fp32_output)
+    bool fp32_output,
+    const std::optional<torch::Tensor>& _bias)
 {
-  validate_gemv_fast_prefill_args(_in_feats, _kernel, _scales, _zeros);
+  validate_gemv_fast_prefill_args(_in_feats, _kernel, _scales, _zeros, _bias);
 
   const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
 
@@ -1011,12 +1059,20 @@ torch::Tensor gemm_forward_cuda_prefill(
   auto kernel = reinterpret_cast<half *>(_kernel.data_ptr<int16_t>());
   auto scales = reinterpret_cast<half *>(_scales.data_ptr<at::Half>());
   auto zeros = reinterpret_cast<half *>(_zeros.data_ptr<at::Half>());
+  const void *bias = nullptr;
+  bool bias_is_float = false;
+  if (_bias.has_value()) {
+    bias_is_float = _bias->scalar_type() == at::kFloat;
+    bias = bias_is_float
+               ? static_cast<const void *>(_bias->data_ptr<float>())
+               : static_cast<const void *>(_bias->data_ptr<at::Half>());
+  }
   auto options =
       torch::TensorOptions().dtype(torch::kFloat32).device(_in_feats.device());
   auto options_int =
       torch::TensorOptions().dtype(torch::kInt32).device(_in_feats.device());
-  // A caller with a bias to add asks for FP32 output so the bias joins the
-  // complete FP32 reduction and the result is rounded exactly once.
+  // A caller can request FP32 output, or pass a bias to fuse into the FP32
+  // accumulator before the single rounding into the activation dtype.
   at::Tensor _out_feats = torch::empty(
       output_shape,
       fp32_output ? _in_feats.options().dtype(torch::kFloat32) : _in_feats.options());
@@ -1122,14 +1178,14 @@ torch::Tensor gemm_forward_cuda_prefill(
       auto kernel_func = cutlass_gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, float>;
       cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);
       kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(
-          in_feats, kernel, scales, zeros, reinterpret_cast<float *>(out_feats), num_in_feats, num_out_channels, num_in_channels);
+          in_feats, kernel, scales, zeros, reinterpret_cast<float *>(out_feats), bias, bias_is_float, num_in_feats, num_out_channels, num_in_channels);
     }
     else
     {
       auto kernel_func = cutlass_gemm_w4a16_T2<CTA_M, CTA_N, CTA_K, WARP_M, WARP_N, WARP_K, STAGES, G, half>;
       cudaFuncSetAttribute(kernel_func, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemByteSize);
       kernel_func<<<num_blocks, threads_per_block, kSmemByteSize, at::cuda::getCurrentCUDAStream()>>>(
-          in_feats, kernel, scales, zeros, reinterpret_cast<half *>(out_feats), num_in_feats, num_out_channels, num_in_channels);
+          in_feats, kernel, scales, zeros, reinterpret_cast<half *>(out_feats), bias, bias_is_float, num_in_feats, num_out_channels, num_in_channels);
     }
   }
 

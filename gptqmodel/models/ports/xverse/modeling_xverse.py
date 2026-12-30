@@ -141,8 +141,8 @@ class XverseMoEMLP(nn.Module):
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     scores = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         # Upstream clamps so additive masks never overflow to -inf.
@@ -158,17 +158,17 @@ class XverseAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.hidden_size // self.attn_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.k = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.v = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = XverseRotaryEmbedding(config)
@@ -186,8 +186,8 @@ class XverseAttn(nn.Module):
             return out.view(b, t, heads, self.head_dim).transpose(1, 2)
 
         q = project(self.q, self.attn_heads)
-        k = project(self.k, self.key_value_heads)
-        v = project(self.v, self.key_value_heads)
+        k = project(self.k, self.kv_heads)
+        v = project(self.v, self.kv_heads)
         length = t + (cache.get_seq_length(self.layer_idx) if cache is not None else 0)
         cos, sin = self.rotary_emb(v, position_ids, length)
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin

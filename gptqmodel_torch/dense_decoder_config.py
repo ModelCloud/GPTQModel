@@ -23,7 +23,7 @@ def doge_config(config):
 def bitnet_config(config):
     config = {
         "hidden_size": 2560, "intermediate_size": 6912, "attn_heads": 20,
-        "key_value_heads": 5, "layers_hidden": 30, "vocab": 128256,
+        "kv_heads": 5, "layers_hidden": 30, "vocab": 128256,
         "rms_norm_eps": 1e-5, "hidden_act": "relu2", "rope_theta": 500000., "bitnet_online": False, **config,
     }
     head_dim = config.get("head_dim")
@@ -52,7 +52,7 @@ def starcoder2_config(config):
         raise ValueError("use_bias must be a boolean")
     config["attention_bias"] = bias
     config.setdefault("tie_word_embeddings", True)
-    config.setdefault("key_value_heads", 2)
+    config.setdefault("kv_heads", 2)
     config["norm_epsilon"] = _positive_float(config.setdefault("norm_epsilon", 1e-5), "norm_epsilon")
     act = config.setdefault("hidden_act", "gelu_pytorch_tanh")
     if act not in ("gelu_pytorch_tanh", "gelu", "relu", "silu"):
@@ -80,7 +80,7 @@ def baichuan_config(config):
         or type(settings["normalize_lm_head"]) is not bool
     ):
         raise ValueError("Invalid Baichuan positional encoding or head normalization")
-    if settings.get("key_value_heads", settings["attn_heads"]) != settings[
+    if settings.get("kv_heads", settings["attn_heads"]) != settings[
         "attn_heads"
     ] or any(
         settings.get(k)
@@ -147,7 +147,7 @@ def instella_config(config):
 def mobilellm_config(config):
     settings = {
         "vocab": 32000, "hidden_size": 576, "intermediate_size": 1536,
-        "layers_hidden": 30, "attn_heads": 9, "key_value_heads": 3,
+        "layers_hidden": 30, "attn_heads": 9, "kv_heads": 3,
         "rms_norm_eps": 1e-5, "share_embedding": True, "layer_sharing": False,
         **config,
     }
@@ -167,7 +167,7 @@ def seed_oss_config(config):
         "intermediate_size": 27648,
         "layers_hidden": 64,
         "attn_heads": 80,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         "head_dim": 128,
         "attention_bias": True,
         **config,
@@ -210,7 +210,7 @@ def falcon_config(config):
     cfg = config.copy()
     aliases = {"n_embed": "hidden_size"}
     if legacy:
-        aliases.update(n_head="attn_heads", n_head_kv="configured_key_value_heads", n_layer="layers_hidden")
+        aliases.update(n_head="attn_heads", n_head_kv="configured_kv_heads", n_layer="layers_hidden")
     for old, new in aliases.items():
         if old in cfg:
             if new in cfg and cfg[old] != cfg[new]:
@@ -248,13 +248,13 @@ def falcon_config(config):
         if type(cfg[name]) is not bool:
             raise ValueError(f"{name} must be boolean")
     width, heads = cfg["hidden_size"], cfg["attn_heads"]
-    kv = cfg.get("configured_key_value_heads", cfg.get("key_value_heads"))
-    kv = heads if kv is None else _positive_int(kv, "key_value_heads")
+    kv = cfg.get("configured_kv_heads", cfg.get("kv_heads"))
+    kv = heads if kv is None else _positive_int(kv, "kv_heads")
     if width % heads or heads % kv:
         raise ValueError("Falcon hidden and KV widths must divide the attention geometry")
     if legacy and not grouped and kv not in ({heads, 1} if cfg["multi_query"] else {heads}):
         raise ValueError("RefinedWebModel requires MHA or MQA")
-    cfg["key_value_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
+    cfg["kv_heads"] = kv if cfg["new_decoder_architecture"] else (1 if cfg["multi_query"] else heads)
     norms = cfg.get("ln_in_parallel_attn")
     if norms is not None and (type(norms) is not int or norms not in (1, 2)):
         raise ValueError("Invalid Falcon parallel norm count")

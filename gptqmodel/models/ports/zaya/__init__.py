@@ -68,9 +68,9 @@ class ZayaCCAProjection(nn.Module):
         super().__init__()
         self.layer_idx = idx
         self.dim = config.head_dim
-        self.groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         qwidth = self.dim * config.attn_heads
-        kwidth = self.dim * config.key_value_heads
+        kwidth = self.dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, qwidth, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kwidth, bias=config.attention_bias)
         self.v_proj_current = nn.Linear(config.hidden_size, kwidth // 2, bias=config.attention_bias)
@@ -99,8 +99,8 @@ class ZayaCCAProjection(nn.Module):
         qconv, kconv = filtered.split((q.shape[-1], k.shape[-1]), dim=-1)
         q = q.view(b, t, -1, self.dim)
         k = k.view(b, t, -1, self.dim)
-        mixed = (q + k.repeat_interleave(self.groups, dim=2)) * 0.5
-        mixed_k = mixed.view(b, t, k.shape[2], self.groups, self.dim).mean(dim=3)
+        mixed = (q + k.repeat_interleave(self.kv_groups, dim=2)) * 0.5
+        mixed_k = mixed.view(b, t, k.shape[2], self.kv_groups, self.dim).mean(dim=3)
         shifted = torch.cat((previous, delayed[:, :-1]), dim=1)
         if cache is not None:
             cache.update_recurrent_state(delayed[:, -1], self.layer_idx)
@@ -111,7 +111,7 @@ class ZayaCCAProjection(nn.Module):
 class ZayaQKNorm(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.temp = nn.Parameter(torch.zeros(config.key_value_heads))
+        self.temp = nn.Parameter(torch.zeros(config.kv_heads))
         self.scale = config.head_dim**0.5
 
     def forward(self, q, k):
@@ -126,7 +126,7 @@ class ZayaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.out = nn.Linear(config.attn_heads * config.head_dim, config.hidden_size, bias=config.attention_bias)
         self.fused_qkv = ZayaCCAProjection(config, idx)
         self.qk_norm = ZayaQKNorm(config)

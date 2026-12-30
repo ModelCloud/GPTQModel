@@ -44,9 +44,9 @@ class CpmAntAttn(nn.Module):
     def __init__(self, config, index, linear):
         super().__init__()
         self.index = index
-        self.dim_head = config.dim_head
+        self.head_dim = config.dim_head
         width = config.hidden_size
-        attention_width = config.attn_heads * self.dim_head
+        attention_width = config.attn_heads * self.head_dim
         self.q = linear(width, attention_width, bias=False)
         self.k = linear(width, attention_width, bias=False)
         self.v = linear(width, attention_width, bias=False)
@@ -55,13 +55,13 @@ class CpmAntAttn(nn.Module):
 
     def forward(self, hidden, attention_mask, position_bias, cache=None):
         q, k, v = (
-            split_heads(projection(hidden), self.dim_head).transpose(1, 2)
+            split_heads(projection(hidden), self.head_dim).transpose(1, 2)
             for projection in (self.q, self.k, self.v)
         )
         if cache is not None:
             k, v = cache.update(k, v, self.index)
         excluded = ~attention_mask[:, None]
-        scores = (q @ k.transpose(-2, -1)) / math.sqrt(self.dim_head) + position_bias
+        scores = (q @ k.transpose(-2, -1)) / math.sqrt(self.head_dim) + position_bias
         weights = scores.masked_fill(excluded, float("-inf")).softmax(-1).masked_fill(excluded, 0.0)
         context = self.dropout(weights) @ v
         return self.out(context.transpose(1, 2).flatten(2)), weights

@@ -44,6 +44,7 @@ def _load_suffix(suffix: str) -> str:
         for name in ("q_norm", "k_norm", "q", "k", "z", "w")
     ]
     pairs += [
+        ("post_attention_layernorm.", "post_attn_layernorm."),
         ("moe.gate.weight", _MLP + "router.weight"),
         ("moe.router_bias", _MLP + "router.bias"),
         ("moe.gate_proj.weight", _MLP + "experts.gate"),
@@ -77,6 +78,7 @@ def _save_suffix(suffix: str) -> str:
         )
     ]
     pairs += [
+        ("post_attn_layernorm.", "post_attention_layernorm."),
         (_MLP + "router.weight", "moe.gate.weight"),
         (_MLP + "router.bias", "moe.router_bias"),
     ]

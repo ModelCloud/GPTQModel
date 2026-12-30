@@ -86,7 +86,7 @@ class MiMoVisionConfig(dict):
         return self["num_heads"]
 
     @property
-    def key_value_heads(self):
+    def kv_heads(self):
         return self["num_key_value_heads"]
 
 
@@ -251,7 +251,7 @@ class MiMoV2Config(GroupedConfigMixin, ModelingConfig):
         self.moe_layer_freq = moe_layer_freq
 
         self.vision_config = vision = MiMoVisionConfig(checkpoint_fields(
-            _to_plain_dict(vision_config), layers_hidden="depth", attn_heads="num_heads", key_value_heads="num_key_value_heads",
+            _to_plain_dict(vision_config), layers_hidden="depth", attn_heads="num_heads", kv_heads="num_key_value_heads",
         ))
         if vision:
             vision.setdefault("num_key_value_heads", vision["num_heads"])

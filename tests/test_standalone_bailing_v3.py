@@ -88,7 +88,7 @@ def _reference_kda(attn, hidden):
     def convolve(projection, conv):
         signal = projection(hidden).transpose(1, 2)
         result = F.conv1d(signal, conv.weight, groups=signal.size(1), padding=attn.kernel - 1)
-        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attn.attn_heads, attn.dim))
+        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attn.attn_heads, attn.head_dim))
 
     q = convolve(attn.q, attn.q_conv1d)
     k = convolve(attn.k, attn.k_conv1d)
@@ -132,7 +132,7 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
     torch.testing.assert_close(cached.cache.layers[1][0], full.cache.layers[1][0], rtol=3e-3, atol=1e-3)
     layer = model.model.layers[1]
     mla = layer.self_attn
-    context = torch.randn((*h.shape[:2], mla.heads, mla.value_width), dtype=h.dtype, device=h.device)
+    context = torch.randn((*h.shape[:2], mla.attn_heads, mla.value_width), dtype=h.dtype, device=h.device)
     gate = mla.g_proj(h).float().sigmoid().to(context.dtype)[..., None]
     torch.testing.assert_close(mla.project_context(h, context), mla.out((context * gate).flatten(2)), rtol=0, atol=0)
     sparse = layer.mlp

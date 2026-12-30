@@ -97,7 +97,7 @@ class BACKEND(str, Enum):
     # Tetra kernels
     TETRA_TORCH = "tetra_torch"
     LLVQ_TORCH = "llvq_torch"
-    TETRA_TRITON = "tetra_triton"
+    TETRA_CUDA = "tetra_cuda"
 
     # FITQ trellis kernels
     FITQ_TORCH = "fitq_torch"
@@ -113,12 +113,16 @@ class BACKEND(str, Enum):
     SQUEEZELLM_TORCH = "squeezellm_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
+    # AffineQuant equivalent affine-transform decoder
+    AFFINEQUANT_TORCH = "affinequant_torch"
     # RPTQ channel-cluster affine decoder
     RPTQ_TORCH = "rptq_torch"
     # GPTVQ 2D codebook decoder
     GPTVQ_TORCH = "gptvq_torch"
     # AAAC adaptive codebook decoder
     AAAC_TORCH = "aaac_torch"
+    # SpQR two-level sparse decoder
+    SPQR_TORCH = "spqr_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -228,7 +232,6 @@ _LEGACY_BACKEND_BY_METHOD = {
     "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
     "tetra": {
         BACKEND.TORCH: BACKEND.TETRA_TORCH,
-        BACKEND.TRITON: BACKEND.TETRA_TRITON,
     },
     "fitq": {
         BACKEND.TORCH: BACKEND.FITQ_TORCH,
@@ -248,6 +251,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
+    "affinequant": {
+        BACKEND.TORCH: BACKEND.AFFINEQUANT_TORCH,
+    },
     "rptq": {
         BACKEND.TORCH: BACKEND.RPTQ_TORCH,
     },
@@ -256,6 +262,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "aaac": {
         BACKEND.TORCH: BACKEND.AAAC_TORCH,
+    },
+    "spqr": {
+        BACKEND.TORCH: BACKEND.SPQR_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {
@@ -349,6 +358,8 @@ def normalize_backend(
         resolved = backend
     elif isinstance(backend, str):
         normalized = backend.strip()
+        if normalized.lower() == "tetra_triton":
+            raise ValueError("tetra_triton was removed. Use tetra_cuda on NVIDIA or tetra_torch elsewhere.")
         if not normalized:
             return None
         resolved = BACKEND.__members__.get(normalized.upper())
@@ -360,6 +371,8 @@ def normalize_backend(
         raise TypeError(f"backend must be a string or BACKEND, got `{type(backend)}`")
 
     method = _normalize_method(quant_method)
+    if method == "tetra" and resolved == BACKEND.TRITON:
+        raise ValueError("Tetra no longer supports Triton. Use tetra_cuda or tetra_torch.")
     if method is None:
         return resolved
     return _LEGACY_BACKEND_BY_METHOD.get(method, {}).get(resolved, resolved)

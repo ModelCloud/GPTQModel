@@ -369,7 +369,7 @@ class ErnieHCAAttn(nn.Module):
     def __init__(self, config, dtype, *, compressor=True):
         super().__init__()
         hidden = config.hidden_size
-        self.heads = int(config.num_attention_heads)
+        self.attn_heads = int(config.num_attention_heads)
         self.head_dim = int(config.head_dim)
         self.rope_width = int(config.qk_rope_head_dim)
         self.rope_theta = float(config.compress_rope_theta)
@@ -384,25 +384,25 @@ class ErnieHCAAttn(nn.Module):
         self.groups = int(config.o_groups)
         self.o_rank = int(config.o_lora_rank)
         self.q_rank = int(config.q_lora_rank)
-        if self.heads % self.groups:
+        if self.attn_heads % self.groups:
             raise ValueError("o_groups must divide attention heads")
         self.vha_rank = max(1, int(config.head_dim) // 32)
         self.beta = float(config.activation_situ_beta)
         self.linear_beta = float(config.activation_situ_linear_beta)
         self.wq_a = PackedFP8Linear(hidden, self.q_rank)
         self.q_norm = ErnieRMSNorm(self.q_rank, self.eps, dtype)
-        self.wq_b = PackedFP8Linear(self.q_rank, self.heads * self.head_dim)
+        self.wq_b = PackedFP8Linear(self.q_rank, self.attn_heads * self.head_dim)
         self.wkv = PackedFP8Linear(hidden, self.head_dim)
         self.kv_norm = ErnieRMSNorm(self.head_dim, self.eps, dtype)
-        per_group = self.heads // self.groups
+        per_group = self.attn_heads // self.groups
         self.wo_a = PackedFP8Linear(
             per_group * self.head_dim, self.groups * self.o_rank, groups=self.groups
         )
         self.wo_b = PackedFP8Linear(self.groups * self.o_rank, hidden)
         self.gate = PackedFP8Linear(self.q_rank, self.groups * self.o_rank)
-        self.vha_u = nn.Parameter(torch.empty(self.heads, self.vha_rank, dtype=dtype))
-        self.vha_v = nn.Parameter(torch.empty(self.heads, self.vha_rank, dtype=dtype))
-        self.attn_sink = nn.Parameter(torch.empty(self.heads, dtype=torch.float32))
+        self.vha_u = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
+        self.vha_v = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
+        self.attn_sink = nn.Parameter(torch.empty(self.attn_heads, dtype=torch.float32))
         self.compressor = None
         if compressor:
             self.compressor = ErnieCompressor(
@@ -413,7 +413,7 @@ class ErnieHCAAttn(nn.Module):
         batch, length, _ = hidden.shape
         q_latent = self.wq_a(hidden)
         q_normed = self.q_norm(q_latent)
-        query = self.wq_b(q_normed).reshape(batch, length, self.heads, self.head_dim)
+        query = self.wq_b(q_normed).reshape(batch, length, self.attn_heads, self.head_dim)
         query = rms_norm(query, None, self.eps, out_dtype=query.dtype)
         query = rotate_adjacent(
             query, positions, self.rope_width, self.rope_theta, yarn=self.yarn
@@ -447,7 +447,7 @@ class ErnieHCAAttn(nn.Module):
                 mixed, torch.tensor(position, device=mixed.device), self.rope_width,
                 self.rope_theta, yarn=self.yarn, inverse=True,
             )
-            grouped = self.wo_a(mixed.reshape(1, self.heads * self.head_dim))
+            grouped = self.wo_a(mixed.reshape(1, self.attn_heads * self.head_dim))
             gated = (grouped[0].float() * gate[0, token].float()).to(query.dtype)
             outputs.append(self.wo_b(gated.unsqueeze(0))[0])
         state.raw_positions = list(raw_positions)
@@ -490,11 +490,11 @@ class ErnieMLAAttn(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         hidden = config.hidden_size
-        self.heads = int(config.hybrid_mla_num_attention_heads)
+        self.attn_heads = int(config.hybrid_mla_num_attention_heads)
         self.head_dim = int(config.head_dim)
         self.plain = int(config.hybrid_mla_qk_nope_head_dim)
         self.rope_width = int(config.hybrid_mla_qk_rope_head_dim)
-        self.value_dim = int(config.hybrid_mla_v_head_dim)
+        self.value_head_dim = int(config.hybrid_mla_v_head_dim)
         self.kv_rank = int(config.hybrid_mla_kv_lora_rank)
         self.q_rank = int(config.hybrid_mla_q_lora_rank)
         self.rope_theta = float(config.rope_theta)
@@ -503,25 +503,25 @@ class ErnieMLAAttn(nn.Module):
         self.vha_rank = max(1, int(config.head_dim) // 32)
         self.wq_a = PackedFP8Linear(hidden, self.q_rank)
         self.q_norm = ErnieRMSNorm(self.q_rank, self.eps, dtype)
-        self.wq_b = PackedFP8Linear(self.q_rank, self.heads * (self.plain + self.rope_width))
+        self.wq_b = PackedFP8Linear(self.q_rank, self.attn_heads * (self.plain + self.rope_width))
         self.wkv_a = PackedFP8Linear(hidden, self.kv_rank + self.rope_width)
         self.kv_norm = ErnieRMSNorm(self.kv_rank, self.eps, dtype)
         self.wkv_b = PackedFP8Linear(
-            self.kv_rank, self.heads * (self.plain + self.value_dim),
+            self.kv_rank, self.attn_heads * (self.plain + self.value_head_dim),
             round_input=False, output_fp32=True,
         )
-        self.wo_b = PackedFP8Linear(self.heads * self.value_dim, hidden)
-        self.gate = PackedFP8Linear(self.q_rank, self.heads * self.value_dim)
-        self.vha_u = nn.Parameter(torch.empty(self.heads, self.vha_rank, dtype=dtype))
-        self.vha_v = nn.Parameter(torch.empty(self.heads, self.vha_rank, dtype=dtype))
-        self.attn_sink = nn.Parameter(torch.empty(self.heads, dtype=torch.float32))
+        self.wo_b = PackedFP8Linear(self.attn_heads * self.value_head_dim, hidden)
+        self.gate = PackedFP8Linear(self.q_rank, self.attn_heads * self.value_head_dim)
+        self.vha_u = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
+        self.vha_v = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
+        self.attn_sink = nn.Parameter(torch.empty(self.attn_heads, dtype=torch.float32))
         self.indexer = ErnieIndexer(config, dtype, self.q_rank, self.rope_theta)
 
     def forward(self, hidden, positions, state):
         batch, length, _ = hidden.shape
         q_latent = self.wq_a(hidden)
         q_normed = self.q_norm(q_latent)
-        q_b = self.wq_b(q_normed).reshape(batch, length, self.heads, self.plain + self.rope_width)
+        q_b = self.wq_b(q_normed).reshape(batch, length, self.attn_heads, self.plain + self.rope_width)
         q_b = rotate_adjacent(
             q_b, positions, self.rope_width, self.rope_theta
         )
@@ -538,8 +538,8 @@ class ErnieMLAAttn(nn.Module):
         # Fold the key projection into the query and project the value after
         # summing the latents. The cache never expands to per-head K/V.
         _check_forward_dtype(self.wkv_b, (latent_norm,), {})
-        kv_weight = self.wkv_b.decoded_weight().reshape(self.heads, self.plain + self.value_dim, self.kv_rank)
-        key_weight, value_weight = kv_weight.split((self.plain, self.value_dim), dim=1)
+        kv_weight = self.wkv_b.decoded_weight().reshape(self.attn_heads, self.plain + self.value_head_dim, self.kv_rank)
+        key_weight, value_weight = kv_weight.split((self.plain, self.value_head_dim), dim=1)
         chunk_latent = latent_norm[0]
         chunk_rotary = k_rope[0]
         chunk_index = k_index[0]
@@ -607,7 +607,7 @@ class ErnieDraftAttn(ErnieHCAAttn):
         batch, length, _ = hidden.shape
         q_latent = self.wq_a(hidden)
         q_normed = self.q_norm(q_latent)
-        query = self.wq_b(q_normed).reshape(batch, length, self.heads, self.head_dim)
+        query = self.wq_b(q_normed).reshape(batch, length, self.attn_heads, self.head_dim)
         query = rms_norm(query, None, self.eps, out_dtype=query.dtype)
         query = rotate_adjacent(
             query, positions, self.rope_width, self.rope_theta
@@ -637,7 +637,7 @@ class ErnieDraftAttn(ErnieHCAAttn):
                 self.rope_theta,
                 inverse=True,
             )
-            grouped = self.wo_a(mixed.reshape(1, self.heads * self.head_dim))
+            grouped = self.wo_a(mixed.reshape(1, self.attn_heads * self.head_dim))
             gated = (grouped[0].float() * gate[0, token].float()).to(query.dtype)
             outputs.append(self.wo_b(gated.unsqueeze(0))[0])
         return torch.stack(outputs, dim=0).unsqueeze(0)

@@ -72,7 +72,7 @@ class FlintSparseMoeBlock(nn.Module):
 
 def _eager_flint_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
-        query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
+        query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training,
         sinks=module.sinks, causal=True, normalize_sink_weights=True, score_dtype=torch.float32,
         weight_dtype=value.dtype,
     )

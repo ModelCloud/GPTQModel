@@ -35,7 +35,7 @@ class _ChatGLMAttn(_InterleavedRotaryAttn):
         self.index = index
         self.head_dim = head_dim
         self.scale = None
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.grouped_qkv = config.get("multi_query_attention", False)
         width, q, kv = config["hidden_size"], heads * head_dim, kv_heads * head_dim
         self.fused_qkv_widths = (q, kv, kv)

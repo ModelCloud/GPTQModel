@@ -61,7 +61,7 @@ def test_released_checkpoint_inventory_and_plan(definition, config_class, model_
     shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
     assert len(shapes) == 1363
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "491a05f6a1142efffac838d40e7266cb67955e7576da53ba12d9577c8b1e5ae4"
+    assert digest == "ad294d7f09a1f6f5de3ba03bdc3580e51e130204f179a7b120e6504ca535225d"
     plan = ModulePlan.from_tree(definition._resolve_effective_module_tree(model, None))
     for layer in model.language_model.decoder.layers:
         owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}

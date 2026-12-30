@@ -131,7 +131,7 @@ class RadioAttn(nn.Module):
         self.head_dim = d // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         for name in ("q", "k", "v", "out"):
             setattr(self, name, nn.Linear(d, d, bias=config.qkv_bias or name == "out"))
 

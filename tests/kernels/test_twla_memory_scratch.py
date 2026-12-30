@@ -391,11 +391,10 @@ def test_fused_forward_bounds_activation_scratch(kotms, act_bits, bound_mib):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA/ROCm device")
 def test_wide_column_narrowing_bounds_mask_scratch():
-    """The >65536-column fallback tiles its full-row boolean masks."""
+    """Wide rows need no full activation-sized boolean masks."""
 
-    triton_gemm = pytest.importorskip(
-        "gptqmodel.nn_modules.qlinear.twla_gemm_triton"
-    )
+    from gptqmodel.nn_modules.qlinear.twla_cuda import narrow_rotated_activations
+
     torch.manual_seed(20261228)
     rows, columns = 512, 65537
     x = torch.randn(rows, columns, device="cuda", dtype=torch.float32)
@@ -404,7 +403,7 @@ def test_wide_column_narrowing_bounds_mask_scratch():
     x[3, columns - 1] = 1e6
 
     peak, (narrowed, wide_rows) = _peak_mib(
-        lambda: triton_gemm._narrow_rotated_activations(x), x
+        lambda: narrow_rotated_activations(x), x
     )
     expected_narrowed = x.to(torch.float16)
     expected_wide = (
@@ -415,4 +414,82 @@ def test_wide_column_narrowing_bounds_mask_scratch():
     assert torch.equal(wide_rows, expected_wide)
     assert peak <= 140, (
         f"wide-column narrowing peak {peak:.1f} MiB exceeds 140 MiB"
+    )
+
+
+@pytest.mark.parametrize("shape", [(0, 8), (4, 0), (4, 8193)])
+def test_portable_narrowing_handles_empty_and_strided_rows(shape):
+    from gptqmodel.nn_modules.qlinear.twla_cuda import narrow_rotated_activations
+
+    x = torch.randn(shape[::-1]).t()
+    if x.numel():
+        x[0, 0] = -0.0
+        x[1, 0] = 65520.0
+        x[2, -1] = -2.0**-25
+        x[3, 0] = float("nan")
+    expected = x.half()
+    flags = (expected.isinf() | (expected.eq(0) & x.ne(0))).any(dim=1)
+    actual = narrow_rotated_activations(x)
+    torch.testing.assert_close(actual, (expected, flags), rtol=0, atol=0, equal_nan=True)
+    assert actual[0].is_contiguous()
+
+
+@pytest.mark.parametrize("dev_name", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_torch_fallback_bounds_rank_one_feedback_scratch(dev_name, monkeypatch):
+    """The Torch feedback fallback must chunk its rank-one update product."""
+
+    from gptqmodel.quantization import twla as quant_twla
+    from gptqmodel.quantization.twla import twla_block_quantize
+
+    device = torch.device(dev_name)
+    rows, cols, block = 4096, 2048, 1024
+    generator = torch.Generator().manual_seed(181)
+    weight = (torch.randn(rows, cols, generator=generator) * 0.1).to(device)
+
+    # Stub E2M so the probe isolates the feedback fallback.
+    trits = torch.zeros(rows, block, dtype=torch.float32, device=device)
+    alpha = torch.zeros(rows, dtype=torch.float32, device=device)
+    mu = torch.zeros(rows, dtype=torch.float32, device=device)
+    recon = torch.zeros(rows, block, dtype=torch.float32, device=device)
+
+    def stub_e2m(weight, second_moment=None, *, iters=0, **kwargs):
+        return trits, alpha, mu, recon
+
+    monkeypatch.setattr(quant_twla, "e2m_atq", stub_e2m)
+
+    matrix = torch.randn(cols, cols, generator=generator).to(device)
+    valid_factor = torch.linalg.cholesky(
+        torch.cholesky_inverse(
+            torch.linalg.cholesky(matrix @ matrix.t() + torch.eye(cols, device=device))
+        ),
+        upper=True,
+    )
+    zero_factor = torch.zeros_like(valid_factor)
+
+    def peak_mib(factor):
+        return _peak_mib(
+            lambda: twla_block_quantize(
+                weight,
+                None,
+                factor,
+                group_size=block,
+                blocksize=block,
+                e2m_iters=0,
+                use_native_feedback=False,
+            ),
+            weight,
+            factor,
+            trits,
+            alpha,
+            mu,
+            recon,
+        )[0]
+
+    baseline = peak_mib(zero_factor)
+    bounded = peak_mib(valid_factor)
+    growth = bounded - baseline
+    # The unchunked update peaks at rows x 1023 x 4 = 16 MiB; the 8 MiB row
+    # budget keeps the added transient below 10 MiB.
+    assert growth <= 10.0, (
+        f"Torch feedback rank-one scratch grew peak by {growth:.1f} MiB"
     )

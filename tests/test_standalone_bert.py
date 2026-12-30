@@ -243,3 +243,54 @@ def test_big_bird_rejects_sparse_attention(options):
 
     with pytest.raises(ValueError, match="original_full"):
         StandaloneBert({"model_type": "big_bird", "is_decoder": True, **options})
+
+
+@pytest.mark.parametrize(
+    ("family", "tied", "bias_keys"),
+    [
+        ("data2vec-text", False, "both"),
+        ("roberta", False, "both"),
+        ("roberta", True, "both"),
+        ("roberta", True, "head"),
+        ("roberta", True, "decoder"),
+    ],
+)
+@torch.inference_mode()
+def test_roberta_checkpoint_uses_projection_bias(tmp_path, family, tied, bias_keys):
+    from safetensors.torch import save_file
+    from transformers import AutoConfig, AutoModelForCausalLM
+
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    vocab = 16
+    config = AutoConfig.for_model(
+        family, is_decoder=True, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+        num_attention_heads=2, vocab_size=vocab, max_position_embeddings=8, tie_word_embeddings=tied,
+    )
+    source = AutoModelForCausalLM.from_config(config)
+    source.lm_head.decoder.weight.zero_()
+    weights = {name: value.clone() for name, value in source.state_dict().items()}
+    expected = torch.arange(vocab, dtype=torch.float32) / vocab
+    weights["lm_head.bias"] = -expected
+    weights["lm_head.decoder.bias"] = expected
+    if bias_keys == "head":
+        weights["lm_head.bias"] = weights.pop("lm_head.decoder.bias")
+    elif bias_keys == "decoder":
+        del weights["lm_head.bias"]
+
+    dense = tmp_path / "dense"
+    dense.mkdir()
+    config.to_json_file(dense / "config.json")
+    save_file(weights, dense / "model.safetensors")
+    packed = quantize_checkpoint(dense, tmp_path / "packed", group_size=16)
+
+    model = load_checkpoint(packed)
+    embedding = model.backbone.embeddings.token_embedding
+    assert (model.lm_head.decoder.weight is embedding.weight) == tied
+    if bias_keys == "both":
+        torch.testing.assert_close(model.lm_head.bias, -expected, atol=0, rtol=0)
+    else:
+        assert model.lm_head.decoder.bias is None
+    logits = model(input_ids=torch.tensor([[3, 4]])).logits
+    torch.testing.assert_close(logits, expected.expand(1, 2, vocab), atol=0, rtol=0)

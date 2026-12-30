@@ -14,6 +14,15 @@ from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 
+_RELAXATION_CHUNK_BYTES = 16 * 1024 * 1024
+
+
+def _relaxation_chunk_rows(rows, columns, choices):
+    """Rows per eager relaxation chunk, bounding one candidate plane to 16 MiB."""
+    per_row = max(1, choices * columns * 4)
+    return max(1, min(rows, _RELAXATION_CHUNK_BYTES // per_row))
+
+
 def sampling_schedule(step, total_steps, *, temperature=(2., .5), multiplier=(10., 50.)):
     """Author training loop's linear per-update schedules, including endpoints.
 
@@ -31,11 +40,13 @@ def sampling_schedule(step, total_steps, *, temperature=(2., .5), multiplier=(10
 
 
 def relaxed_scalar_weights(logits, scales, candidates, group_index, *, uniform, temperature, multiplier,
-                           initial=None, contiguous_group_size=None):
+                           initial=None, contiguous_group_size=None, valid=None):
     """Differentiable author-form scalar relaxation with explicit random draws.
 
     Explicit draws permit matched-noise gradient comparisons without disturbing
     global RNG state. Candidates have [choices,out,in] geometry; scales [out,group].
+    ``valid`` optionally carries the per-candidate mask so the module does not
+    have to materialize a full masked copy of ``logits``.
 
     ``contiguous_group_size`` enables the segment-sum scale gradient. Supply it
     only when ``group_index`` is exactly ``arange(in)//contiguous_group_size``
@@ -47,6 +58,10 @@ def relaxed_scalar_weights(logits, scales, candidates, group_index, *, uniform, 
         raise ValueError('GSQ temperature and multiplier must be finite and positive')
     if uniform.shape != logits.shape or candidates.shape != logits.shape:
         raise ValueError('GSQ logits, candidates and uniform draws must have identical shapes')
+    if valid is not None and (
+            valid.shape != logits.shape or valid.dtype != torch.bool
+            or valid.device != logits.device):
+        raise ValueError('GSQ valid mask must be a bool tensor matching the logits')
     if not torch.isfinite(uniform).all() or (uniform < 0).any() or (uniform > 1).any():
         raise ValueError('GSQ uniform draws must be finite in [0,1]')
     if contiguous_group_size is not None:
@@ -63,7 +78,7 @@ def relaxed_scalar_weights(logits, scales, candidates, group_index, *, uniform, 
         ):
             raise ValueError('GSQ contiguous group size requires an arange group map')
     return _ScalarRelaxation.apply(logits, scales, candidates, group_index, uniform,
-                                   temperature, multiplier, initial, contiguous_group_size)
+                                   temperature, multiplier, initial, contiguous_group_size, valid)
 
 
 class _ScalarRelaxation(torch.autograd.Function):
@@ -83,48 +98,99 @@ class _ScalarRelaxation(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, logits, scales, candidates, group_index, uniform, temperature, multiplier,
-                initial, contiguous_group_size=None):
-        noise = -torch.log(-torch.log(uniform + 1e-8) + 1e-8)
-        if initial is None:
-            noise = noise.to(candidates.dtype)
-            effective_logits = logits.to(candidates.dtype)
-        else:
-            effective_logits = logits
-        compute_dtype = _ScalarRelaxation._compute_dtype(effective_logits.dtype)
-        scaled = (
-            effective_logits.to(compute_dtype)*multiplier + noise.to(compute_dtype)
-        )/temperature
-        probability = scaled.softmax(0).to(candidates.dtype)
-        expected = (probability*candidates).sum(0)
-        if initial is not None:
-            expected = initial+expected
+                initial, contiguous_group_size=None, valid=None):
+        rows, columns = logits.shape[-2:]
+        choices = logits.shape[0]
+        effective_dtype = candidates.dtype if initial is None else logits.dtype
+        compute_dtype = _ScalarRelaxation._compute_dtype(effective_dtype)
+        probability = torch.empty(logits.shape, dtype=candidates.dtype, device=logits.device)
+        expected_dtype = (
+            torch.promote_types(candidates.dtype, initial.dtype)
+            if initial is not None else candidates.dtype
+        )
+        expected = torch.empty((rows, columns), dtype=expected_dtype, device=logits.device)
+        chunk_rows = _relaxation_chunk_rows(rows, columns, choices)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            # Keep the Gumbel chain in the uniform dtype and reuse one bounded
+            # scratch plane instead of allocating a full tensor per operation.
+            noise = uniform[:, start:stop].clone()
+            noise.add_(1e-8)
+            noise.log_()
+            noise.neg_()
+            noise.add_(1e-8)
+            noise.log_()
+            noise.neg_()
+            chunk_logits = logits[:, start:stop]
+            if valid is not None:
+                chunk_logits = chunk_logits.masked_fill(~valid[:, start:stop], -torch.inf)
+            if initial is None:
+                noise = noise.to(candidates.dtype)
+                effective_logits = chunk_logits.to(candidates.dtype)
+            else:
+                effective_logits = chunk_logits
+            scaled = effective_logits.to(dtype=compute_dtype, copy=True)
+            scaled.mul_(multiplier)
+            scaled.add_(noise.to(compute_dtype))
+            scaled.div_(temperature)
+            chunk_probability = scaled.softmax(0).to(candidates.dtype)
+            probability[:, start:stop].copy_(chunk_probability)
+            chunk_expected = (chunk_probability * candidates[:, start:stop]).sum(0)
+            if initial is not None:
+                chunk_expected = initial[start:stop] + chunk_expected
+            expected[start:stop].copy_(chunk_expected)
+        output = torch.empty_like(expected)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            scale = scales[start:stop][:, group_index].to(expected.dtype)
+            output[start:stop].copy_(expected[start:stop] * scale)
         ctx.save_for_backward(probability, candidates, group_index, scales, expected)
         ctx.temperature, ctx.multiplier, ctx.logit_dtype = temperature, multiplier, logits.dtype
         ctx.contiguous_group_size = contiguous_group_size
-        return expected*scales[:, group_index].to(expected.dtype)
+        return output
 
     @staticmethod
     def backward(ctx, grad_output):
         probability, candidates, groups, scales, expected = ctx.saved_tensors
-        contribution = (grad_output*expected).to(scales.dtype)
-        if ctx.contiguous_group_size is None:
-            scale_gradient = torch.zeros_like(scales)
-            scale_gradient.scatter_add_(1, groups.unsqueeze(0).expand_as(expected), contribution)
-        else:
-            # A contiguous group map makes scatter_add_ a collision-heavy
-            # segment sum. Reshape so the reduction is one contiguous kernel.
-            scale_gradient = contribution.view(
-                contribution.shape[0], scales.shape[1], ctx.contiguous_group_size,
-            ).sum(-1)
+        rows, columns = expected.shape
+        choices = probability.shape[0]
+        logit_gradient = torch.empty(
+            probability.shape, dtype=ctx.logit_dtype, device=probability.device,
+        )
+        scale_gradient = torch.empty_like(scales)
         compute_dtype = _ScalarRelaxation._compute_dtype(expected.dtype)
-        probability = probability.to(compute_dtype)
-        output_gradient = grad_output.to(compute_dtype)*scales[:, groups].to(compute_dtype)
-        categorical_gradient = output_gradient.unsqueeze(0)*candidates.to(compute_dtype)
-        dot = (categorical_gradient*probability).sum(0, keepdim=True)
-        logit_gradient = probability*(categorical_gradient-dot)
-        logit_gradient = logit_gradient*ctx.multiplier/ctx.temperature
-        return (logit_gradient.to(ctx.logit_dtype), scale_gradient,
-                None, None, None, None, None, None, None)
+        chunk_rows = _relaxation_chunk_rows(rows, columns, choices)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            chunk_length = stop - start
+            grad = grad_output[start:stop]
+            contribution = (grad * expected[start:stop]).to(scales.dtype)
+            if ctx.contiguous_group_size is None:
+                chunk_scales = torch.zeros_like(scales[start:stop])
+                chunk_scales.scatter_add_(
+                    1, groups.unsqueeze(0).expand_as(contribution), contribution,
+                )
+            else:
+                # A contiguous group map makes scatter_add_ a collision-heavy
+                # segment sum. Reshape so the reduction is one contiguous kernel.
+                chunk_scales = contribution.view(
+                    chunk_length, scales.shape[1], ctx.contiguous_group_size,
+                ).sum(-1)
+            scale_gradient[start:stop].copy_(chunk_scales)
+            output_gradient = (
+                grad.to(compute_dtype) * scales[start:stop][:, groups].to(compute_dtype)
+            )
+            categorical = candidates[:, start:stop].to(dtype=compute_dtype, copy=True)
+            categorical.mul_(output_gradient.unsqueeze(0))
+            chunk_probability = probability[:, start:stop].to(compute_dtype)
+            dot = (categorical * chunk_probability).sum(0, keepdim=True)
+            categorical.sub_(dot)
+            categorical.mul_(chunk_probability)
+            categorical.mul_(ctx.multiplier)
+            categorical.div_(ctx.temperature)
+            logit_gradient[:, start:stop].copy_(categorical)
+        return (logit_gradient, scale_gradient,
+                None, None, None, None, None, None, None, None)
 
 
 class GSQLion(torch.optim.Optimizer):
@@ -254,7 +320,8 @@ def projection_bits_for_budget(param_counts, targets, *, low=2, high=3):
     return plan
 
 
-def scalar_training_candidates(weight, scales, group_size, *, bits, std=.01, strength=6., noise):
+def scalar_training_candidates(weight, scales, group_size, *, bits, std=.01, strength=6., noise,
+                               logits_dtype=None):
     """Prepare the pinned author's W2 or W3/W4 initialization with explicit noise.
 
     ``weight`` is the already quantized initializer, not the dense teacher.
@@ -270,25 +337,86 @@ def scalar_training_candidates(weight, scales, group_size, *, bits, std=.01, str
     if (scales.shape != (rows, (columns+group_size-1)//group_size) or scales.device != weight.device
             or not torch.isfinite(scales).all() or (scales == 0).any()):
         raise ValueError('GSQ initializer requires matching nonzero finite scales')
-    initial = weight / scales[:, groups]
-    if bits == 2:
-        levels = torch.arange(-2, 2, dtype=weight.dtype, device=weight.device)[:, None, None]
-        candidates = levels.expand(4, rows, columns)
-        valid = torch.ones_like(candidates, dtype=torch.bool)
-        prior = -.5*(initial.unsqueeze(0)-candidates).square()
-        prior = prior-prior.mean(0, keepdim=True)
-    else:
-        shifts = torch.arange(-2, 3, dtype=weight.dtype, device=weight.device)[:, None, None]
-        candidates = initial.unsqueeze(0)+shifts
-        valid = (candidates >= -(2**(bits-1))) & (candidates <= 2**(bits-1)-1)
-        if not valid.any(0).all():
-            raise ValueError('GSQ initializer is outside the signed scalar grid')
-        prior = (-.5*shifts.square()).expand_as(candidates)
-        prior = prior-(prior*valid).sum(0, keepdim=True)/valid.sum(0, keepdim=True)
-    if noise.shape != candidates.shape or noise.device != weight.device or not torch.isfinite(noise).all():
+    choices = 4 if bits == 2 else 5
+    if (noise.shape != (choices, rows, columns) or noise.device != weight.device
+            or not torch.isfinite(noise).all()):
         raise ValueError('GSQ initializer noise must match candidate geometry and be finite')
+    if logits_dtype is not None and not isinstance(logits_dtype, torch.dtype):
+        raise TypeError('GSQ initializer logits dtype must be a torch dtype')
+    with torch.no_grad():
+        if bits == 2:
+            levels = torch.arange(-2, 2, dtype=weight.dtype, device=weight.device)
+            candidates = levels[:, None, None].expand(4, rows, columns)
+            valid = torch.ones_like(candidates, dtype=torch.bool)
+            initial_dtype = torch.promote_types(weight.dtype, scales.dtype)
+            prior_dtype = torch.promote_types(initial_dtype, candidates.dtype)
+            work_dtype = torch.promote_types(noise.dtype, prior_dtype)
+            target_dtype = work_dtype if logits_dtype is None else logits_dtype
+            logits = torch.empty_like(noise, dtype=target_dtype)
+            chunk_rows = _relaxation_chunk_rows(rows, columns, choices)
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                chunk_initial = (
+                    weight[start:stop] / scales[start:stop][:, groups]
+                )
+                prior = torch.empty(
+                    (4, stop-start, columns), dtype=prior_dtype, device=weight.device,
+                )
+                for choice in range(4):
+                    torch.sub(chunk_initial, levels[choice], out=prior[choice])
+                    prior[choice].square_()
+                    prior[choice].mul_(-.5)
+                prior.sub_(prior.mean(0, keepdim=True))
+                prior.mul_(strength)
+                prior = noise[:, start:stop] + prior
+                prior.mul_(std)
+                logits[:, start:stop].copy_(prior)
+            stored_initial = None
+        else:
+            candidates = torch.empty(
+                (5, rows, columns), dtype=torch.promote_types(weight.dtype, scales.dtype),
+                device=weight.device,
+            )
+            valid = torch.empty(candidates.shape, dtype=torch.bool, device=candidates.device)
+            stored_initial = torch.empty_like(weight, dtype=candidates.dtype)
+            shifts = torch.arange(-2, 3, dtype=weight.dtype, device=weight.device)
+            low, high = -(2**(bits-1)), 2**(bits-1)-1
+            prior_dtype = weight.dtype
+            work_dtype = torch.promote_types(noise.dtype, prior_dtype)
+            target_dtype = work_dtype if logits_dtype is None else logits_dtype
+            logits = torch.empty_like(noise, dtype=target_dtype)
+            prior_values = -.5*shifts.square()
+            chunk_rows = _relaxation_chunk_rows(rows, columns, choices)
+            for start in range(0, rows, chunk_rows):
+                stop = min(rows, start + chunk_rows)
+                chunk_initial = weight[start:stop] / scales[start:stop][:, groups]
+                stored_initial[start:stop].copy_(chunk_initial)
+                chunk_candidates = chunk_initial.unsqueeze(0) + shifts[:, None, None]
+                candidates[:, start:stop].copy_(chunk_candidates)
+                chunk_valid = torch.empty(
+                    chunk_candidates.shape, dtype=torch.bool, device=weight.device,
+                )
+                for choice in range(5):
+                    chunk_valid[choice].copy_(chunk_candidates[choice] >= low)
+                    chunk_valid[choice].logical_and_(chunk_candidates[choice] <= high)
+                if not chunk_valid.any(0).all():
+                    raise ValueError('GSQ initializer is outside the signed scalar grid')
+                valid[:, start:stop].copy_(chunk_valid)
+                weighted = torch.zeros(
+                    (stop-start, columns), dtype=prior_values.dtype, device=weight.device,
+                )
+                for choice in range(5):
+                    weighted.add_(prior_values[choice] * chunk_valid[choice])
+                mean = weighted / chunk_valid.sum(0)
+                for choice in range(5):
+                    prior = prior_values[choice] - mean
+                    prior.mul_(strength)
+                    prior = noise[choice, start:stop] + prior
+                    prior.mul_(std)
+                    logits[choice, start:stop].copy_(prior)
     return {'candidates': candidates.detach(), 'valid': valid, 'group_index': groups,
-                'logits': (std*(noise+prior*strength)).detach(), 'scales': scales.float().detach().clone()}
+            'logits': logits.detach(), 'scales': scales.float().detach().clone(),
+            'initial': stored_initial}
 
 
 class GSQScalarTrainingModule(torch.nn.Module):
@@ -301,11 +429,12 @@ class GSQScalarTrainingModule(torch.nn.Module):
     def __init__(self, weight, scales, group_size, *, bits, noise, std=.01, strength=6., logits_dtype=None):
         super().__init__()
         self.group_size = group_size
+        target_dtype = logits_dtype or weight.dtype
         prepared = scalar_training_candidates(weight, scales, group_size, bits=bits,
-                                               noise=noise, std=std, strength=strength)
-        self.register_buffer('initial', None if bits == 2 else
-                             (weight/scales[:, prepared['group_index']]).detach().clone())
-        self.logits = torch.nn.Parameter(prepared['logits'].to(logits_dtype or weight.dtype))
+                                               noise=noise, std=std, strength=strength,
+                                               logits_dtype=target_dtype)
+        self.register_buffer('initial', prepared['initial'])
+        self.logits = torch.nn.Parameter(prepared['logits'])
         self.scales = torch.nn.Parameter(prepared['scales'])
         for name in ('candidates', 'valid', 'group_index'):
             self.register_buffer(name, prepared[name])
@@ -319,7 +448,6 @@ class GSQScalarTrainingModule(torch.nn.Module):
                 self.group_size, temperature, multiplier)
             if fast is not None:
                 return fast
-        masked = self.logits.masked_fill(~self.valid, -torch.inf)
         candidates = self.candidates
         if self.initial is not None:
             candidates = torch.arange(-2, 3, device=candidates.device, dtype=candidates.dtype)[:, None, None]
@@ -331,9 +459,10 @@ class GSQScalarTrainingModule(torch.nn.Module):
             if self.group_index.shape[0] == self.candidates.shape[-1]
             and self.group_index.shape[0] % self.group_size == 0 else None
         )
-        return relaxed_scalar_weights(masked, self.scales, candidates, self.group_index,
+        return relaxed_scalar_weights(self.logits, self.scales, candidates, self.group_index,
                                       uniform=uniform, temperature=temperature, multiplier=multiplier,
-                                      initial=self.initial, contiguous_group_size=contiguous)
+                                      initial=self.initial, contiguous_group_size=contiguous,
+                                      valid=self.valid)
 
     @torch.no_grad()
     def hard_weight(self):

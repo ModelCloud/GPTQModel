@@ -62,7 +62,7 @@ class _HymbaAttn(nn.Module):
         super().__init__()
         self.width = width
         self.value_width = config["mamba_width"] // heads
-        self.groups = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.dropout = config.get("attention_dropout", 0.0)
         norm = config.get("kq_norm")
         self.q_norm = self.k_norm = nn.Identity()
@@ -84,7 +84,7 @@ class _HymbaAttn(nn.Module):
             shared = step.update_kv(index, key, value)
         key, value, start = shared
         attended = F.scaled_dot_product_attention(
-            query, repeat_kv(key, self.groups), repeat_kv(value, self.groups),
+            query, repeat_kv(key, self.kv_groups), repeat_kv(value, self.kv_groups),
             attn_mask=step.attn_mask(start, window), dropout_p=self.dropout if self.training else 0.0,
         )
         return attended.transpose(1, 2).flatten(2), shared
@@ -199,7 +199,7 @@ class StandaloneHymba(_StandaloneDecoder):
     def __init__(self, config):
         config = {
             "hidden_size": 4096, "vocab": 65536, "intermediate_size": 14336, "layers_hidden": 32,
-            "attn_heads": 32, "key_value_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
+            "attn_heads": 32, "kv_heads": 8, "mamba_d_state": 16, "mamba_d_conv": 4,
             "rms_norm_eps": 1e-6, "mamba_dt_rank": "auto", "mamba_expand": 2, "mamba_conv_bias": True,
             "experts": 16, "experts_per_token": 2, "max_position_embeddings": 262144,
             **config,
@@ -208,7 +208,7 @@ class StandaloneHymba(_StandaloneDecoder):
         heads = _positive_int(config["attn_heads"], "attn_heads")
         depth = _positive_int(config["layers_hidden"], "layers_hidden")
         width = int(_positive_float(config["mamba_expand"], "mamba_expand") * hidden)
-        config["key_value_heads"] = config["key_value_heads"] or heads
+        config["kv_heads"] = config["kv_heads"] or heads
         if width < heads or hidden % heads or width % heads:
             raise ValueError("Hymba attention heads must divide both hidden and Mamba widths")
         if (

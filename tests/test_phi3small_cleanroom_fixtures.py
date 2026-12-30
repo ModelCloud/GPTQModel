@@ -585,7 +585,7 @@ def test_public_package_exports_and_config_defaults():
     )
     config = Phi3SmallConfig.from_dict(released)
     assert config.model_type == "phi3small"
-    assert (config.vocab, config.layers_hidden, config.attn_heads, config.key_value_heads) == (
+    assert (config.vocab, config.layers_hidden, config.attn_heads, config.kv_heads) == (
         100352, 32, 32, 8
     )
     assert config.head_dim == 128

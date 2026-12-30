@@ -77,7 +77,7 @@ class _BltAttn(_Attn):
         dropout = self.dropout if self.training else 0.0
         if self.attn_implementation == "eager":
             context, _ = eager_gqa(
-                query, key, value, mask, self.scale, self.repeats, dropout, self.training,
+                query, key, value, mask, self.scale, self.kv_groups, dropout, self.training,
             )
             return context.transpose(1, 2)
         return F.scaled_dot_product_attention(
@@ -88,7 +88,7 @@ class _BltAttn(_Attn):
             is_causal=self.is_causal and mask is None and query.shape[2] > 1,
             scale=self.scale,
             dropout_p=dropout,
-            enable_gqa=self.repeats != 1,
+            enable_gqa=self.kv_groups != 1,
         )
 
 
@@ -98,7 +98,7 @@ class _Blocks(nn.Module):
         self.dropout = config.get("dropout", 0.0)
         self.width = _positive_int(config["hidden_size"], "BLT hidden_size")
         self.attn_heads = _positive_int(config["attn_heads"], "BLT num_attention_heads")
-        self.kv_heads = config.get("key_value_heads")
+        self.kv_heads = config.get("kv_heads")
         self.kv_heads = self.attn_heads if self.kv_heads is None else _positive_int(self.kv_heads, "BLT num_key_value_heads")
         self.head_dim = config.get("head_dim") or self.width // self.attn_heads
         if self.width % self.attn_heads or self.attn_heads % self.kv_heads or self.head_dim < 2 or self.head_dim % 2:
@@ -125,7 +125,7 @@ class _CrossAttn(nn.Module):
         self.attn_implementation = attn_implementation
         self.dropout = dropout
         self.head_dim = width // heads
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.q = nn.Linear(width, width, bias=False)
         self.k = nn.Linear(width, self.head_dim * kv_heads, bias=False)
         self.v = nn.Linear(width, self.head_dim * kv_heads, bias=False)
@@ -144,12 +144,12 @@ class _CrossAttn(nn.Module):
         dropout = self.dropout if self.training else 0.0
         if self.attn_implementation == "eager":
             context, _ = eager_gqa(
-                query, key, value, mask, self.head_dim**-0.5, self.repeats, dropout, self.training,
+                query, key, value, mask, self.head_dim**-0.5, self.kv_groups, dropout, self.training,
             )
             attn = context.transpose(1, 2)
         else:
             attn = F.scaled_dot_product_attention(
-                query, repeat_kv(key, self.repeats), repeat_kv(value, self.repeats),
+                query, repeat_kv(key, self.kv_groups), repeat_kv(value, self.kv_groups),
                 attn_mask=mask, dropout_p=dropout,
             )
         return inputs + self.out(attn.transpose(1, 2).flatten(-2))

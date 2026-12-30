@@ -32,7 +32,7 @@ class PrefixEncoder(torch.nn.Module):
         self.prefix_projection = config.prefix_projection
         if self.prefix_projection:
             # Use a two-layer MLP to encode the prefix
-            kv_size = config.layers_hidden * config.kv_channels * config.key_value_heads * 2
+            kv_size = config.layers_hidden * config.kv_channels * config.kv_heads * 2
             self.embedding = torch.nn.Embedding(config.pre_seq_len, kv_size)
             self.trans = torch.nn.Sequential(
                 torch.nn.Linear(kv_size, config.hidden_size),
@@ -41,7 +41,7 @@ class PrefixEncoder(torch.nn.Module):
             )
         else:
             self.embedding = torch.nn.Embedding(config.pre_seq_len,
-                                                config.layers_hidden * config.kv_channels * config.key_value_heads * 2)
+                                                config.layers_hidden * config.kv_channels * config.kv_heads * 2)
 
     def forward(self, prefix: torch.Tensor):
         if self.prefix_projection:
@@ -206,7 +206,7 @@ class SelfAttn(torch.nn.Module):
         self.multi_query_attn = config.multi_query_attention
         self.qkv_hidden_size = 3 * self.projection_size
         if self.multi_query_attn:
-            self.key_value_heads = config.multi_query_group_num
+            self.kv_heads = config.multi_query_group_num
             self.qkv_hidden_size = (
                     self.projection_size + 2 * self.head_dim * config.multi_query_group_num
             )
@@ -241,8 +241,8 @@ class SelfAttn(torch.nn.Module):
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(
                 [
                     self.attn_heads * self.head_dim,
-                    self.key_value_heads * self.head_dim,
-                    self.key_value_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
                 ],
                 dim=-1,
             )
@@ -250,11 +250,11 @@ class SelfAttn(torch.nn.Module):
                 query_layer.size()[:-1] + (self.attn_heads, self.head_dim)
             )
             key_layer = key_layer.view(
-                key_layer.size()[:-1] + (self.key_value_heads, self.head_dim)
+                key_layer.size()[:-1] + (self.kv_heads, self.head_dim)
             )
             value_layer = value_layer.view(
                 value_layer.size()[:-1]
-                + (self.key_value_heads, self.head_dim)
+                + (self.kv_heads, self.head_dim)
             )
         else:
             new_tensor_shape = mixed_x_layer.size()[:-1] + \
@@ -280,14 +280,14 @@ class SelfAttn(torch.nn.Module):
         if self.multi_query_attn:
             key_layer = key_layer.unsqueeze(-2)
             key_layer = key_layer.expand(
-                -1, -1, -1, self.attn_heads // self.key_value_heads, -1
+                -1, -1, -1, self.attn_heads // self.kv_heads, -1
             )
             key_layer = key_layer.contiguous().view(
                 key_layer.size()[:2] + (self.attn_heads, self.head_dim)
             )
             value_layer = value_layer.unsqueeze(-2)
             value_layer = value_layer.expand(
-                -1, -1, -1, self.attn_heads // self.key_value_heads, -1
+                -1, -1, -1, self.attn_heads // self.kv_heads, -1
             )
             value_layer = value_layer.contiguous().view(
                 value_layer.size()[:2] + (self.attn_heads, self.head_dim)

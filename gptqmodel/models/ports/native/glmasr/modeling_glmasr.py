@@ -33,8 +33,8 @@ class GlmAsrAttn(nn.Module):
         width = config.hidden_size
         self.config = config
         self.head_dim = width // config.attn_heads
-        kv_width = config.key_value_heads * self.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        kv_width = config.kv_heads * self.head_dim
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = False
         self.q = nn.Linear(width, width)

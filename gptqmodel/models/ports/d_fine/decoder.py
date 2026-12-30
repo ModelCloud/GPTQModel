@@ -27,10 +27,10 @@ class RegressionHead(nn.Module):
 class DFineCrossAttn(nn.Module):
     def __init__(self, config, *, fixed_points=None):
         super().__init__()
-        self.heads = config.decoder_attention_heads
+        self.attn_heads = config.decoder_attention_heads
         self.sample_counts = config.decoder_points
         self.offset_scale = config.decoder_offset_scale
-        total_points = self.heads * sum(self.sample_counts)
+        total_points = self.attn_heads * sum(self.sample_counts)
         self.sampling_offsets = nn.Linear(config.hidden_size, 2 * total_points)
         self.sampling_weights = nn.Linear(config.hidden_size, total_points)
         self.fixed_points = fixed_points
@@ -40,8 +40,8 @@ class DFineCrossAttn(nn.Module):
             ))
 
     def forward(self, state, memory, boxes, spatial_shapes):
-        offsets = self.sampling_offsets(state).unflatten(-1, (self.heads, -1, 2))
-        weights = self.sampling_weights(state).unflatten(-1, (self.heads, -1)).softmax(-1)
+        offsets = self.sampling_offsets(state).unflatten(-1, (self.attn_heads, -1, 2))
+        weights = self.sampling_weights(state).unflatten(-1, (self.attn_heads, -1)).softmax(-1)
         if self.fixed_points is None:
             offsets = offsets * self.num_points_scale.to(state)[None, None, None, :, None]
         else:
@@ -49,7 +49,7 @@ class DFineCrossAttn(nn.Module):
         region = boxes[..., None, None, 2:] * self.offset_scale
         positions = boxes[..., None, None, :2] + offsets * region
         return deformable_bilinear_sample(
-            memory.unflatten(-1, (self.heads, -1)), spatial_shapes, positions, weights, self.sample_counts,
+            memory.unflatten(-1, (self.attn_heads, -1)), spatial_shapes, positions, weights, self.sample_counts,
         )
 
 

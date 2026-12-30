@@ -17,19 +17,19 @@ class TextAttn(nn.Module):
     def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
         width = config["d_model"]
-        self.heads = config["num_heads"]
-        self.dim = config["d_kv"]
+        self.attn_heads = config["num_heads"]
+        self.head_dim = config["d_kv"]
         self.attn_implementation = attn_implementation
         self.dropout = config.get("dropout_rate", 0.0)
         self.is_causal = False
-        inner = self.heads * self.dim
+        inner = self.attn_heads * self.head_dim
         self.q = nn.Linear(width, inner, bias=False)
         self.k = nn.Linear(width, inner, bias=False)
         self.v = nn.Linear(width, inner, bias=False)
         self.out = nn.Linear(inner, width, bias=False)
 
     def forward(self, x, bias):
-        views = [p(x).unflatten(-1, (self.heads, self.dim)).transpose(1, 2) for p in (self.q, self.k, self.v)]
+        views = [p(x).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2) for p in (self.q, self.k, self.v)]
         attend = ALL_ATTN_FUNCTIONS.get_interface(self.attn_implementation, encoder_eager_attn)
         context, _ = attend(
             self, *views, None, scaling=1.0, dropout=self.dropout if self.training else 0.0,

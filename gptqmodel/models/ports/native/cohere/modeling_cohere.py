@@ -67,7 +67,7 @@ class CohereAttn(DenseGqaAttn):
         self.use_qk_norm = self._supports_qk_norm and config.use_qk_norm
         if self.use_qk_norm:
             self.q_norm = CohereLayerNorm((config.attn_heads, self.head_dim), config.layer_norm_eps)
-            self.k_norm = CohereLayerNorm((config.key_value_heads, self.head_dim), config.layer_norm_eps)
+            self.k_norm = CohereLayerNorm((config.kv_heads, self.head_dim), config.layer_norm_eps)
 
     @lpcd_gqa(interleaved=True)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):

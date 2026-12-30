@@ -19,7 +19,7 @@ from .zaya_legacy import normalize_zaya_legacy_config, normalize_zaya_legacy_ind
 class _CCAProjection(nn.Module):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         super().__init__()
-        self.index, self.head_dim, self.repeats = index, dim, heads // kv_heads
+        self.index, self.head_dim, self.kv_groups = index, dim, heads // kv_heads
         width, qsize, ksize = config["hidden_size"], heads * dim, kv_heads * dim
         bias = config.get("attention_bias", False)
         self.q = packed_linear(config, width, qsize, group, bias)
@@ -58,7 +58,7 @@ class _CCAProjection(nn.Module):
         mixed = causal_convolution(self.convolve, self.history, signal, cache, self.index) if self.history else self.convolve(signal)
         delta_q, delta_k = mixed.transpose(1, 2).split((query.size(-1), key.size(-1)), dim=-1)
         key = key.unflatten(-1, (-1, self.head_dim))
-        query = query.reshape(*key.shape[:-1], self.repeats, self.head_dim)
+        query = query.reshape(*key.shape[:-1], self.kv_groups, self.head_dim)
         blended = (query + key.unsqueeze(-2)) * 0.5
         q = blended.flatten(-3, -2) + delta_q.unflatten(-1, (-1, self.head_dim))
         k = blended.mean(dim=-2) + delta_k.reshape_as(key)
@@ -85,7 +85,7 @@ class _QKTemperature(nn.Module):
 class _ZayaAttn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         nn.Module.__init__(self)
-        self.index, self.head_dim, self.scale, self.repeats = index, dim, None, heads // kv_heads
+        self.index, self.head_dim, self.scale, self.kv_groups = index, dim, None, heads // kv_heads
         self.fused_qkv = _CCAProjection(config, index, heads, kv_heads, dim, group)
         self.qk_norm = _QKTemperature(dim, kv_heads)
         self.out = packed_linear(config, heads * dim, config["hidden_size"], group, config.get("attention_bias", False))
@@ -200,7 +200,7 @@ class StandaloneZaya(HybridDecoder):
             config = normalize_zaya_legacy_config(config)
         settings = {
             "vocab": 262272, "hidden_size": 2048, "layers_hidden": 40,
-            "attn_heads": 8, "key_value_heads": 2, "head_dim": 128,
+            "attn_heads": 8, "kv_heads": 2, "head_dim": 128,
             "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "router_hidden_size": 256,
             "cca_time0": 2, "cca_time1": 2, "moe_intermediate_size": 2048, "experts": 16,
             "experts_per_token": 1, "partial_rotary_factor": 0.5, "residual_in_fp32": True, **config,

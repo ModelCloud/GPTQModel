@@ -69,7 +69,7 @@ class _BeamAttn(_Attn):
         return (q.float() * positions).to(q.dtype), k
 
     def attn_context(self, x, q, k, v, mask):
-        attended, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=mask is None)
+        attended, _ = eager_gqa(q, k, v, mask, self.scale, self.kv_groups, 0.0, False, causal=mask is None)
         return beam_attn_gate(attended, self.gate(x), self.gate_bias).transpose(1, 2)
 
 
@@ -130,7 +130,7 @@ class StandaloneBeam(_GroupedExpertDecoder):
             "intermediate_size": 20480,
             "layers_hidden": 52,
             "attn_heads": 48,
-            "key_value_heads": 8,
+            "kv_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-6,
             "sliding_window": 512,

@@ -20,10 +20,10 @@ def qwen_hybrid_config(config, architectures):
     if config.get("hidden_act", "silu") != "silu" or config.get("mlp_bias"):
         raise ValueError("Qwen hybrid requires a bias-free SiLU feed-forward network")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    for name in ("vocab", "hidden_size", "attn_heads", "key_value_heads"):
+    for name in ("vocab", "hidden_size", "attn_heads", "kv_heads"):
         _positive_int(config.get(name), name)
     _positive_int(config.setdefault("head_dim", 256), "head_dim")
-    if config["attn_heads"] % config["key_value_heads"]:
+    if config["attn_heads"] % config["kv_heads"]:
         raise ValueError("Qwen hybrid requires an integral grouped query head ratio")
     count = _positive_int(config["layers_hidden"], "layers_hidden")
     if config.get("layer_types") is None:
@@ -100,7 +100,7 @@ def qwen2_audio_config(config):
         "intermediate_size": 22016,
         "layers_hidden": 32,
         "attn_heads": 32,
-        "key_value_heads": 32,
+        "kv_heads": 32,
         "vocab": 151936,
         **(config.get("text_config") or {}),
     }
@@ -156,7 +156,7 @@ def qwen2_vl_text_config(config, family):
         "intermediate_size": 29568,
         "layers_hidden": 80,
         "attn_heads": 64,
-        "key_value_heads": 8,
+        "kv_heads": 8,
         "rms_norm_eps": 1e-5,
         "vocab": 152064,
     }
@@ -276,7 +276,7 @@ def qwen3_omni_config(config):
         raise ValueError("Expected a Qwen3-Omni thinker configuration")
     text = {
         "hidden_size": 2048, "intermediate_size": 768, "layers_hidden": 48, "attn_heads": 32,
-        "key_value_heads": 4, "vocab": 152064, "head_dim": 128, "norm_topk_prob": True,
+        "kv_heads": 4, "vocab": 152064, "head_dim": 128, "norm_topk_prob": True,
         **thinker["text_config"],
     }
     if text.get("model_type") not in (None, "qwen3_omni_moe_text"):
@@ -319,7 +319,7 @@ def qwen2_moe_config(config):
     config.setdefault("experts", 60)
     config.setdefault("experts_per_token", 4)
     config.setdefault("moe_intermediate_size", 1408)
-    config.setdefault("key_value_heads", 16)
+    config.setdefault("kv_heads", 16)
     _positive_int(config.setdefault("shared_expert_intermediate_size", 5632), "shared_expert_intermediate_size")
     if config.get("layer_types") is None:
         limit = config.get("max_window_layers", 28)
@@ -359,7 +359,7 @@ def qwen3_moe_config(config):
     if type(sliding) is not bool:
         raise ValueError("use_sliding_window must be a boolean")
     config["sliding_window"] = config.get("sliding_window", 4096) if sliding else None
-    config.setdefault("key_value_heads", 4)
+    config.setdefault("kv_heads", 4)
     config.setdefault("rms_norm_eps", 1e-6)
     return config
 

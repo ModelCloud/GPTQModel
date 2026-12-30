@@ -55,7 +55,7 @@ def capture_first_layer(length, revision, local_only, head, corpus_ref, text_fil
     first = model.layers[0]
     attn = first.self_attn
     dim = attn.head_dim
-    group = attn.num_key_value_groups
+    group = attn.kv_groups
     if not 0 <= head < config.num_key_value_heads:
         raise ValueError("KV head is out of range")
 

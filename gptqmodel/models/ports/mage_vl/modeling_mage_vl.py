@@ -388,7 +388,7 @@ class MageVLVisionAttn(nn.Module):
                 f"embed_dim must be divisible by num_heads (got `embed_dim`: {self.embed_dim} and `num_heads`: {self.attn_heads})."
             )
 
-        self.num_key_value_groups = 1  # required by repeat_kv-aware eager paths
+        self.kv_groups = 1  # required by repeat_kv-aware eager paths
         self.scale = self.head_dim**-0.5
         self.scaling = self.scale  # alias expected by some attention interfaces
         self.attention_dropout = config.attention_dropout

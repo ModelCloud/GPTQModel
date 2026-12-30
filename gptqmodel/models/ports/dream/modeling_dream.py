@@ -66,8 +66,8 @@ class DreamRotaryEmbedding(Qwen2RotaryEmbedding):
 
 def dream_eager_attn_forward(module, query, key, value, attention_mask, dropout=0.0, **kwargs):
     """Pinned Dream eager attention: bool masks are keep masks and fully masked rows become zero."""
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     attn_weights = torch.matmul(query, key.transpose(2, 3)) / math.sqrt(module.head_dim)
     if attention_mask is not None:
         attention_mask = attention_mask[:, :, :, : key.shape[-2]]
@@ -92,14 +92,14 @@ class DreamAttn(nn.Module):
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.attention_dropout = config.attention_dropout
         self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=True)
-        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=True)
-        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=True)
+        self.k = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=True)
+        self.v = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=True)
         self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=False)
         # Upstream fallback for callers that replay a layer with position_ids only.
         self.rotary_emb = DreamRotaryEmbedding(config=config)

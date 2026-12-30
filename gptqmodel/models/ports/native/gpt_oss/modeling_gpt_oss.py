@@ -115,7 +115,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    groups = module.num_key_value_groups
+    groups = module.kv_groups
     scores = (query @ repeat_kv(key, groups).transpose(-1, -2)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask

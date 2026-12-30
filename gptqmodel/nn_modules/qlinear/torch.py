@@ -903,6 +903,21 @@ class TorchLinear(PackableQuantLinear):
         the same argument).  It is honoured only when every decoded weight fits
         it; otherwise the range-safe decode keeps the reduction wide (#5606).
         """
+        if (self.bits == 3 and num_itr == 1 and not self.training and not self.planar
+                and not torch.compiler.is_compiling() and self.pack_dtype == torch.int32
+                and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
+                and self.qweight.is_cuda
+                and not (torch.is_grad_enabled() and self.scales.requires_grad)):
+            from ._int3_cuda import decode
+
+            output_dtype = self._resolve_decode_dtype(dtype)
+            # Wide FP32 stores were bandwidth-bound on GB10.
+            if (output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
+                    or not self._triton_dequant_enabled):
+                decoded = decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx)
+                if decoded is not None:
+                    return decoded
+
         # Triton dequant currently handles the common single-iteration layout.
         # Multi-iteration requests (num_itr > 1) are routed to the torch path below.
         if (
@@ -1613,7 +1628,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""
-        from ..triton_utils.lora import lora16_into
+        from .lora_cuda import lora16_into
 
         adapter = self.adapter
         adapter._align_forward_dtype(x)

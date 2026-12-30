@@ -29,7 +29,7 @@ def _settings(config):
         raise ValueError("HRM-Text depth disagrees with layers_per_stack and the recurrence")
     if type(config["prefix_lm"]) is not bool or config.get("sliding_window") is not None:
         raise ValueError("HRM-Text requires full attention and a boolean prefix_lm")
-    if config.get("key_value_heads") not in (None, config["attn_heads"]):
+    if config.get("kv_heads") not in (None, config["attn_heads"]):
         raise ValueError("HRM-Text uses one key and value head per query head")
     scale = config.get("embedding_scale")
     if scale is None:

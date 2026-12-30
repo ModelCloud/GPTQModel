@@ -564,7 +564,15 @@ class AwqGemmFn(torch.autograd.Function):
                 8,
                 **({"kernel": kernel} if kernel is not None else {}),
             )
-            out = (out + fp32_bias_operand(bias, out.device)).to(dtype=x.dtype)
+            bias_addend = fp32_bias_operand(bias, out.device)
+            if bias_addend.dtype == torch.float64 and out.dtype != torch.float64:
+                # Promote the FP32 result so the stored FP64 low bits survive
+                # cancellation; the old out-of-place add kept a third plane.
+                out = out.to(torch.float64)
+            # The bias joins the complete FP32 reduction in place so no second
+            # FP32 product plane is allocated before the single output cast.
+            out.add_(bias_addend)
+            out = out.to(dtype=x.dtype)
         else:
             out = _awq_cuda_gemm_forward(
                 x_2d,

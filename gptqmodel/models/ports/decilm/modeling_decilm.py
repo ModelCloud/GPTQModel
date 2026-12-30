@@ -263,14 +263,14 @@ class DeciLMAttn(nn.Module):
         self.config, self.part, self.layer_idx = config, part, layer_idx
         self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = part["n_heads_in_group"]
-        self.num_key_value_heads = self.attn_heads // self.num_key_value_groups
+        self.kv_groups = part["n_heads_in_group"]
+        self.kv_heads = self.attn_heads // self.kv_groups
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
-        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim,
                                 bias=config.attention_bias)
-        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim,
+        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim,
                                 bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
@@ -278,8 +278,8 @@ class DeciLMAttn(nn.Module):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
         q = project(self.q, hidden_states, tp).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
-        k = project(self.k, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        v = project(self.v, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        k = project(self.k, hidden_states, tp).view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
+        v = project(self.v, hidden_states, tp).view(batch, length, self.kv_heads, self.head_dim).transpose(1, 2)
         seen = cache.get_seq_length(self.layer_idx) if cache is not None else 0
         cos, sin = rope(self.config, hidden_states, position_ids, max(seen + length, int(position_ids.max()) + 1))
         q = q * cos[:, None] + rotate_half(q) * sin[:, None]

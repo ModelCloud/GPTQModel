@@ -21,7 +21,7 @@ def test_lfm2_legacy_config_reconstructs_same_layers_and_logits():
     first = DenseLfm2(legacy)
     assert first.config["layers_hidden"] == 2 and first.config["vocab"] == 32
     assert {"num_hidden_layers", "vocab_size", "num_attention_heads", "num_key_value_heads"}.isdisjoint(first.config)
-    assert first.config["attn_heads"] == 2 and first.config["key_value_heads"] == 1
+    assert first.config["attn_heads"] == 2 and first.config["kv_heads"] == 1
     second = DenseLfm2(first.config)
     assert "intermediate_size" not in legacy
     assert first.config == second.config
@@ -135,7 +135,7 @@ def test_exaone45_normalizes_nested_checkpoint_without_mutation():
     normalized = exaone45_config(checkpoint)
     assert normalized["text_config"]["model_type"] == "exaone4"
     assert normalized["text_config"]["tie_word_embeddings"] is False
-    assert normalized["vision_config"]["key_value_heads"] == 8
+    assert normalized["vision_config"]["kv_heads"] == 8
     assert normalized["vision_config"]["rope_parameters"]["rope_theta"] == 8192
     assert exaone45_config(normalized) == normalized
     assert text["tie_word_embeddings"] is True
@@ -283,7 +283,7 @@ def test_attention_geometry_accepts_either_schema_and_preserves_opaque_fields(fa
 
     metadata = {"num_attention_heads": "vendor metadata", "num_experts": [3, 2, 1]}
     wire = {"model_type": family, head_key: 8, "num_key_value_heads": 2, "quantization_config": metadata}
-    runtime = {"model_type": family, "attn_heads": 8, "key_value_heads": 2, "quantization_config": metadata}
+    runtime = {"model_type": family, "attn_heads": 8, "kv_heads": 2, "quantization_config": metadata}
     assert model_dimensions(wire) == model_dimensions(runtime) == runtime
     assert checkpoint_dimensions(runtime, source=wire) == wire
     assert checkpoint_dimensions(runtime) == wire
@@ -299,7 +299,7 @@ def test_nested_head_schemas_preserve_effective_and_configured_counts():
                               "num_kv_heads": 8, "num_key_value_heads": 1}}
     normalized = model_dimensions(source)
     assert normalized["text_config"] == {"model_type": "falcon", "attn_heads": 8,
-                                          "configured_key_value_heads": 8, "key_value_heads": 1}
+                                          "configured_kv_heads": 8, "kv_heads": 1}
     assert normalized["vision_config"] == {"attn_heads": 4}
     assert checkpoint_dimensions(normalized) == source
 

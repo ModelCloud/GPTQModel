@@ -23,13 +23,18 @@ class DFineDetectionOutput(ModelOutput):
     enc_topk_bboxes: torch.Tensor | None = None
 
 
-def encoder_anchors(spatial_shapes, memory):
+def encoder_anchors(spatial_shapes, memory, *, quadrilateral=False):
     options = {"device": memory.device, "dtype": memory.dtype}
     levels = []
     for level, (height, width) in enumerate(spatial_shapes):
         y, x = torch.meshgrid(torch.arange(height, **options), torch.arange(width, **options), indexing="ij")
         centers = torch.stack(((x + 0.5) / width, (y + 0.5) / height), dim=-1)
         dimensions = torch.full_like(centers, 0.05 * (2 ** level))
+        if quadrilateral:
+            radius = 0.025 * (2 ** level)
+            low, high = 0.5 - radius, 0.5 + radius
+            corners = centers.new_tensor((low, low, high, low, high, high, low, high))
+            dimensions = corners.expand(height, width, -1)
         levels.append(torch.cat((centers, dimensions), dim=-1).flatten(0, 1))
     anchors = torch.cat(levels).unsqueeze(0)
     valid = ((anchors > 0.01) & (anchors < 0.99)).all(dim=-1, keepdim=True)

@@ -3,14 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 #
-# Fused W*A16 Triton GEMMs for fine-grained checkpoint formats.
+# Fused W*A16 CUDA and Triton GEMMs for fine-grained checkpoint formats.
 #
 # Both kernels decode the weight tile inside the K loop and never materialize a
 # dense weight: a 4-bit NVFP4 expert stays 4 bits wide in VRAM, and an MXFP8
 # expert stays 8 bits wide.  Activations stay in the model dtype and the dot
-# accumulates in FP32, so the kernels run on every Ampere-and-newer part with a
-# plain `tl.dot` -- no `tl.dot_scaled`, no SM100/SM120 requirement, and no
-# CUTLASS or Marlin layout permutation.
+# accumulates in FP32. Eager CUDA uses tensor cores on SM89+ for small
+# batches. Triton covers larger workloads, compile and other devices.
 #
 # NVFP4 (OCP / NVIDIA ModelOpt, `quant_algo: NVFP4`):
 #   value = e2m1(code) * e4m3(block_scale) * global_scale
@@ -33,6 +32,7 @@ from typing import Optional
 
 import torch
 
+from . import nvfp4_cuda
 from .logger import setup_logger
 from .macaq_triton import _launch_device
 from .rocm import IS_ROCM
@@ -62,15 +62,9 @@ _DEQUANT_SCRATCH_BYTES = 16 * 1024 * 1024
 
 
 def scaled_wxa16_available(device=None) -> bool:
-    """Whether the fused decode GEMM can run on ``device``.
+    """Whether NVFP4 and MXFP8 both support fused FP16/BF16 decode."""
 
-    The kernels only need a BF16/FP16 ``tl.dot`` with FP32 accumulation, so any
-    CUDA or ROCm device Triton can target qualifies. Both families are measured
-    against the Torch decode on their target hardware; the Torch path remains
-    the reference for CPU, FP32 and runtimes without Triton.
-    """
-
-    if not TRITON_AVAILABLE or not torch.cuda.is_available():
+    if not torch.cuda.is_available():
         return False
     try:
         target = torch.device("cuda" if device is None else device)
@@ -85,7 +79,12 @@ def scaled_wxa16_available(device=None) -> bool:
     if target.index is not None and not torch.compiler.is_compiling():
         if not 0 <= target.index < torch.cuda.device_count():
             return False
-    return True
+    return TRITON_AVAILABLE or (not torch.compiler.is_compiling() and nvfp4_cuda.gemm_supported(target))
+
+
+def scaled_wxa16_available_for(x: torch.Tensor) -> bool:
+    """Check the activation dtype before selecting fused expert decode."""
+    return (TRITON_AVAILABLE or x.dtype in (torch.float16, torch.bfloat16)) and scaled_wxa16_available(x.device)
 
 
 def nvfp4_w4a16_available(device=None) -> bool:
@@ -162,8 +161,9 @@ if TRITON_AVAILABLE:
     @triton_jit
     def _nvfp4_w4a16_kernel(
         a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm,
+        stride_am, stride_bn, stride_bsn, stride_cm, stride_bias,
         HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
+        WIDE: tl.constexpr, REPAIR: tl.constexpr,
         BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
@@ -172,6 +172,23 @@ if TRITON_AVAILABLE:
         offs_n = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
         m_mask = offs_m < M
         n_mask = offs_n < N
+
+        # Reuse this launch on ROCm and devices without the native wide kernel.
+        if WIDE:
+            c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+            valid = m_mask[:, None] & n_mask[None, :]
+            if REPAIR:
+                current = tl.load(c_ptrs, mask=valid, other=0.)
+                valid = valid & ~(tl.abs(current) <= 3.4028234663852886e38)
+                if tl.sum(tl.sum(valid.to(tl.int32), 1), 0) == 0:
+                    return
+            result = _nvfp4_wide_tile(
+                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+                offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
+                HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
+            )
+            tl.store(c_ptrs, result.to(c_ptr.dtype.element_ty), mask=valid)
+            return
 
         offs_ka = tl.arange(0, BLOCK_K)
         offs_kb = tl.arange(0, BLOCK_K // 2)
@@ -214,52 +231,6 @@ if TRITON_AVAILABLE:
             ).to(tl.float32)
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
-
-    @triton_jit
-    def _nvfp4_wide_bias_kernel(
-        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm,
-        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
-        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-        offs_m = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
-        offs_n = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-        result = _nvfp4_wide_tile(
-            a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
-            offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
-            HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
-        )
-        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-        tl.store(
-            c_ptrs,
-            result.to(c_ptr.dtype.element_ty),
-            mask=m_mask[:, None] & n_mask[None, :],
-        )
-
-    @triton_jit
-    def _nvfp4_repair_portable_tile(
-        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm, stride_bias,
-        HAS_BIAS: tl.constexpr, BLOCK_N: tl.constexpr,
-    ):
-        offs_m = tl.program_id(0).to(tl.int64) + tl.arange(0, 1)
-        offs_n = tl.program_id(1).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
-        n_mask = offs_n < N
-        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-        current = tl.load(c_ptrs, mask=n_mask[None, :], other=0.0)
-        invalid = ~(tl.abs(current) <= 3.4028234663852886e38)
-        if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
-            result = _nvfp4_wide_tile(
-                a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
-                offs_m, offs_n, offs_m >= 0, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
-                HAS_BIAS, True, 1, BLOCK_N,
-            )
-            tl.store(c_ptrs, result, mask=invalid & n_mask[None, :])
-
 
     @triton_jit
     def _decode_e8m0(byte):
@@ -553,11 +524,26 @@ def nvfp4_w4a16_linear(
     decode scale byte 0 as byte 1. ModelOpt callers use raw E4M3 semantics.
     """
 
-    if not TRITON_AVAILABLE:
+    rows = x.numel() // x.shape[-1]
+    wide_bias = bias is not None and bias.dtype == torch.float64
+    native_wide = (
+        wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16, torch.float32)
+        and not torch.compiler.is_compiling() and nvfp4_cuda.supported(x.device)
+    )
+    # One warp handles a 16x16 output tile. Larger prefills benefit from
+    # Triton's multi-warp weight reuse when that backend is installed.
+    gemm = (
+        not wide_bias and (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
+        and not torch.compiler.is_compiling()
+        and (not TRITON_AVAILABLE or (
+            rows <= 16 and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+        ))
+        and nvfp4_cuda.gemm_supported(x.device)
+    )
+    if not TRITON_AVAILABLE and not (native_wide or gemm):
         raise RuntimeError("NVFP4: Triton is not available.")
     if w_packed.dtype != torch.uint8 or w_packed.ndim != 2:
         raise ValueError("NVFP4: packed weights must be a 2-D uint8 tensor.")
-    rows = x.numel() // x.shape[-1]
     k = w_packed.shape[1] * 2
     if x.shape[-1] != k:
         raise ValueError(f"NVFP4: activation width {x.shape[-1]} does not match K={k}.")
@@ -625,29 +611,21 @@ def nvfp4_w4a16_linear(
         bias_tensor = bias
     else:
         bias_tensor = bias.contiguous()
-    if bias is not None and bias.dtype == torch.float64:
-        # Keep the whole reduction and bias add in FP64 so the low bits of a
-        # cancelling wide bias survive. The FP64 tile is narrower to keep the
-        # accumulator out of register spills.
-        block_m = min(block_m, 16)
-        block_n = min(block_n, 32)
-        grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
-        with _launch_device(x.device):
-            _nvfp4_wide_bias_kernel[grid](
-                x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
-                x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
-                HAS_BIAS=True,
-                CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
-                BLOCK_M=block_m, BLOCK_N=block_n,
-                num_warps=num_warps, num_stages=num_stages,
-            )
+    if native_wide or gemm:
+        nvfp4_cuda.linear(
+            x2, weight, scales, global_scale_tensor, bias_tensor if bias is not None else None, out,
+            repair=False, gemm=gemm, clamp=clamp_zero_block_scales,
+        )
     else:
+        if wide_bias:
+            block_m = min(block_m, 16)
+            block_n = min(block_n, 32)
         grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
         with _launch_device(x.device):
             _nvfp4_w4a16_kernel[grid](
                 x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
-                x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
-                HAS_BIAS=bias is not None,
+                x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0), 1,
+                HAS_BIAS=bias is not None, WIDE=wide_bias, REPAIR=False,
                 CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
                 BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
                 num_warps=num_warps, num_stages=num_stages,
@@ -663,13 +641,17 @@ def nvfp4_repair_portable_range(
     n, k = w_packed.shape[0], x.shape[-1]
     x2 = x.reshape(-1, k).contiguous()
     output2 = output.reshape(-1, n)
+    if not torch.compiler.is_compiling() and nvfp4_cuda.supported(x.device):
+        nvfp4_cuda.wide(x2, w_packed, w_scales, global_scale, bias, output2, repair=True, clamp=True)
+        return
     block_n = 64
     with _launch_device(x.device):
-        _nvfp4_repair_portable_tile[(x2.shape[0], triton.cdiv(n, block_n))](
+        _nvfp4_w4a16_kernel[(x2.shape[0], triton.cdiv(n, block_n))](
             x2, w_packed, w_scales, output2, bias if bias is not None else output2, global_scale,
-            n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
+            x2.shape[0], n, k, x2.stride(0), w_packed.stride(0), w_scales.stride(0), output2.stride(0),
             bias.stride(0) if bias is not None else 0,
-            HAS_BIAS=bias is not None, BLOCK_N=block_n, num_warps=2,
+            HAS_BIAS=bias is not None, CLAMP_ZERO_BLOCK_SCALES=True, WIDE=True, REPAIR=True,
+            BLOCK_M=1, BLOCK_N=block_n, BLOCK_K=16, num_warps=2,
         )
 
 
@@ -688,11 +670,23 @@ def mxfp8_w8a16_linear(
 ) -> torch.Tensor:
     """``x @ W^T`` for an MXFP8 ``W`` with full-precision ``x``."""
 
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MXFP8: Triton is not available.")
     if weight.ndim != 2:
         raise ValueError("MXFP8: weights must be a 2-D tensor.")
     rows = x.numel() // x.shape[-1]
+    # On GB10 native decode wins through 32 MiB of E4M3 weights. Larger
+    # weights and prefill benefit from Triton's multi-warp reuse.
+    gemm = (
+        (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
+        and (bias is None or bias.dtype in (torch.float16, torch.bfloat16, torch.float32))
+        and not torch.compiler.is_compiling()
+        and (not TRITON_AVAILABLE or (
+            rows <= 16 and weight.numel() <= 32 * 1024 * 1024
+            and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+        ))
+        and nvfp4_cuda.gemm_supported(x.device)
+    )
+    if not TRITON_AVAILABLE and not gemm:
+        raise RuntimeError("MXFP8: Triton is not available.")
     k = weight.shape[1]
     if x.shape[-1] != k:
         raise ValueError(f"MXFP8: activation width {x.shape[-1]} does not match K={k}.")
@@ -709,6 +703,10 @@ def mxfp8_w8a16_linear(
     raw = weight.view(torch.uint8).contiguous()
     scales = w_scales.view(torch.uint8).contiguous()
     n = raw.shape[0]
+    if gemm:
+        out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
+        nvfp4_cuda.linear(x2, raw, scales, None, bias, out, repair=False, clamp=False, gemm=True, mxfp8=True)
+        return out.reshape(*lead, n)
 
     default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
     block_m = block_m or default_m
@@ -747,4 +745,5 @@ __all__ = [
     "nvfp4_w4a16_available",
     "nvfp4_w4a16_linear",
     "scaled_wxa16_available",
+    "scaled_wxa16_available_for",
 ]

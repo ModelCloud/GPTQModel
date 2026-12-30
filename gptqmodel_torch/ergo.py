@@ -24,7 +24,7 @@ class _ErgoAttn(_Attn):
             raise ValueError("Ergo query heads must span the hidden width")
         self.index = index
         self.head_dim = head_dim
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.scale = None
         self.widths = tuple(n * head_dim for n in (heads, kv_heads, kv_heads))
         self.local = config["layer_types"][index] == "sliding_attention"
@@ -123,7 +123,7 @@ class StandaloneErgo(_StandaloneDecoder):
 
     def __init__(self, config):
         options = {
-            "vocab": 262144, "hidden_size": 8192, "attn_heads": 64, "key_value_heads": 8,
+            "vocab": 262144, "hidden_size": 8192, "attn_heads": 64, "kv_heads": 8,
             "layers_hidden": 64, "dense_blocks": 1, "first_dense_intermediate_size": 32768,
             "moe_intermediate_size": 4096, "shared_intermediate_size": 8192, "experts": 256,
             "experts_per_token": 8, "moe_routed_scaling_factor": 8**0.5, "rms_norm_eps": 1e-12,

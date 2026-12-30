@@ -54,21 +54,73 @@ def _peak_allocated_delta(call):
     return peak, result
 
 
-def test_blocked_inverse_reuses_output_for_merge_workspace(device):
+@pytest.mark.parametrize("out_mode", ["preallocated", "alias", "allocated"])
+def test_blocked_inverse_uses_output_for_inverse_workspace(device, out_mode):
     order = 2048
-    factor = torch.eye(order, device=device)
-    output = torch.empty_like(factor)
-    assert cholesky_inverse_supported(factor, out=output)
-
-    cholesky_inverse(factor, out=output)  # Build the extension before measuring.
-    peak, result = _peak_allocated_delta(lambda: cholesky_inverse(factor, out=output))
-    assert result is output
+    source = torch.eye(order, device=device)
+    if out_mode == "preallocated":
+        factor = source
+        output = torch.empty_like(source)
+        assert cholesky_inverse_supported(factor, out=output)
+        warm_factor = source.clone()
+        cholesky_inverse(warm_factor, out=torch.empty_like(source))  # Build the extension first.
+        peak, result = _peak_allocated_delta(lambda: cholesky_inverse(factor, out=output))
+        assert result is output
+    elif out_mode == "alias":
+        warm_factor = source.clone()
+        cholesky_inverse(warm_factor, out=torch.empty_like(source))
+        factor = source.clone()
+        assert cholesky_inverse_supported(factor, out=factor)
+        peak, result = _peak_allocated_delta(lambda: cholesky_inverse(factor, out=factor))
+        assert result is factor
+    else:
+        warm_factor = source.clone()
+        cholesky_inverse(warm_factor)
+        factor = source.clone()
+        peak, result = _peak_allocated_delta(lambda: cholesky_inverse(factor))
+        assert result is not factor
 
     inverse_bytes = order * order * factor.element_size()
-    assert peak <= inverse_bytes + 1024 * 1024, (
-        f"cholesky_inverse retained {peak / 1024 / 1024:.2f} MiB while the "
-        f"inverse workspace alone is {inverse_bytes / 1024 / 1024:.2f} MiB"
+    if out_mode == "allocated":
+        # The result itself is the only large allocation; the inverse
+        # workspace is reused inside that output buffer.
+        limit = inverse_bytes + 1024 * 1024
+    else:
+        # No full-size workspace: only the tiny Gram diagonal vector remains.
+        limit = 1024 * 1024
+    assert peak <= limit, (
+        f"cholesky_inverse retained {peak / 1024 / 1024:.2f} MiB "
+        f"for out_mode={out_mode}, above the {limit / 1024 / 1024:.2f} MiB bound"
     )
+
+
+@pytest.mark.parametrize("order", [144, 1024, 2048])
+def test_inplace_gram_matches_fallback_bitwise(device, order):
+    factor = _factor(device, order)
+    expected = cholesky_inverse(factor)
+
+    # A contiguous row-major upper factor aliased with its output selects the
+    # separate-workspace Gram path.
+    fallback = factor.mT.clone()
+    assert fallback.stride() == (order, 1)
+    actual = cholesky_inverse(fallback, upper=True, out=fallback)
+    assert actual is fallback
+    assert torch.equal(actual, expected)
+
+    # A fresh output with a contiguous row-major upper factor keeps the
+    # factor intact and matches the other output-workspace paths.
+    upper = factor.mT.clone()
+    untouched = upper.clone()
+    result = cholesky_inverse(upper, upper=True)
+    assert torch.equal(result, expected)
+    assert torch.equal(upper, untouched)
+
+    # A lower row-major factor aliased with its output reuses the output
+    # buffer as the inverse workspace and mirrors the in-place Gram result.
+    aliased = factor.clone()
+    alias_result = cholesky_inverse(aliased, out=aliased)
+    assert alias_result is aliased
+    assert torch.equal(alias_result, expected)
 
 
 @pytest.mark.parametrize("n", [16, 47, 63, 144, 176, 224, 256, 272, 288, 768, 1008, 1184, 1568, 4096], indirect=True)

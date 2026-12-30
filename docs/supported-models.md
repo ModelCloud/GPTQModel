@@ -163,13 +163,13 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting), [HuBERT audio classification](#hubert-audio-classification) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| UniSpeech-SAT CTC | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -207,6 +207,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
+| [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -219,6 +220,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
+| [SAM 2.1 Hiera Tiny](#sam-21-hiera-tiny) | `sam2_video` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -227,7 +229,10 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
+| [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
+| [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -240,6 +245,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
 | [PP-DocLayoutV2](#pp-doclayoutv2) | `pp_doclayout_v2` |
 | [PP-DocLayoutV3](#pp-doclayoutv3) | `pp_doclayout_v3` |
+| [PP-DocLayoutV4](#pp-doclayoutv4) | `pp_doclayout_v4` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -297,8 +303,8 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc) | `wavlm` |
-| Whisper audio-to-text and standalone decoder | `whisper` |
+| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
+| Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
@@ -345,7 +351,7 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
-| Whisper | Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
+| Whisper | Use `WhisperForAudioClassification` for language identification. Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
 | MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
 | Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
@@ -1116,6 +1122,23 @@ flowchart LR
     D --> F[Class token and patch mean] --> G[Dense classifier]
 ```
 
+### Swin2SR Lightweight
+
+[Swin2SR Lightweight ×2](https://huggingface.co/caidas/swin2SR-lightweight-x2-64/tree/07e8e61492ce6daf4f34c651622960faf110c17f)
+doubles both dimensions of an RGB image. Load it with
+`model = GPTQModel.load("caidas/swin2SR-lightweight-x2-64", device="cpu")`.
+For a PIL image, use `model(**model.processor(image)).reconstruction` and
+crop the result to `[..., :2 * image.height, :2 * image.width]`. The processor
+rescales pixels and pads the bottom and right symmetrically to the next
+multiple of eight, including one extra window for aligned dimensions.
+
+Calibrate with processor output dictionaries. CPU GPTQ and plain AWQ with
+`bits=4, group_size=-1` pack all 24 MLP expansion projections. The 60-channel
+attention and contraction outputs stay dense because the 4-bit AWQ format
+packs eight output channels per word. No scales are folded across residual
+additions. The convolutional paths, position bias networks and normalization
+also stay dense. The supported head uses direct pixel shuffle.
+
 ### SwinV2 Tiny
 
 [Microsoft SwinV2 Tiny](https://huggingface.co/microsoft/swinv2-tiny-patch4-window8-256/tree/40213dad8563a5a916d434a1291443c0fa6358f0)
@@ -1550,6 +1573,26 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+### CLIPSeg RD64 refined
+
+[CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
+produces one foreground mask per image. Load it with
+`model = GPTQModel.load("CIDAS/clipseg-rd64-refined", device="cpu")`.
+Use `pixels = model.processor(images, return_tensors="pt").pixel_values`
+for the target images and apply the same processor to the prompt images.
+Call `model.model(pixel_values=pixels, conditional_pixel_values=prompts).logits`.
+Each mask contains 352 × 352 logits. Apply sigmoid to get probabilities.
+
+Supply one prompt per target. Text prompts use externally prepared CLIP
+`input_ids` and an optional `attention_mask`. Precomputed prompts use
+`conditional_embeddings` with shape `[batch, 512]`. Pass exactly one prompt
+type. The processor handles images only.
+
+For calibration, supply rows containing `pixel_values` from the image
+processor. GPTQ and plain AWQ pack the six attention and feed-forward
+projections in each of the 12 vision blocks. The text encoder, projection
+heads and mask decoder stay dense. AWQ applies no scale folds.
+
 ### ViT image classification
 
 [Google ViT Base Patch16 224](https://huggingface.co/google/vit-base-patch16-224/tree/3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3)
@@ -1799,6 +1842,21 @@ config. This packs only layers 10 and 11. Check binary mask overlap on
 your own prompts before packing all blocks. A small shift in logits can
 change many pixels near the threshold.
 
+### SAM 2.1 Hiera Tiny
+
+Use [SAM 2.1 Tiny](https://huggingface.co/facebook/sam2.1-hiera-tiny) for
+still-image masks. The release uses the `sam2_video` key. This port loads
+the image weights only and omits tracking and memory. Resize the RGB image
+to 1024 × 1024 with the processor. Scale each point or box along the two
+axes independently to that square, using the SAM prompt shapes above.
+Reuse the three feature maps from `model.model.get_image_embeddings(pixel_values)`
+as `image_embeddings` for repeated prompts. Resize the 256 × 256 logits to
+the original size before thresholding at zero.
+
+Calibrate with batches of `pixel_values`. GPTQ and plain AWQ pack eight
+projections across the final two Hiera blocks. The first ten blocks,
+transition shortcut, pyramid neck, prompt encoder and mask decoder stay dense.
+
 ### ViTMatte Small
 
 [ViTMatte Small Composition-1k](https://huggingface.co/hustvl/vitmatte-small-composition-1k/tree/6a58ad7646403c1df626fbd746900aec7361ea1d)
@@ -1905,6 +1963,37 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### OWL-ViT Base Patch32
+
+Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
+for text-guided object detection. With a PIL image, call
+`detector = GPTQModel.load("google/owlvit-base-patch32", device="cpu")` and
+`inputs = detector.processor(images=image, text=["a photo of a dog", "a photo of a cat"])`.
+Tokenicer prepares the CLIP queries. Run `outputs = detector(**inputs)`, then use
+`detector.processor.post_process_grounded_object_detection(outputs, threshold=0.1, target_sizes=[(image.height, image.width)])`
+to get scores, zero-based query indices and corner coordinates in pixels.
+For multiple images, supply a common list of queries or equal-length lists per image.
+
+Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
+plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
+normalization, CLIP output projections and detection heads stay dense.
+Image-guided queries and AWQ scale folding are outside this profile.
+
+### OWLv2 Base Patch16 Ensemble
+
+Load [google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble/tree/cfd3195ba4ea9592eec887ded089f4c08eff231d)
+with `GPTQModel.load("google/owlv2-base-patch16-ensemble", device="cpu")`.
+Use the [OWL-ViT text query workflow](#owl-vit-base-patch32). Tokenicer handles
+CLIP prompts. The image processor pads the bottom or right edge to a square
+and resizes to 960 × 960. Provide the original height and width when decoding
+boxes. The decoder uses the longer edge to scale both axes. Each of the 3,600
+patches also receives a query-independent score in `outputs.objectness_logits`.
+
+Use image-only calibration rows. GPTQ and plain AWQ quantize the 72 linear
+projections in the vision encoder. The text encoder, embeddings, normalization,
+CLIP output projections, box head, class head and objectness head remain dense.
+This profile covers text-guided detection with square padding.
 
 ### YOLOS Tiny
 
@@ -2252,6 +2341,34 @@ flowchart LR
     H --> I["Boxes, scores and reading order"]
     E --> J["Query masks"]
     H --> J
+```
+
+### PP-DocLayoutV4
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[PaddlePaddle/PP-DocLayoutV4_safetensors](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_safetensors/tree/129c3f7aa406953441d56d443ac6883733d69f24)
+and RGB document pages. Pass one original `(height, width)` pair per page
+to `processor.post_process_object_detection` as `target_sizes`. Each result
+includes `polygon_points` in pixels, enclosing boxes, scores, labels,
+`order_seq` and five `warp_params`. To inspect individual links, read
+`successor_order_logits` and `relative_order_logits` from the model output
+before thresholding.
+
+Calibrate on pages with representative layouts. GPTQ and plain AWQ pack
+the intra-scale encoder's six attention and feed-forward projections.
+The backbone, decoder, warp and order heads remain dense.
+
+```mermaid
+flowchart LR
+    A["PPDocLayoutV4ImageProcessor"] --> B["DFineBackbone"]
+    B --> C["RTDetrV2HybridEncoder"]
+    C --> D["PageWarp"]
+    C --> E["PolygonDecoder"]
+    E --> F["Quadrilaterals and class scores"]
+    E --> G["Successor and relative order"]
+    G --> H["OrderFusion"]
+    F --> I["Regions in reading order"]
+    H --> I
 ```
 
 ### RT-DETR R18
@@ -3152,6 +3269,32 @@ frontend, acoustic encoder, and tied token embedding and output head stay
 in floating point. Calibrate with one waveform and `text_target` transcript
 per row, or provide `decoder_input_ids` with processor-prepared waveforms.
 
+### HuBERT audio classification
+
+[SUPERB HuBERT Base ER](https://huggingface.co/superb/hubert-base-superb-er/tree/bac0e14e92f7f9fd56671c5060e572e883cad667)
+predicts one emotion per 16 kHz mono recording. The released processor preserves
+waveform amplitudes and supplies an attention mask for padded batches. Set
+`convert_bin=True` to let DataShoal convert this release’s weights once.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig
+
+model = GPTQModel.load(
+    "superb/hubert-base-superb-er",
+    hub=HubConfig(revision="bac0e14e92f7f9fd56671c5060e572e883cad667"),
+    device="cpu", dtypes=DtypeConfig(compute=torch.float32), convert_bin=True,
+)
+inputs = model.processor(waveform, sampling_rate=16_000)
+with torch.inference_mode():
+    label = model(**inputs).logits.argmax(-1).item()
+print(model.model.config.id2label[label])
+```
+
+GPTQ and AWQ pack six linear layers in each of the 12 encoder blocks. The
+convolutional front end, learned mixture of 13 hidden states, projector and
+classifier stay dense. Calibration uses waveform batches without transcripts.
+
 <a id="wav2vec2-ctc"></a>
 
 ### Wav2Vec2 and HuBERT CTC
@@ -3324,6 +3467,60 @@ omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
 
+### UniSpeech-SAT XVector
+
+Load [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv)
+with `GPTQModel.load("microsoft/unispeech-sat-base-plus-sv", convert_bin=True)`
+to cache the legacy weights as safetensors. Prepare mono waveforms with
+`model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`. The
+processor preserves sample amplitudes and returns a padding mask. It needs
+no transcript or tokenizer.
+
+Use `model(**inputs).embeddings` for one 512-dimensional vector per
+utterance. Compare vectors with cosine similarity. For GPTQ and plain AWQ,
+calibrate with waveform batches. Both methods pack 72 encoder projections
+and keep the waveform frontend, layer weighting, time-delay layers,
+statistics pooling and speaker head dense.
+
+### UniSpeech-SAT diarization
+
+Load [Base Plus SD](https://huggingface.co/microsoft/unispeech-sat-base-plus-sd/tree/5aba16d1c7a91748fd0f08d26d57587a426aa765)
+with `model = GPTQModel.load("microsoft/unispeech-sat-base-plus-sd", convert_bin=True)`.
+Prepare mono audio with
+`inputs = model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`.
+The processor preserves amplitudes and returns a padding mask. It needs no tokenizer.
+
+`model(**inputs).logits.sigmoid()` gives two independent speaker activity
+scores per frame. Each frame spans 400 samples and starts 320 samples after
+the previous one. For padded batches, keep only frames that fit within each
+original waveform. The two speaker slots are local to the recording.
+GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
+mixture and frame classifier stay dense.
+
+<details>
+<summary>How UniSpeech-SAT selects a task head</summary>
+
+The previous loader treated frame classification as a CTC mismatch.
+Dense and packed loads now select the waveform processor and output
+head from the checkpoint architecture.
+
+```mermaid
+flowchart TD
+    A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
+    I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
+    B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]
+    C --> D["Wav2Vec2AudioProcessor and UniSpeechSatForXVector"]
+    B -->|Other| E["UniSpeechSatCTCQModel"]
+    E --> F{"DecoderCheckpointLoader accepts the architecture?"}
+    F -->|Yes| G["UniSpeechSatProcessor and UniSpeechSatForCTC"]
+    F -->|No| H["Reject mismatched checkpoint"]
+    classDef error fill:#fee,color:#500,stroke:#b00
+    class H error
+```
+
+</details>
+
 ### Fun-ASR-Nano
 
 Transcribe 16 kHz mono waveforms with the published Fun-ASR-Nano-2512
@@ -3451,6 +3648,36 @@ linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
 
+### WavLM XVector
+
+Load [WavLM Base Plus SV](https://huggingface.co/microsoft/wavlm-base-plus-sv/tree/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e)
+with `GPTQModel.load("microsoft/wavlm-base-plus-sv", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass 16 kHz mono waveforms to
+`model.processor(waveforms, sampling_rate=16000)` and keep the padding mask
+when batching clips of different lengths. Compare the 512-dimensional
+vectors in `model(**inputs).embeddings` with cosine similarity.
+
+For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
+the 72 attention and MLP projections in the acoustic encoder. The relative
+position gates, learned layer mixture, time-delay network, statistics
+pooling and speaker projections stay dense.
+
+### WavLM frame classification
+
+Load [WavLM Base Plus SD](https://huggingface.co/microsoft/wavlm-base-plus-sd/tree/5bd86f0662bd55704109a794c6a1b1790ea0f91a)
+with `model = GPTQModel.load("microsoft/wavlm-base-plus-sd", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass mono waveforms to
+`inputs = model.processor(waveforms, sampling_rate=16000)` and keep the mask
+when batching different lengths. Use `model(**inputs).logits.sigmoid()` for
+per-frame speaker activity. Both speakers can be active at once. Each
+400-sample window advances by 320 samples (20 ms). Ignore trailing frames
+that extend into padding. The model assigns two speaker slots within a clip.
+Linking identities across clips is up to the caller.
+
+Use processor batches for calibration. GPTQ and plain AWQ pack the same 72
+encoder projections as WavLM XVector. The relative position gates, learned
+layer mixture and frame classifier stay dense.
+
 ### Whisper
 
 Load an audio-to-text release such as `openai/whisper-tiny` or
@@ -3476,6 +3703,30 @@ decoder block. The acoustic encoder and decoder cross-attention stay in
 floating point. Use one processor batch per calibration row with
 `batch_size=1`. Pass the transcript as `text` when preparing the row or
 provide `decoder_input_ids` alongside the acoustic features.
+
+For language identification, load `sanchit-gandhi/whisper-medium-fleurs-lang-id`.
+Pass 16 kHz mono waveforms to `model.processor` with `return_tensors="pt"`
+and use the resulting `input_features` for calibration and inference. Read
+`model.model(input_features=features).logits` and map the highest scoring
+class through `model.model.config.id2label`. No tokenizer is needed.
+GPTQ and plain AWQ pack six projections per encoder block (144 in this
+release). The convolutions, projector and classifier stay in floating point.
+
+| Selection | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `whisper_definition` sees `WhisperForAudioClassification` | Selected a standalone decoder | Selects the audio encoder and classification head |
+| `_save_tokenizer_and_processor` receives a standalone feature extractor | Skipped preprocessing metadata | Saves the feature settings for offline reload |
+
+```mermaid
+flowchart TD
+    A["whisper_definition(architectures)"] -->|WhisperForAudioClassification| B[WhisperClassifierQModel]
+    A -->|WhisperForConditionalGeneration| C[WhisperConditionalQModel]
+    A -->|Other| D[WhisperDecoderQModel]
+    B --> E["WhisperFeatureExtractor → input_features"]
+    E --> F["encoder.layers → projector → classifier"]
+    E --> G["_save_tokenizer_and_processor"]
+    G --> H["preprocessor_config.json"]
+```
 
 ### Parakeet
 
@@ -3836,6 +4087,20 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Wav2Vec2 keyword spotting
+
+Load the [SUPERB keyword classifier](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+with `model = GPTQModel.load("superb/wav2vec2-base-superb-ks", convert_bin=True)`.
+DataShoal converts the released PyTorch ZIP weights to safetensors once.
+Pass 16 kHz mono samples to `inputs = model.processor(waveform, sampling_rate=16000)`.
+Read the predicted label with `model.model.config.id2label[model(**inputs).logits.argmax(-1).item()]`
+for a single clip. The classifier pools valid frames into 12 command, silence
+and unknown scores. It uses no transcript tokenizer.
+
+For calibration, supply one processor result per clip. GPTQ and plain AWQ
+pack six projections in each of the 12 encoder blocks. The convolutional
+frontend, layer weights, projector and classifier stay dense.
 
 ### Audio Spectrogram Transformer
 

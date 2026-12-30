@@ -162,14 +162,14 @@ class SolarOpen2LinearAttn(nn.Module):
         self.conv_size = linear.conv_kernel
         self.head_dim = linear.head_dim
         self.attn_heads = linear.attn_heads
-        self.key_value_heads = linear.key_value_heads
-        self.n_rep = self.attn_heads // self.key_value_heads
+        self.kv_heads = linear.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.use_full_proj = config.kda_use_full_proj
         self.gate_lower_bound = config.kda_gate_lower_bound
         self.allow_neg_eigval = config.kda_allow_neg_eigval
 
         projection_size = self.head_dim * self.attn_heads
-        kv_projection_size = self.head_dim * self.key_value_heads
+        kv_projection_size = self.head_dim * self.kv_heads
 
         self.q = nn.Linear(self.hidden_size, projection_size, bias=False)
         self.k = nn.Linear(self.hidden_size, kv_projection_size, bias=False)
@@ -260,11 +260,11 @@ class SolarOpen2LinearAttn(nn.Module):
             mixed, [self.q.out_features, self.k.out_features, self.v.out_features], dim=-1
         )
         q = q.reshape(batch_size, -1, self.attn_heads, self.head_dim)
-        k = k.reshape(batch_size, -1, self.key_value_heads, self.head_dim)
-        v = v.reshape(batch_size, -1, self.key_value_heads, self.head_dim)
-        if self.n_rep > 1:
-            k = k.repeat_interleave(self.n_rep, dim=2)
-            v = v.repeat_interleave(self.n_rep, dim=2)
+        k = k.reshape(batch_size, -1, self.kv_heads, self.head_dim)
+        v = v.reshape(batch_size, -1, self.kv_heads, self.head_dim)
+        if self.kv_groups > 1:
+            k = k.repeat_interleave(self.kv_groups, dim=2)
+            v = v.repeat_interleave(self.kv_groups, dim=2)
 
         g_raw = self.f_proj(hidden_states) if self.use_full_proj else self.f_b_proj(self.f_a_proj(hidden_states))
         g_raw = g_raw.reshape(batch_size, -1, self.attn_heads, self.head_dim)
@@ -302,7 +302,7 @@ class SolarOpen2Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.rope_parameters = config.rope_parameters
         self.attention_dropout = config.attention_dropout
@@ -312,10 +312,10 @@ class SolarOpen2Attn(nn.Module):
             config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias
         )
         self.k = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.v = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.use_qk_norm = config.use_qk_norm

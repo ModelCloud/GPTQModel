@@ -302,7 +302,7 @@ def test_vptq_cuda_dequantize_index_range_matches_full():
 @requires_nvidia_cuda
 @pytest.mark.cuda
 @torch.inference_mode()
-def test_vptq_cuda_wide_path_keeps_one_full_weight_call(monkeypatch):
+def test_vptq_cuda_wide_prefill_keeps_one_full_weight_call(monkeypatch):
     in_features, out_features = 128, 64
     module = VPTQCudaLinear(
         bits=4,
@@ -325,6 +325,8 @@ def test_vptq_cuda_wide_path_keeps_one_full_weight_call(monkeypatch):
         vptq_cuda_module, "_VPTQ_CUDA_TILED_MIN_BYTES", 0, raising=False
     )
     calls = _record_dequantize_calls(monkeypatch)
-    x = torch.full((8, in_features), 0.0005, device="cuda", dtype=torch.float16)
+    # Decode-sized batches tile the wide path; prefill-sized batches keep one
+    # full-width GEMM (the decode limit is 64 rows).
+    x = torch.full((128, in_features), 0.0005, device="cuda", dtype=torch.float16)
     module(x)
     assert calls == [(True, 0, None)]

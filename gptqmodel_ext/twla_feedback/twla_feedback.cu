@@ -94,27 +94,42 @@ void column_feedback_cuda(
   const int64_t rows = work.size(0);
   const int64_t columns = work.size(1);
   const int64_t count = end - start;
-  TORCH_CHECK(count <= kMaxBlockColumns,
-              "TWLA CUDA feedback supports blocks up to 1024 columns");
   if (rows == 0) {
     return;
   }
 
   const c10::cuda::CUDAGuard device_guard(work.device());
   auto stream = at::cuda::getCurrentCUDAStream(work.device().index());
-  const int64_t threads = std::min<int64_t>(
-      kMaxBlockColumns, std::max<int64_t>(32, ((count + 31) / 32) * 32));
-  cutlass_column_feedback_kernel<<<static_cast<unsigned int>(rows), static_cast<unsigned int>(threads), 0, stream>>>(
-      work.data_ptr<float>(),
-      recon.const_data_ptr<float>(),
-      hinv.const_data_ptr<float>(),
-      start,
-      end,
-      columns,
-      work.stride(0),
-      recon.stride(0),
-      hinv.stride(0),
-      hinv.stride(1));
+  float* work_ptr = work.data_ptr<float>();
+  const float* recon_ptr = recon.const_data_ptr<float>();
+  const float* hinv_ptr = hinv.const_data_ptr<float>();
+  const int64_t work_row_stride = work.stride(0);
+  const int64_t recon_row_stride = recon.stride(0);
+  const int64_t hinv_row_stride = hinv.stride(0);
+  const int64_t hinv_col_stride = hinv.stride(1);
+
+  // Wide blocks are consumed in consecutive kMaxBlockColumns-column chunks.
+  // Each chunk writes its updated trailing columns before the next chunk
+  // reads them, so the per-column arithmetic order matches the sequential
+  // Torch fallback while every launch keeps the kernel's shared-memory bound.
+  for (int64_t offset = 0; offset < count; offset += kMaxBlockColumns) {
+    const int64_t sub_start = start + offset;
+    const int64_t sub_count = std::min<int64_t>(kMaxBlockColumns, count - offset);
+    const int64_t sub_end = sub_start + sub_count;
+    const int64_t threads = std::min<int64_t>(
+        kMaxBlockColumns, std::max<int64_t>(32, ((sub_count + 31) / 32) * 32));
+    cutlass_column_feedback_kernel<<<static_cast<unsigned int>(rows), static_cast<unsigned int>(threads), 0, stream>>>(
+        work_ptr,
+        recon_ptr + offset,
+        hinv_ptr,
+        sub_start,
+        sub_end,
+        columns,
+        work_row_stride,
+        recon_row_stride,
+        hinv_row_stride,
+        hinv_col_stride);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

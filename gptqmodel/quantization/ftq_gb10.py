@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Independent FTQ v1 Triton kernels tuned for NVIDIA GB10 (SM 12.1)."""
+"""Independent FTQ v1 projection and encoding kernels tuned for NVIDIA GB10 (SM 12.1)."""
 
+import ctypes
 import functools
+from pathlib import Path
 
 import torch
 import triton
@@ -10,6 +12,25 @@ import triton.language as tl
 
 from ..utils.triton_jit import jit
 from .ftq import _rate_layout
+
+
+try:
+    from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
+except ImportError:
+    driver = None
+
+
+_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/ftq/reduce.cu"
+_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) + (ctypes.c_int,) * 3
+_DTYPES = (torch.float32, torch.float16, torch.bfloat16, None)
+
+
+@functools.cache
+def _reducer(device, dtype, bias, gated):
+    return compile_cuda(_SOURCE, b"cutlass_ftq_reduce", [
+        "-arch=sm_121", f"-DOUTPUT={_DTYPES.index(dtype)}", f"-DBIAS={_DTYPES.index(bias)}",
+        f"-DGATED={int(gated)}",
+    ])
 
 
 @functools.lru_cache(maxsize=None)
@@ -291,71 +312,29 @@ def _project(
         tl.store(Partials + m[:, None].to(tl.int64) * N + n[None, :], accum, (m[:, None] < end) & (n[None, :] < N))
 
 
-@jit
-def _sum_splits(
-    Partials,
-    Bias,
-    element,
-    expert,
-    col,
-    valid,
-    TOKENS,
-    N: tl.constexpr,
-    SPLITS,
-    SPLIT_BLOCK: tl.constexpr,
-    HAS_BIAS: tl.constexpr,
-):
-    split = tl.arange(0, SPLIT_BLOCK)
-    part = tl.load(
-        Partials + split[:, None].to(tl.int64) * (TOKENS * N) + element[None, :],
-        (split[:, None] < SPLITS) & valid[None, :],
-        other=0,
-    )
-    total = tl.sum(part, axis=0)
-    if HAS_BIAS:
-        total += tl.load(Bias + expert.to(tl.int64) * N + col, valid, other=0).to(tl.float32)
-    return total
-
-
-@jit(do_not_specialize=["TOKENS", "SPLITS"])
-def _project_epilogue(
-    Partials,
-    Bias,
-    Plan,
-    Output,
-    TOKENS,
-    N: tl.constexpr,
-    EXPERTS: tl.constexpr,
-    SPLITS,
-    SPLIT_BLOCK: tl.constexpr,
-    HAS_BIAS: tl.constexpr,
-    GATED: tl.constexpr,
-    GROUPED: tl.constexpr,
-    BM: tl.constexpr,
-    BLOCK: tl.constexpr,
-):
-    expert, start, end = _route(Plan, tl.program_id(1), TOKENS, BM, GROUPED)
-    local = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    col = local % N
-    element = start.to(tl.int64) * N + local
-    valid = (local < BM * N) & (start + local // N < end)
-    gate = _sum_splits(Partials, Bias, element, expert, col, valid, TOKENS, N, SPLITS, SPLIT_BLOCK, HAS_BIAS)
-    if GATED:
-        up = _sum_splits(
-            Partials + SPLITS.to(tl.int64) * TOKENS * N,
-            Bias + EXPERTS * N,
-            element,
-            expert,
-            col,
-            valid,
-            TOKENS,
-            N,
-            SPLITS,
-            SPLIT_BLOCK,
-            HAS_BIAS,
+def _reduce(partials, bias, plan, result, groups, tile, tasks):
+    banks, splits, tokens, columns = partials.shape
+    experts = len(groups) if groups is not None else 1
+    if driver is None or tasks > 65535 or torch.compiler.is_compiling() or columns >= 2**31:
+        total = partials.sum(1)
+        if bias is not None:
+            offset = 0
+            for expert, count in enumerate(groups if groups is not None else (tokens,)):
+                total[:, offset:offset + count].add_(bias.reshape(banks, experts, 1, columns)[:, expert])
+                offset += count
+        result.copy_(total[0] if banks == 1 else torch.nn.functional.silu(total[0]) * total[1])
+        return
+    if bias is not None:
+        bias = bias.contiguous()
+    with torch.cuda.device(result.device):
+        _, kernel = _reducer(result.device, result.dtype, None if bias is None else bias.dtype, banks == 2)
+        args = (
+            partials.data_ptr(), bias.data_ptr() if bias is not None else 0,
+            plan.data_ptr() if groups is not None else 0, result.data_ptr(), tokens, columns, experts, splits,
         )
-        gate = (gate / (1.0 + tl.exp(-gate))) * up
-    tl.store(Output + element, gate, valid)
+        stream = torch.cuda.current_stream(result.device).cuda_stream
+        _check(driver.cuLaunchKernel(kernel, (columns + 127) // 128, tile, tasks,
+                                     128, 1, 1, 0, stream, (args, _TYPES), 0))
 
 
 def project(
@@ -441,21 +420,5 @@ def project(
         num_warps=4,
     )
     if not direct:
-        _project_epilogue[(triton.cdiv(bm * out_features, 128), tasks)](
-            partials,
-            bias_arg,
-            plan,
-            result,
-            tokens,
-            out_features,
-            experts,
-            splits,
-            triton.next_power_of_2(splits),
-            bias is not None,
-            gated,
-            groups is not None,
-            bm,
-            128,
-            num_warps=4,
-        )
+        _reduce(partials, bias, plan, result, groups, bm, tasks)
     return result

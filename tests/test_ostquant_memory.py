@@ -162,9 +162,9 @@ def _layer_fixture(
         down_proj=down,
         hidden_size=hidden,
         intermediate_size=inter,
-        num_heads=heads,
-        num_kv_heads=kv_heads,
-        num_kv_groups=heads // kv_heads,
+        attn_heads=heads,
+        kv_heads=kv_heads,
+        kv_groups=heads // kv_heads,
         head_dim=head_dim,
         w_in=torch.rand(hidden, device=device, dtype=torch.float32) + 0.5,
         w_post=torch.rand(hidden, device=device, dtype=torch.float32) + 0.5,
@@ -313,7 +313,7 @@ def _layer_reference(layer, r_res, *, work=torch.float64):
     s_norm_qkv = layer.s_norm_qkv.to(work)
     s_norm_upgate = layer.s_norm_upgate.to(work)
     s_qk = layer.s_qk.to(work)
-    half = s_qk.reshape(layer.num_kv_heads, layer.head_dim // 2)
+    half = s_qk.reshape(layer.kv_heads, layer.head_dim // 2)
     s_qk = torch.cat((half, half), dim=-1).reshape(-1)
     s_ov = layer.s_ov.to(work)
     s_up_down = layer.s_up_down.to(work)
@@ -321,8 +321,8 @@ def _layer_reference(layer, r_res, *, work=torch.float64):
 
     def expand_kv(vector):
         return (
-            vector.reshape(layer.num_kv_heads, 1, layer.head_dim)
-            .expand(layer.num_kv_heads, layer.num_kv_groups, layer.head_dim)
+            vector.reshape(layer.kv_heads, 1, layer.head_dim)
+            .expand(layer.kv_heads, layer.kv_groups, layer.head_dim)
             .reshape(-1)
         )
 
@@ -334,13 +334,13 @@ def _layer_reference(layer, r_res, *, work=torch.float64):
     k_weight = k_weight * s_norm_qkv
     v_weight = ((layer.v_proj.weight.to(work) * w_in) / s_ov.view(-1, 1)) @ r
     v_weight = v_weight * s_norm_qkv
-    v_weight = v_weight.reshape(layer.num_kv_heads, layer.head_dim, layer.hidden_size)
+    v_weight = v_weight.reshape(layer.kv_heads, layer.head_dim, layer.hidden_size)
     v_weight = torch.matmul(r_ov.transpose(-1, -2), v_weight).reshape(-1, layer.hidden_size)
     o_weight = layer.o_proj.weight.to(work) * s_ov_expanded.view(1, -1)
     o_weight = o_weight.reshape(
         layer.hidden_size,
-        layer.num_kv_heads,
-        layer.num_kv_groups,
+        layer.kv_heads,
+        layer.kv_groups,
         layer.head_dim,
     )
     o_weight = torch.einsum("hkgi,kij->hkgj", o_weight, r_ov)

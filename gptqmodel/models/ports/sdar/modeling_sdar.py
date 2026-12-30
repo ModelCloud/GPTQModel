@@ -126,11 +126,11 @@ class SDARSelfAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
 
         query_width = self.attn_heads * self.head_dim
-        kv_width = self.key_value_heads * self.head_dim
+        kv_width = self.kv_heads * self.head_dim
         bias = config.attention_bias
         self.q = nn.Linear(config.hidden_size, query_width, bias=bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=bias)
@@ -152,8 +152,8 @@ class SDARSelfAttn(nn.Module):
     ) -> torch.Tensor:
         batch, sequence_length, _ = hidden_states.shape
         query = self.q(hidden_states).view(batch, sequence_length, self.attn_heads, self.head_dim)
-        key = self.k(hidden_states).view(batch, sequence_length, self.key_value_heads, self.head_dim)
-        value = self.v(hidden_states).view(batch, sequence_length, self.key_value_heads, self.head_dim)
+        key = self.k(hidden_states).view(batch, sequence_length, self.kv_heads, self.head_dim)
+        value = self.v(hidden_states).view(batch, sequence_length, self.kv_heads, self.head_dim)
         query = self.q_norm(query).transpose(1, 2)
         key = self.k_norm(key).transpose(1, 2)
         value = value.transpose(1, 2)

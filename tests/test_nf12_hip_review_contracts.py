@@ -23,6 +23,17 @@ def test_hip_loader_uses_existing_nf12_sources_and_namespace():
     assert "TORCH_LIBRARY_IMPL(nf12_hip, CUDA, m)" in bindings
 
 
+def test_hip_rowmajor_calls_prefixed_shared_kernels():
+    root = Path(__file__).resolve().parents[1] / "gptqmodel_ext"
+    shared = (root / "nf12/csrc/common/rowmajor_pack.cuh").read_text(encoding="utf-8")
+    hip = (root / "nf12_hip/nf12_rowmajor_embedding.hip").read_text(encoding="utf-8")
+
+    for name in ("count_collisions", "pack", "split_escapes"):
+        assert f"__global__ void cutlass_{name}(" in shared
+        assert f"nf12_rowmajor::cutlass_{name}<<<" in hip
+        assert f"nf12_rowmajor::{name}<<<" not in hip
+
+
 def test_hip_linear_reuses_cached_extension_dispatcher(monkeypatch):
     from gptqmodel.utils import nf12_hip
 

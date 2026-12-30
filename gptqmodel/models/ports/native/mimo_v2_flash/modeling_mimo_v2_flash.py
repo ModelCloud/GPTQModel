@@ -71,7 +71,7 @@ class MiMoV2FlashMoE(nn.Module):
 
 
 def _eager_attn(module, q, k, v, attention_mask, scaling, dropout, **kwargs):
-    score = (q @ repeat_kv(k, module.num_key_value_groups).transpose(-2, -1)) * scaling
+    score = (q @ repeat_kv(k, module.kv_groups).transpose(-2, -1)) * scaling
     if attention_mask is not None:
         score = score + attention_mask
     if module.sinks is not None:
@@ -82,7 +82,7 @@ def _eager_attn(module, q, k, v, attention_mask, scaling, dropout, **kwargs):
     if module.sinks is not None:
         weights = weights[..., :-1]
     weights = nn.functional.dropout(weights, dropout, module.training).to(v.dtype)
-    return (weights @ repeat_kv(v, module.num_key_value_groups)).transpose(1, 2), weights
+    return (weights @ repeat_kv(v, module.kv_groups)).transpose(1, 2), weights
 
 
 class MiMoV2FlashAttn(nn.Module):
@@ -93,8 +93,8 @@ class MiMoV2FlashAttn(nn.Module):
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
         heads = config.attn_heads
-        kv = heads if sliding else config.key_value_heads
-        self.num_key_value_groups = heads // kv
+        kv = heads if sliding else config.kv_heads
+        self.kv_groups = heads // kv
         self.sliding_window = config.sliding_window if sliding else None
         self.is_causal = True
         self.head_dim = config.head_dim

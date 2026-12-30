@@ -9,31 +9,40 @@ from einops import rearrange
 from gptqmodel.hf_kernels.causal_conv1d import causal_conv1d_fn
 
 
+_OUTPUT_CHUNK_ELEMENTS = 256 * 1024
+
+
 def rmsnorm_fn(x, weight, bias, z=None, eps=1e-6, group_size=None, norm_before_gate=True):
     dtype = x.dtype
     weight = weight.float()
     bias = bias.float() if bias is not None else None
+    # Own the FP32 working plane even when the caller already passes FP32, so
+    # the in-place RMSNorm never mutates the caller's tensor.
+    x_in = x
     x = x.float()
+    if x is x_in:
+        x = x.clone()
     z_work = z.float() if z is not None else None
 
     if z_work is not None and not norm_before_gate:
-        x = x * F.silu(z_work)
+        x.mul_(F.silu(z_work))
 
     if group_size is None:
         rstd = torch.rsqrt(x.square().mean(dim=-1, keepdim=True) + eps)
-        out = x * rstd * weight
+        x.mul_(rstd).mul_(weight)
         if bias is not None:
-            out = out + bias
+            x.add_(bias)
     else:
         x_group = rearrange(x, "... (g d) -> ... g d", d=group_size)
         rstd = torch.rsqrt(x_group.square().mean(dim=-1, keepdim=True) + eps)
-        out = rearrange(x_group * rstd, "... g d -> ... (g d)") * weight
+        x_group.mul_(rstd)
+        x.mul_(weight)
         if bias is not None:
-            out = out + bias
+            x.add_(bias)
 
     if z_work is not None and norm_before_gate:
-        out = out * F.silu(z_work)
-    return out.to(dtype)
+        x.mul_(F.silu(z_work))
+    return x.to(dtype)
 
 
 def _apply_dt_limit(dt, dt_bias=None, dt_softplus=False, dt_limit=(0.0, float("inf"))):
@@ -92,14 +101,20 @@ def mamba_chunk_scan_combined(
 
     state_dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
     state = (
-        initial_states.to(dtype=state_dtype).clone()
+        initial_states.to(dtype=state_dtype, copy=True)
         if initial_states is not None
         else torch.zeros(batch, nheads, headdim, dstate, device=x.device, dtype=state_dtype)
     )
     A_expanded = _expand_A(A.to(dtype=state_dtype), nheads, headdim, dstate)
     dt = _apply_dt_limit(dt, dt_bias=dt_bias, dt_softplus=dt_softplus, dt_limit=dt_limit)
     D_work = None if D is None else (D.view(nheads, 1) if D.dim() == 1 else D).to(dtype=state_dtype, device=x.device)
-    outputs = []
+    out = torch.empty((batch, seqlen, nheads, headdim), dtype=x.dtype, device=x.device)
+    per_step = batch * nheads * headdim
+    if batch * seqlen * nheads * headdim <= 2 * _OUTPUT_CHUNK_ELEMENTS:
+        block_steps = None
+    else:
+        block_steps = max(1, min(seqlen, _OUTPUT_CHUNK_ELEMENTS // max(1, per_step)))
+    pending = []
 
     for idx in range(seqlen):
         if seq_idx is not None and idx > 0:
@@ -123,9 +138,17 @@ def mamba_chunk_scan_combined(
             out_t = out_t + x_t * D_work.unsqueeze(0)
         if z is not None:
             out_t = out_t * F.silu(z[:, idx].to(dtype=out_t.dtype))
-        outputs.append(out_t.to(dtype=x.dtype))
+        if block_steps is None:
+            out[:, idx] = out_t.to(dtype=x.dtype)
+            del out_t
+            continue
+        pending.append(out_t.to(dtype=x.dtype))
+        del out_t
+        if len(pending) == block_steps or idx == seqlen - 1:
+            start = idx - len(pending) + 1
+            out[:, start : idx + 1] = torch.stack(pending, dim=1)
+            pending.clear()
 
-    out = torch.stack(outputs, dim=1)
     return (out, state) if return_final_states else out
 
 

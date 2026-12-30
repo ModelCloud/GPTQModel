@@ -34,7 +34,7 @@ def test_release_geometry():
         model = ZacDecoder(config())
     state = {k: list(v.shape) for k, v in model.state_dict().items()}
     assert len(state) == 264
-    assert hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest() == "89bb036474484c5f5b52ae9e811c01847820da7578b1e8187a4ce1bae4feac0b"
+    assert hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest() == "8d0a8443eedff7c72c2727f889b8624a3434f25022155a7f67a6df95b9f2ef61"
 
 
 @torch.no_grad()

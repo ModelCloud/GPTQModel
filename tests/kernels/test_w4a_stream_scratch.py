@@ -24,7 +24,7 @@ from gptqmodel.nn_modules.qlinear.w4a_llama_stream import (
     _norm_forward,
 )
 from gptqmodel.quantization.activation_floatx import fp8_token_qdq
-from tests.w4a_hardware_marks import FP8_HARDWARE, GLUON_FP8
+from tests.w4a_hardware_marks import CUDA_FP8, FP8_HARDWARE
 
 
 _ROWS = 2048
@@ -125,7 +125,7 @@ def _rescale_case(device: torch.device):
 
 
 @pytest.mark.cuda
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @pytest.mark.parametrize(
     ("builder", "limit_mib"),
@@ -164,7 +164,7 @@ def test_w4a_stream_boundaries_do_not_materialize_extra_fp32_planes(builder, lim
 
 
 @pytest.mark.cuda
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @torch.inference_mode()
 def test_w4a_final_norm_matches_independent_oracle():
@@ -198,7 +198,7 @@ def test_w4a_fp8_token_qdq_keeps_the_differentiable_path():
 
 
 @pytest.mark.cuda
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @torch.inference_mode()
 def test_w4a_nvfp4_dynamic_pack_bounds_scratch():
@@ -228,7 +228,7 @@ def test_w4a_nvfp4_dynamic_pack_bounds_scratch():
 
 
 @pytest.mark.cuda
-@GLUON_FP8
+@CUDA_FP8
 @FP8_HARDWARE
 @torch.inference_mode()
 def test_w4a_fp8_token_qdq_bounds_scratch():

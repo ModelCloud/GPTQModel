@@ -18,7 +18,7 @@ def _attn(part, heads):
     repeat = _positive_int(part.get("n_heads_in_group"), "n_heads_in_group")
     if heads % repeat:
         raise ValueError("n_heads_in_group must divide num_attention_heads")
-    part["key_value_heads"] = heads // repeat
+    part["kv_heads"] = heads // repeat
     window, sinks, unshifted = part["window_length"], part["sink_tokens"], part["unshifted_sink"]
     if window is not None and (
         type(window) is not int or window < 0 or window == 0 and not unshifted
@@ -66,7 +66,7 @@ def nas_config(config):
         normalized.append({**block, "attention": attn, "ffn": ffn})
     return {
         "rms_norm_eps": 1e-6, **config, "sliding_window": None, "intermediate_size": config["hidden_size"],
-        "key_value_heads": config["attn_heads"], "block_configs": normalized,
+        "kv_heads": config["attn_heads"], "block_configs": normalized,
     }
 
 
@@ -85,10 +85,10 @@ def decilm_config(config):
     config.setdefault("hidden_size", 4096)
     config.setdefault("intermediate_size", 11008)
     config.setdefault("vocab", 32000)
-    if config.get("key_value_heads_per_layer") is None:
-        kv_heads = config.get("key_value_heads")
-        config["key_value_heads_per_layer"] = [heads if kv_heads is None else kv_heads] * count
-    schedule = config["key_value_heads_per_layer"]
+    if config.get("kv_heads_per_layer") is None:
+        kv_heads = config.get("kv_heads")
+        config["kv_heads_per_layer"] = [heads if kv_heads is None else kv_heads] * count
+    schedule = config["kv_heads_per_layer"]
     if (
         not isinstance(schedule, list)
         or len(schedule) != count

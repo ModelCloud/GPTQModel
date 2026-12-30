@@ -84,13 +84,13 @@ class RicursiveAttn(nn.Module):
 
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_kv_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
 
         self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=False)
         self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=False)
         if config.use_valres:
             self.value_res_lambda = nn.Parameter(torch.zeros(1))
@@ -150,9 +150,9 @@ class RicursiveAttn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        num_kv_groups = q.shape[1] // k.shape[1]
-        k = repeat_kv(k, num_kv_groups)
-        v = repeat_kv(v, num_kv_groups)
+        kv_groups = q.shape[1] // k.shape[1]
+        k = repeat_kv(k, kv_groups)
+        v = repeat_kv(v, kv_groups)
 
         # The masks come from `masking_utils` for this layer type (sliding window
         # included). Without one, SDPA's causal flag covers prefill; cast to a

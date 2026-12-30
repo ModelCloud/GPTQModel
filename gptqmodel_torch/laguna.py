@@ -57,7 +57,7 @@ class StandaloneLaguna(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "attn_heads": 48, "key_value_heads": 8, "head_dim": 128,
+            "attn_heads": 48, "kv_heads": 8, "head_dim": 128,
             "experts": 256, "experts_per_token": 8, "shared_expert_intermediate_size": 512,
             "moe_intermediate_size": 512, "sliding_window": 512, "gating": True,
             "norm_topk_prob": True, "rms_norm_eps": 1e-6, "tie_word_embeddings": False,
@@ -72,7 +72,7 @@ class StandaloneLaguna(_StandaloneDecoder):
         if not isinstance(mlp, list) or len(mlp) != layers or any(kind not in ("dense", "sparse") for kind in mlp):
             raise ValueError("Laguna requires a dense or sparse MLP type for every layer")
         config["mlp_layer_types"] = mlp
-        kv = _positive_int(config["key_value_heads"], "key_value_heads")
+        kv = _positive_int(config["kv_heads"], "kv_heads")
         heads = config.get("attn_heads_per_layer")
         if heads is not None and (not isinstance(heads, list) or len(heads) != layers or any(
             type(count) is not int or count <= 0 or count % kv for count in heads

@@ -6,11 +6,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.attention import encoder_eager_attn
+
 from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineFeedForward
 from ..d_fine.modeling import DFineDetectionOutput
 from ..dab_detr.modeling import anchor_embedding
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2Layer, DinoV2ModelBase
+from ..runtime import ALL_ATTN_FUNCTIONS
 from ..runtime.deformable import DeformableAttn, feature_centers
 from .checkpoint import normalize
 from .configuration import RfDetrConfig
@@ -102,21 +105,37 @@ class Projector(nn.Module):
 class QueryAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.config = c
         d = c.hidden_size
-        self.heads = c.decoder_self_attention_heads
-        self.fused_qkv = nn.Linear(d, 3 * d)
-        self.out = nn.Linear(d, d)
+        self.attn_heads = c.decoder_self_attention_heads
+        self.head_dim = d // self.attn_heads
+        self.scaling = self.head_dim**-0.5
+        self.attention_dropout = c.attention_dropout
+        self.is_causal = False
+        self.kv_groups = 1
+        self.fused_qkv = nn.Linear(d, 3 * d, bias=c.attention_bias)
+        self.out = nn.Linear(d, d, bias=c.attention_bias)
 
     def forward(self, x, p):
         # Only Q and K include the anchor position. Keep the released fused tensor owner.
         width = x.shape[-1]
         w_qk, w_v = self.fused_qkv.weight.split((2 * width, width))
-        b_qk, b_v = self.fused_qkv.bias.split((2 * width, width))
+        bias = self.fused_qkv.bias
+        b_qk, b_v = bias.split((2 * width, width)) if bias is not None else (None, None)
         q, k = F.linear(x + p, w_qk, b_qk).chunk(2, -1)
         v = F.linear(x, w_v, b_v)
-        q, k, v = (a.unflatten(-1, (self.heads, -1)).transpose(1, 2) for a in (q, k, v))
-        a = ((q * q.size(-1) ** -0.5) @ k.transpose(-1, -2)).softmax(-1)
-        return self.out((a @ v).transpose(1, 2).flatten(2))
+        q, k, v = (a.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2) for a in (q, k, v))
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        attended, _ = attend(
+            self,
+            q,
+            k,
+            v,
+            None,
+            scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0,
+        )
+        return self.out(attended.reshape(x.shape[0], x.shape[1], -1))
 
 
 class Layer(nn.Module):

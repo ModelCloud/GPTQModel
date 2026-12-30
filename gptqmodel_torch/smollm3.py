@@ -28,7 +28,7 @@ class StandaloneSmolLM3(_LlamaBackbone):
             "intermediate_size": 11008,
             "layers_hidden": 36,
             "attn_heads": 16,
-            "key_value_heads": 4,
+            "kv_heads": 4,
             "rope_theta": 2_000_000,
             "max_position_embeddings": 32768,
             "tie_word_embeddings": True,

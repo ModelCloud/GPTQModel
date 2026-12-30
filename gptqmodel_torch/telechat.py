@@ -39,8 +39,8 @@ class _TelechatAttn(_Attn):
         nn.Module.__init__(self)
         self.index, self.head_dim = index, head_dim
         width = cfg["hidden_size"]
-        kv_heads = cfg["key_value_heads"]
-        self.repeats = cfg["attn_heads"] // kv_heads
+        kv_heads = cfg["kv_heads"]
+        self.kv_groups = cfg["attn_heads"] // kv_heads
         self.scale = None
         self.per_head_qk_norm = False
         self.q = packed_linear(cfg, width, width, group, False)

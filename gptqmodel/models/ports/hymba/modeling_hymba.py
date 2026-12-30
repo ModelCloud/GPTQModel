@@ -112,7 +112,7 @@ class HybridMambaAttnDynamicCache(Cache):
     def _signature(config):
         return tuple(map(repr, (
             config.hidden_size, config.layers_hidden, config.attn_heads,
-            config.key_value_heads, config.mamba_expand, config.mamba_d_state,
+            config.kv_heads, config.mamba_expand, config.mamba_d_state,
             config.mamba_d_conv, config.kv_sources, config.memory_tokens,
             config.memory_tokens_interspersed_every, config.rope_type, config.rope_theta,
             config.sliding_window, config.global_attn_idx,
@@ -176,7 +176,7 @@ class HymbaAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx, self.reuse_kv = config, layer_idx, reuse_kv
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.kq_head_dim = config.hidden_size // self.attn_heads
         self.v_head_dim = int(config.mamba_expand * config.hidden_size) // self.attn_heads
         self.attention_dropout = config.attention_dropout
@@ -186,7 +186,7 @@ class HymbaAttn(nn.Module):
             self.k_norm = HymbaRMSNorm(self.kq_head_dim)
         elif config.kq_norm == "perhead-rms":
             self.q_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.attn_heads)
-            self.k_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.key_value_heads)
+            self.k_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.kv_heads)
         if config.rope:
             self.rotary_emb = LlamaRotaryEmbedding(config, self.kq_head_dim, config.rope_theta)
 
@@ -206,8 +206,8 @@ class HymbaAttn(nn.Module):
                 raise ValueError("Hymba KV consumer requires its producer's current key/value tensors")
             key, value = kv_last_layer
         else:
-            key = key_states.view(batch, length, self.key_value_heads, self.kq_head_dim).transpose(1, 2)
-            value = value_states.view(batch, length, self.key_value_heads, self.v_head_dim).transpose(1, 2)
+            key = key_states.view(batch, length, self.kv_heads, self.kq_head_dim).transpose(1, 2)
+            value = value_states.view(batch, length, self.kv_heads, self.v_head_dim).transpose(1, 2)
             if self.k_norm is not None:
                 key = self.k_norm(key)
             if self.config.rope:
@@ -224,9 +224,9 @@ class HymbaAttn(nn.Module):
                     key, value = cache.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
-        repeats = self.attn_heads // self.key_value_heads
-        key = key.repeat_interleave(repeats, dim=1)
-        value = value.repeat_interleave(repeats, dim=1)
+        kv_groups = self.attn_heads // self.kv_heads
+        key = key.repeat_interleave(kv_groups, dim=1)
+        value = value.repeat_interleave(kv_groups, dim=1)
         key_length = key.shape[-2]
         key_index = torch.arange(key_length, device=query.device)
         query_index = torch.arange(key_length - length, key_length, device=query.device)
@@ -277,8 +277,8 @@ class HymbaBlock(nn.Module):
         self.time_step_rank, self.ssm_state_size = config.mamba_dt_rank, config.mamba_d_state
         self.conv_kernel_size = config.mamba_d_conv
         self.attn_hidden_size = config.hidden_size
-        self.k_hidden_size = config.key_value_heads * (config.hidden_size // config.attn_heads)
-        self.v_hidden_size = config.key_value_heads * (self.intermediate_size // config.attn_heads)
+        self.k_hidden_size = config.kv_heads * (config.hidden_size // config.attn_heads)
+        self.v_hidden_size = config.kv_heads * (self.intermediate_size // config.attn_heads)
         self.latent_dim = self.intermediate_size + self.attn_hidden_size
         if not reuse_kv:
             self.latent_dim += self.k_hidden_size + self.v_hidden_size

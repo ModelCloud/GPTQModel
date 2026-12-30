@@ -36,9 +36,12 @@ from .config import (
                      OWQConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
+                     AffineQuantConfig,
                      GPTVQConfig,
+                     SpQRConfig,
                      EBSSConfig,
                      DRQConfig,
+                     OSAQConfig,
                      EXL3Config,
                      FeedConfig,
                      Fallback,
@@ -56,6 +59,7 @@ from .config import (
                      JointQConfig,
                      MacaqConfig,
                      MagRConfig,
+                     AstroConfig,
                      MoEQuantConfig,
                      MSEConfig,
                      NF12Config,
@@ -164,3 +168,4 @@ from .owq import OWQ
 from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM
+from .spqr import SpQR

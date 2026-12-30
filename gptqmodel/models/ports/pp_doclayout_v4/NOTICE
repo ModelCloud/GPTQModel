@@ -1,0 +1,5 @@
+Independent implementation of PP-DocLayoutV4 detection, page warp and
+reading order using the native HGNetV2 and RT-DETR components.
+Compatibility checked against Transformers 5.26.0 and the public
+PaddlePaddle/PP-DocLayoutV4_safetensors checkpoint at revision
+129c3f7aa406953441d56d443ac6883733d69f24.

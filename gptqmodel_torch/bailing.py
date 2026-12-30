@@ -25,7 +25,7 @@ class _PackedGroupedAttn(_PartialRotaryAttn):
         nn.Module.__init__(self)
         self.index = index
         self.head_dim = head_dim
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.scale = head_dim ** -0.5
         self.fused_qkv_widths = (heads * head_dim, kv_heads * head_dim, kv_heads * head_dim)
         width = config["hidden_size"]
@@ -42,7 +42,7 @@ class _PackedGroupedAttn(_PartialRotaryAttn):
 class _BailingAttn(_PackedGroupedAttn):
     def attend(self, q, k, v, mask):
         # Preserve the released rounding of scores and probabilities in the activation dtype.
-        context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
+        context, _ = eager_gqa(q, k, v, mask, self.scale, self.kv_groups, 0.0, False, causal=True)
         return context.transpose(1, 2)
 
 
@@ -105,7 +105,7 @@ class StandaloneBailingMoe(_StandaloneDecoder):
             raise ValueError("Expected a Bailing causal text checkpoint")
         legacy = config.get("legacy_gqa", architectures == ["BailingMoeForCausalLM"])
         settings = {
-            "key_value_heads": 4, "rms_norm_eps": 1e-6, "rope_theta": 600000,
+            "kv_heads": 4, "rms_norm_eps": 1e-6, "rope_theta": 600000,
             "experts": 256, "experts_per_token": 8, "shared_experts": 1, "moe_intermediate_size": 512,
             "first_k_dense_replace": 1, "n_group": 8, "topk_group": 4, "routed_scaling_factor": 1.0,
             "partial_rotary_factor": 1.0 if legacy else 0.5, "use_qk_norm": not legacy,

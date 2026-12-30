@@ -1,0 +1,22 @@
+{
+  "do_normalize": true,
+  "do_rescale": true,
+  "do_resize": true,
+  "image_mean": [
+    0,
+    0,
+    0
+  ],
+  "image_processor_type": "PPDocLayoutV4ImageProcessor",
+  "image_std": [
+    1,
+    1,
+    1
+  ],
+  "resample": 3,
+  "rescale_factor": 0.00392156862745098,
+  "size": {
+    "height": 800,
+    "width": 800
+  }
+}

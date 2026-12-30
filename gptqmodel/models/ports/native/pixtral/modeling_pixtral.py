@@ -25,7 +25,7 @@ class PixtralAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.head_dim
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         width = config.hidden_size
         self.k = nn.Linear(width, width, bias=False)

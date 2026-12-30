@@ -35,7 +35,7 @@ class PersimmonAttn(nn.Module):
         self.config = config
         self.layer_idx = index
         self.head_dim = config.hidden_size // config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = True
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)

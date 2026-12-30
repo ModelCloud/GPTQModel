@@ -992,6 +992,173 @@ def test_twla_feedback_block_width_limit_matches_serial(device, columns):
         assert torch.equal(native[key], serial[key]), key
 
 
+def _serial_column_feedback(work, recon, hinv, start, end):
+    """Independent sequential Torch oracle for columns ``[start, end)``."""
+
+    columns = work.shape[1]
+    diagonal = hinv.diagonal()
+    valid = torch.isfinite(diagonal) & (diagonal != 0)
+    for column in range(start, end):
+        if not valid[column]:
+            continue
+        error = (work[:, column] - recon[:, column - start]) / hinv[column, column]
+        if column + 1 < end:
+            work[:, column + 1 : end] -= (
+                error[:, None] * hinv[column, column + 1 : end][None, :]
+            )
+        if end < columns:
+            work[:, end:] -= error[:, None] * hinv[column, end:][None, :]
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("columns,end", ((2048, 1024), (2500, 2048), (4096, 2048)))
+def test_twla_feedback_wide_block_matches_independent_serial(device, columns, end):
+    """Blocks wider than 1024 columns stay bitwise identical to the Torch oracle."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert ops is not None
+
+    generator = torch.Generator().manual_seed(177)
+    rows = 7
+    work = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    recon = torch.randn(rows, end, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device)
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device) * 4.0
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+    # Exercise invalid diagonals on both sides of the 1024-column chunk edge.
+    for column in (3, 1023, 1024, 1500, columns - 1):
+        hinv[column, column] = 0.0 if column % 2 else float("nan")
+
+    expected = work.clone()
+    _serial_column_feedback(expected, recon, hinv, 0, end)
+
+    actual = work.clone()
+    ops.column_feedback(actual, recon, hinv, 0, end)
+    # Columns inside [start, end) are consumed only; the trailing columns are
+    # the observable result of the feedback pass.
+    assert torch.equal(actual[:, end:], expected[:, end:])
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_block_quantize_wide_block_dispatches_native_chunks(device, monkeypatch):
+    """A wide intermediate block reaches the native launcher once and skips the final block."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    real_ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert real_ops is not None
+    calls = []
+
+    class _RecordingOps:
+        def column_feedback(self, work, recon, hinv, start, end):
+            calls.append((start, end))
+            return real_ops.column_feedback(work, recon, hinv, start, end)
+
+    monkeypatch.setattr(
+        twla_module.twla_feedback,
+        "column_feedback_ops",
+        lambda device: _RecordingOps(),
+    )
+
+    generator = torch.Generator().manual_seed(178)
+    columns = 4096
+    block = 2048
+    rows = 9
+    weight = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device) / 64.0
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device)
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+    hinv[7, 7] = float("nan")
+
+    kwargs = {
+        "group_size": block,
+        "blocksize": block,
+        "e2m_iters": 0,
+        "metadata_dtype": torch.float16,
+    }
+    native = twla_block_quantize(weight, None, hinv, **kwargs)
+    serial = twla_block_quantize(
+        weight, None, hinv, use_native_feedback=False, **kwargs
+    )
+    for key in native:
+        assert torch.equal(native[key], serial[key]), key
+    # Only the first block has trailing columns to update; the final block is
+    # skipped, and the wide block stays one native call that chunks internally.
+    assert calls == [(0, block)]
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_twla_single_group_skips_feedback_entirely(device, monkeypatch):
+    """One whole-row group has no later columns, so feedback is dead work."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import twla as twla_module
+
+    available = getattr(twla_module, "_column_feedback_available", None)
+    if available is None or not available():
+        pytest.skip("TWLA native feedback extension is unavailable")
+    real_ops = twla_module.twla_feedback.column_feedback_ops(torch.device(device))
+    assert real_ops is not None
+    calls = []
+
+    class _RecordingOps:
+        def column_feedback(self, work, recon, hinv, start, end):
+            calls.append((start, end))
+            return real_ops.column_feedback(work, recon, hinv, start, end)
+
+    monkeypatch.setattr(
+        twla_module.twla_feedback,
+        "column_feedback_ops",
+        lambda device: _RecordingOps(),
+    )
+
+    generator = torch.Generator().manual_seed(179)
+    columns = 2048
+    rows = 8
+    weight = torch.randn(rows, columns, generator=generator).to(device) * 0.1
+    matrix = torch.randn(columns, columns, generator=generator).to(device) / 45.0
+    hessian = matrix @ matrix.t() + torch.eye(columns, device=device)
+    hinv = torch.linalg.cholesky(
+        torch.cholesky_inverse(torch.linalg.cholesky(hessian)), upper=True
+    )
+
+    kwargs = {
+        "group_size": -1,
+        "blocksize": columns,
+        "e2m_iters": 0,
+        "metadata_dtype": torch.float16,
+    }
+    counter = _OpCounter()
+    with counter:
+        native = twla_block_quantize(weight, None, hinv, **kwargs)
+    serial = twla_block_quantize(
+        weight, None, hinv, use_native_feedback=False, **kwargs
+    )
+    for key in native:
+        assert torch.equal(native[key], serial[key]), key
+    assert calls == []
+    # Without feedback the pass only performs the E2M and bookkeeping work; the
+    # old Torch fallback dispatched several ops per column (thousands here).
+    assert counter.count < 500
+
+
 def test_twla_independent_groups_batch_e2m_calls(monkeypatch):
     """Calibration-free groups have no ordering dependency and share one call."""
 

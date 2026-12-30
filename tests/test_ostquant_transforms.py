@@ -544,8 +544,8 @@ def test_effective_output_rotation_keeps_one_matrix_per_kv_head():
     chunks = layer.o_proj.weight.split(layer.head_dim, dim=1)
     rotated = []
     for head, chunk in enumerate(chunks):
-        kv = head // layer.num_kv_groups
-        scale = layer.s_ov.view(layer.num_kv_heads, -1)[kv]
+        kv = head // layer.kv_groups
+        scale = layer.s_ov.view(layer.kv_heads, -1)[kv]
         rotated.append((chunk * scale) @ layer.r_ov[kv])
     expected = state.r_res.T @ torch.cat(rotated, dim=1)
 
@@ -829,15 +829,15 @@ def test_r_ov_womi_reads_the_o_proj_input_columns(monkeypatch):
         layer.o_proj.weight.detach()
         .reshape(
             layer.hidden_size,
-            layer.num_kv_heads,
-            layer.num_kv_groups,
+            layer.kv_heads,
+            layer.kv_groups,
             head_dim,
         )[:, 0, :, :]
         .reshape(-1, head_dim)
         .to(torch.float32)
     )
     r_ov_calls = [rows for width, rows in recorded if width == head_dim]
-    assert len(r_ov_calls) == len(state.layers) * layer.num_kv_heads
+    assert len(r_ov_calls) == len(state.layers) * layer.kv_heads
     assert torch.equal(r_ov_calls[0], expected)
 
 

@@ -103,7 +103,7 @@ class K2HorizonAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -114,10 +114,10 @@ class K2HorizonAttn(nn.Module):
             config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias
         )
         self.k = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.v = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(
             config.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
@@ -136,8 +136,8 @@ class K2HorizonAttn(nn.Module):
                 n_groups=config.attn_heads,
                 eps=config.rms_norm_eps)
             self.k_norm = K2HorizonRMSNorm(
-                hidden_size=config.key_value_heads * self.head_dim,
-                n_groups=config.key_value_heads,
+                hidden_size=config.kv_heads * self.head_dim,
+                n_groups=config.kv_heads,
                 eps=config.rms_norm_eps)
 
         self.sliding_window = config.sliding_window
@@ -253,7 +253,7 @@ class K2HorizonMoVAAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -269,7 +269,7 @@ class K2HorizonMoVAAttn(nn.Module):
             config.hidden_size, config.attn_heads * self.head_dim, bias=config.attention_bias
         )
         self.k = nn.Linear(
-            config.hidden_size, config.key_value_heads * self.head_dim, bias=config.attention_bias
+            config.hidden_size, config.kv_heads * self.head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(
             config.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias
@@ -281,7 +281,7 @@ class K2HorizonMoVAAttn(nn.Module):
         self.v_experts = nn.ModuleList([
             nn.Linear(
                 config.hidden_size,
-                config.key_value_heads * self.head_dim,
+                config.kv_heads * self.head_dim,
                 bias=False
             ) for _ in range(config.mova_num_experts)
         ])
@@ -299,8 +299,8 @@ class K2HorizonMoVAAttn(nn.Module):
                 eps=config.rms_norm_eps,
             )
             self.k_norm = K2HorizonRMSNorm(
-                hidden_size=config.key_value_heads * self.head_dim,
-                n_groups=config.key_value_heads,
+                hidden_size=config.kv_heads * self.head_dim,
+                n_groups=config.kv_heads,
                 eps=config.rms_norm_eps,
             )
 

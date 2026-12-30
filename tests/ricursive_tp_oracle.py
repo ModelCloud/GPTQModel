@@ -36,7 +36,7 @@ def oracle(model, ids, shards=2, trace=None):
             F.linear(h, att.q.weight).reshape(batch, length, att.attn_heads, att.head_dim), att.q_norm
         ).transpose(1, 2)
         k = norm(
-            F.linear(h, att.k.weight).reshape(batch, length, att.key_value_heads, att.head_dim), att.k_norm
+            F.linear(h, att.k.weight).reshape(batch, length, att.kv_heads, att.head_dim), att.k_norm
         ).transpose(1, 2)
         value_input = h
         if model.config.use_valres:
@@ -44,7 +44,7 @@ def oracle(model, ids, shards=2, trace=None):
             value_input = (seed.float() + blend.float() * (h.float() - seed.float())).to(dtype)
         v = (
             F.linear(value_input, att.v.weight)
-            .reshape(batch, length, att.key_value_heads, att.head_dim)
+            .reshape(batch, length, att.kv_heads, att.head_dim)
             .transpose(1, 2)
         )
         if att.layer_type == "sliding_attention":
@@ -60,8 +60,8 @@ def oracle(model, ids, shards=2, trace=None):
                 return (z.float() * cos + torch.cat([-b, a], -1) * sin).to(dtype)
 
             q, k = rotate(q), rotate(k)
-        k = k.repeat_interleave(att.attn_heads // att.key_value_heads, dim=1)
-        v = v.repeat_interleave(att.attn_heads // att.key_value_heads, dim=1)
+        k = k.repeat_interleave(att.attn_heads // att.kv_heads, dim=1)
+        v = v.repeat_interleave(att.attn_heads // att.kv_heads, dim=1)
         scores = q.float() @ k.float().transpose(-1, -2) / math.sqrt(att.head_dim)
         allowed = positions[:, None] >= positions[None, :]
         if att.layer_type == "sliding_attention":

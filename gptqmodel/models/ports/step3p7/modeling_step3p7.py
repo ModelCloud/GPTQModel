@@ -164,16 +164,16 @@ class Step3p7Experts(nn.Module):
             slot, token = torch.where(indices.transpose(0, 1) == expert_idx)
             if token.numel() == 0:
                 continue
-            expert_input = tokens[token].float()
-            gate = F.linear(expert_input, self.gate[expert_idx].float())
-            up = F.linear(expert_input, self.up[expert_idx].float())
+            expert_input = tokens[token]
+            gate = F.linear(expert_input, self.gate[expert_idx])
+            up = F.linear(expert_input, self.up[expert_idx])
             gate = F.silu(gate)
             if self.limit is not None:
                 gate = gate.clamp(max=self.limit)
                 up = up.clamp(min=-self.limit, max=self.limit)
-            expert_output = F.linear(gate * up, self.down[expert_idx].float())
+            expert_output = F.linear(gate * up, self.down[expert_idx])
             expert_output = expert_output * weights[token, slot, None].float()
-            output[token] = output[token] + expert_output.to(output.dtype)
+            output.index_add_(0, token, expert_output.to(output.dtype))
 
         return output.reshape(original_shape)
 
@@ -195,16 +195,13 @@ class Step3p7Router(nn.Module):
         router_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         tokens = hidden_states.reshape(-1, self.hidden_size)
-        if self.need_fp32_gate:
-            logits = F.linear(tokens.float(), self.weight.float())
-        else:
-            logits = F.linear(tokens, self.weight).float()
+        logits = F.linear(tokens.to(self.weight.dtype), self.weight)
 
         use_sigmoid = router_bias is not None or self.activation == "sigmoid"
         if use_sigmoid:
-            probabilities = torch.sigmoid(logits)
+            probabilities = torch.sigmoid(logits.float())
         else:
-            probabilities = F.softmax(logits, dim=-1)
+            probabilities = F.softmax(logits.float(), dim=-1)
 
         selection = probabilities
         if router_bias is not None:
@@ -212,8 +209,7 @@ class Step3p7Router(nn.Module):
         _, selected = deterministic_topk(selection, self.top_k, dim=-1)
         weights = probabilities.gather(-1, selected)
         if use_sigmoid:
-            weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
-        weights = weights * self.scaling_factor
+            weights = weights / weights.sum(dim=-1, keepdim=True)
         return logits, weights, selected
 
 
@@ -268,6 +264,7 @@ class Step3p7MoE(nn.Module):
             routed = self._forward_defused(tokens, selected, weights)
         else:
             routed = self.experts(tokens, selected, weights)
+        routed = routed * self.router.scaling_factor
         routed = routed.reshape_as(hidden_states)
         return routed + self.shared_experts(hidden_states)
 
@@ -279,20 +276,20 @@ class Step3p7Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
-        self.heads = (
+        self.attn_heads = (
             config.sliding_attn_heads if sliding else config.attn_heads
         )
         self.kv_heads = (
-            config.sliding_attn_key_value_heads
+            config.sliding_attn_kv_heads
             if sliding
-            else config.key_value_heads
+            else config.kv_heads
         )
         self.head_dim = (
             config.sliding_attn_head_dim if sliding else config.head_dim
         )
-        if self.heads % self.kv_heads:
+        if self.attn_heads % self.kv_heads:
             raise ValueError("Attention heads must be divisible by key-value heads")
-        self.num_key_value_groups = self.heads // self.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         pre_attn_scalar = getattr(config, "query_pre_attn_scalar", None)
         self.scaling = (self.head_dim if pre_attn_scalar is None else pre_attn_scalar) ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -300,7 +297,7 @@ class Step3p7Attn(nn.Module):
         self.sliding_window = config.sliding_window if sliding else None
         self.use_rope = config.use_rope_layers[layer_idx]
 
-        q_width = self.heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
         kv_width = self.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
@@ -313,7 +310,7 @@ class Step3p7Attn(nn.Module):
             self.q_norm = None
             self.k_norm = None
         if config.use_head_wise_attn_gate:
-            self.gate = nn.Linear(config.hidden_size, self.heads, bias=False)
+            self.gate = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         else:
             self.gate = None
 
@@ -328,7 +325,7 @@ class Step3p7Attn(nn.Module):
         batch, length, _ = hidden_states.shape
         query = (
             self.q(hidden_states)
-            .view(batch, length, self.heads, self.head_dim)
+            .view(batch, length, self.attn_heads, self.head_dim)
             .transpose(1, 2)
         )
         key = (

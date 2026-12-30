@@ -18,7 +18,7 @@ class _DogeAttn(_Attn):
         self.dt_proj = nn.Linear(kv_heads * head_dim, kv_heads, bias=config["attention_bias"])
 
     def attend(self, q, k, v, mask):
-        bias = doge_attn_bias(v, mask, q.size(-2), self.repeats, self.A, self.dt_proj, self.keep)
+        bias = doge_attn_bias(v, mask, q.size(-2), self.kv_groups, self.A, self.dt_proj, self.keep)
         return super().attend(q, k, v, bias)
 
 

@@ -82,7 +82,7 @@ class StandalonePhi(_StandaloneDecoder):
         config, self.head_dim, self.rope = phi_config(config, self.family, self.architecture, self.defaults, ACT2FN)
         self.config = config
         width, heads = config["hidden_size"], config["attn_heads"]
-        kv_heads, head_dim = config["key_value_heads"], config["head_dim"]
+        kv_heads, head_dim = config["kv_heads"], config["head_dim"]
         self.layer_windows = (None,) * config["layers_hidden"]
         self.window = None
         self.mixed_windows = False
@@ -104,7 +104,7 @@ class _PersimmonAttn(_QKLayerNorm, _NeoXAttn):
 
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
-        self.init_qk_layernorm(config, self.head_width)
+        self.init_qk_layernorm(config, self.head_dim)
 
 
 class _PersimmonLayer(_NeoXLayer):

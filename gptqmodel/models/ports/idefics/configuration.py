@@ -91,7 +91,7 @@ class IdeficsConfig(LlamaConfig):
             raise ValueError("GPT-QModel requires an IDEFICS image-to-text generation checkpoint")
         if self.cross_layer_interval <= 0 or self.layers_hidden % self.cross_layer_interval:
             raise ValueError("IDEFICS cross-attention interval must divide the number of decoder layers")
-        if self.key_value_heads != self.attn_heads or self.head_dim * self.attn_heads != self.hidden_size:
+        if self.kv_heads != self.attn_heads or self.head_dim * self.attn_heads != self.hidden_size:
             raise ValueError("IDEFICS requires full-width multihead self-attention")
         if self.additional_vocab < 0:
             raise ValueError("IDEFICS additional vocabulary must be nonnegative")

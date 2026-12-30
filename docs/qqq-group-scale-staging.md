@@ -74,6 +74,10 @@ its last `A` fragment. A `__syncthreads()` at the top of
 `thread_block_reduce()` waits for every warp to finish reading the `A` stages.
 The reduction values are unchanged; only the ordering is fixed.
 
+The host-side INT32 `C` buffer is a separate per-call allocation sized to the
+live batch rows rather than this shared-memory tile pitch; see
+[QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch).
+
 ## Failure contract
 
 The scale stage is not a heuristic: every tile reads the stage that its own

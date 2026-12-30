@@ -24,4 +24,6 @@ class VitMatteQModel(ViTQModel):
         "self_attn": ("fused_qkv:0", "out:1"),
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
+        # The ViTDet residual conv blocks after the windowed layers stay in the source dtype.
+        "residual:!": (),
     }]

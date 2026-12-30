@@ -89,6 +89,10 @@ accumulation buffer is capped at 16 MiB per tile (64-1024 rows, rounded to
 expanded-weight branch above keeps one full-batch call so it does not
 reconstruct the weight once per tile, and the ROCm path is unchanged. See
 [EXL3 prefill row tiles](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release).
+The folded FP16/BF16 input-range guard uses the same row-tile budget for its
+rotated input, FP32 accumulation and per-row bound; calls below the budget or
+below 128 rows stay on the single-call path. See
+[EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles).
 
 Set `EXL3CUDAConfig(fused_gemm=True, fp16_gemv=False)` to pin Q4NX to packed
 GEMM. With `fused_gemm=True` and `fp16_gemv=True`, Q4NX can select GEMV while
@@ -449,6 +453,12 @@ Viterbi as the Torch reference `encode_r4nx_states`: exhaustive at 3.5 and
 scale search. It uses the reference's FP32 cost order and its smallest-state
 tie break, so on the same GPU it returns the reference's fields bit for bit.
 CPU tiles and hosts without the extension keep the Torch encoder.
+
+The portable Q4NX/R4NX helpers (`unpack_q4nx_states`, `decode_q4nx_states`,
+`decode_r4nx_states`, `pack_r4nx_states` and `encode_r4nx_states`) bound their
+transient state, nibble and bitstream planes to tile-row slices and retain no
+decoded weight cache.  [EXL3 Python codebook scratch](kernel-scratch-lifecycle.md#exl3-python-codebook-scratch)
+lists the chunk constants and measured peaks.
 
 ### AUTO selection on RDNA4
 

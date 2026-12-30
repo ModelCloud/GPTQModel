@@ -2,11 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Split-K launch for the compensated NF28 projection."""
 
+import ctypes
+import functools
+from pathlib import Path
+
 import torch
 import triton
 import triton.language as tl
 
 from ._nf28_triton import cutlass_load_planes
+
+
+try:
+    from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
+except ImportError:
+    driver = None
 
 
 @triton.jit
@@ -27,6 +37,28 @@ def cutlass_row_flags(X, Flags, K: tl.constexpr, BLOCK: tl.constexpr, Limbs=None
         mag = x.to(tl.uint32, bitcast=True) & 0x7fffffff
         unsafe |= (mag > 0x41700000) | ((mag != 0) & (mag < 0x32800000))
     tl.store(Flags + m, tl.max(unsafe.to(tl.int32), 0))
+
+
+@functools.cache
+def _flags_kernel(device):
+    source = Path(__file__).resolve().parents[1] / "gptqmodel_ext/nfx/nf28_flags.cu"
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(source, b"cutlass_nf28_flags", [f"-arch=sm_{major}{minor}"])
+
+
+_FLAG_TYPES = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
+
+
+def _row_flags(inputs, flags, limbs):
+    rows, width = inputs.shape
+    # Wide prefill packs both limbs faster in the existing fused path.
+    if torch.version.hip or driver is None or limbs is not None:
+        cutlass_row_flags[(rows,)](inputs, flags, width, 1024, limbs)
+        return
+    _, kernel = _flags_kernel(inputs.device)
+    stream = torch.cuda.current_stream(inputs.device).cuda_stream
+    args = (inputs.data_ptr(), flags.data_ptr(), width)
+    _check(driver.cuLaunchKernel(kernel, rows, 1, 1, 256, 1, 1, 0, stream, (args, _FLAG_TYPES), 0))
 
 
 @triton.jit
@@ -87,6 +119,33 @@ def cutlass_finish(Partials, Bias, Y, MN: tl.constexpr, N: tl.constexpr, SPLIT: 
     tl.store(Y + offset, value, mask=offset < MN)
 
 
+@functools.cache
+def _finish_kernel(device, split):
+    source = Path(__file__).resolve().parents[1] / "gptqmodel_ext/nfx/nf28_finish.cu"
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(source, b"cutlass_nf28_finish", [f"-arch=sm_{major}{minor}", f"-DSPLIT={split}"])
+
+
+_RAW_STREAM = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+_FINISH_TYPES = (ctypes.c_void_p,) * 3 + (ctypes.c_int,) * 2
+
+
+def _finish(partials, bias, y):
+    """Reduce fresh, aligned FP32 split-K buffers on the caller's current device."""
+    split, _, n = partials.shape
+    if torch.version.hip or driver is None:
+        cutlass_finish[(triton.cdiv(y.numel(), 256),)](
+            partials, bias if bias is not None else y, y,
+            y.numel(), n, split, bias is not None, 256,
+        )
+        return
+    _, kernel = _finish_kernel(y.device, split)
+    stream = _RAW_STREAM(y.device.index) if _RAW_STREAM else torch.cuda.current_stream(y.device).cuda_stream
+    count = y.numel() // 4
+    args = (partials.data_ptr(), bias.data_ptr() if bias is not None else 0, y.data_ptr(), count, n // 4)
+    _check(driver.cuLaunchKernel(kernel, (count + 127) // 128, 1, 1, 128, 1, 1, 0, stream, (args, _FINISH_TYPES), 0))
+
+
 def linear(x, planes, bias):
     m, k = x.shape
     n = planes.high.shape[1]
@@ -133,7 +192,7 @@ def linear(x, planes, bias):
         for start in range(0, m, batch):
             inputs = x[start:start + batch] if ada_wide else x
             destination = partials if partials is not None else y[start:start + batch]
-            cutlass_row_flags[(batch,)](inputs, flags, k, 1024, limbs)
+            _row_flags(inputs, flags, limbs)
             cutlass_partial[grid](
                 inputs, planes.high, planes.mid, planes.tail, planes.outliers, flags, destination,
                 batch, n, k, planes.exp_base, planes.tag, bm, bn, bk, split,
@@ -142,8 +201,5 @@ def linear(x, planes, bias):
             )
         if partials is None:
             return y
-        cutlass_finish[(triton.cdiv(y.numel(), 256),)](
-            partials, bias if bias is not None else y, y,
-            y.numel(), n, split, bias is not None, 256,
-        )
+        _finish(partials, bias, y)
     return y

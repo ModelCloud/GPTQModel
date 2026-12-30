@@ -49,20 +49,55 @@ def parse_shape(text: str) -> tuple[int, ...]:
     return shape
 
 
-def bench_cholesky(order: int, dtype: torch.dtype, repetitions: int) -> None:
+def bench_cholesky(order: int, dtype: torch.dtype, repetitions: int, out_mode: str = "none") -> None:
     torch.manual_seed(0)
-    factor = torch.randn(order, order, dtype=dtype, device="cuda").tril()
-    factor.mul_(0.01)
-    factor.diagonal().fill_(1.0)
-    factor = factor.contiguous()
+    source = torch.randn(order, order, dtype=dtype, device="cuda").tril()
+    source.mul_(0.01)
+    source.diagonal().fill_(1.0)
+    source = source.contiguous()
+    warm = source.clone()
+    linalg_dispatch("cholesky_inverse", warm)
+    torch.cuda.synchronize()
+
+    if out_mode == "prealloc":
+        output = torch.empty_like(source)
+    else:
+        output = None
+    work = source.clone() if out_mode == "alias" else source
 
     def call():
-        return linalg_dispatch("cholesky_inverse", factor)
+        if out_mode == "alias":
+            return linalg_dispatch("cholesky_inverse", work, out=work)
+        return linalg_dispatch("cholesky_inverse", source, out=output)
 
-    peak = peak_bytes(call)
-    elapsed = median_ms(call, repetitions)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = call()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del result
+    torch.cuda.synchronize()
+
+    for _ in range(2):
+        if out_mode == "alias":
+            work.copy_(source)
+        result = call()
+        del result
+    torch.cuda.synchronize()
+    starts = [torch.cuda.Event(enable_timing=True) for _ in range(repetitions)]
+    ends = [torch.cuda.Event(enable_timing=True) for _ in range(repetitions)]
+    for index in range(repetitions):
+        if out_mode == "alias":
+            work.copy_(source)
+        starts[index].record()
+        result = call()
+        ends[index].record()
+        del result
+    torch.cuda.synchronize()
+    elapsed = statistics.median(start.elapsed_time(end) for start, end in zip(starts, ends))
     print(
-        f"cholesky_inverse order={order} dtype={dtype} "
+        f"cholesky_inverse order={order} dtype={dtype} out_mode={out_mode} "
         f"peak_mib={peak / (1 << 20):.2f} median_ms={elapsed:.3f}",
         flush=True,
     )
@@ -96,13 +131,15 @@ def main() -> None:
         (2048, 96, 96),
     ])
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float32")
+    parser.add_argument("--out-mode", choices=("none", "prealloc", "alias"), default="none",
+                        help="cholesky_inverse output storage: fresh, preallocated, or alias of the factor")
     parser.add_argument("--reps", type=int, default=5)
     args = parser.parse_args()
     dtype = getattr(torch, args.dtype)
     print(f"device={torch.cuda.get_device_name()} torch={torch.__version__}", flush=True)
     if args.op in ("cholesky_inverse", "all"):
         for order in args.orders:
-            bench_cholesky(order, dtype, args.reps)
+            bench_cholesky(order, dtype, args.reps, args.out_mode)
     if args.op in ("svd", "all"):
         for shape in args.shapes:
             bench_svd(shape, args.reps)

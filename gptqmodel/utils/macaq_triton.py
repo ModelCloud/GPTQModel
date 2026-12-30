@@ -35,6 +35,7 @@ from typing import Optional
 import torch
 
 from ..nn_modules.qlinear._numerics import linear_fp32_reduce, linear_wide_bias
+from . import macaq_cuda
 from .logger import setup_logger
 from .macaq_hadamard import make_hadamard as _make_hadamard
 from .rocm import IS_ROCM
@@ -316,8 +317,10 @@ if TRITON_AVAILABLE:
         sign = (codes & 8) << 4
         return (sign | fp8_magnitude).to(tl.uint8)
 
+
+if TRITON_AVAILABLE and IS_ROCM:
     @triton_jit
-    def _dequant_w4_to_bf16_kernel(pk_ptr, sc_ptr, out_ptr, K, BLOCK_G: tl.constexpr):
+    def _rocm_dequant_w4_kernel(pk_ptr, sc_ptr, out_ptr, K, BLOCK_G: tl.constexpr):
         """Decode a packed MXFP4 row to the output dtype.  ``value = magnitude * 2 ** (e8m0 - 127)``."""
 
         row = tl.program_id(0).to(tl.int64)
@@ -362,6 +365,11 @@ def _quantize_mxfp4_rows(
 ) -> None:
     """Quantize ``x`` into caller-owned packed/E8M0 row buffers."""
 
+    if (not IS_ROCM and not torch.compiler.is_compiling()
+            and macaq_cuda.supported(x.device, torch.bfloat16)
+            and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            and packed.is_contiguous() and e8m0.is_contiguous() and packed.data_ptr() % 4 == 0):
+        return macaq_cuda.quantize(x, packed, e8m0, rounding, round_bf16)
     rows, k = x.shape
     groups = k // MXFP4_BLOCK
     block_groups = min(triton.next_power_of_2(groups), 16)
@@ -378,10 +386,10 @@ def _quantize_mxfp4_rows(
 def quantize_mxfp4(
     x: torch.Tensor, *, rounding: str = "reference"
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """MXFP4-quantize a 2-D activation matrix with the ported Triton kernel."""
+    """MXFP4-quantize a 2-D activation matrix on CUDA or ROCm."""
 
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MACaQ: Triton is not available.")
+    if not TRITON_AVAILABLE and not macaq_cuda.supported(x.device, torch.bfloat16):
+        raise RuntimeError("MACaQ: a CUDA or Triton runtime is required.")
     _validate_rounding(rounding)
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
         raise ValueError("MACaQ: activation quantization expects [rows, K] with K divisible by 32.")
@@ -465,8 +473,8 @@ def rot_scale_quantize_mxfp4(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused ``(x * pre_scale) @ blkdiag(BH)`` then MXFP4 quantization."""
 
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MACaQ: Triton is not available.")
+    if not TRITON_AVAILABLE and not macaq_cuda.supported(x.device, torch.bfloat16):
+        raise RuntimeError("MACaQ: a CUDA or Triton runtime is required.")
     _validate_rounding(rounding)
     if bh is None or bh.shape[0] != MXFP4_BLOCK:
         raise ValueError("MACaQ: the fused kernel requires a 32x32 block-Hadamard.")
@@ -478,6 +486,15 @@ def rot_scale_quantize_mxfp4(
     groups = k // MXFP4_BLOCK
     packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
+    # On GB10 the fused CUDA path wins through 2048 x 4096 half-precision
+    # elements. Large FP32 or wider prefills can still favor Triton.
+    limit = 524_288 if x.dtype == torch.float32 else 8_388_608
+    if (not IS_ROCM and not torch.compiler.is_compiling()
+            and macaq_cuda.supported(x.device, torch.bfloat16)
+            and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            and (not TRITON_AVAILABLE or x.numel() <= limit)):
+        macaq_cuda.quantize(x, packed, e8m0, rounding, pre_scale=pre_scale, bh=bh)
+        return packed, e8m0
     scale = (
         pre_scale
         if pre_scale is not None
@@ -523,18 +540,24 @@ def dequant_w4_to_bf16(packed: torch.Tensor, scales: torch.Tensor) -> torch.Tens
 
 
 def _dequant_w4(packed: torch.Tensor, scales: torch.Tensor, *, dtype: torch.dtype) -> torch.Tensor:
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MACaQ: Triton is not available.")
     if packed.dtype != torch.uint8 or packed.ndim != 2:
         raise ValueError("MACaQ: MXFP4 weights must be a 2-D uint8 tensor.")
     rows, half_k = packed.shape
     k = half_k * 2
     if k % MXFP4_BLOCK:
         raise ValueError("MACaQ: MXFP4 requires 32-wide groups.")
+    if not IS_ROCM and not torch.compiler.is_compiling() and macaq_cuda.supported(packed.device, dtype):
+        return macaq_cuda.decode(packed, scales, dtype)
+    if not (IS_ROCM and TRITON_AVAILABLE and packed.is_cuda):
+        from ..quantization.macaq import dequantize_mxfp4 as portable_decode
+
+        return portable_decode(packed, scales, k, dtype=dtype)
     scale_bytes = scales.view(torch.uint8)[:rows, : k // MXFP4_BLOCK].contiguous()
     out = torch.empty(rows, k, dtype=dtype, device=packed.device)
+    if not out.numel():
+        return out
     with _launch_device(packed.device):
-        _dequant_w4_to_bf16_kernel[(rows, triton.cdiv(k // MXFP4_BLOCK, 16))](
+        _rocm_dequant_w4_kernel[(rows, triton.cdiv(k // MXFP4_BLOCK, 16))](
             packed.contiguous(), scale_bytes, out, k, BLOCK_G=16
         )
     return out
@@ -701,8 +724,6 @@ def mxfp4_w4a16_linear(
 ) -> torch.Tensor:
     """Packed MXFP4 weights with full-precision activations in ``compute_dtype``."""
 
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MACaQ: Triton is not available.")
     compute_dtype = compute_dtype or x.dtype
     xb = x.to(compute_dtype)
     if pre_scale is not None:

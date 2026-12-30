@@ -7,18 +7,18 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.hubert import HubertCTCQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.hubert import HubertClassificationQModel, HubertCTCQModel
 from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatCTCQModel
-from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2CTCQModel
+from gptqmodel.models.definitions.wav2vec2 import Wav2Vec2ClassificationQModel, Wav2Vec2CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.hubert.configuration import HubertConfig
-from gptqmodel.models.ports.hubert.modeling import HubertForCTC
+from gptqmodel.models.ports.hubert.modeling import HubertForCTC, HubertForSequenceClassification
 from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
 from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForCTC
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.configuration import Wav2Vec2Config
-from gptqmodel.models.ports.wav2vec2.modeling import Wav2Vec2ForCTC
+from gptqmodel.models.ports.wav2vec2.modeling import Wav2Vec2ForCTC, Wav2Vec2ForSequenceClassification
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 
 
@@ -224,3 +224,100 @@ def test_acoustic_ctc_round_trip(tmp_path, checkpoint, method):
     output = packed.generate(**batch, return_dict_in_generate=True)
     assert output.sequences.shape == (2, 39)
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+@pytest.mark.parametrize("model_class,definition,labels,digest", [
+    # superb/wav2vec2-base-superb-ks at 372e0486cd83e6f0c05c20a27262e9ca09450d24
+    (Wav2Vec2ForSequenceClassification, Wav2Vec2ClassificationQModel, 12,
+     "5a73baf3e9f05bca4b68e8e02068b36f81b67f9396995a2f03aa7aaac56cbd7e"),
+    # superb/hubert-base-superb-er at bac0e14e92f7f9fd56671c5060e572e883cad667
+    (HubertForSequenceClassification, HubertClassificationQModel, 4,
+     "b305499f9d822175d95958f64e1d771ddf8c290ca37d94e752085dbdda10d44e"),
+])
+def test_audio_classification_release_inventory(model_class, definition, labels, digest):
+    config = model_class.config_class(num_labels=labels, use_weighted_layer_sum=True)
+    with torch.device("meta"):
+        model = model_class(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == 216
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(definition.module_tree)
+    assert definition.awq_fold_declarations(None, model.base_model.encoder.layers[0]) == []
+    owners = {name.rsplit(".", 1)[0] for name in model.base_model.encoder.layers[0].state_dict()}
+    assert {name for name in owners if plan.find(name).quantize} == {
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down",
+    }
+
+
+@pytest.mark.parametrize("model_class,definition", [
+    (Wav2Vec2ForSequenceClassification, Wav2Vec2ClassificationQModel),
+    (HubertForSequenceClassification, HubertClassificationQModel),
+])
+@pytest.mark.parametrize("method,weighted", [(GPTQConfig, True), (AWQConfig, False)])
+@torch.no_grad()
+def test_audio_classification(tmp_path, method, weighted, model_class, definition):
+    config = model_class.config_class(**settings(
+        architectures=[model_class.__name__], num_labels=3, classifier_proj_size=16,
+        use_weighted_layer_sum=weighted,
+    ))
+    with torch.random.fork_rng():
+        torch.manual_seed(52)
+        model = model_class(config).eval()
+    if weighted:
+        model.layer_weights.copy_(torch.tensor([-2., 3., 1.]))
+    extractor = Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False)
+    batch = extractor([signal.numpy() for signal in waveforms()])
+    states = model.base_model(**batch, output_hidden_states=True).hidden_states
+    features = states[-1]
+    if weighted:
+        features = sum(w * state for w, state in zip(model.layer_weights.softmax(0), states, strict=True))
+    # Two valid convolutions leave 39 and 24 frames for the two waveforms.
+    means = torch.stack((features[0].mean(0), features[1, :24].mean(0)))
+    expected = model.classifier(model.projector(means))
+    labels = torch.tensor([1, 2])
+    output = model(**batch, labels=labels)
+    torch.testing.assert_close(output.logits, expected)
+    torch.testing.assert_close(output.loss, torch.nn.functional.cross_entropy(expected, labels))
+
+    source = tmp_path / "classifier"
+    model.save(source)
+    extractor.save(source)
+    Wav2Vec2FeatureExtractor(do_normalize=True).save(tmp_path)
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder="classifier", offline=True), **options)
+    torch.testing.assert_close(dict(wrapped.processor(waveforms())), dict(batch))
+    assert type(wrapped) is definition
+    rows = [wrapped.processor(signal) for signal in waveforms()]
+    wrapped.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    wrapped.save(tmp_path / "packed")
+    packed = GPTQModel.load(tmp_path / "packed", device="cpu", **options)
+    assert type(packed) is definition
+    assert packed.processor.feature_extractor.do_normalize is False
+    for layer in packed.model.base_model.encoder.layers:
+        assert sum(hasattr(module, "qweight") for module in layer.modules()) == 6
+    for name, param in packed.model.named_parameters():
+        if not name.startswith(f"{model.base_model_prefix}."):
+            torch.testing.assert_close(param, model.get_parameter(name).to(param), atol=0, rtol=0)
+    batch.input_values = batch.input_values.bfloat16()
+    torch.testing.assert_close(packed(**batch).logits, wrapped(**batch).logits, atol=0, rtol=0)
+
+
+@torch.no_grad()
+def test_hubert_emotion_classifier_reference():
+    upstream = pytest.importorskip("transformers")
+    fields = settings(
+        architectures=["HubertForSequenceClassification"], num_labels=4, classifier_proj_size=16,
+        use_weighted_layer_sum=True,
+    )
+    with torch.random.fork_rng():
+        torch.manual_seed(116)
+        reference = upstream.HubertForSequenceClassification(upstream.HubertConfig(**fields)).eval()
+        model = HubertForSequenceClassification(HubertConfig(**fields)).eval()
+    reference.layer_weights.copy_(torch.tensor([-0.5, 0.75, 0.25]))
+    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()}, strict=True)
+    batch = Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False)(waveforms())
+    expected = reference(**batch, output_hidden_states=True)
+    actual = model(**batch, output_hidden_states=True)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=1e-6, rtol=1e-5)

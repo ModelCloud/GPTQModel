@@ -56,6 +56,31 @@ first eligible call and caches it. It is part of the standalone
 `gptqmodel-torch` distribution, so it never imports `gptqmodel`; the source is
 shipped in the wheel under `gptqmodel_torch/csrc/`.
 
+## Scratch and memory
+
+`torch_chunk_gated_delta_rule` builds one contiguous FP32 block per query, key
+and value operand; `blocks` writes into a fresh allocation, zeros only a
+partial tail, and `q` is scaled in place.  The solve receives the strict lower
+triangle directly, because both the compiled kernel and
+`torch.linalg.solve_triangular(..., unitriangular=True)` ignore the diagonal.
+In inference, the fresh right-hand-side blocks are multiplied in place
+(`v * rate`, `weighted_key * gate.exp()`) instead of allocating another full
+block, and the large intermediates are released before the final concatenation
+and transpose.  The differentiable path keeps its out-of-place operands.
+
+`_UnitLowerSolve.backward` checks `ctx.needs_input_grad`, so a right-hand-side-
+only backward does not run `dl` or allocate a system-sized gradient.  For an
+empty right-hand side, `uls_dl` allocates one zero system gradient instead of
+an empty output followed by `zeros_like`.  The native forward, back-substitution
+and `dl` kernels allocate no global scratch: they use fixed shared memory (32
+KiB for the chunk-64 forward, 18 KiB for `dl`).  Paged-KV single-query decode
+also keeps no transient global scratch beyond its output and the small
+page-pointer table.
+
+The before/after diagrams, measurement table and regression coverage are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#gated-delta-and-unit-lower-solve-scratch).
+Reproduce the numbers with `scripts/bench_gated_delta_scratch.py`.
+
 ## Dispatch
 
 `unit_lower_solve(system, rhs, solver)` makes the choice.

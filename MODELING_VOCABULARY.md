@@ -71,7 +71,7 @@ operation names.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
   `q_proj.weight`.
 - Counts use the plural noun being counted. Use `layers_hidden`, `vocab`,
-  `attn_heads`, `key_value_heads`, `experts`, and `experts_per_token`.
+  `attn_heads`, `kv_heads`, `experts`, and `experts_per_token`.
   Do not add `num_` to a count. Do not use `_size` for a cardinality.
   `hidden_size` and `intermediate_size` describe widths rather than counts.
 - Use one name for one semantic quantity. If two quantities differ by scope,
@@ -137,7 +137,8 @@ container is split or rebuilt.
 Normalize head counts before deriving head width, repeating keys and values or
 constructing a nested attention group. Duplicate spellings must agree. Save the
 family's wire field, including `attention_heads` for XGLM. The model and its
-attention modules read `attn_heads`. Keep `key_value_heads` independent even
+attention modules read `attn_heads` and store the query count as `self.attn_heads`,
+including in vision and audio layers. Keep `kv_heads` independent even
 when both counts are equal. A router, MoE block or causal LM that stores
 a separate routed population count uses `routed_experts`. Expert banks retain `num_experts` where
 the defusion or distributed runtime reads that interface.
@@ -153,7 +154,7 @@ match.
 | `attn_heads` | `num_attention_heads`, `attention_heads`, `num_heads`, `n_head` and `n_heads` |
 | `attn_heads_per_layer` | `num_attention_heads_per_layer` or legacy `attention_heads_per_layer`. One query head count per physical layer. |
 | `sliding_attention.attn_heads` | `swa_num_attention_heads` for a grouped sliding-window configuration. |
-| `key_value_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
+| `kv_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
 | `experts` | `num_experts`, `n_routed_experts`, and `num_local_experts` when they identify the routed population |
 | `experts_per_token` | `num_experts_per_tok` and `num_experts_per_token` |
 | `shared_experts` | `num_shared_experts` and `n_shared_experts` |
@@ -391,6 +392,7 @@ forward path use the canonical leaf.
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
 | Routing | `router`, `experts`, `shared_experts` | A routed expert population and a shared population are separate concepts. |
 | Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
+| Swin2SR reconstruction | `first_convolution`, `conv_after_body`, `upscale` | Extract shallow RGB features, project deep features before residual addition, and specify the integer pixel shuffle factor per spatial axis. |
 | Patch coordinate embeddings | `row_embedding`, `column_embedding` | Learn independent additive embeddings for each axis of the patch grid. |
 | State-space block | `mixer`, `conv`, `dt_proj`, `state` | Qualify the state when more than one recurrence exists. |
 | Quantized linear parameters | `weight`, `bias`, `qweight`, `qzeros`, `scales`, `g_idx` | Parameter leaves describe storage, not a second module identity. |
@@ -571,8 +573,11 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attn_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. |
-| `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
+| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
+| `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. Store this ratio as `self.kv_groups` in both native and standalone modules. |
+| `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
+| `head_dim` | Channels per query/key head. Use `self.head_dim` even when a published config supplies `attention_head_size` or `dim_head`. |
+| `key_head_dim`, `value_head_dim` | Per-head key and value widths when defined separately. Keep the whole layer’s `hidden_size` distinct from these widths. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |
@@ -591,8 +596,8 @@ that knows the family's external field names.
 | --- | --- |
 | `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
 | `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
-| `sliding_attention` | `attn_heads`, `key_value_heads`, `head_dim` |
-| `lightning` | MiniCPM-SALA Lightning attention's `attn_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
+| `sliding_attention` | `attn_heads`, `kv_heads`, `head_dim` |
+| `lightning` | MiniCPM-SALA Lightning attention's `attn_heads`, `kv_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
 | `sparse_config` | MiniCPM-SALA InfLLM-v2 selection geometry. `kernel_size` and `kernel_stride` count tokens per compression window and step. `block_size`, `window_size`, and `dense_len` count tokens per selected block, in the local window, and at the dense-to-sparse threshold. `topk` and `init_blocks` count additional selection slots and pinned initial blocks. |
 | `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
 | `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
@@ -602,7 +607,7 @@ that knows the family's external field names.
 | `ngram_embedding` | `order`, `splits`, `vocab_ratio`, `force_prime`, `embedding_dim`, `fusion`, `tensor_parallel`, `compressed_tokenizer`, `skip_input`, `layer_ids`, `all_layers`, `downproject_dim` |
 | `dspark` | `target_layer_ids`, `block_size`, `noise_token_id`, `markov_rank`, `routed_experts`, `experts_per_token` |
 | `candidate_selection` | `source_layer_id`, `topk_blocks`, `block_size` |
-| `indexer` | `heads`, `key_value_heads`, `head_dim`, `budget`, `compress_ratio` |
+| `indexer` | `heads`, `kv_heads`, `head_dim`, `budget`, `compress_ratio` |
 | `loop` | `start`, `end`, `passes` |
 | `altup` | `inputs`, `active_index`, `coefficient_clip`, `correct_scale` |
 | `conformer_attention` | `heads`, `chunk_size`, `context_left`, `context_right`, `logit_cap` |
@@ -749,6 +754,9 @@ buffer, scaling, or phase plumbing.
 | --- | --- |
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
+| `extract_layers`, `reduces`, `reduce_dim` | CLIPSeg selects the outputs of zero-based vision blocks in reverse list order. Each linear map projects its selected tokens to the common mask decoder width. |
+| `conditional_embeddings`, `film_mul`, `film_add`, `conditional_layer` | CLIPSeg projects one prompt vector per image to a channel-wise scale and offset. These modulate every token entering the specified zero-based decoder block. |
+| `transposed_convolution` | CLIPSeg maps the decoded patch grid back to a single-channel foreground logit image. |
 | `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
 | `reassembly`, `laterals`, `fusion`, `depth_head`, `predicted_depth` | Depth Anything reassembles selected patch tokens into spatial feature maps, projects them to a shared width, and fuses them from coarse to fine before predicting a relative depth map. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
@@ -776,6 +784,7 @@ buffer, scaling, or phase plumbing.
 | `additional_vocab`, `additional_embedding`, `additional_output` | IDEFICS stores text and added token weights separately. The added vocabulary counts the extra embedding and output rows appended after the base vocabulary. |
 | `image_embeds_position_mask` | A per-token keep mask marking the Kosmos-2 prompt slots whose ordinary token embeddings are replaced by image latents. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
+| `objectness_head`, `objectness_logits` | OWLv2 scores each patch independently of text queries. The output axes are image and flattened patch index. |
 | `video_tower` | A separate vision encoder for the video frames, as in Video-LLaVA. The image tower uses the `vision_tower` module path. |
 | `encoder_feature_layers` | Granite Speech Plus's zero-based block indices. Concatenate those block inputs in execution order before the final encoder output along the feature axis. |
 | `head_dim_padding` | Zero channels appended to each Moonshine attention head for the attention operation. Scaling and the output projection use the unpadded width. |
@@ -786,6 +795,8 @@ buffer, scaling, or phase plumbing.
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
 | `position_depth`, `position_kernel`, `position_groups` | Acoustic positional convolution count, kernel width in downsampled frames, and channel groups. |
 | `feature_norm_eps` | Epsilon in the waveform feature encoder normalization. The projected features and Transformer blocks use their own layer-normalization epsilon. |
+| `tdnn_dim`, `tdnn_kernel`, `tdnn_dilation` | Output widths, temporal tap counts and tap spacing in frames for each XVector time-delay layer. |
+| `xvector_output_dim` | Width of the speaker embedding and classification projection. |
 | `subsampler` | A speech encoder's temporal reduction stage. Speech2Text uses strided convolutions and gated linear units. SeamlessM4T v1 applies separate strided convolutions to the attention input and residual before summing them. The encoder mask counts retained frames after subsampling. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 

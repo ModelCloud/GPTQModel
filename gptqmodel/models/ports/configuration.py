@@ -57,13 +57,16 @@ _MODEL_FIELDS = {
     "num_hidden_layers": "layers_hidden",
     "num_attention_heads": "attn_heads",
     "num_attention_heads_per_layer": "attn_heads_per_layer",
-    "num_key_value_heads": "key_value_heads",
+    "num_key_value_heads": "kv_heads",
     "vocab_size": "vocab",
 }
 
 _COUNT_NAMES = {
+    "num_key_value_heads_per_layer": "kv_heads_per_layer",
+    "num_global_key_value_heads": "global_kv_heads",
+    "swa_num_key_value_heads": "swa_kv_heads",
     "num_experts_per_tok": "experts_per_token",
-    "num_kv_heads": "key_value_heads",
+    "num_kv_heads": "kv_heads",
 }
 
 

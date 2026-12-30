@@ -50,7 +50,7 @@ class FalconLinear(nn.Linear):
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
         query, key, value, attention_mask, scaling,
-        module.num_key_value_groups, dropout, module.training,
+        module.kv_groups, dropout, module.training,
     )
 
 
@@ -63,12 +63,12 @@ class FalconAttn(nn.Module):
         self.attn_heads = config.attn_heads
         self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
-        self.key_value_heads = (
-            config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.attn_heads)
+        self.kv_heads = (
+            config.configured_kv_heads if config.new_decoder_architecture else (1 if config.multi_query else self.attn_heads)
         )
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.fused_qkv = FalconLinear(
-            config.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim, bias=config.bias
+            config.hidden_size, (self.attn_heads + 2 * self.kv_heads) * self.head_dim, bias=config.bias
         )
         self.out = FalconLinear(config.hidden_size, config.hidden_size, bias=config.bias)
 
@@ -84,11 +84,10 @@ class FalconAttn(nn.Module):
         **kwargs,
     ):
         batch, length, width = hidden_states.shape
-        groups = self.attn_heads // self.key_value_heads
         packed = self.fused_qkv(hidden_states).reshape(
-            batch, length, self.key_value_heads, groups + 2, self.head_dim
+            batch, length, self.kv_heads, self.kv_groups + 2, self.head_dim
         )
-        query = packed[:, :, :, :groups].reshape(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
+        query = packed[:, :, :, :self.kv_groups].reshape(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         key, value = (packed[:, :, :, index].transpose(1, 2) for index in (-2, -1))
         if position_embeddings is not None:
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)

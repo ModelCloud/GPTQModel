@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **485 registered model types**: **75 qualified** and **410 not
+accounts for all **491 registered model types**: **75 qualified** and **416 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -219,6 +219,7 @@ layout alone does not authorize it.
 | `camembert` | `CamembertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `canary` | `CanaryQModel` | Projection fusion has not been qualified for the Canary decoder with cross-attention. |
 | `chatglm` | `ChatGLMQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `clipseg` | `CLIPSegQModel` | CLIPSeg has no qualified fusion profile for the bidirectional vision encoder. |
 | `clover_moe` | `CloverMoeQModel` | Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified. |
 | `codegen` | `CodeGenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `cohere2_moe` | `Cohere2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
@@ -459,6 +460,8 @@ layout alone does not authorize it.
 | `ovis2_5` | `Ovis2_5QModel` | Package-owned Ovis2.5 Qwen3/Siglip2 NaViT multimodal binding; fusion executor has not been qualified. |
 | `ovis2_6_moe` | `Ovis2_6_MoeQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 MoE; fusion executor has not been qualified. |
 | `ovis2_6_next` | `Ovis2_6_NextQModel` | Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified. |
+| `owlv2` | `Owlv2QModel` | OWLv2 vision encoder projection fusion awaits qualification. |
+| `owlvit` | `OwlViTQModel` | OWL-ViT vision encoder projection fusion awaits qualification. |
 | `paddleocr_vl` | `PaddleOCRVLQModel` | Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified. |
 | `paligemma` | `PaliGemmaQModel` | Image-prefix decoder. Fused projection execution has not been qualified. |
 | `parakeet_ctc` | `ParakeetCTCQModel` | FastConformer encoder with relative-position attention. Projection fusion has not been qualified. |
@@ -480,6 +483,7 @@ layout alone does not authorize it.
 | `pp_chart2table` | `PPChart2TableQModel` | PP-Chart2Table's media-conditioned projection fusion remains unqualified. |
 | `pp_doclayout_v2` | `PPDocLayoutV2QModel` | PP-DocLayoutV2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `pp_doclayout_v3` | `PPDocLayoutV3QModel` | PP-DocLayoutV3 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
+| `pp_doclayout_v4` | `PPDocLayoutV4QModel` | PP-DocLayoutV4 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `pp_ocrv5_mobile_rec` | `PPOCRV5MobileRecQModel` | PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
 | `pp_ocrv5_server_rec` | `PPOCRV5ServerRecQModel` | PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
@@ -518,6 +522,7 @@ layout alone does not authorize it.
 | `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
 | `sam` | `SamQModel` | Sam uses relative position biases and native fused QKV. Fusion remains unqualified. |
+| `sam2_video` | `Sam2QModel` | Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
@@ -541,6 +546,7 @@ layout alone does not authorize it.
 | `superglue` | `SuperGlueQModel` | Cross-image attention exchanges key and value inputs between views. |
 | `swiftformer` | `SwiftFormerQModel` | The additive mixer has no value projection and no qualified fusion. |
 | `swin` | `SwinQModel` | Shifted-window classification attention has no qualified fusion profile. |
+| `swin2sr` | `Swin2SRQModel` | Swin2SR quantizes only the single MLP expansion per block. There are no sibling packed projections. |
 | `swinv2` | `Swinv2QModel` | Shifted-window classification attention has no qualified fusion profile. |
 | `switch_transformers` | `SwitchTransformersQModel` | Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile. |
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |

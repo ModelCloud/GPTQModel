@@ -336,7 +336,7 @@ class GigaChat35Attn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.qk_head_dim = config.qk_head_dim

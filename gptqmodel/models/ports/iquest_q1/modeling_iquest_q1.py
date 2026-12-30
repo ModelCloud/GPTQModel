@@ -151,9 +151,9 @@ class IQuestQ1Attn(nn.Module):
         self.layer_type = config.layer_types[layer_idx]
         self.window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = (
             float(config.softmax_scale)
             if config.softmax_scale is not None
@@ -164,12 +164,12 @@ class IQuestQ1Attn(nn.Module):
         )
         self.k = nn.Linear(
             config.hidden_size,
-            self.key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=False,
         )
         self.v = nn.Linear(
             config.hidden_size,
-            self.key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=False,
         )
         self.out = nn.Linear(
@@ -179,17 +179,16 @@ class IQuestQ1Attn(nn.Module):
         self.k_norm = IQuestQ1RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         if config.enable_sink_attention:
             self.sink_key = nn.Parameter(
-                torch.empty(self.key_value_heads, self.head_dim)
+                torch.empty(self.kv_heads, self.head_dim)
             )
         else:
             self.sink_key = None
 
     def _head_sink(self) -> torch.Tensor:
-        groups = self.attn_heads // self.key_value_heads
         head_ids = torch.arange(
             self.attn_heads, device=self.sink_key.device, dtype=torch.long
         )
-        return self.sink_key[head_ids // groups]
+        return self.sink_key[head_ids // self.kv_groups]
 
     def forward(
         self,
@@ -209,10 +208,10 @@ class IQuestQ1Attn(nn.Module):
             batch, seq_len, self.attn_heads, self.head_dim
         )
         k_pre = self.k(hidden_states).view(
-            batch, seq_len, self.key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         v_pre = self.v(hidden_states).view(
-            batch, seq_len, self.key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         _put_diag(diagnostics, prefix + "q_pre", q_pre)
         _put_diag(diagnostics, prefix + "k_pre", k_pre)
@@ -302,8 +301,8 @@ class IQuestQ1Attn(nn.Module):
             allowed.permute(0, 2, 1, 3),
         )
 
-        key_states = repeat_kv(k, self.num_key_value_groups)
-        value_states = repeat_kv(v, self.num_key_value_groups)
+        key_states = repeat_kv(k, self.kv_groups)
+        value_states = repeat_kv(v, self.kv_groups)
         qf = q.float()
         kf = key_states.float()
         vf = value_states.float()

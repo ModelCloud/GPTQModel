@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..owlvit.checkpoint import normalize_checkpoint_state
+from ..owlvit.modeling import OwlViTBoxHead, OwlViTForObjectDetection
+from .checkpoint import checkpoint_key
+from .configuration import Owlv2Config
+
+
+class Owlv2ForObjectDetection(OwlViTForObjectDetection):
+    config_class = Owlv2Config
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        return normalize_checkpoint_state(state_dict, key_fn=checkpoint_key)
+
+    @staticmethod
+    def _make_objectness_head(width):
+        return OwlViTBoxHead(width, output_dim=1)

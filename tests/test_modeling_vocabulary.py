@@ -3,10 +3,11 @@
 """Enforce MODELING_VOCABULARY.md without importing any model dependencies."""
 
 import ast
+import re
 from pathlib import Path
 
 
-def _legacy_head_member(node):
+def _legacy_head_member(node, *, modeling=False, attn=False):
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         value = node.value
@@ -28,9 +29,64 @@ def _legacy_head_member(node):
         name = node.args[1].value
     else:
         return None
+    if attn and name in {
+        "heads", "n_heads", "num_heads", "num_attention_heads",
+        "head_width", "dim_head", "dim", "depth", "key_dim", "value_dim",
+        "head_k_dim", "head_v_dim", "num_k_heads", "num_v_heads",
+    }:
+        return name
+    if modeling and name in {"num_key_value_heads", "num_kv_heads"}:
+        return name
     if name in {"head_size", "attention_head_size", "attn_head_size"}:
         return name
     return None
+
+
+def _attn_head_aliases(tree):
+    for cls in ast.walk(tree):
+        if isinstance(cls, ast.ClassDef) and cls.name.endswith("Attn"):
+            for node in ast.walk(cls):
+                # A local heads() helper reshapes tensors and is not a stored count.
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node not in cls.body:
+                    continue
+                if name := _legacy_head_member(node, attn=True):
+                    yield node.lineno, name
+
+
+def test_query_head_count_is_scoped_to_attn():
+    tree = ast.parse("""
+class CrossAttn:
+    def forward(self, config):
+        self.attn_heads = config.num_attention_heads
+        self.heads = config.decoder_attention_heads
+        return getattr(self, "num_heads")
+    def reshape(self):
+        def heads(tensor):
+            return tensor.view(self.attn_heads, -1)
+class Mixer:
+    def forward(self):
+        return self.heads
+""")
+    assert sorted(_attn_head_aliases(tree)) == [(5, "heads"), (6, "num_heads")]
+
+
+def test_attn_widths_are_explicit():
+    tree = ast.parse("""
+class VisionAttn:
+    def __init__(self, config):
+        self.hidden_size = config.hidden_size
+        self.head_dim = config.dim_head
+        self.key_head_dim = config.linear_key_head_dim
+        self.value_head_dim = config.value_dim
+        self.dim = config.head_dim
+        self.head_width = config.dim_head
+        self.key_dim = config.linear_key_head_dim
+        setattr(self, "value_dim", 32)
+class RotaryEmbedding:
+    def __init__(self, dim):
+        self.dim = dim
+""")
+    assert sorted(name for _, name in _attn_head_aliases(tree)) == ["dim", "head_width", "key_dim", "value_dim"]
 
 
 def test_head_dim_contract_preserves_external_config():
@@ -48,6 +104,37 @@ def attention_head_size(self):
     assert sorted(name for node in ast.walk(tree) if (name := _legacy_head_member(node))) == [
         "attention_head_size", "attn_head_size", "head_size", "width", "width",
     ]
+
+
+def test_computed_kv_count_uses_canonical_member():
+    tree = ast.parse("""
+self.kv_heads = config.num_key_value_heads
+self.num_key_value_heads = self.attn_heads // groups
+setattr(self, "num_kv_heads", 1)
+""")
+    assert sorted(name for node in ast.walk(tree) if (name := _legacy_head_member(node, modeling=True))) == [
+        "num_key_value_heads", "num_kv_heads",
+    ]
+
+
+def test_kv_vocabulary():
+    root = Path(__file__).resolve().parents[1]
+    # Match entire identifiers, including quoted dict keys and dynamic attribute names.
+    # Published num_key_value_heads and its family-specific variants remain wire fields.
+    legacy = re.compile(
+        r"\b(?:(?:configured_|global_|linear_|sliding_attn_|swa_)?key_value_heads(?:_per_layer)?"
+        r"|num_key_value_groups|num_kv_groups|key_value_head_dim)\b"
+    )
+    violations = []
+    for directory in ("gptqmodel", "gptqmodel_torch", "tests", "scripts", "tools"):
+        for path in (root / directory).rglob("*.py"):
+            if path == Path(__file__).resolve():
+                continue
+            source = path.read_text(encoding="utf-8")
+            if "key_value_" in source or "num_kv_groups" in source:
+                for match in legacy.finditer(source):
+                    violations.append((str(path.relative_to(root)), source.count("\n", 0, match.start()) + 1, match[0]))
+    assert not violations
 
 
 def test_attention_module_vocabulary():
@@ -92,16 +179,22 @@ def test_attention_module_vocabulary():
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            if "head_size" not in source and "self.width" not in source and not any(name in source for name in legacy_names):
+            modeling = path.name.startswith("modeling")
+            check_attn = "Attn" in source
+            if not check_attn and not any(
+                token in source for token in (*legacy_names, "head_size", "self.width", "num_key_value_heads")
+            ):
                 continue
             tree = ast.parse(source)
+            if check_attn:
+                violations.extend((str(path.relative_to(root)), *item) for item in _attn_head_aliases(tree))
             external = set()
             if path == root / "gptqmodel_torch/attention_keys.py":
                 for func in tree.body:
                     if isinstance(func, ast.FunctionDef) and func.name == "resolve_post_attn_layernorm":
                         external.update(ast.walk(func))
             for node in ast.walk(tree):
-                if name := _legacy_head_member(node):
+                if name := _legacy_head_member(node, modeling=modeling):
                     violations.append((str(path.relative_to(root)), node.lineno, name))
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
@@ -329,18 +422,53 @@ def test_runtime_and_test_helpers_use_attn():
     assert not violations
 
 
+def _kv_group_aliases(target, value):
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+        for member, item in zip(target.elts, value.elts):
+            yield from _kv_group_aliases(member, item)
+    elif (isinstance(target, (ast.Name, ast.Attribute))
+          and isinstance(value, ast.BinOp) and isinstance(value.op, ast.FloorDiv)):
+        def field(node):
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+                return node.slice.value
+            return getattr(node, "attr", getattr(node, "id", None))
+
+        if field(value.left) in {"heads", "attn_heads"} and field(value.right) in {"kv_heads", "kv_n_heads", "kv"}:
+            name = field(target)
+            if name != "kv_groups":
+                yield name
+
+
+def test_kv_group_ratio_distinguishes_other_groups():
+    tree = ast.parse("""
+repeats = heads // kv_heads
+self.head_dim, self.groups = dim, heads // kv
+self.n_rep = config.attn_heads // config.kv_heads
+self.group_size = config["attn_heads"] // self.kv_heads
+self.kv_groups = heads // kv_heads
+self.groups = width // self.group_size
+self.kv_heads = self.attn_heads // self.kv_groups
+""")
+    assert [name for node in tree.body for name in _kv_group_aliases(node.targets[0], node.value)] == [
+        "repeats", "groups", "n_rep", "group_size",
+    ]
+
+
 def test_model_members_use_canonical_dimensions_and_fusions():
     root = Path(__file__).resolve().parents[1]
     violations = []
     for directory in (root / "gptqmodel/models/ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            if not any(token in source for token in ("self.num_", "self.vocab_size", "self.qkv", "self.gate_up")):
+            if not any(token in source for token in ("self.num_", "self.vocab_size", "self.qkv", "self.gate_up", "//")):
                 continue
             for node in ast.walk(ast.parse(source)):
-                if not isinstance(node, ast.Assign):
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
                     continue
-                for target in node.targets:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for alias in _kv_group_aliases(target, node.value):
+                        violations.append((str(path.relative_to(root)), node.lineno, alias))
                     if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
                             and target.value.id == "self"):
                         continue
@@ -348,7 +476,7 @@ def test_model_members_use_canonical_dimensions_and_fusions():
                         violations.append((str(path.relative_to(root)), node.lineno, target.attr))
                     if isinstance(node.value, ast.Attribute) and (target.attr, node.value.attr) in {
                         ("num_heads", "attn_heads"), ("num_attention_heads", "attn_heads"),
-                        ("num_key_value_heads", "key_value_heads"), ("num_kv_heads", "key_value_heads"),
+                        ("num_key_value_heads", "kv_heads"), ("num_kv_heads", "kv_heads"),
                         ("vocab_size", "vocab"), ("num_experts_per_tok", "experts_per_token"),
                         ("num_layers", "layers_hidden"), ("num_shared_experts", "shared_experts"),
                     }:

@@ -39,7 +39,7 @@ class HieraEmbeddings(nn.Module):
 class HieraAttn(nn.Module):
     def __init__(self, source, width, heads, windows, pool):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.windows = windows
         self.pool = pool
         self.head_dim = width // heads
@@ -48,13 +48,13 @@ class HieraAttn(nn.Module):
 
     def forward(self, states):
         batch, count, _ = states.shape
-        qkv = self.fused_qkv(states).reshape(batch, count // self.windows, self.windows, 3, self.heads, self.head_dim)
+        qkv = self.fused_qkv(states).reshape(batch, count // self.windows, self.windows, 3, self.attn_heads, self.head_dim)
         query, key, value = qkv.permute(3, 0, 4, 2, 1, 5).unbind(0)
         if self.pool:
             query = query.unflatten(-2, (4, -1)).amax(dim=-3)
         scores = (query * self.head_dim**-0.5) @ key.transpose(-2, -1)
         weights = scores.softmax(dim=-1)
-        context = (weights @ value).permute(0, 3, 2, 1, 4).reshape(batch, -1, self.heads * self.head_dim)
+        context = (weights @ value).permute(0, 3, 2, 1, 4).reshape(batch, -1, self.attn_heads * self.head_dim)
         return self.out(context), weights
 
 

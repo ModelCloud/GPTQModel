@@ -59,14 +59,34 @@ def test_qqq_quantization_layout_and_empty(monkeypatch):
     codes, scales = qqq.QQQLinear.dynamic_quant(None, torch.empty((0, 128), device="cuda"))
     assert codes.shape == (0, 128) and scales.shape == (0, 1)
 
+    # A strided 2-D view now dispatches to the native kernel, which reads the
+    # caller's row and column strides without materializing a contiguous copy.
+    from gptqmodel.nn_modules.qlinear import qqq_cuda
+
+    real = qqq_cuda.dynamic_quant
+    dispatched = []
+
+    def spy(x):
+        dispatched.append(x.shape)
+        return real(x)
+
+    monkeypatch.setattr(qqq, "_qqq_gpu_quantizer", lambda: spy)
+    strided = torch.ones((128, 3), device="cuda").t()
+    assert not strided.is_contiguous()
+    codes, scales = qqq.QQQLinear.dynamic_quant(None, strided)
+    assert dispatched == [strided.shape]
+    assert codes.is_contiguous()
+    torch.testing.assert_close(codes, torch.full_like(codes, 127), rtol=0, atol=0)
+    torch.testing.assert_close(scales, torch.full_like(scales, 1 / 127), rtol=0, atol=0)
+
     def unexpected_fusion():
-        raise AssertionError("strided and oversized rows must use the Torch path")
+        raise AssertionError("oversized rows must use the Torch path")
 
     monkeypatch.setattr(qqq, "_qqq_gpu_quantizer", unexpected_fusion)
-    for x in (torch.ones((128, 3), device="cuda").t(), torch.ones((1, 32769), device="cuda")):
-        codes, scales = qqq.QQQLinear.dynamic_quant(None, x)
-        torch.testing.assert_close(codes, torch.full_like(codes, 127), rtol=0, atol=0)
-        torch.testing.assert_close(scales, torch.full_like(scales, 1 / 127), rtol=0, atol=0)
+    x = torch.ones((1, 32769), device="cuda")
+    codes, scales = qqq.QQQLinear.dynamic_quant(None, x)
+    torch.testing.assert_close(codes, torch.full_like(codes, 127), rtol=0, atol=0)
+    torch.testing.assert_close(scales, torch.full_like(scales, 1 / 127), rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
@@ -253,3 +273,18 @@ def test_qqq_activation_fullgraph():
     x = torch.randn(2, 4096, device="cuda", dtype=torch.float16)
     compiled = torch.compile(QQQLinear.dynamic_quant, fullgraph=True, backend="eager")
     torch.testing.assert_close(compiled(None, x), qqq_activation_quantize(x), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_qqq_activation_fullgraph_strided_input():
+    from gptqmodel.nn_modules.qlinear.qqq import QQQLinear
+    from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
+
+    x = torch.randn(128, 3, device="cuda", dtype=torch.float16).t()
+    assert not x.is_contiguous()
+    compiled = torch.compile(QQQLinear.dynamic_quant, fullgraph=True, backend="eager")
+    codes, scales = compiled(None, x)
+    expected_codes, expected_scales = qqq_activation_quantize(x)
+    assert codes.is_contiguous()
+    torch.testing.assert_close(codes, expected_codes, rtol=0, atol=0)
+    torch.testing.assert_close(scales, expected_scales, rtol=0, atol=0)

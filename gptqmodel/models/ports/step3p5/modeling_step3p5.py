@@ -57,12 +57,12 @@ def _attn_shape(config, layer_type: str):
         geometry = config.sliding_attention
         return (
             geometry.attn_heads,
-            geometry.key_value_heads,
+            geometry.kv_heads,
             geometry.head_dim,
         )
     return (
         config.attn_heads,
-        config.key_value_heads,
+        config.kv_heads,
         config.head_dim,
     )
 
@@ -99,8 +99,8 @@ def _eager_attn_forward(
     scaling=None,
     **kwargs,
 ):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     if scaling is None:
         scaling = query.shape[-1] ** -0.5
     scores = torch.matmul(query, key.transpose(-2, -1)) * scaling
@@ -119,20 +119,20 @@ class Step3p5Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.is_causal = config.is_causal
-        self.attn_heads, self.key_value_heads, self.head_dim = _attn_shape(
+        self.attn_heads, self.kv_heads, self.head_dim = _attn_shape(
             config, self.layer_type
         )
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
 
         self.q = nn.Linear(
             config.hidden_size, self.attn_heads * self.head_dim, bias=False
         )
         self.k = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.kv_heads * self.head_dim, bias=False
         )
         self.v = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.kv_heads * self.head_dim, bias=False
         )
         self.out = nn.Linear(
             self.attn_heads * self.head_dim, config.hidden_size, bias=False
@@ -219,10 +219,10 @@ class Step3p5Attn(nn.Module):
             batch_size, seq_len, self.attn_heads, self.head_dim
         )
         k = self.k(hidden_states).view(
-            batch_size, seq_len, self.key_value_heads, self.head_dim
+            batch_size, seq_len, self.kv_heads, self.head_dim
         )
         v = self.v(hidden_states).view(
-            batch_size, seq_len, self.key_value_heads, self.head_dim
+            batch_size, seq_len, self.kv_heads, self.head_dim
         )
 
         if self.q_norm is not None:

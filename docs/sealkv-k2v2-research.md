@@ -147,6 +147,64 @@ The following paired medians cover 60 head/layer/context comparisons on Qwen4-35
 
 On an M5 Ultra, the synthetic MLX benchmark with Qwen4's head geometry measured 32K–128K cache builds within 0.5% of the key-only fit using paired medians. Across 128 subsequent dense attention steps with incremental seals, neither variant increased the paired median time at these lengths. [Timing script](../scripts/benchmark_sealkv_value_contrast.py)
 
+### CUDA paired rotation
+
+Before sealing, a native CUDA kernel rotates keys and values into one
+contiguous FP32 buffer. One warp owns each row. It computes the Walsh–Hadamard
+butterflies across lanes first, then across registers, before applying the
+normalization and signs. Single-input rotation uses the same butterfly order.
+It accepts FP16, BF16 and FP32 inputs of power-of-two widths 8 through 256,
+including grouped five-dimensional views and token prefixes. The launcher
+selects the input device and current stream. Without CUDA Python bindings,
+Torch computes the two rotations separately.
+
+```mermaid
+flowchart LR
+    A["Keys and values"] --> B{"Native CUDA rotation available?"}
+    B -->|Yes| C["One paired rotation"]
+    B -->|No| D["Separate single-input rotations"]
+    C --> E["Stacked FP32 rows"]
+    D --> E
+    E --> F["Mean reduction and trellis encoding"]
+```
+
+On NVIDIA GB10 the native rotation matched Triton exactly and lowered median
+latency across 24 contiguous cases. CUDA events timed 30 paired calls after
+10 warmups in alternating order, with 16, 512 or 16384 rows per operand.
+BF16 covered all six widths. FP16 and FP32 covered width 128. For BF16 at
+width 128, 16 rows took 36.56 µs versus 40.94 µs and 16384 rows took
+105.65 µs versus 112.32 µs. These timings exclude trellis encoding.
+
+### CUDA single-input rotation and replay
+
+Single-input sealing, query rotation and inverse output rotation share the
+same CUDA transform. Inverse rotation applies signs before the butterfly.
+The standalone replay kernel extracts wrapping ten-bit codebook indices
+from 2-, 3- or 4-bit symbols and adds the scaled four-bit mean before
+inverse rotation. It writes block-major packed rows directly to head-major
+output at the selected token offset. Each warp processes one row. The final
+block skips inactive warps. Paired replay passes up to 16 groups of key and
+value pointers by value as CUDA kernel parameters. Each warp reads one
+packed row, selects the key or value bit width and writes directly into
+the corresponding output tensor. Longer lists use successive launches.
+Neither replay path requires Triton. Without CUDA Python bindings, both
+use Torch. The encoder and packed attention still require Triton.
+
+On NVIDIA GB10, native paired replay matched Triton exactly and lowered
+median latency across 36 BF16 comparisons. The sweep covered widths 64,
+128 and 256, K4V4, K3V2 and K2V4, with 16 rows in one group or 16384 rows
+split over 1, 8 or 16 groups. For K4V4 at width 128, one 16-row group took
+67.22 µs versus 92.99 µs and eight groups totaling 16384 rows took
+227.82 µs versus 275.82 µs. CUDA events timed 30 calls per implementation
+after ten warmups in alternating order.
+
+On NVIDIA GB10, 36 BF16 comparisons covered widths 32, 128 and 256, all
+three symbol widths, 16 and 16384 rows, and both previous Triton launch
+strategies. Native replay matched the old results exactly and lowered median
+time in every case. At width 128 and four bits, 16384 rows took 46.67 µs
+versus 76.34 µs with the old tiled launch. CUDA events measured 30 calls
+per implementation after ten warmups in alternating order.
+
 ### CUDA value scales
 
 The CUDA cache accepts the same `per-token` preset through

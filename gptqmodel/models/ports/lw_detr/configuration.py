@@ -20,6 +20,7 @@ class LwDetrVisionConfig(DepthAnythingDinoV2Config):
     pretrain_image_size: int = 224
     window_block_indices: list[int] | tuple[int, ...] = (0, 2, 4)
     use_absolute_position_embeddings: bool = True
+    dropout_prob: float = 0.0
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)

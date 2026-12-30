@@ -33,7 +33,7 @@ class _GptOssAttn(_Attn):
 
     def attend(self, query, key, value, mask):
         context, _ = eager_gqa(
-            query, key, value, mask, self.scale, self.repeats, 0.0, False,
+            query, key, value, mask, self.scale, self.kv_groups, 0.0, False,
             sinks=self.sinks, causal=True, normalize_sink_weights=True, score_dtype=self.score_dtype,
         )
         return context.transpose(1, 2)
@@ -95,7 +95,7 @@ class StandaloneGptOss(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "attention_bias": True, "head_dim": 64, "attn_heads": 64, "key_value_heads": 8,
+            "attention_bias": True, "head_dim": 64, "attn_heads": 64, "kv_heads": 8,
             "local_experts": 128, "rms_norm_eps": 1e-5, "rope_theta": 150000.0, "sliding_window": 128,
             "swiglu_alpha": 1.702, "swiglu_limit": 7.0, "tie_word_embeddings": False, **config,
         }

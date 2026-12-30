@@ -621,18 +621,18 @@ class Step5Attn(nn.Module):
         self.layer_type = config.layer_types[layer_idx]
         geometry = config.attn_geometry(layer_idx)
         self.attn_heads = geometry["num_attention_heads"]
-        self.key_value_heads = geometry["num_attention_groups"]
+        self.kv_heads = geometry["num_attention_groups"]
         self.head_dim = geometry["head_dim"]
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.q = nn.Linear(
             config.hidden_size, self.attn_heads * self.head_dim, bias=False
         )
         self.k = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.kv_heads * self.head_dim, bias=False
         )
         self.v = nn.Linear(
-            config.hidden_size, self.key_value_heads * self.head_dim, bias=False
+            config.hidden_size, self.kv_heads * self.head_dim, bias=False
         )
         self.out = nn.Linear(
             self.attn_heads * self.head_dim, config.hidden_size, bias=False
@@ -715,10 +715,10 @@ class Step5Attn(nn.Module):
             batch, seq_len, self.attn_heads, self.head_dim
         )
         k = self.k(hidden_states).view(
-            batch, seq_len, self.key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         v = self.v(hidden_states).view(
-            batch, seq_len, self.key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         q = self.q_norm(q)
         k = self.k_norm(k)
@@ -758,7 +758,7 @@ class Step5Attn(nn.Module):
             indexer_k_all, indexer_z_all = indexer_k, indexer_z
 
         q = q.transpose(1, 2).float().reshape(
-            batch, self.key_value_heads, self.num_key_value_groups, seq_len, self.head_dim
+            batch, self.kv_heads, self.kv_groups, seq_len, self.head_dim
         )
         k_all = k_all.transpose(1, 2)
         v_all = v_all.transpose(1, 2)
@@ -1210,7 +1210,7 @@ class Step5VisionAttn(nn.Module):
     def __init__(self, width: int, heads: int):
         super().__init__()
         self.width = width
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = width // heads
         self.fused_qkv = nn.Linear(width, 3 * width, bias=True)
         self.out = nn.Linear(width, width, bias=True)
@@ -1244,7 +1244,7 @@ class Step5VisionBlock(nn.Module):
         residual = hidden_states
         normed = self.input_layernorm(hidden_states)
         batch, tokens, width = normed.shape
-        heads = self.self_attn.heads
+        heads = self.self_attn.attn_heads
         head_dim = self.self_attn.head_dim
         qkv = self.self_attn.fused_qkv(normed)
         q, k, v = qkv.chunk(3, dim=-1)

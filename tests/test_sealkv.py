@@ -965,7 +965,7 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
     packed = {name: torch.stack([chunk[name] for chunk in chunks]) for name in chunks[0]}
     expected = torch.cat([layer._read(chunk, "k", 3) for chunk in chunks], dim=-2)
     out = torch.full((1, 1, 11, 64), -7, **opts)
-    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1, tiled=True)
+    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1)
     torch.testing.assert_close(out[..., 1:-1, :], expected, rtol=0, atol=0)
     assert (out[..., ::10, :] == -7).all()
 
@@ -975,6 +975,69 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
         expected = torch.cat([layer._read(chunk, name, bits) for chunk in chunks], dim=-2)
         torch.testing.assert_close(actual[..., 1:-1, :], expected, rtol=0, atol=0)
         assert (actual[..., ::10, :] == -7).all()
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("key_bits", (2, 3, 4))
+@pytest.mark.parametrize("value_bits", (2, 3, 4))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_cuda_paired_replay_crosses_group_limit(key_bits, value_bits, dtype, monkeypatch):
+    """Check mixed bit widths, field order, token offset and the second launch."""
+    from gptqmodel.utils import sealkv_cuda
+
+    width = 64
+    monkeypatch.setattr(sealkv_cuda, "tl", None)
+    if not sealkv_cuda._cuda_rows_supported(torch.empty(width, device="cuda")) or sealkv_cuda.driver is None:
+        pytest.skip("requires native CUDA replay")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        signs = torch.randn(width, device="cuda").sign()
+        book = torch.randn(1024, device="cuda")
+        groups = [{} for _ in range(17)]
+        outputs = tuple(torch.full((2, 3, 104, width), -7, device="cuda", dtype=dtype) for _ in range(2))
+        expected = tuple(out.clone() for out in outputs)
+        for name, bits, dest in zip(("k", "v"), (key_bits, value_bits), expected, strict=True):
+            prefix = (34, 2, 3)
+            packed = {
+                name + "_codes": torch.randint(256, (*prefix, 3, width * bits // 8), dtype=torch.uint8, device="cuda"),
+                name + "_mean": torch.randint(256, (*prefix, 1, width // 2), dtype=torch.uint8, device="cuda"),
+                name + "_scale": torch.rand(*prefix, 3, 1, dtype=torch.bfloat16, device="cuda"),
+                name + "_step": torch.rand(*prefix, 1, 1, dtype=torch.bfloat16, device="cuda"),
+            }
+            for field, source in packed.items():
+                for group, part in zip(groups, source.chunk(17), strict=True):
+                    group[field] = part
+            sealkv_cuda.replay(packed, name, bits, book, signs, dtype, out=dest, token_offset=1)
+        sealkv_cuda.replay_pairs(groups, key_bits, value_bits, book, signs, dtype, out=outputs, token_offset=1)
+        torch.testing.assert_close(outputs, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_cuda_replay_window_matches_torch(width, bits, dtype):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _hadamard, _unpack_codes
+
+    if not sealkv_cuda.supported(torch.empty(width, device="cuda")):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        signs = torch.randn(width, device="cuda").sign()
+        book = torch.randn(1024, device="cuda")
+        codes = torch.randint(256, (1, 1, 7, width * bits // 8), device="cuda", dtype=torch.uint8)
+        mean = torch.randint(256, (1, 1, 1, width // 2), device="cuda", dtype=torch.uint8)
+        scale = torch.rand(1, 1, 7, 1, device="cuda", dtype=torch.bfloat16)
+        step = torch.rand(1, 1, 1, 1, device="cuda", dtype=torch.bfloat16)
+        chunk = {"k_codes": codes, "k_mean": mean, "k_scale": scale, "k_step": step}
+        actual = sealkv_cuda.replay(chunk, "k", bits, book, signs, dtype)
+        # Form wrapping ten-bit windows from individual symbols, independently
+        # of the kernel's two- or three-byte loads.
+        symbols = _unpack_codes(codes, bits, width)
+        windows = sum(symbols.roll(-i, -1) << (bits * i) for i in range((10 + bits - 1) // bits))
+        levels = _unpack_codes(mean, 4, width) - 8
+        rotated = book[windows & 1023] * scale + levels * step.float()
+        expected = (_hadamard(rotated * signs) * width**-0.5).to(dtype)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
@@ -1028,10 +1091,16 @@ def test_fused_center_encode_preserves_exact_sealed_payload(key_bits, value_bits
     for name, bits in (("k", key_bits), ("v", value_bits)):
         rotated = layer.cuda_backend.rotate_for_sealing(block[name], layer.signs)
         mean = rotated.mean(-2, keepdim=True)
-        _, residual, packed_mean, step, _, _ = layer.cuda_backend.center_for_sealing(rotated, mean)
-        normalized, scale = layer.cuda_backend.normalize_residual(
-            residual, residual.std(-1, correction=0, keepdim=True),
-        )
+        # Build the unfused reference in Torch, independently of the CUDA
+        # encoder's centering, nibble packing and normalization kernels.
+        step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
+        levels = (mean / step.float()).round().clamp(-8, 7)
+        codes = (levels + 8).byte()
+        packed_mean = codes[..., ::2] | (codes[..., 1::2] << 4)
+        residual = rotated - levels * step.float()
+        rho = residual.std(-1, correction=0, keepdim=True)
+        normalized = (2 * residual) / torch.where(rho == 0, 1.0, rho)
+        scale = (rho * 0.5).bfloat16()
         expected = {
             name + "_codes": layer.cuda_backend.encode(normalized, bits, layer.book),
             name + "_mean": packed_mean,
@@ -1091,10 +1160,29 @@ def test_cuda_paired_rotation_prefix_matches_sliced_rows():
         pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.lazy_initialization(rows[:, :, :1], values[:, :, :1])
     expected = sealkv_cuda.rotate_pair_for_sealing_stacked(
-        rows[..., :16, :], values[..., :16, :], layer.signs,
+        rows[..., :16, :].contiguous(), values[..., :16, :].contiguous(), layer.signs,
     )
     actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows, values, layer.signs, tokens=16)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+def test_cuda_paired_rotation_matches_torch(width, dtype):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _hadamard
+
+    if sealkv_cuda.driver is None:
+        pytest.skip("requires CUDA Python bindings")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        rows = torch.randn(2, 1, 3, 5, width, device="cuda", dtype=dtype)
+        signs = torch.randn(width, device="cuda").sign()
+        actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows[0], rows[1], signs)
+        expected = _hadamard(rows) * (width**-0.5) * signs
+        single = sealkv_cuda.rotate_for_sealing(rows[0], signs)
+        torch.testing.assert_close(single, expected[0], rtol=0, atol=0)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -1526,6 +1614,26 @@ def test_cuda_codec_matches_torch(bits, width, dtype, codebook):
             torch.testing.assert_close(data, reference[name], atol=0, rtol=0)
         expected = layer._read(block, "k", bits)
         torch.testing.assert_close(output, expected, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_standalone_trellis_without_triton(width, bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _codec_tables, _encode
+
+    monkeypatch.setattr(sealkv_cuda, "tl", None)
+    rows = torch.randn(2, 5, width * 2, device="cuda")[..., ::2]
+    if not sealkv_cuda.standalone_encode_supported(rows):
+        pytest.skip("requires native CUDA and SM80+")
+    rows[0].zero_()
+    _, book = _codec_tables(width, 0, "cptc")
+    book = book.cuda()
+    expected = _encode(rows, bits, book)
+    actual = sealkv_cuda.encode(rows, bits, book)
+    assert torch.equal(actual, expected)
+    assert sealkv_cuda.encode(rows[:0], bits, book).shape == (0, 5, width * bits // 8)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -2362,6 +2470,40 @@ def test_cuda_per_token_value_scale_fit_keeps_codes_and_lowers_error():
     plain_error = (plain._read(baseline, "v", 2).float() - target).square().mean()
     fitted_error = (fitted._read(tuned, "v", 2).float() - target).square().mean()
     assert fitted_error < plain_error * 0.995
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_cuda_fit_scale_respects_arena_rows(width, bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _unpack_codes
+
+    if sealkv_cuda.driver is None:
+        pytest.skip("requires native CUDA")
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        payload = torch.randint(256, (10, width * bits // 8), device="cuda", dtype=torch.uint8)
+        payload[2].zero_()
+        book = torch.randn(1024, device="cuda").sign()
+        book[0] = 0
+        symbols = _unpack_codes(payload[2:9], bits, width)
+        windows = sum(symbols.roll(-i, -1) << (bits * i) for i in range((10 + bits - 1) // bits))
+        values = book[windows & 1023]
+        factors = torch.arange(-2, 5, device="cuda", dtype=torch.float32).view(-1, 1)
+        normalized = values * factors
+        expected = torch.ones(10, device="cuda", dtype=torch.bfloat16)
+        expected[2:9] = torch.where(values.square().sum(1) > 0, factors.flatten().clamp_min(0), 1)
+        for driver in (sealkv_cuda.driver, None):
+            monkeypatch.setattr(sealkv_cuda, "driver", driver)
+            cache = [None] * 5
+            scale = torch.ones_like(expected)
+            for _ in range(2):
+                scale.fill_(1)
+                sealkv_cuda._fit_scale(
+                    normalized, payload, book, scale, bits, width, 7, 2, payload.device.index, stream.cuda_stream, cache,
+                )
+                torch.testing.assert_close(scale, expected, rtol=0, atol=0)
 
 
 def test_value_contrast_rejects_unknown_value_scale_mode():

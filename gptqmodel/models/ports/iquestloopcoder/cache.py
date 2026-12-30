@@ -14,8 +14,8 @@ def loop_geometry_from_config(config):
         layers=config.layers_hidden,
         passes=config.loop_num,
         window=config.loop_window_size,
-        heads=config.attn_heads,
-        kv_heads=config.key_value_heads,
+        attn_heads=config.attn_heads,
+        kv_heads=config.kv_heads,
         head_dim=config.head_dim,
     )
 

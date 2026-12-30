@@ -617,7 +617,7 @@ class StandaloneMoss(StandaloneCodeGen):
                 config[local] = config[standard]
         if (
             config.get("qkv_layout") not in (None, "qvk_4") or config.get("wbits", 32) != 32
-            or config.get("key_value_heads", config["attn_heads"]) != config["attn_heads"]
+            or config.get("kv_heads", config["attn_heads"]) != config["attn_heads"]
         ):
             raise ValueError("MOSS requires four-way QVK multi-head attention and GPT-QModel checkpoint quantization")
         config["qkv_layout"] = "qvk_4"

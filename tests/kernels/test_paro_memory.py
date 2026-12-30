@@ -338,3 +338,27 @@ def test_paro_dense_fallback_epilogue_matches_linear_wide_bias(dtype):
         expected = linear_wide_bias(x, weight.t(), module.bias)
         actual = module._dense_matmul_for_dtype(x, torch.float32)
     assert torch.equal(actual, expected)
+
+
+@requires_nvidia_cuda
+@pytest.mark.cuda
+@pytest.mark.parametrize("scale_dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("out_dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_paro_cuda_dequantize_unaligned_scale_tile(scale_dtype, out_dtype):
+    from gptqmodel.quantization.paro.modules import dequant
+
+    if dequant.driver is None or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("Native Paro dequantization requires SM80+ and NVRTC")
+    qweight, qzeros, scales, codes, zeros = _packed_buffers(4, 160, 280, 32)
+    # A contiguous view with a misaligned base must not use 16-byte scale loads.
+    with torch.cuda.stream(torch.cuda.Stream()):
+        offset = torch.empty(scales.numel() + 1, dtype=scale_dtype, device="cuda")
+        scales = offset[1:].view_as(scales).copy_(scales)
+        result = dequant.paro_dequantize(
+            qweight.cuda(), scales, qzeros.cuda(), dtype=out_dtype, col_start=8, col_stop=272,
+        )
+        delta = codes.cuda() - zeros.cuda().repeat_interleave(32, dim=0)
+        expected = delta.float() * scales.float().repeat_interleave(32, dim=0)
+        if scale_dtype == torch.float16:
+            expected = expected.half()
+        assert torch.equal(result, expected[:, 8:272].to(out_dtype))

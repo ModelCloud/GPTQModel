@@ -51,8 +51,8 @@ def eager_attn_forward(
     dropout: float = 0.0,
     **kwargs,
 ):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     scores = torch.matmul(query, key.transpose(-2, -1)) * scaling
     if attention_mask is None:
         probabilities = torch.softmax(scores.float(), dim=-1).to(query.dtype)
@@ -179,9 +179,9 @@ class Plamo3Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.attn_heads = config.attn_heads
-        self.kv_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.attn_heads // self.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None

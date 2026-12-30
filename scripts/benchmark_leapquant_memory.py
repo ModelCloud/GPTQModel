@@ -59,13 +59,13 @@ def _realistic(device, batch, heads, key_dim, value_dim):
     return query, key, value, alpha, beta
 
 
-def _make_state(batch, heads, key_dim, value_dim, *, use_triton):
+def _make_state(batch, heads, key_dim, value_dim, *, use_cuda):
     return LeapQuantState(
         batch,
         heads,
         key_dim,
         value_dim,
-        LeapQuantConfig(bits=8, window=16, rank=4, use_triton=use_triton),
+        LeapQuantConfig(bits=8, window=16, rank=4, use_cuda=use_cuda),
         gate_dim=1,
         device="cuda",
     )
@@ -93,7 +93,7 @@ def main():
         )
         print(f"=== {label}: state={state_bytes:.2f} MiB ===")
 
-        state = _make_state(batch, heads, key_dim, value_dim, use_triton=True)
+        state = _make_state(batch, heads, key_dim, value_dim, use_cuda=True)
         peak, _ = _peak_mib(lambda: state.quantize_(dense))
         print(f"quantize_peak_mib {peak:.3f}")
         print(f"quantize_us {_time_us(lambda: state.quantize_(dense), args.repeats):.1f}")
@@ -115,7 +115,7 @@ def main():
             seq_value = torch.randn(batch, tokens, heads, value_dim, generator=generator).to("cuda") * 0.1
             seq_alpha = (torch.rand(batch, tokens, heads, generator=generator) * 0.3 + 0.7).to("cuda")
             seq_beta = (torch.rand(batch, tokens, heads, generator=generator) * 0.8 + 0.1).to("cuda")
-            prefill_state = _make_state(batch, heads, key_dim, value_dim, use_triton=False)
+            prefill_state = _make_state(batch, heads, key_dim, value_dim, use_cuda=False)
             peak, _ = _peak_mib(
                 lambda: prefill_state.prefill(
                     seq_query, seq_key, seq_value, seq_alpha, seq_beta
@@ -123,7 +123,7 @@ def main():
             )
             print(f"prefill_t{tokens}_peak_mib {peak:.3f}")
 
-        torch_state = _make_state(batch, heads, key_dim, value_dim, use_triton=False)
+        torch_state = _make_state(batch, heads, key_dim, value_dim, use_cuda=False)
         torch_state.quantize_(dense)
         for _ in range(3):
             torch_state.step(query, key, value, alpha, beta)
@@ -138,29 +138,29 @@ def main():
 
         print(f"torch_cycle_us {_time_us(torch_cycle, 5, warmup=1):.1f}")
 
-        fused = _make_state(batch, heads, key_dim, value_dim, use_triton=True)
+        fused = _make_state(batch, heads, key_dim, value_dim, use_cuda=True)
         fused.quantize_(dense)
         for _ in range(15):
             fused.step(query, key, value, alpha, beta)
         before = _allocated_mib()
         peak, _ = _peak_mib(lambda: fused.step(query, key, value, alpha, beta))
         after = _allocated_mib()
-        print(f"triton_boundary_peak_mib {peak:.3f}")
-        print(f"triton_retained_after_boundary_mib {after - before:.3f}")
+        print(f"cuda_boundary_peak_mib {peak:.3f}")
+        print(f"cuda_retained_after_boundary_mib {after - before:.3f}")
         fused.reset()
         fused.quantize_(dense)
         for _ in range(2):
             fused.step(query, key, value, alpha, beta)
         peak, _ = _peak_mib(lambda: fused.step(query, key, value, alpha, beta))
-        print(f"triton_steady_peak_mib {peak:.3f}")
+        print(f"cuda_steady_peak_mib {peak:.3f}")
         fused.reset()
         fused.quantize_(dense)
 
-        def triton_cycle():
+        def cuda_cycle():
             for _ in range(16):
                 fused.step(query, key, value, alpha, beta)
 
-        print(f"triton_cycle_us {_time_us(triton_cycle, 5, warmup=1):.1f}")
+        print(f"cuda_cycle_us {_time_us(cuda_cycle, 5, warmup=1):.1f}")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real-kernel check that GPTQ Triton tiles never read past K.
 
-`quant_matmul_248_kernel` has no K mask. For `in_features=1088` the old
+`quant_matmul_248_kernel` had no K mask. For `in_features=1088` the old
 pruner kept `BLOCK_SIZE_K=128`, which reads 64 columns past the row and
 returned garbage (max abs error ~870 on an FP16 fixture).
 """
@@ -14,7 +14,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
-from gptqmodel.nn_modules.triton_utils import kernels  # noqa: E402
+from gptqmodel.nn_modules.triton_utils import dequant, gptq_gemm  # noqa: E402
 from gptqmodel.quantization import FORMAT  # noqa: E402
 
 
@@ -62,21 +62,17 @@ def _decoded_weight(module):
 
 @requires_cuda
 @pytest.mark.cuda
-@pytest.mark.parametrize("in_features", [1088, 896])
-def test_quant_matmul_248_matches_fp64_oracle_for_non_multiple_k(in_features):
+@pytest.mark.parametrize("in_features", [896, 1088])
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_gptq_matches_fp64_oracle_for_non_multiple_k(in_features, bits):
     torch.manual_seed(9712)
-    module = _module(in_features)
+    module = _module(in_features, bits=bits)
     x = torch.randn(64, in_features, device="cuda", dtype=torch.float16)
     oracle = x.double() @ _decoded_weight(module).to(x.dtype).double()
-
-    kernels.quant_matmul_248_kernel.cache.clear()
-    out = kernels.quant_matmul_248(
-        x, module.qweight, module.scales, module.qzeros, module.g_idx,
-        module.bits, module.maxq,
-    )
-    torch.cuda.synchronize()
-
-    assert out.dtype == torch.float16
-    torch.testing.assert_close(out.double(), oracle, rtol=2e-3, atol=2e-3)
-    tile = kernels.quant_matmul_248_kernel.best_config.kwargs["BLOCK_SIZE_K"]
-    assert in_features % tile == 0
+    args = x, module.qweight, module.scales, module.qzeros, module.g_idx
+    for out in (
+        dequant.quant_matmul(*args, bits, 32, module.maxq),
+        gptq_gemm.gptq_gemm(*args, bits=bits, split_k=1),
+    ):
+        assert out.dtype == torch.float16
+        torch.testing.assert_close(out.double(), oracle, rtol=2e-3, atol=2e-3)

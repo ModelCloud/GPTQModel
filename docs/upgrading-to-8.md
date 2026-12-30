@@ -34,12 +34,28 @@ still use a separate Triton operation in the same forward.
 
 | Operation | Migration | Remaining dependency |
 | --- | --- | --- |
-| W4A FP8 | Token packing and INT4 unpacking use CUDA. | Grouped FP8 GEMM still needs Gluon. NVFP4 uses separate kernels. |
-| FP8 W8A16 | BF16 lean prescale, output repair and block weight decoding use CUDA. | Fused block GEMV and BF16 block overflow repair still use Triton. |
+| GPTQ INT3 | [Continuous 3-bit decoding](triton-dispatch.md) uses CUDA on SM80+. | Wide FP32 output retains Triton when enabled. |
+| MXFP8 | CUDA decodes W8A16 weights for up to 16 rows and 32 MiB of weights. | Larger workloads prefer Triton when installed. |
+| W4A FP8 | Token packing, INT4 unpacking and packed grouped FP8 GEMM use CUDA. | NVFP4 has a separate packer. |
+| NVFP4 | CUDA handles W4A activation packing, decoding, group accumulation, wide bias and range repair. | CUDA handles W4A16 decode on SM89+. Larger prefills still prefer Triton. |
+| Jet Nemotron | BF16 chunk-state products use PyTorch batched matrix multiplication with FP32 output on NVIDIA SM80+. | No Triton kernel is required for this operation. |
+| FP8 W8A16 | BF16 lean prescale, output repair, block weight decoding and BF16 block overflow repair use CUDA. | Fused block GEMV still uses Triton. |
 | QQQ | Token quantization uses CUDA. | The optional W4A8 Triton GEMM remains available. |
-| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The pitched prefill epilogue still uses Triton. |
+| Rank-16 LoRA | [Vector decode](torch-streaming-decode-dtype.md#cuda-vector-decode) runs on CUDA for SM89 and SM121. | The prefill epilogue uses CUDA or Torch. Tiled weight decoding still uses Triton. |
 | bitsandbytes | [Scale expansion and standalone NF4/FP4 decoding](bitsandbytes-4bit-decode.md) use CUDA or Torch. | The tuned RDNA fused GEMM still uses Triton. |
-| Paro | Use `paro_sym_ste_cuda`, `paro_affine_ste_cuda` and `paro_affine_ste_cuda_backward` in place of the corresponding `_triton` settings. | The separate inference GEMM still has a Triton backend. |
+| TWLA | CUDA performs FP16 narrowing and marks rows requiring repair. | The fused ternary GEMM still uses Triton. |
+| LeapQuant | Replace `LeapQuantConfig(use_triton=...)` with `LeapQuantConfig(use_cuda=...)`. | The step and sketch kernels use native CUDA or Torch. |
+| Paro | Use `paro_sym_ste_cuda`, `paro_affine_ste_cuda` and `paro_affine_ste_cuda_backward` in place of the corresponding `_triton` settings. | [Native dequantization](paro.md) supports inference. The separate inference GEMM still has a Triton backend. |
+| Tetra | Replace `BACKEND.TETRA_TRITON` with `BACKEND.TETRA_CUDA` on NVIDIA. | Use `BACKEND.TETRA_TORCH` for portable execution. |
+| LLVQ | CUDA handles ranking, unranking and Golay shortlist selection. | Torch remains the portable implementation. |
+| TT blockfloat | Out-axis decode uses CUDA for GEMV and split reduction. | Tiled prefill still uses Triton. |
+| FTQ | GB10 uses CUDA for split reduction and gated output. | Beam search and compressed matrix multiplication still use Triton. |
+| MACaQ | NVIDIA CUDA decodes W4A16 MXFP4 weights and packs MXFP4 activations. | ROCm keeps the Triton decoder. The W4A4 GEMM and some rotated batches still use Triton. |
+| GGUF | SM80+ CUDA handles bias and overflow repair for Q1_0, Q4_K, Q5_K and Q6_K. | The fused product and fallback repair still use Triton. |
+| AWQ | Marlin weight decoding and group clipping use CUDA for contiguous supported tensors and bounded Torch operations elsewhere. | GEMV and GEMM still have Triton paths. |
+| NFX | NF28 tile packing, weight decoding, selected prefill and split-K reductions, and NF57 residue and digit conversion use native CUDA on eligible devices. | NF28 projection still has Triton kernels. |
+
+SealKV uses CUDA for scale fitting, single and paired rotations and replay on supported devices. Standalone encoding also runs without Triton. When Triton is installed, large batches and width 256 prefer its encoder. Fused encoding and single-query attention still use Triton.
 
 The full package still has optional Triton backends where a faster CUDA
 replacement has yet to be verified for the supported formats and devices.

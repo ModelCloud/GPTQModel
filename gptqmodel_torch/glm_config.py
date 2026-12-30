@@ -7,7 +7,7 @@ from .model_config import _positive_int, rotary_parameters
 
 _GLM4_MOE_DEFAULTS = {
     "vocab": 151552, "hidden_size": 4096, "intermediate_size": 10944,
-    "layers_hidden": 46, "attn_heads": 96, "key_value_heads": 8,
+    "layers_hidden": 46, "attn_heads": 96, "kv_heads": 8,
     "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "experts_per_token": 8,
     "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
     "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
@@ -54,7 +54,7 @@ def glm_vision_config(config, family, architecture):
             image, video = 151343, 151344
             text = {
                 "hidden_size": 4096, "intermediate_size": 13696, "layers_hidden": 40,
-                "attn_heads": 32, "key_value_heads": 2, "rms_norm_eps": 1e-5, "vocab": 151552,
+                "attn_heads": 32, "kv_heads": 2, "rms_norm_eps": 1e-5, "vocab": 151552,
                 **text,
             }
         width = _positive_int(text["hidden_size"], "hidden_size")
@@ -128,7 +128,7 @@ def glm_config(config):
     if config.get("mlp_bias"):
         raise ValueError("GLM requires bias-free feedforward projections")
     config = {
-        "key_value_heads": 2,
+        "kv_heads": 2,
         "head_dim": 128,
         "attention_bias": True,
         "rms_norm_eps": 1.5625e-7,

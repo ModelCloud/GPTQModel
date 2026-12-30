@@ -119,9 +119,9 @@ def test_qqq_reduce_scratch_is_allocated_per_call():
 @pytest.mark.parametrize(
     ("batch_rows", "max_par", "expected_rows"),
     [
-        (1, 16, 16),
+        (1, 16, 1),
         (16, 16, 16),
-        (17, 16, 32),
+        (17, 16, 17),
         (64, 16, 64),
         (65, 16, 64),
         (127, 16, 64),
@@ -199,9 +199,9 @@ def test_qqq_native_forward_passes_a_fresh_scratch_as_c(monkeypatch):
     wide(torch.randn(2, 128, dtype=torch.float16))
     narrow(torch.randn(2, 128, dtype=torch.float16))
 
-    # Each two-row call gets only the 16-row C the kernel indexes, and no call
+    # Each two-row call gets only the 2-row C the kernel indexes, and no call
     # reuses another call's writable buffer (#4621).
-    assert [tuple(scratch.shape) for scratch in calls] == [(16, 256), (16, 128)]
+    assert [tuple(scratch.shape) for scratch in calls] == [(2, 256), (2, 128)]
     assert calls[0].untyped_storage().data_ptr() != calls[1].untyped_storage().data_ptr()
 
 

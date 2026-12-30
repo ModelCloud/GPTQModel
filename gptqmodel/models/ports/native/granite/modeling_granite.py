@@ -43,12 +43,12 @@ class GraniteAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = config.attention_multiplier
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         queries = config.attn_heads * self.head_dim
-        keys = config.key_value_heads * self.head_dim
+        keys = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, queries, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, keys, bias=config.attention_bias)

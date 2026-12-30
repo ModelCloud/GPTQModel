@@ -57,29 +57,29 @@ class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
-        width, self.dim = config["hidden_size"], config["head_dim"]
-        heads, kv_heads = config["attn_heads"], config["key_value_heads"]
-        self.repeats = heads // kv_heads
-        query, kv = heads * self.dim, kv_heads * self.dim
+        width, self.head_dim = config["hidden_size"], config["head_dim"]
+        heads, kv_heads = config["attn_heads"], config["kv_heads"]
+        self.kv_groups = heads // kv_heads
+        query, kv = heads * self.head_dim, kv_heads * self.head_dim
         bias = config["attention_bias"]
         self.q = packed_linear(config, width, query * 2, group, bias)
         self.k = packed_linear(config, width, kv, group, bias)
         self.v = packed_linear(config, width, kv, group, bias)
         self.out = packed_linear(config, query, width, group, bias)
-        self.q_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
-        self.k_norm = OffsetRMSNorm(self.dim, config["rms_norm_eps"])
+        self.q_norm = OffsetRMSNorm(self.head_dim, config["rms_norm_eps"])
+        self.k_norm = OffsetRMSNorm(self.head_dim, config["rms_norm_eps"])
 
     def forward(self, x, rotary, mask, cache, *, cache_index=None):
-        q, gate = split_gated_query(self.q(x), self.dim)
+        q, gate = split_gated_query(self.q(x), self.head_dim)
         q = self.q_norm(q).transpose(1, 2)
-        k = self.k_norm(self.k(x).reshape(*x.shape[:2], -1, self.dim)).transpose(1, 2)
-        v = self.v(x).reshape(*x.shape[:2], -1, self.dim).transpose(1, 2)
+        k = self.k_norm(self.k(x).reshape(*x.shape[:2], -1, self.head_dim)).transpose(1, 2)
+        v = self.v(x).reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
         cos, sin = rotary
         q, k = apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.index if cache_index is None else cache_index)
-        k, v = repeat_kv(k, self.repeats), repeat_kv(v, self.repeats)
-        scores = (q @ k.transpose(-1, -2)) * self.dim**-0.5
+        k, v = repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups)
+        scores = (q @ k.transpose(-1, -2)) * self.head_dim**-0.5
         if mask is None:
             mask = _causal_mask(x.size(1), 0, x.device)
         if mask.dtype == torch.bool:
@@ -206,9 +206,11 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         if config["model_type"] == "qwen3_next":
             group = packed_group_size(config)
             for i, layer in enumerate(model.model.layers):
-                if f"model.layers.{i}.mlp.gate.qweight" in index.refs and isinstance(layer.mlp, _SharedExpertMLP):
-                    router = layer.mlp.gate
-                    layer.mlp.gate = packed_linear(config, router.in_features, router.out_features, group, False)
+                if isinstance(layer.mlp, _SharedExpertMLP) and any(
+                    f"model.layers.{i}.mlp.{name}.qweight" in index.refs for name in ("router", "gate")
+                ):
+                    router = layer.mlp.router
+                    layer.mlp.router = packed_linear(config, router.in_features, router.out_features, group, False)
         return model
 
     def normalize_checkpoint_index(self, index):
