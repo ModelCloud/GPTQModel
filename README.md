@@ -224,6 +224,8 @@ compatible deployment engine.
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
 
+SealKV bounds CUDA trellis backtrace and grouped rotation staging with persistent encoder programs, strided grouped rotation and one dense materialization destination; see [SealKV encode scratch](docs/kernel-scratch-lifecycle.md#sealkv-encode-scratch) and [SealKV cache](docs/turboquant.md#sealkv).
+
 GPTQ's quantization block pass writes quantized columns back into the working FP32 weight and uses bounded block and permutation scratch; its fallback and embedding passes reuse one working FP32 plane with bounded diagnostic, permutation and column-error chunks; see [GPTQ quantization block scratch](docs/kernel-scratch-lifecycle.md#gptq-quantization-block-scratch) and [GPTQ fallback and embedding quantization scratch](docs/kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch).
 
 RTN streams independent output rows through one bounded FP32 tile on CPU and CUDA instead of holding a full FP32 clone and quantized plane; see [RTN row-streamed quantization scratch](docs/kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch).

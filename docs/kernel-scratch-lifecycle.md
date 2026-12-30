@@ -3009,19 +3009,85 @@ shared Torch decoder; that path was not changed here.
 
 ## SealKV encode scratch
 
-SealKV's CUDA trellis encoder shares one flat normalized plane and one flat
-backtrace plane per device, stream, head width and dtype across key, value and
-trace shapes.  The planes are used only by ordered launches on their stream;
-growing a plane drops its cached views and the layer's encode pointer cache.
-The rotation pointer cache keeps a staging call's operands only while `_stage`
-runs and clears that slot before returning; steady decode reuses the layer's
-dense tail storage.  Chunked prefill seals directly from the dense tail and
-incoming rows instead of concatenating the full update.  On a Qwen3-8B-shaped
-layer (batch 1, eight KV heads, width 128, K4V2), retained encode scratch fell
-from 35 MiB to 18 MiB, and the peak of an 8,192-token chunk after a 384-token
-prefix fell from 54.92 MiB to 21.29 MiB.  See
-[SealKV encode scratch and chunked staging](turboquant.md#sealkv-encode-scratch-and-chunked-staging)
-and `scripts/benchmark_sealkv_memory.py`.
+SealKV's CUDA trellis encoder needs one normalized plane and one backtrace
+plane per call. The previous pass shared one flat pair per device, stream, head
+width and dtype, but sized both planes by the rows in one batch and rotated
+each grouped prefill block group into a contiguous FP32 copy.
+
+The encoder now launches a persistent grid of at most 16 programs per SM,
+capped by a 16 MiB backtrace budget. Each program walks rows in a grid-stride
+loop and reuses one backtrace slice. The backtrace plane is sized by the
+program count instead of the row count; when no least-squares value fit follows
+the encode, the normalized plane is also per-program, while fit-scale calls
+keep the row-indexed plane. Growing a plane releases the old allocation before
+allocating the replacement, and encode pointer caches store only non-scratch
+identities plus a global scratch generation, so a layer never pins a replaced
+plane. Grouped prefill rotation reads the `[count, batch, head, token, dim]`
+view through strides instead of making a contiguous copy, and `_seal` splits a
+group only when its FP32 rotation staging would exceed 8 MiB. Dense
+materialization fills one preallocated destination instead of concatenating
+every decoded chunk.
+
+[Implementation](../gptqmodel/utils/sealkv_cuda.py) ·
+[Tests](../tests/test_sealkv.py)
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: row-sized scratch and contiguous staging"]
+        A["_seal grouped blocks"] --> B["rows.contiguous<br/>two BF16 copies"]
+        B --> C["rotate_pair_for_sealing_stacked<br/>FP32 pair staging"]
+        C --> D["_encode_scratch<br/>16 MiB backtrace and 2 MiB normalized"]
+        D --> E["chunked center_encode launches"]
+        F["_materialize dense chunks"] --> G["torch.cat concatenation"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: persistent programs and bounded staging"]
+        A2["_seal grouped blocks"] --> B2{"Staging over 8 MiB?"}
+        B2 -- Yes --> C2["bounded seal chunks"]
+        B2 -- No --> D2["strided grouped rotation"]
+        C2 --> D2
+        D2 --> E2["persistent encoder programs"]
+        E2 --> F2["SM and 16 MiB budget"]
+        F2 --> G2["per-program normalized plane<br/>unless fit_scale"]
+        H2["_materialize_direct"] --> I2["one dense destination"]
+    end
+```
+
+Measured on an RTX 4090 (SM89), torch 2.15.0+cu132, Triton 3.9.0, over three
+alternating runs. Each case is a Qwen3-8B-shaped layer (batch 1, eight KV
+heads, head width 128, K4V2) with an 8,192-token prefill; peak is the
+`torch.cuda.max_memory_allocated` delta around the call and latency is the
+median of nine synchronized calls.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Retained encode scratch | 18.00 MiB | 17.00 MiB |
+| Initial 8,192-token prefill peak | 38.51 MiB | 30.86 MiB |
+| Initial 8,192-token prefill retained | 24.89 MiB | 23.89 MiB |
+| 8,192-token chunk after a 384-token prefix, `_stage` peak | 21.29 MiB | 14.63 MiB |
+| Prefill stage median | 5.28 ms | 5.10 ms |
+| Chunked stage median | 5.51 ms | 5.31 ms |
+| 144-step decode loop peak, including periodic seal | 9.53 MiB | 9.53 MiB |
+| Decode step median | 0.038 ms | 0.037 ms |
+| Eight layers after a 1,024-token prefill, inputs released | 4.27 MiB | 4.27 MiB |
+| CPU dense materialize peak, 2,048 blocks | 50.12 MiB | 33.78 MiB |
+
+The CPU row uses a synthetic batch-1, four-head, dim-64 BF16 cache of 2,048
+16-token blocks (32,768 tokens) and measures the `/proc/self/status` `VmHWM`
+delta after resetting the high-water mark and trimming the glibc heap before
+the call; the dense output itself is 32.25 MiB. Decode latency varies by about
+0.01 ms between runs on the shared host; the decode path is unchanged and
+retains the same peak.
+
+The packed payload, means, steps and scales stay bitwise identical to the
+previous per-name encoder; the regression suite compares every block field and
+the Torch codec oracle. Reproduce the table with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 9`.
+See [SealKV encode scratch and chunked staging](turboquant.md#sealkv-encode-scratch-and-chunked-staging)
+and [SealKV persistent encode and grouped rotation](turboquant.md#sealkv-persistent-encode-and-grouped-rotation).
 
 ## Humming conversion and wider-activation staging
 
@@ -9688,8 +9754,11 @@ pass on base, except three new helper checks that require the added
   before allocating the next; only the final packed weights, scales and zero
   points are retained.
 - A SealKV encode scratch pair is keyed by device, stream, head width and
-  dtype.  Its views and encode pointer cache are dropped when a plane grows,
-  and the rotation pointer cache is cleared when a staging call returns.
+  dtype and sized by persistent program count, capped at 16 programs per SM
+  and a 16 MiB backtrace budget. Growing a plane drops the old allocation and
+  bumps a generation that invalidates per-layer pointer caches without keeping
+  scratch references. Grouped rotation reads strided storage, seal groups cap
+  FP32 staging at 8 MiB, and dense materialization fills one destination.
 - The Cholesky inverse merge product lives in the inverse upper triangle and is
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by

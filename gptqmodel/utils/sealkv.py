@@ -311,6 +311,7 @@ class SealKVLayer(TurboQuantLayer):
         self._grouped_query = False
         self._attn_plan_key = None
         self._attn_plan = None
+        self._seal_chunk_limit = None
         self.mlx_backend = None
 
     def _prepare(self):
@@ -337,6 +338,33 @@ class SealKVLayer(TurboQuantLayer):
             )
 
     def _seal(self, block, out=None):
+        if out is None and self.cuda_backend is not None:
+            keys = block["k"]
+            if keys.ndim == 5 and keys.shape[0] > 1:
+                limit = self._seal_chunk_limit
+                if limit is None:
+                    rows_per_block = self.batch_size * self.num_heads * self.block_size
+                    # Bound the FP32 rotation staging to 8 MiB while keeping
+                    # the block group large enough to amortize launches.
+                    row_budget = max(
+                        rows_per_block, (8 << 20) // (2 * self.head_dim * 4),
+                    )
+                    limit = max(1, row_budget // rows_per_block)
+                    self._seal_chunk_limit = limit
+                if keys.shape[0] > limit and keys.numel():
+                    parts = [
+                        self._seal_block(
+                            {name: tensor[start:start + limit] for name, tensor in block.items()},
+                        )
+                        for start in range(0, keys.shape[0], limit)
+                    ]
+                    return {
+                        field: torch.cat([part[field] for part in parts], dim=0)
+                        for field in parts[0]
+                    }
+        return self._seal_block(block, out)
+
+    def _seal_block(self, block, out=None):
         record = {}
         key_bits, value_bits = self._key_bits, self._value_bits
         keys, values = block["k"], block["v"]
@@ -524,10 +552,27 @@ class SealKVLayer(TurboQuantLayer):
     def _materialize(self, chunks):
         if self.cuda_backend and self.batch_size and self.num_heads and len(chunks) > 3:
             return self._materialize_cuda(chunks)
-        return tuple(
-            torch.cat([self._read(chunk, name, bits) for chunk in chunks], dim=-2)
-            for name, bits in (("k", self._key_bits), ("v", self._value_bits))
-        )
+        return self._materialize_direct(chunks)
+
+    def _materialize_direct(self, chunks):
+        # Fill one bounded dense destination instead of collecting every
+        # decoded chunk before torch.cat, which kept two dense planes live.
+        outputs = []
+        for name, bits in (("k", self._key_bits), ("v", self._value_bits)):
+            lengths = [
+                chunk[name].shape[-2] if name in chunk else chunk[name + "_codes"].shape[-2]
+                for chunk in chunks
+            ]
+            dense = torch.empty(
+                (self.batch_size, self.num_heads, sum(lengths), self.head_dim),
+                dtype=self.dtype, device=self.device,
+            )
+            offset = 0
+            for chunk, length in zip(chunks, lengths):
+                dense[..., offset:offset + length, :].copy_(self._read(chunk, name, bits))
+                offset += length
+            outputs.append(dense)
+        return tuple(outputs)
 
     def materialize(self):
         if not self.is_initialized:
