@@ -440,6 +440,7 @@ from .definitions.clap import ClapQModel  # noqa: E402
 from .definitions.layoutlm import LayoutLMQModel  # noqa: E402
 from .definitions.lxmert import LxmertQModel  # noqa: E402
 from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
+from .definitions.layoutlmv3 import LayoutLMv3QModel  # noqa: E402
 from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
 from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
@@ -652,6 +653,7 @@ MODEL_MAP = {
     "clap": ClapQModel,
     "layoutlm": LayoutLMQModel,
     "lxmert": LxmertQModel,
+    "layoutlmv3": LayoutLMv3QModel,
     "visual_bert": VisualBertQModel,
     "bridgetower": BridgeTowerQModel,
     "vilt": ViltQModel,

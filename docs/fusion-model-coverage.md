@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **507 registered model types**: **75 qualified** and **432 not
+accounts for all **508 registered model types**: **75 qualified** and **433 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -382,6 +382,7 @@ layout alone does not authorize it.
 | `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
 | `lasr_ctc` | `LasrCTCQModel` | LASR CTC uses split rotary attention in a bidirectional acoustic encoder. |
 | `layoutlm` | `LayoutLMQModel` | LayoutLM has no qualified fusion profile for its document encoder. |
+| `layoutlmv3` | `LayoutLMv3QModel` | LayoutLMv3 has no qualified fusion profile for its joint encoder. |
 | `led` | `LEDQModel` | LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified. |
 | `levit` | `LevitQModel` | Levit patch attention has no qualified fusion profile. |
 | `lfm2_moe` | `LFM2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |

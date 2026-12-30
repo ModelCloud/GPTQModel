@@ -216,6 +216,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLM Base](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
+| [LayoutLMv3 Base](#layoutlmv3-base) | `layoutlmv3` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1751,6 +1752,16 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+### LayoutLMv3 Base
+
+Load [Microsoft LayoutLMv3 Base](https://huggingface.co/microsoft/layoutlmv3-base/tree/cfbbbff0762e6aab37086fdd4739ad14fe7d5db4)
+with `model = GPTQModel.load("microsoft/layoutlmv3-base")`. Supply tokenized `input_ids`, an
+`attention_mask`, integer `bbox` coordinates in left, top, right, bottom order on a 0–1000 scale
+and normalized RGB `pixel_values` shaped [batch, 3, 224, 224]. Read `model.model(**inputs).last_hidden_state`
+for text states followed by 197 image states. Prepare OCR, token alignment and pixels externally.
+GPTQ and plain AWQ pack six projections per encoder layer. Spatial embeddings, relative biases,
+patch projection and normalization stay dense. This profile excludes task heads.
+
 ### VisualBERT NLVR2
 
 Load the [VisualBERT NLVR2 safetensors revision](https://huggingface.co/uclanlp/visualbert-nlvr2/tree/3f1de120616e16fba676e16e2ccb9dc4852bd9a3)

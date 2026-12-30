@@ -493,6 +493,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.layoutlm.configuration.LayoutLMConfig": [
         "layoutlm"
     ],
+    "gptqmodel.models.ports.layoutlmv3.configuration.LayoutLMv3Config": [
+        "layoutlmv3"
+    ],
     "gptqmodel.models.ports.led.configuration.LEDConfig": [
         "led"
     ],

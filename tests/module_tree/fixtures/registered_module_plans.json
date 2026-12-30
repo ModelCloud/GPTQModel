@@ -46,6 +46,7 @@
     "clap": "ClapQModel",
     "lxmert": "LxmertQModel",
     "layoutlm": "LayoutLMQModel",
+    "layoutlmv3": "LayoutLMv3QModel",
     "visual_bert": "VisualBertQModel",
     "bridgetower": "BridgeTowerQModel",
     "vilt": "ViltQModel",
@@ -2048,6 +2049,17 @@
     },
     "LayoutLMQModel/gptq": {
       "layers": ["layoutlm.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "LayoutLMv3QModel/gptq": {
+      "layers": ["layoutlmv3.encoder.layer"],
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.LayerNorm:!"],

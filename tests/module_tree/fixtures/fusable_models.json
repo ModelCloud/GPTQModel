@@ -288,6 +288,10 @@
       "definition": "LayoutLMQModel",
       "reason": "LayoutLM has no qualified fusion profile for its document encoder."
     },
+    "layoutlmv3": {
+      "definition": "LayoutLMv3QModel",
+      "reason": "LayoutLMv3 has no qualified fusion profile for its joint encoder."
+    },
     "visual_bert": {
       "definition": "VisualBertQModel",
       "reason": "VisualBERT has no qualified fusion profile for its joint encoder."
