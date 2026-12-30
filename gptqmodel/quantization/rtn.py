@@ -20,7 +20,7 @@ from gptqmodel_torch.layout import is_transformers_conv1d
 from ..looper.named_module import NamedModule
 from ..models._const import DEVICE, normalize_device
 from ..utils.mlx_runtime import to_mx as _to_mx
-from .config import FORMAT, Fallback, FallbackStrategy, RTNConfig, SmoothMSE
+from .config import FORMAT, Fallback, FallbackStrategy, RTNConfig, SmoothMSE, SmoothRowCol
 from .fallback_smooth import (
     element_saliency_weights,
     mse_optimal_quant,
@@ -50,6 +50,12 @@ _RTN_GROUP_BATCH_ELEMENTS = 4 * 1024 * 1024
 # element tile (2 MiB at FP32) avoids regressions on wide groups and tall rows
 # while still amortizing the per-call overhead across complete groups.
 _RTN_GROUP_CPU_BATCH_ELEMENTS = 512 * 1024
+# Cap the FP32 working tile of one streamed row chunk. RTN rows are
+# independent, so a chunked fit bounds the transient copy without changing any
+# per-row arithmetic. The CUDA tile matches the gathered group-batch budget;
+# the CPU tile is smaller to keep the working set near the host cache.
+_RTN_ROW_CHUNK_ELEMENTS = 16 * 1024 * 1024
+_RTN_ROW_CPU_CHUNK_ELEMENTS = 1024 * 1024
 
 
 @lru_cache(maxsize=1)
@@ -180,10 +186,18 @@ class RTN:
         failure only surfaces later in packing, far from the source layer.
         """
 
-        if not bool(torch.isfinite(weights).all()):
-            raise ValueError(
-                f"{type(self).__name__}: source weight contains non-finite values"
-            )
+        if weights.numel() == 0:
+            return
+        rows = weights.shape[0] if weights.dim() > 0 else 1
+        per_row = max(1, weights.numel() // rows)
+        step = max(1, _RTN_GROUP_BATCH_ELEMENTS // per_row)
+        for start in range(0, rows, step):
+            stop = min(start + step, rows)
+            block = weights[start:stop] if weights.dim() > 0 else weights
+            if not bool(torch.isfinite(block).all()):
+                raise ValueError(
+                    f"{type(self).__name__}: source weight contains non-finite values"
+                )
 
     def clone_module(self, device: torch.device | None = None) -> torch.Tensor:
         if device is None:
@@ -221,12 +235,297 @@ class RTN:
             collapsed = collapsed.mean(dim=1, keepdim=True)
         return collapsed
 
+    def _weight_row_chunk(
+        self,
+        start: int,
+        stop: int,
+        device: torch.device,
+    ) -> torch.Tensor:
+        """Return one logical ``[rows, columns]`` FP32 slice of the source weight."""
+
+        weight = self.module.weight.data
+        if isinstance(self.module, _ConvNd):
+            source = weight.flatten(1)[start:stop]
+        elif is_transformers_conv1d(self.module):
+            source = weight.t()[start:stop]
+        else:
+            source = weight[start:stop]
+        chunk = source.to(device=device, dtype=torch.float32, copy=True).contiguous()
+        if self._tp_pad_cols:
+            padded = torch.zeros(
+                (chunk.shape[0], self.columns),
+                dtype=torch.float32,
+                device=device,
+            )
+            padded[:, : self._original_columns] = chunk
+            return padded
+        return chunk
+
+    def _quantize_grouped_blocks(
+        self,
+        weights: torch.Tensor,
+        limits: FitLimits,
+        effective_group_size: int,
+        maxq: int,
+        search_mse: bool,
+        mse_steps: int,
+        mse_maxshrink: float,
+        out: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fit one group at a time and collect the per-row grid parameters."""
+
+        quantized = torch.empty_like(weights) if out is None else out
+        scale_chunks = []
+        zero_chunks = []
+
+        for start in range(0, self.columns, effective_group_size):
+            end = min(start + effective_group_size, self.columns)
+            block = weights[:, start:end]
+
+            if search_mse:
+                dequant, scale, zero = mse_optimal_quant(
+                    block,
+                    self.qcfg,
+                    maxq,
+                    steps=mse_steps,
+                    maxshrink=mse_maxshrink,
+                    eps=SCALE_STORAGE_FLOOR,
+                    # Calibration-free saliency: a large weight dominates
+                    # its row's dot product, so do not let the search clip
+                    # it just because the bulk gets a smaller step.
+                    weights=element_saliency_weights(block),
+                    # The replay weight is narrowed to the source dtype,
+                    # so score the codes that stay finite there.
+                    value_limit=limits.max_abs_value,
+                )
+            else:
+                block_mod, scale_factor = smooth_block(
+                    block,
+                    self._primary,
+                    group_size=effective_group_size,
+                    maxq=maxq,
+                )
+                # Row/column smoothing restores ``scale_factor`` after
+                # quantization: the fit runs on the normalized block, so the
+                # storage floor and the finite bound both carry that factor
+                # into the working domain once, inside FitLimits.
+                grid = self.quantizer.fit_weight(
+                    block_mod,
+                    FitLimits.for_module(
+                        self.module, restore_factor=scale_factor, bound_fp32=True
+                    ),
+                )
+                dequant = self.quantizer.quantize(block_mod)
+                # Use the grid the fit returned: scale, zero and the code
+                # range belong to the same fit.
+                scale = grid.scale
+                zero = grid.zero
+
+                if scale_factor is not None:
+                    scale = scale * scale_factor
+                    dequant = dequant * scale_factor
+
+            quantized[:, start:end] = dequant
+            scale_chunks.append(self._collapse_group_param(scale))
+            zero_chunks.append(self._collapse_group_param(zero))
+
+        scale = torch.cat(scale_chunks, dim=1)
+        zero = torch.cat(zero_chunks, dim=1)
+        return quantized, scale, zero
+
+    def _can_stream_rows(self, smooth_method, use_gsq: bool, use_mlx: bool) -> bool:
+        """Whether the row-independent quantization can be chunked by rows."""
+
+        if use_gsq or use_mlx:
+            return False
+        if isinstance(smooth_method, SmoothRowCol) and (smooth_method.axis or "row").lower() == "col":
+            # Column smoothing reads every output row before normalizing one.
+            return False
+        return True
+
+    def _quantize_streamed(
+        self,
+        *,
+        limits: FitLimits,
+        effective_group_size: int,
+        maxq: int,
+        search_mse: bool,
+        mse_steps: int,
+        mse_maxshrink: float,
+        smooth_method,
+        device_family: DEVICE,
+        batch_elements: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float, str, int]:
+        """Quantize independent rows in bounded FP32 chunks.
+
+        The legacy path materialized one full FP32 source copy and one full
+        FP32 result before narrowing. Both planes scale with the whole
+        projection. Here each row chunk is widened, fitted and narrowed in
+        turn, so only the module weight, the final output and one bounded
+        tile are resident. Row-wise fits never read another row, so the
+        per-row arithmetic and the returned values are unchanged.
+        """
+
+        start_time = time.time()
+        target_device = self.module.weight.device
+        rows, columns = self.rows, self.columns
+        valid_cols = self._original_columns if self._tp_pad_cols else columns
+        weight_dtype = self.module.weight.dtype
+        full_groups, tail = divmod(columns, effective_group_size)
+        group_count = full_groups + (1 if tail else 0)
+        grid_dtype = torch.promote_types(torch.float32, torch.get_default_dtype())
+        scale = torch.empty((rows, group_count), dtype=grid_dtype, device=target_device)
+        zero = torch.empty_like(scale)
+        pack_required = narrowing_loses_codes(weight_dtype, self.qcfg.bits, self.qcfg.sym)
+        quantized_fp32 = (
+            torch.empty((rows, columns), dtype=torch.float32, device=target_device)
+            if pack_required
+            else None
+        )
+        quantized = (
+            None
+            if pack_required
+            else torch.empty((rows, columns), dtype=weight_dtype, device=target_device)
+        )
+
+        plain_eligible = (
+            smooth_method is None
+            and self.quantizer._mse_strength() == 0.0
+        )
+        budget = (
+            _RTN_ROW_CPU_CHUNK_ELEMENTS
+            if device_family == DEVICE.CPU
+            else _RTN_ROW_CHUNK_ELEMENTS
+        )
+        chunk_rows = max(1, min(rows, budget // max(1, columns)))
+        chunk = None
+
+        for row_start in range(0, rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, rows)
+            chunk = self._weight_row_chunk(row_start, row_stop, target_device)
+            self.validate_source_weight(chunk)
+
+            if plain_eligible:
+                chunk_batch_groups = min(
+                    _RTN_GROUP_BATCH_MAX,
+                    batch_elements // max(1, (row_stop - row_start) * effective_group_size),
+                    columns // effective_group_size,
+                )
+                if chunk_batch_groups > 1:
+                    out_chunk, s_chunk, z_chunk = self._quantize_plain_group_batches(
+                        chunk,
+                        limits,
+                        effective_group_size,
+                        chunk_batch_groups,
+                        chunk,
+                    )
+                else:
+                    out_chunk, s_chunk, z_chunk = self._quantize_grouped_blocks(
+                        chunk,
+                        limits,
+                        effective_group_size,
+                        maxq,
+                        search_mse=False,
+                        mse_steps=mse_steps,
+                        mse_maxshrink=mse_maxshrink,
+                        out=chunk,
+                    )
+            else:
+                out_chunk, s_chunk, z_chunk = self._quantize_grouped_blocks(
+                    chunk,
+                    limits,
+                    effective_group_size,
+                    maxq,
+                    search_mse=search_mse,
+                    mse_steps=mse_steps,
+                    mse_maxshrink=mse_maxshrink,
+                    out=chunk,
+                )
+            del out_chunk
+
+            if pack_required:
+                quantized_fp32[row_start:row_stop] = chunk
+            elif weight_dtype == torch.float32:
+                quantized[row_start:row_stop] = chunk
+            else:
+                # Narrow in bounded strips so the FP16/BF16 cast does not
+                # duplicate the whole FP32 row tile.
+                narrow_rows = max(1, _RTN_GROUP_BATCH_ELEMENTS // max(1, columns))
+                for sub_start in range(row_start, row_stop, narrow_rows):
+                    sub_stop = min(sub_start + narrow_rows, row_stop)
+                    quantized[sub_start:sub_stop] = chunk[
+                        sub_start - row_start : sub_stop - row_start
+                    ].to(dtype=weight_dtype)
+            scale[row_start:row_stop] = s_chunk
+            zero[row_start:row_stop] = z_chunk
+            # Release this row tile before the next iteration allocates the
+            # following chunk; otherwise two FP32 tiles overlap.
+            del chunk
+
+        if self._tp_pad_cols:
+            if pack_required:
+                quantized_fp32 = quantized_fp32[:, :valid_cols]
+            else:
+                quantized = quantized[:, :valid_cols]
+            scale = self.truncate_last_dim(scale, valid_cols)
+            zero = self.truncate_last_dim(zero, valid_cols)
+
+        if is_transformers_conv1d(self.module):
+            if pack_required:
+                quantized_fp32 = quantized_fp32.t()
+            else:
+                quantized = quantized.t()
+
+        if pack_required:
+            if quantized_fp32.shape != self.module.weight.shape:
+                quantized_fp32 = quantized_fp32.reshape(self.module.weight.shape)
+            # The packers recover integer codes from ``linear.weight``; BF16
+            # is too narrow for 8-bit asymmetric codes to round-trip. Keep the
+            # FP32 reconstruction for packing and narrow only the replay copy.
+            self.pack_weight = quantized_fp32.detach()
+            quantized = quantized_fp32.to(weight_dtype)
+        elif quantized.shape != self.module.weight.shape:
+            quantized = quantized.reshape(self.module.weight.shape)
+
+        g_idx = (
+            torch.arange(valid_cols, device=quantized.device, dtype=torch.int32)
+            // effective_group_size
+        )
+        mean_abs_err = self._mean_abs_error(quantized)
+        duration = time.time() - start_time
+        avg_loss = f"rtn: {mean_abs_err:.7f}"
+        return quantized, scale, zero, g_idx, duration, avg_loss, self.nsamples
+
+    def _mean_abs_error(self, quantized: torch.Tensor) -> float:
+        """Mean absolute replay error, reduced in bounded row chunks."""
+
+        weight = self.module.weight.data
+        total = weight.numel()
+        rows = weight.shape[0] if weight.dim() > 0 else 0
+        if total == 0 or rows == 0:
+            return float("nan")
+        per_row = total // rows
+        # Bound the difference and absolute-value temporaries too: the
+        # streaming row tile is sized for the FP32 fitter, not for these
+        # narrowed diagnostic tensors.
+        chunk = max(1, _RTN_GROUP_BATCH_ELEMENTS // max(1, per_row))
+        abs_sum = torch.zeros((), dtype=torch.float32, device=quantized.device)
+        for start in range(0, rows, chunk):
+            stop = min(start + chunk, rows)
+            abs_sum += (
+                (quantized[start:stop] - weight[start:stop])
+                .abs()
+                .sum(dtype=torch.float32)
+            )
+        return float(abs_sum.item()) / float(total)
+
     def _quantize_plain_group_batches(
         self,
         weights: torch.Tensor,
         limits: FitLimits,
         group_size: int,
         batch_groups: int,
+        out: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit independent output rows across several equal-width input groups."""
 
@@ -234,7 +533,7 @@ class RTN:
         full_groups, tail = divmod(columns, group_size)
         shape = (rows, full_groups + bool(tail))
         grid_dtype = torch.promote_types(weights.dtype, torch.get_default_dtype())
-        quantized = torch.empty_like(weights)
+        quantized = torch.empty_like(weights) if out is None else out
         scales = weights.new_empty(shape, dtype=grid_dtype)
         zeros = torch.empty_like(scales)
 
@@ -279,16 +578,34 @@ class RTN:
         # replay, so every fit below is bounded by it (#6020). RTN scores codes
         # directly and has always bounded FP32 by its finite maximum.
         limits = FitLimits.for_module(self.module, bound_fp32=True)
-        weights = self.clone_module(device=target_device)
-        self.validate_source_weight(weights)
-        device_family = normalize_device(weights.device)
+        device_family = normalize_device(target_device)
         module_name = self._named_module.full_name if self._named_module is not None else self.name
         use_gsq = gsq_enabled_for(self.qcfg.gsq, module_name)
+        use_mlx = _should_use_mlx_rtn_quantization(self.module.weight, self.qcfg)
         batch_elements = (
             _RTN_GROUP_CPU_BATCH_ELEMENTS
             if device_family == DEVICE.CPU
             else _RTN_GROUP_BATCH_ELEMENTS
         )
+        if (
+            device_family in (DEVICE.CPU, DEVICE.CUDA)
+            and self._can_stream_rows(smooth_method, use_gsq, use_mlx)
+        ):
+            quantized, scale, zero, g_idx, duration, avg_loss, samples = self._quantize_streamed(
+                limits=limits,
+                effective_group_size=effective_group_size,
+                maxq=maxq,
+                search_mse=search_mse,
+                mse_steps=mse_steps,
+                mse_maxshrink=mse_maxshrink,
+                smooth_method=smooth_method,
+                device_family=device_family,
+                batch_elements=batch_elements,
+            )
+            return quantized, scale, zero, g_idx, duration, avg_loss, 0.0, samples
+
+        weights = self.clone_module(device=target_device)
+        self.validate_source_weight(weights)
         batch_groups = min(
             _RTN_GROUP_BATCH_MAX,
             batch_elements // max(1, weights.shape[0] * effective_group_size),
@@ -313,63 +630,15 @@ class RTN:
                 weights, limits, effective_group_size, batch_groups
             )
         else:
-            quantized = torch.empty_like(weights)
-            scale_chunks = []
-            zero_chunks = []
-
-            for start in range(0, self.columns, effective_group_size):
-                end = min(start + effective_group_size, self.columns)
-                block = weights[:, start:end]
-
-                if search_mse:
-                    dequant, scale, zero = mse_optimal_quant(
-                        block,
-                        self.qcfg,
-                        maxq,
-                        steps=mse_steps,
-                        maxshrink=mse_maxshrink,
-                        eps=SCALE_STORAGE_FLOOR,
-                        # Calibration-free saliency: a large weight dominates
-                        # its row's dot product, so do not let the search clip
-                        # it just because the bulk gets a smaller step.
-                        weights=element_saliency_weights(block),
-                        # The replay weight is narrowed to the source dtype,
-                        # so score the codes that stay finite there.
-                        value_limit=limits.max_abs_value,
-                    )
-                else:
-                    block_mod, scale_factor = smooth_block(
-                        block,
-                        self._primary,
-                        group_size=effective_group_size,
-                        maxq=maxq,
-                    )
-                    # Row/column smoothing restores ``scale_factor`` after
-                    # quantization: the fit runs on the normalized block, so the
-                    # storage floor and the finite bound both carry that factor
-                    # into the working domain once, inside FitLimits.
-                    grid = self.quantizer.fit_weight(
-                        block_mod,
-                        FitLimits.for_module(
-                            self.module, restore_factor=scale_factor, bound_fp32=True
-                        ),
-                    )
-                    dequant = self.quantizer.quantize(block_mod)
-                    # Use the grid the fit returned: scale, zero and the code
-                    # range belong to the same fit.
-                    scale = grid.scale
-                    zero = grid.zero
-
-                    if scale_factor is not None:
-                        scale = scale * scale_factor
-                        dequant = dequant * scale_factor
-
-                quantized[:, start:end] = dequant
-                scale_chunks.append(self._collapse_group_param(scale))
-                zero_chunks.append(self._collapse_group_param(zero))
-
-            scale = torch.cat(scale_chunks, dim=1)
-            zero = torch.cat(zero_chunks, dim=1)
+            quantized, scale, zero = self._quantize_grouped_blocks(
+                weights,
+                limits,
+                effective_group_size,
+                maxq,
+                search_mse,
+                mse_steps,
+                mse_maxshrink,
+            )
 
         if self._tp_pad_cols:
             valid_cols = self._original_columns
@@ -419,7 +688,7 @@ class RTN:
         quantized = quantized.to(
             device=self.module.weight.data.device, non_blocking=False
         )
-        mean_abs_err = (quantized - self.module.weight.data).abs().mean().item()
+        mean_abs_err = self._mean_abs_error(quantized)
         duration = time.time() - start_time
         avg_loss = f"rtn: {mean_abs_err:.7f}"
         damp = 0.0

@@ -48,7 +48,15 @@ class ResComp(GPTAQ):
         _alpha, beta = self._correction_coefficients()
         if beta <= 0.0:
             return None
-        return weight.detach().clone()
+        # ``weight`` is the FP32 working clone of the module weight. Store the
+        # pre-quantization snapshot in the module dtype: every value is exactly
+        # representable there (dead columns were zeroed), and promotion at the
+        # per-column use site reproduces the FP32 arithmetic bit for bit while
+        # halving the resident snapshot plane.
+        module_dtype = self.module.weight.dtype
+        if weight.dtype == module_dtype:
+            return weight.detach().clone()
+        return weight.detach().to(dtype=module_dtype)
 
 
 __all__ = ["ResComp"]

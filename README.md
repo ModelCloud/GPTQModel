@@ -222,7 +222,9 @@ compatible deployment engine.
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
 
-GPTQ's quantization block pass writes quantized columns back into the working FP32 weight and uses bounded block and permutation scratch; see [GPTQ quantization block scratch](docs/kernel-scratch-lifecycle.md#gptq-quantization-block-scratch).
+GPTQ's quantization block pass writes quantized columns back into the working FP32 weight and uses bounded block and permutation scratch; its fallback and embedding passes reuse one working FP32 plane with bounded diagnostic, permutation and column-error chunks; see [GPTQ quantization block scratch](docs/kernel-scratch-lifecycle.md#gptq-quantization-block-scratch) and [GPTQ fallback and embedding quantization scratch](docs/kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch).
+
+RTN streams independent output rows through one bounded FP32 tile on CPU and CUDA instead of holding a full FP32 clone and quantized plane; see [RTN row-streamed quantization scratch](docs/kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch).
 
 CDQuant and ReCast quantization reuse bounded candidate, work-matrix and output buffers instead of full per-candidate and concatenation planes; see [CDQuant and ReCast quantization scratch](docs/kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch).
 
@@ -238,9 +240,9 @@ TesseraQ quantization broadcasts per-group scale and zero metadata over bounded 
 
 GPTVQ quantization reuses an owned Hessian, stores 4-bit indices as `uint8`, chunks selection, packing, decode and FP64 loss scratch, and keeps `GPTVQLinear` forward tiles on the direct decode path; see [GPTVQ quantization scratch](docs/kernel-scratch-lifecycle.md#gptvq-quantization-scratch).
 
-GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch).
+GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; ResComp keeps its pre-quantization snapshot in the module dtype for FP16/BF16 modules and promotes it exactly at the per-column use site; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch) and [ResComp original-weight snapshot](docs/kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot).
 
-ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, reusing iteration buffers and double-buffering the discrete iterate, and scoring PairSwap in bounded chunks; see [ADMM-Q solve scratch](docs/kernel-scratch-lifecycle.md#admm-q-solve-scratch).
+ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, reusing iteration buffers and double-buffering the discrete iterate, scoring PairSwap in bounded chunks, and building its initial PairSwap residual in row chunks; see [ADMM-Q solve scratch](docs/kernel-scratch-lifecycle.md#admm-q-solve-scratch).
 
 SignRound captures only a per-column input-energy vector and a CPU-resident calibration reservoir, then decodes and backpropagates output rows in bounded chunks without a full FP32 weight copy; see [SignRound calibration and solver scratch](docs/kernel-scratch-lifecycle.md#signround-calibration-and-solver-scratch).
 
