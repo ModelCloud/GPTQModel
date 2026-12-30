@@ -24,7 +24,7 @@ SUPPORTED_BITS = (2, 3, 4, 8)
 _MIN_SCALE = 1e-5
 _MAX_SCALE = 1e4
 _MAX_ZERO_POINT = 1e4
-_CHUNK_ELEMENTS = 1 << 22
+_CHUNK_ELEMENTS = 1 << 21
 
 _INTEGER_DTYPES = (
     torch.uint8,
@@ -220,44 +220,74 @@ def _validate_code_values(values: torch.Tensor, bits: int, name: str) -> torch.T
     return values
 
 
+def _pack_layout(columns: int, bits: int, device: torch.device):
+    """Column-to-byte mapping for the low-bit-first stream layout."""
+
+    indices = torch.arange(columns, dtype=torch.int64, device=device)
+    start = indices * bits
+    byte_index = start // 8
+    shift = (start % 8).to(torch.int32)
+    needs_high = (shift + bits) > 8
+    high_columns = byte_index[needs_high] + 1 if bool(needs_high.any()) else None
+    return byte_index, shift, needs_high, high_columns
+
+
+def _pack_into(
+    values: torch.Tensor,
+    out: torch.Tensor,
+    columns: int,
+    bits: int,
+    layout=None,
+) -> torch.Tensor:
+    """Fill a preallocated packed stream from integer values."""
+
+    rows = int(values.shape[0])
+    out_bytes = int(out.shape[1])
+    device = values.device
+    byte_index, shift, needs_high, high_columns = _pack_layout(columns, bits, device) if layout is None else layout
+    any_high = high_columns is not None
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start_row in range(0, rows, rows_per_chunk):
+        stop_row = min(start_row + rows_per_chunk, rows)
+        chunk_rows = stop_row - start_row
+        chunk = values[start_row:stop_row].to(torch.int32)
+        chunk.bitwise_left_shift_(shift)
+        buffer = torch.zeros((chunk_rows, out_bytes), dtype=torch.int32, device=device)
+        if any_high:
+            low = chunk & 0xFF
+            buffer.scatter_add_(
+                1,
+                byte_index.unsqueeze(0).expand(chunk_rows, columns),
+                low,
+            )
+            del low
+            high = chunk.bitwise_right_shift_(8)
+            high.bitwise_and_(0xFF)
+            buffer.scatter_add_(
+                1,
+                high_columns.unsqueeze(0).expand(chunk_rows, high_columns.numel()),
+                high[:, needs_high],
+            )
+            del high
+        else:
+            buffer.scatter_add_(
+                1,
+                byte_index.unsqueeze(0).expand(chunk_rows, columns),
+                chunk,
+            )
+        del chunk
+        out[start_row:stop_row] = buffer.to(torch.uint8)
+        del buffer
+    return out
+
+
 def _pack_stream(values: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
     """Pack integer values row-major, low bits first, into uint8 bytes."""
 
     rows = int(values.shape[0])
     out_bytes = (columns * bits + 7) // 8
-    device = values.device
-    out = torch.empty((rows, out_bytes), dtype=torch.uint8, device=device)
-    indices = torch.arange(columns, dtype=torch.int64, device=device)
-    start = indices * bits
-    byte_index = start // 8
-    shift = start % 8
-    has_high = (byte_index + 1) < out_bytes
-    any_high = bool(has_high.any())
-    if any_high:
-        high_columns = byte_index[has_high] + 1
-        count = int(has_high.sum())
-    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
-    for start_row in range(0, rows, rows_per_chunk):
-        stop_row = min(start_row + rows_per_chunk, rows)
-        chunk_rows = stop_row - start_row
-        chunk = values[start_row:stop_row].to(torch.int64)
-        shifted = chunk << shift
-        low = shifted & 0xFF
-        high = (shifted >> 8) & 0xFF
-        buffer = torch.zeros((chunk_rows, out_bytes), dtype=torch.int64, device=device)
-        buffer.scatter_add_(
-            1,
-            byte_index.unsqueeze(0).expand(chunk_rows, columns),
-            low,
-        )
-        if any_high:
-            buffer.scatter_add_(
-                1,
-                high_columns.unsqueeze(0).expand(chunk_rows, count),
-                high[:, has_high],
-            )
-        out[start_row:stop_row] = buffer.to(torch.uint8)
-    return out
+    out = torch.empty((rows, out_bytes), dtype=torch.uint8, device=values.device)
+    return _pack_into(values, out, columns, bits)
 
 
 def _validate_packed(
@@ -278,37 +308,62 @@ def _validate_packed(
         raise ValueError(f"AffineQuant packed {name} must have shape {expected}, got {tuple(packed.shape)}.")
     remainder = (columns * bits) % 8
     if remainder:
-        integers = packed.to(torch.int64)
-        if bool(((integers[:, -1] >> remainder) != 0).any()):
+        # Padding bits live only in the final byte of each row.
+        tail = packed[:, -1].to(torch.int64)
+        if bool(((tail >> remainder) != 0).any()):
             raise ValueError(f"AffineQuant packed {name} has non-zero padding bits.")
     return packed
+
+
+def _unpack_layout(columns: int, bits: int, nbytes: int, device: torch.device):
+    indices = torch.arange(columns, dtype=torch.int64, device=device)
+    start = indices * bits
+    byte_index = start // 8
+    shift = (start % 8).to(torch.int32)
+    needs_high = (shift + bits) > 8
+    next_index = (byte_index + 1).clamp(max=nbytes - 1)
+    has_next = needs_high & ((byte_index + 1) < nbytes)
+    return byte_index, next_index, shift, has_next, needs_high
+
+
+def _unpack_chunk(
+    packed: torch.Tensor,
+    columns: int,
+    bits: int,
+    layout,
+) -> torch.Tensor:
+    """Unpack one packed-row chunk into int32 codes."""
+
+    byte_index, next_index, shift, has_next, _ = layout
+    integers = packed.to(torch.int32)
+    low = integers[:, byte_index]
+    if bool(has_next.any()):
+        high = integers[:, next_index]
+        if not bool(has_next.all()):
+            high.masked_fill_(~has_next, 0)
+        del integers
+        high.bitwise_left_shift_(8)
+        low.bitwise_or_(high)
+        del high
+    else:
+        del integers
+    low.bitwise_right_shift_(shift)
+    low.bitwise_and_((1 << bits) - 1)
+    return low
 
 
 def _unpack_stream(packed: torch.Tensor, columns: int, bits: int) -> torch.Tensor:
     device = packed.device
     rows = int(packed.shape[0])
     nbytes = int(packed.shape[1])
-    indices = torch.arange(columns, dtype=torch.int64, device=device)
-    start = indices * bits
-    byte_index = start // 8
-    shift = start % 8
-    next_index = (byte_index + 1).clamp(max=nbytes - 1)
-    has_next = (byte_index + 1) < nbytes
-    mask = (1 << bits) - 1
+    layout = _unpack_layout(columns, bits, nbytes, device)
     codes = torch.empty((rows, columns), dtype=torch.int64, device=device)
     rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
     for start_row in range(0, rows, rows_per_chunk):
         stop_row = min(start_row + rows_per_chunk, rows)
-        integers = packed[start_row:stop_row].to(torch.int64)
-        low = integers[:, byte_index]
-        high = integers[:, next_index]
-        high = torch.where(
-            has_next.unsqueeze(0),
-            high,
-            torch.zeros_like(high),
-        )
-        window = low | (high << 8)
-        codes[start_row:stop_row] = (window >> shift) & mask
+        low = _unpack_chunk(packed[start_row:stop_row], columns, bits, layout)
+        codes[start_row:stop_row] = low
+        del low
     return codes
 
 
@@ -363,6 +418,20 @@ def _readback_fp16_scale(scale: torch.Tensor, label: str) -> tuple[torch.Tensor,
     return stored, readback
 
 
+def _check_weight_finite(weight: torch.Tensor) -> None:
+    """Reject non-finite source values or FP32 overflow in bounded row chunks."""
+
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start_row in range(0, rows, rows_per_chunk):
+        stop_row = min(start_row + rows_per_chunk, rows)
+        chunk = weight[start_row:stop_row]
+        if weight.dtype == torch.float64:
+            chunk = chunk.to(torch.float32)
+        if not bool(torch.isfinite(chunk).all()):
+            raise ValueError("AffineQuant weight contains non-finite values.")
+
+
 @torch.no_grad()
 def encode_weight(
     weight: torch.Tensor,
@@ -394,12 +463,9 @@ def encode_weight(
         raise ValueError(f"AffineQuant weight must be a floating-point tensor, got {weight.dtype}.")
 
     device = weight.device
-    work = weight.detach().to(dtype=torch.float32)
-    if not bool(torch.isfinite(work).all()):
-        raise ValueError("AffineQuant weight contains non-finite values.")
-
-    rows = int(work.shape[0])
-    columns = int(work.shape[1])
+    rows = int(weight.shape[0])
+    columns = int(weight.shape[1])
+    _check_weight_finite(weight)
     widths = group_widths(columns, group_size)
     groups = len(widths)
     if clipping_bounds is not None:
@@ -411,32 +477,56 @@ def encode_weight(
     max_code = (1 << bits) - 1
     zero_fixed = (1 << (bits - 1)) - 1
 
+    step = columns if group_size is None or group_size <= 0 or group_size >= columns else int(group_size)
+    full_groups, remainder = divmod(columns, step)
     scales = torch.empty((rows, groups), dtype=torch.float16, device=device)
-    codes = torch.empty((rows, columns), dtype=torch.int16, device=device)
     zeros_values = None
     if not sym:
         zeros_values = torch.empty((rows, groups), dtype=torch.int64, device=device)
+    packed_codes = torch.empty((rows, packed_bytes(columns, bits)), dtype=torch.uint8, device=device)
+    zeros_packed = None
+    if not sym:
+        zeros_packed = torch.empty((rows, packed_zero_bytes(groups, bits)), dtype=torch.uint8, device=device)
+    decoded = torch.empty((rows, columns), dtype=torch.float32, device=device)
 
-    start = 0
-    for group_index, width in enumerate(widths):
-        part = work[:, start : start + width]
+    pack_layout = _pack_layout(columns, bits, device)
+    zero_layout = None if sym else _pack_layout(groups, bits, device)
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start_row in range(0, rows, rows_per_chunk):
+        stop_row = min(start_row + rows_per_chunk, rows)
+        chunk_rows = stop_row - start_row
+        work = weight[start_row:stop_row].detach().to(dtype=torch.float32)
         if clipping_bounds is None:
-            low, high = part.amin(dim=1), part.amax(dim=1)
+            lows = []
+            highs = []
+            if full_groups:
+                grouped = work[:, : full_groups * step].reshape(chunk_rows, full_groups, step)
+                lows.append(grouped.amin(dim=2))
+                highs.append(grouped.amax(dim=2))
+            if remainder:
+                tail = work[:, full_groups * step :]
+                lows.append(tail.amin(dim=1, keepdim=True))
+                highs.append(tail.amax(dim=1, keepdim=True))
+            low_all = lows[0] if len(lows) == 1 else torch.cat(lows, dim=1)
+            high_all = highs[0] if len(highs) == 1 else torch.cat(highs, dim=1)
         else:
-            low, high = lower[:, group_index], upper[:, group_index]
+            low_all = lower[start_row:stop_row]
+            high_all = upper[start_row:stop_row]
+        codes = torch.empty((chunk_rows, columns), dtype=torch.uint8, device=device)
+        chunk_zeros = zeros_values[start_row:stop_row] if not sym else None
         if sym:
-            maxabs = torch.maximum(low.abs(), high.abs())
+            maxabs = torch.maximum(low_all.abs(), high_all.abs())
             is_zero = maxabs == 0
             raw = torch.where(
                 is_zero,
                 torch.ones_like(maxabs),
                 maxabs / float(zero_fixed),
             )
-            stored, readback = _readback_fp16_scale(raw, f"group {group_index} scale")
-            scales[:, group_index] = stored
-            offset = zero_fixed
+            stored, readback = _readback_fp16_scale(raw, "group scale")
+            zero_float = None
         else:
-            low, high = low.clamp(max=0), high.clamp(min=0)
+            low = low_all.clamp(max=0)
+            high = high_all.clamp(min=0)
             span = high - low
             is_zero = span == 0
             raw = torch.where(
@@ -444,36 +534,66 @@ def encode_weight(
                 torch.ones_like(span),
                 span / float(max_code),
             )
-            stored, readback = _readback_fp16_scale(raw, f"group {group_index} scale")
+            stored, readback = _readback_fp16_scale(raw, "group scale")
             if bits == 8:
                 # A subnormal FP16 scale can round down far enough to push a
                 # one-sided 8-bit group's zero point past 255. Round up only
                 # for those groups, preserving rejection above the scale cap.
                 needs_larger = (raw <= _MAX_SCALE) & (torch.round(-low / readback) > max_code)
-                stored = torch.where(needs_larger, torch.nextafter(stored, torch.full_like(stored, torch.inf)), stored)
+                stored = torch.where(
+                    needs_larger,
+                    torch.nextafter(stored, torch.full_like(stored, torch.inf)),
+                    stored,
+                )
                 readback = stored.float()
-            scales[:, group_index] = stored
             zero_float = torch.round((-low / readback).clamp(min=-float(_MAX_ZERO_POINT), max=float(_MAX_ZERO_POINT)))
-            if bool((zero_float < 0).any()) or bool((zero_float > max_code).any()):
+            bad = (zero_float < 0) | (zero_float > max_code)
+            if bool(bad.any()):
+                group_index = int(torch.nonzero(bad.any(dim=0), as_tuple=False)[0])
                 raise ValueError(f"AffineQuant zero point out of range for group {group_index}.")
-            zero = zero_float.to(torch.int64)
-            zeros_values[:, group_index] = zero
-            offset = zero_float.unsqueeze(1)
-        group_codes = (torch.round(part / readback.unsqueeze(1)) + offset).clamp(0, max_code)
-        codes[:, start : start + width] = group_codes.to(codes.dtype)
-        start += width
-
-    packed_codes = pack_codes(codes, bits)
-    zeros_packed = None if sym else pack_values(zeros_values, bits)
-
-    step = columns if group_size is None or group_size <= 0 else group_size
-    group_of_column = torch.arange(columns, dtype=torch.int64, device=device) // step
-    scale_columns = scales.to(torch.float32)[:, group_of_column]
-    if sym:
-        decoded = scale_columns * (codes.to(torch.float32) - float(zero_fixed))
-    else:
-        zero_columns = zeros_values[:, group_of_column].to(torch.float32)
-        decoded = scale_columns * (codes.to(torch.float32) - zero_columns)
+            chunk_zeros.copy_(zero_float.to(torch.int64))
+        scales[start_row:stop_row] = stored
+        decoded_offset = float(zero_fixed) if sym else zero_float
+        if full_groups:
+            end = full_groups * step
+            part = work[:, :end].reshape(chunk_rows, full_groups, step)
+            scale_view = readback[:, :full_groups].unsqueeze(2)
+            if sym:
+                offset_view = zero_fixed
+            else:
+                offset_view = zero_float[:, :full_groups].unsqueeze(2)
+            group_codes = (torch.round(part / scale_view) + offset_view).clamp(0, max_code).to(torch.uint8)
+            codes[:, :end] = group_codes.reshape(chunk_rows, end)
+            if sym:
+                decoded_part = readback[:, :full_groups].unsqueeze(2) * (
+                    group_codes.to(torch.float32) - decoded_offset
+                )
+            else:
+                decoded_part = readback[:, :full_groups].unsqueeze(2) * (
+                    group_codes.to(torch.float32) - zero_float[:, :full_groups].unsqueeze(2)
+                )
+            decoded[start_row:stop_row, :end] = decoded_part.reshape(chunk_rows, end)
+        if remainder:
+            end = full_groups * step
+            part = work[:, end:]
+            scale_tail = readback[:, full_groups : full_groups + 1]
+            if sym:
+                offset_tail = zero_fixed
+            else:
+                offset_tail = zero_float[:, full_groups : full_groups + 1]
+            group_codes_tail = (torch.round(part / scale_tail) + offset_tail).clamp(0, max_code).to(torch.uint8)
+            codes[:, end:] = group_codes_tail
+            if sym:
+                decoded_tail = scale_tail * (group_codes_tail.to(torch.float32) - decoded_offset)
+            else:
+                decoded_tail = scale_tail * (
+                    group_codes_tail.to(torch.float32) - zero_float[:, full_groups : full_groups + 1]
+                )
+            decoded[start_row:stop_row, end:] = decoded_tail
+        _pack_into(codes, packed_codes[start_row:stop_row], columns, bits, pack_layout)
+        if not sym:
+            _pack_into(chunk_zeros, zeros_packed[start_row:stop_row], groups, bits, zero_layout)
+        del work, codes
 
     return AffineQuantGrid(
         scales=scales,
@@ -593,17 +713,49 @@ def decode_weight(
             _validate_packed(zeros_packed, rows, groups, bits, "zero points")
 
     device = codes.device
-    unpacked = _unpack_stream(codes, in_features, bits)
+    rows = int(codes.shape[0])
     work_dtype = torch.float64 if dtype == torch.float64 else torch.float32
-    step = in_features if group_size is None or group_size <= 0 else group_size
-    group_of_column = torch.arange(in_features, dtype=torch.int64, device=device) // step
-    scale_columns = scales.to(device=device, dtype=work_dtype)[:, group_of_column]
-    if sym:
-        zero_fixed = float((1 << (bits - 1)) - 1)
-        decoded = scale_columns * (unpacked.to(work_dtype) - zero_fixed)
-    else:
-        zeros_work = zeros_packed.to(device=device)
-        zero_values = _unpack_stream(zeros_work, groups, bits)
-        zero_columns = zero_values.to(work_dtype)[:, group_of_column]
-        decoded = scale_columns * (unpacked.to(work_dtype) - zero_columns)
-    return decoded.to(dtype)
+    step = in_features if group_size is None or group_size <= 0 or group_size >= in_features else int(group_size)
+    full_groups, remainder = divmod(in_features, step)
+    layout = _unpack_layout(in_features, bits, int(codes.shape[1]), device)
+    zero_layout = None
+    if not sym:
+        zero_layout = _unpack_layout(groups, bits, int(zeros_packed.shape[1]), device)
+    decoded = torch.empty((rows, in_features), dtype=dtype, device=device)
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, in_features))
+    for start_row in range(0, rows, rows_per_chunk):
+        stop_row = min(start_row + rows_per_chunk, rows)
+        unpacked = _unpack_chunk(codes[start_row:stop_row], in_features, bits, layout)
+        scale_chunk = scales[start_row:stop_row].to(device=device, dtype=work_dtype)
+        if sym:
+            zero_fixed = float((1 << (bits - 1)) - 1)
+            zero_chunk = None
+        else:
+            zero_chunk = _unpack_chunk(zeros_packed[start_row:stop_row], groups, bits, zero_layout).to(work_dtype)
+        chunk_rows = stop_row - start_row
+        if full_groups:
+            width = full_groups * step
+            codes_view = unpacked[:, :width].reshape(chunk_rows, full_groups, step)
+            scaled = codes_view.to(work_dtype)
+            scales_view = scale_chunk[:, :full_groups].unsqueeze(2)
+            if sym:
+                decoded_full = scales_view * (scaled - zero_fixed)
+            else:
+                decoded_full = scales_view * (scaled - zero_chunk[:, :full_groups].unsqueeze(2))
+            decoded[start_row:stop_row, :width] = decoded_full.reshape(chunk_rows, width)
+            del codes_view, scaled, scales_view, decoded_full
+        if remainder:
+            start = full_groups * step
+            stop = start + remainder
+            if sym:
+                decoded_tail = scale_chunk[:, full_groups : full_groups + 1] * (
+                    unpacked[:, start:stop].to(work_dtype) - zero_fixed
+                )
+            else:
+                decoded_tail = scale_chunk[:, full_groups : full_groups + 1] * (
+                    unpacked[:, start:stop].to(work_dtype) - zero_chunk[:, full_groups : full_groups + 1]
+                )
+            decoded[start_row:stop_row, start:stop] = decoded_tail
+            del decoded_tail
+        del unpacked, scale_chunk
+    return decoded
