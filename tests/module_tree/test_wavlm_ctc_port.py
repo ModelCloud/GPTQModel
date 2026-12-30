@@ -7,9 +7,12 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatXVectorQModel
 from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMXVectorQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
+from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForXVector
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
@@ -146,19 +149,46 @@ def test_base_plus_speaker_checkpoint_inventory():
     )
 
 
-def speaker_config(**kwargs):
-    return WavLMConfig(**settings(
-        architectures=["WavLMForXVector"], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
+def test_unispeech_sat_base_plus_sv_inventory():
+    # Canonical names and shapes from microsoft/unispeech-sat-base-plus-sv at a492b4b.
+    with torch.device("meta"):
+        model = UniSpeechSatForXVector(UniSpeechSatConfig(use_weighted_layer_sum=True, num_labels=1211))
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == 229
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "ffd569f51349cd8653a0082ce763a9a3d07564ac3ca7060d748270c0e5a03cb3"
+
+    plan = ModulePlan.from_tree(UniSpeechSatXVectorQModel.module_tree)
+    expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+    for layer in model.unispeech_sat.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert owners == expected | {"self_attn_layer_norm", "final_layernorm"}
+        assert {name for name in owners if plan.find(name).quantize} == expected
+        assert UniSpeechSatXVectorQModel.awq_fold_declarations(None, layer) == []
+
+
+@pytest.fixture(params=[WavLMForXVector, UniSpeechSatForXVector])
+def speaker_model(request):
+    return request.param
+
+
+def speaker_config(model_class, **kwargs):
+    options = settings(
+        architectures=[model_class.__name__], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
         tdnn_dilation=(1, 2), xvector_output_dim=8, **kwargs,
-    ))
+    )
+    if model_class is UniSpeechSatForXVector:
+        options.pop("num_buckets")
+        options.pop("max_bucket_distance")
+    return model_class.config_class(**options)
 
 
 @pytest.mark.parametrize("weighted", (False, True))
 @torch.no_grad()
-def test_speaker_vectors_match_explicit_dilated_windows(weighted):
+def test_speaker_vectors_match_explicit_dilated_windows(weighted, speaker_model):
     with torch.random.fork_rng():
         torch.manual_seed(4)
-        model = WavLMForXVector(speaker_config(use_weighted_layer_sum=weighted)).eval()
+        model = speaker_model(speaker_config(speaker_model, use_weighted_layer_sum=weighted)).eval()
         if weighted:
             model.layer_weights.copy_(torch.tensor([-1., 0., 1.]))
     batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
@@ -182,30 +212,37 @@ def test_speaker_vectors_match_explicit_dilated_windows(weighted):
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_speaker_round_trip(tmp_path, method):
-    config = speaker_config(use_weighted_layer_sum=True)
-    dense = WavLMForXVector(config).eval()
+def test_speaker_round_trip(tmp_path, method, speaker_model):
+    config = speaker_config(speaker_model, use_weighted_layer_sum=True)
+    dense = speaker_model(config).eval()
+    definition = WavLMXVectorQModel if speaker_model is WavLMForXVector else UniSpeechSatXVectorQModel
     weights = dense.state_dict()
     for slot in ("weight", "bias"):
         weights[f"feature_extractor.{slot}"] = weights.pop(f"embedding_projection.{slot}")
     dense.save(tmp_path, state_dict=weights)
     Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False).save(tmp_path)
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
-    assert type(model) is WavLMXVectorQModel
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    assert type(model) is definition
     rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     path = tmp_path / "packed"
     model.save(path)
-    restored = GPTQModel.load(path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
-    assert type(restored) is WavLMXVectorQModel
+    restored = GPTQModel.load(path, device="cpu", **options)
+    assert type(restored) is definition
     assert sum(hasattr(module, "qweight") for module in restored.model.modules()) == 12
     for key, value in dense.state_dict().items():
-        if not key.startswith("wavlm."):
+        if not key.startswith(f"{dense.base_model_prefix}."):
             actual = restored.model.state_dict()[key]
             torch.testing.assert_close(actual, value.to(actual), rtol=0, atol=0)
     batch = restored.processor(waveforms(), sampling_rate=16000)
     torch.testing.assert_close(batch.input_values[0], waveforms()[0])
-    output = restored(**batch.to(dtype=torch.bfloat16))
+    assert batch.attention_mask.sum(-1).tolist() == [161, 101]
+    batch.input_values = batch.input_values.bfloat16()
+    output = restored(**batch)
+    expected = model(**batch)
+    torch.testing.assert_close(output.logits, expected.logits, atol=0, rtol=0)
+    torch.testing.assert_close(output.embeddings, expected.embeddings, atol=0, rtol=0)
     assert output.embeddings.shape == (2, 8)
     assert torch.isfinite(output.embeddings).all()

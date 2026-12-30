@@ -169,7 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| UniSpeech-SAT CTC | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -3365,6 +3365,43 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### UniSpeech-SAT XVector
+
+Load [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv)
+with `GPTQModel.load("microsoft/unispeech-sat-base-plus-sv", convert_bin=True)`
+to cache the legacy weights as safetensors. Prepare mono waveforms with
+`model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`. The
+processor preserves sample amplitudes and returns a padding mask. It needs
+no transcript or tokenizer.
+
+Use `model(**inputs).embeddings` for one 512-dimensional vector per
+utterance. Compare vectors with cosine similarity. For GPTQ and plain AWQ,
+calibrate with waveform batches. Both methods pack 72 encoder projections
+and keep the waveform frontend, layer weighting, time-delay layers,
+statistics pooling and speaker head dense.
+
+<details>
+<summary>How UniSpeech-SAT selects the speaker or transcription head</summary>
+
+Previously `unispeech-sat` selected the CTC loader for every checkpoint.
+Both dense and packed loads now use the declared architecture to select
+the waveform processor and output head.
+
+```mermaid
+flowchart TD
+    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_sat_definition receives only UniSpeechSatForXVector?"}
+    B -->|Yes| C["UniSpeechSatXVectorQModel"]
+    C --> D["Wav2Vec2AudioProcessor and UniSpeechSatForXVector"]
+    B -->|No| E["UniSpeechSatCTCQModel"]
+    E --> F{"DecoderCheckpointLoader accepts the architecture?"}
+    F -->|Yes| G["UniSpeechSatProcessor and UniSpeechSatForCTC"]
+    F -->|No| H["Reject mismatched checkpoint"]
+    classDef error fill:#fee,color:#500,stroke:#b00
+    class H error
+```
+
+</details>
 
 ### Fun-ASR-Nano
 
