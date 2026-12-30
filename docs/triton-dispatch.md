@@ -29,8 +29,10 @@ split-K on is never less accurate than the old kernel.
 `TritonV2Linear.forward` reshapes and rotates the activation before using
 `TorchLinear._try_forward_fused`. This shared method evaluates the GEMV and
 small-M GEMM eligibility checks once against the actual launch operand. A
-fused miss uses the original Triton whole-weight decoder when its stored
-operand fits. The range-safe Torch decode handles weights that would overflow
+fused miss reaches `QuantLinearFunction` when the decoded weights fit.
+For tiled forward products, `_decode_weight_tile` tries CUDA on SM80+ for contiguous 2-, 4- and 8-bit
+weights packed into INT32 when the requested output has at most 8,388,608 elements. Whole weights, input gradients, other layouts and traced graphs retain the
+Triton decoder. The explicit TritonV2 backend still requires Triton. The range-safe Torch decode handles weights that would overflow
 that decoder. Training and empty batches use the parent forward.
 
 ```mermaid
@@ -42,18 +44,26 @@ flowchart TD
     E -->|Eligible| G["GPTQ GEMV or small-M GEMM"]
     E -->|Declined| R{"Decoded weight fits activation dtype?"}
     R -->|Yes| H["QuantLinearFunction.apply"]
+    H --> I{Eligible packed CUDA tile?}
+    I -->|Yes| J[cutlass_gptq_decode]
+    I -->|No| K[Triton dequant]
+    J --> L[Dense or tiled product]
+    K --> L
+    J -. Launch failure .-> M[Raise CUDA error]
+    style M fill:#fcc,color:#111
     R -->|No| W["Torch range-safe decode and reduction"]
 ```
 
 | Fused call | Before | After |
 | --- | --- | --- |
+| Tiled product | Triton decode | Packed CUDA where eligible, Triton otherwise |
 | M=1 | Outer GEMV check, then executor GEMV check | Executor GEMV check |
 | Small M | Outer GEMM check, then executor GEMM check | Executor GEMM check |
 
 ## Range-safe decode
 
-`QuantLinearFunction` asks the Triton dequant kernel to store its output in the
-activation dtype (`dequant.py:352`). The kernel accumulates in FP32, but the
+`QuantLinearFunction` asks the selected decoder to store its output in the
+activation dtype. The kernel accumulates in FP32, but the
 store rounds the decoded weight to that dtype first. A checkpoint whose
 per-group scale makes `(code - zero) * scale` exceed the activation dtype's
 finite range therefore produces an `inf` weight, and a later `0 * inf` in the
