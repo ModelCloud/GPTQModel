@@ -41,7 +41,12 @@ class NF28Planes:
             if torch.version.hip:
                 supported = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ("gfx1200", "gfx1201")
             else:
-                supported = torch.cuda.get_device_capability(device) == (8, 9)
+                from . import _nf28_cuda
+
+                capability = torch.cuda.get_device_capability(device)
+                if capability >= (8, 0) and _nf28_cuda.can_decode(self):
+                    return _nf28_cuda.decode_planes(self)
+                supported = capability == (8, 9)
             if supported and importlib.util.find_spec("triton"):
                 from ._nf28_triton import decode_planes
 

@@ -161,7 +161,16 @@ The Triton bias epilogue was introduced by [PR #3657](https://github.com/ModelCl
 
 ### Dense dequantization output dtype
 
-`paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
+`gptqmodel.quantization.paro.modules.dequant.paro_dequantize` expands AWQ
+words directly on NVIDIA SM80+ with NVRTC. Each warp decodes 256 columns
+and reuses the scales and zero points across two rows. The standalone CUDA
+decoder requires no Triton import. The fused GEMM remains a Triton operation.
+ROCm, compiled graphs and devices without the CUDA decoder retain the Triton
+dequantizer. For 16-bit outputs above 16,777,216 elements, Triton remains
+preferred when installed because CUDA did not consistently improve latency
+on GB10.
+
+The compatibility alias `paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
 checkpoint stores FP32 scales while the activation is FP16 or BF16, the dense
 plan now asks the kernel to write the activation dtype directly.  The kernel
 still evaluates the affine decode in registers and casts once at the store, so

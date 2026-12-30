@@ -71,10 +71,10 @@ def _patch_backend(monkeypatch, backend, calls):
         monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
         monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
-        def fake_dequant(qweight, scales, qzeros):
+        def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1
             return torch.ones(
-                (qweight.shape[0], qweight.shape[1] * 8), dtype=torch.float16
+                (qweight.shape[0], qweight.shape[1] * 8), dtype=output_dtype
             )
 
         def fake_gemm(x, qweight, scales, qzeros, **kwargs):
@@ -135,7 +135,7 @@ def test_awq_gemm_autograd_supports_arbitrary_rank(monkeypatch, backend, shape):
 
 
 @pytest.mark.parametrize("backend", ["jit", "triton"])
-@pytest.mark.parametrize("shape", [(0, 8), (3, 0, 8), (0, 3, 8), (2, 3, 0, 8)])
+@pytest.mark.parametrize("shape", [(0, 32), (3, 0, 32), (0, 3, 32), (2, 3, 0, 32)])
 def test_awq_gemm_empty_input_skips_forward_and_backward_backends(
     monkeypatch, backend, shape
 ):
@@ -406,6 +406,11 @@ def test_representative_qlinear_empty_shape_without_native_extension(linear_cls)
     module.adapter = None
     module.training = True
     module.kernel = KernelConfig()
+    module.bias = None
+    if linear_cls in (ParoLinear, ParoTritonLinear):
+        module.scales = torch.ones(1, 11)
+        module.theta = None
+        module.channel_scales = None
     if linear_cls in (AwqGEMMLinear, AwqGEMMTritonLinear):
         module.bits = 4
         module.group_size = 8

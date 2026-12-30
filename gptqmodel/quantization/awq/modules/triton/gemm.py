@@ -22,10 +22,8 @@ from gptqmodel.utils.kernel import get_kernel_config
 from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
-from .scheduler import SUPPORTED_GROUP_SIZES, validate_fused_config
-
-
-AWQ_TRITON_SUPPORTED_GROUP_SIZES = [-1, *SUPPORTED_GROUP_SIZES]
+from ..dequant import awq_dequantize as awq_dequantize_triton  # noqa: F401
+from .scheduler import validate_fused_config
 
 
 @triton_jit
@@ -371,69 +369,7 @@ def repair_awq_dense_output(x, qweight, scales, qzeros, group_size, dense, flag,
 # qweights - [K     , M // 8], int32
 # scales   - [K // G, M     ], float16
 # zeros    - [K // G, M // 8], int32
-def awq_dequantize_triton(
-    qweight: torch.Tensor,
-    scales: torch.Tensor,
-    zeros: torch.Tensor,
-    block_size_x: int = 32,
-    block_size_y: int = 32,
-    *,
-    output_dtype: torch.dtype = torch.float16,
-) -> torch.Tensor:
-    if qweight.ndim != 2 or scales.ndim != 2 or zeros.ndim != 2:
-        raise ValueError("AWQ Triton tensors must be rank-2")
-    K = qweight.shape[0]
-    M = scales.shape[1]
-    if K <= 0 or M <= 0 or scales.shape[0] <= 0 or K % scales.shape[0] != 0:
-        raise ValueError("invalid AWQ Triton dequantization shapes")
-    group_size = K // scales.shape[0]
-    if (
-        qweight.shape[1] != M // 8
-        or scales.shape != (K // group_size, M)
-        or zeros.shape != (K // group_size, M // 8)
-    ):
-        raise ValueError("AWQ Triton scale/zero shapes do not match packed weight")
-    if M % 8:
-        raise ValueError("AWQ Triton packed output features must be a multiple of 8")
-    if group_size not in AWQ_TRITON_SUPPORTED_GROUP_SIZES and group_size != K:
-        raise ValueError(f"unsupported AWQ Triton group_size={group_size}")
-    if qweight.dtype != torch.int32 or zeros.dtype != torch.int32:
-        raise ValueError("AWQ Triton dequantization requires int32 weights and zeros")
-    if scales.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-        raise ValueError("AWQ Triton dequantization requires float16, bfloat16 or float32 scales")
-    if output_dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
-        raise ValueError("AWQ Triton dequantization supports float16, bfloat16, float32 and float64 output")
-    if scales.dtype != torch.float16 and output_dtype not in (torch.float32, torch.float64):
-        raise ValueError(
-            "AWQ Triton dequantization with non-float16 scales requires float32 or float64 output"
-        )
-    if qweight.device != scales.device or qweight.device != zeros.device:
-        raise ValueError("AWQ Triton dequantization tensors must be on the same device")
-    if not all(t.is_contiguous() for t in (qweight, zeros, scales)):
-        raise ValueError("AWQ Triton dequantization tensors must be contiguous")
-    # Triton's tl.arange requires power-of-two extents for both tile axes.
-    for name, size in (("block_size_x", block_size_x), ("block_size_y", block_size_y)):
-        if not isinstance(size, int) or size <= 0 or size & (size - 1):
-            raise ValueError(f"AWQ Triton dequantization {name} ({size}) must be a positive power of two")
-
-    # Each row tile broadcasts one group's zeros and scales. With one group
-    # every tile starts in that group and the row mask covers any partial tail.
-    if scales.shape[0] > 1 and group_size % block_size_y:
-        raise ValueError(
-            f"AWQ Triton dequantization block_size_y ({block_size_y}) must divide "
-            f"group_size ({group_size}) when there are multiple groups"
-        )
-
-    # Result tensor:
-    # number of rows = same as input tensor
-    # number of cols = 8 x input tensor num cols
-    result = torch.empty(
-        qweight.shape[0],
-        qweight.shape[1] * 8,
-        device=qweight.device,
-        dtype=output_dtype,
-    )
-
+def _dequantize_fallback(qweight, scales, zeros, result, group_size, block_size_x, block_size_y):
     Y = qweight.shape[0]  # num rows
     X = qweight.shape[1]  # num cols
 

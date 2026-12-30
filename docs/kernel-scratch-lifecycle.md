@@ -3994,8 +3994,8 @@ zero-point and scale planes.
 On Ada (SM 8.9) and for `rows <= 64`, the fallback now tiles output columns
 under a 32 MiB FP32 weight budget and streams row chunks (24 MiB FP32 product
 target, at most four chunks) into the activation-dtype output.
-`AwqMarlinLinear` reconstructs each panel through `awq_dequantize_triton` for
-4-bit or `dequantize_gemm` for 8-bit and Triton-less builds. `MarlinLinear`
+`AwqMarlinLinear` reconstructs each panel through the native CUDA `awq_dequantize` for
+eligible 4-bit inputs or `dequantize_gemm` for 8-bit and portable execution. `MarlinLinear`
 uses the Triton decoder's `columns=(start, stop)` path, which addresses a
 column tile through the parent row strides; the shared decoder already accepts
 2/4/8-bit packed words for 8/16/32-bit packing, and this change adds symmetric
@@ -5095,7 +5095,7 @@ weight or a source-dtype weight followed by a second full-width cast. On a
 The fallback now tiles output channels whenever the full reconstructed weight
 exceeds 64 MiB. A tile decodes only its own output columns, multiplies, adds
 the bias slice, and copies into the preallocated output before the next tile.
-For the Triton path, `paro_dequantize_triton` gained an 8-column-aligned
+The Paro CUDA decoder and its Triton fallback accept an 8-column-aligned
 `col_start`/`col_stop` range so the kernel reads the full packed operands with
 a tile-local output stride instead of first copying packed slices. Three
 secondary lifetimes are also bounded:

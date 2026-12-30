@@ -8,9 +8,8 @@
 # Both kernels decode the weight tile inside the K loop and never materialize a
 # dense weight: a 4-bit NVFP4 expert stays 4 bits wide in VRAM, and an MXFP8
 # expert stays 8 bits wide.  Activations stay in the model dtype and the dot
-# accumulates in FP32, so the kernels run on every Ampere-and-newer part with a
-# plain `tl.dot` -- no `tl.dot_scaled`, no SM100/SM120 requirement, and no
-# CUTLASS or Marlin layout permutation.
+# accumulates in FP32. Eager CUDA uses tensor cores on SM89+ for small
+# batches. Triton covers larger workloads, compile and other devices.
 #
 # NVFP4 (OCP / NVIDIA ModelOpt, `quant_algo: NVFP4`):
 #   value = e2m1(code) * e4m3(block_scale) * global_scale
@@ -63,44 +62,35 @@ _DEQUANT_SCRATCH_BYTES = 16 * 1024 * 1024
 
 
 def scaled_wxa16_available(device=None) -> bool:
-    """Whether the fused decode GEMM can run on ``device``.
+    """Whether NVFP4 and MXFP8 both support fused FP16/BF16 decode."""
 
-    The Triton kernels only need a BF16/FP16 ``tl.dot`` with FP32 accumulation, so any
-    CUDA or ROCm device Triton can target qualifies. Both families are measured
-    against the Torch decode on their target hardware; the Torch path remains
-    the reference for CPU and FP32. Check nvfp4_w4a16_available for the
-    separate native CUDA dispatch.
-    """
-
-    return TRITON_AVAILABLE and _cuda_target(device) is not None
-
-
-def _cuda_target(device):
     if not torch.cuda.is_available():
-        return None
+        return False
     try:
         target = torch.device("cuda" if device is None else device)
     except (TypeError, ValueError, RuntimeError):
-        return None
+        return False
     if target.type != "cuda":
-        return None
+        return False
     # Dynamo cannot trace the non-Tensor ``device_count()`` result. Only an
     # indexed device needs that bounds check, and a CUDA tensor's own device is
     # already valid while tracing. Keep the check for direct eager callers that
     # may pass an invalid device index explicitly.
     if target.index is not None and not torch.compiler.is_compiling():
         if not 0 <= target.index < torch.cuda.device_count():
-            return None
-    return target
+            return False
+    return TRITON_AVAILABLE or (not torch.compiler.is_compiling() and nvfp4_cuda.gemm_supported(target))
+
+
+def scaled_wxa16_available_for(x: torch.Tensor) -> bool:
+    """Check the activation dtype before selecting fused expert decode."""
+    return (TRITON_AVAILABLE or x.dtype in (torch.float16, torch.bfloat16)) and scaled_wxa16_available(x.device)
 
 
 def nvfp4_w4a16_available(device=None) -> bool:
     """Whether the fused NVFP4 W4A16 GEMM can run on ``device``."""
 
-    if TRITON_AVAILABLE or torch.compiler.is_compiling():
-        return scaled_wxa16_available(device)
-    target = _cuda_target(device)
-    return target is not None and nvfp4_cuda.gemm_supported(target)
+    return scaled_wxa16_available(device)
 
 
 def mxfp8_w8a16_available(device=None) -> bool:
@@ -680,11 +670,23 @@ def mxfp8_w8a16_linear(
 ) -> torch.Tensor:
     """``x @ W^T`` for an MXFP8 ``W`` with full-precision ``x``."""
 
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("MXFP8: Triton is not available.")
     if weight.ndim != 2:
         raise ValueError("MXFP8: weights must be a 2-D tensor.")
     rows = x.numel() // x.shape[-1]
+    # On GB10 native decode wins through 32 MiB of E4M3 weights. Larger
+    # weights and prefill benefit from Triton's multi-warp reuse.
+    gemm = (
+        (out_dtype or x.dtype) in (torch.float16, torch.bfloat16)
+        and (bias is None or bias.dtype in (torch.float16, torch.bfloat16, torch.float32))
+        and not torch.compiler.is_compiling()
+        and (not TRITON_AVAILABLE or (
+            rows <= 16 and weight.numel() <= 32 * 1024 * 1024
+            and all(v is None for v in (block_m, block_n, block_k, num_warps, num_stages))
+        ))
+        and nvfp4_cuda.gemm_supported(x.device)
+    )
+    if not TRITON_AVAILABLE and not gemm:
+        raise RuntimeError("MXFP8: Triton is not available.")
     k = weight.shape[1]
     if x.shape[-1] != k:
         raise ValueError(f"MXFP8: activation width {x.shape[-1]} does not match K={k}.")
@@ -701,6 +703,10 @@ def mxfp8_w8a16_linear(
     raw = weight.view(torch.uint8).contiguous()
     scales = w_scales.view(torch.uint8).contiguous()
     n = raw.shape[0]
+    if gemm:
+        out = torch.empty(rows, n, device=x.device, dtype=out_dtype)
+        nvfp4_cuda.linear(x2, raw, scales, None, bias, out, repair=False, clamp=False, gemm=True, mxfp8=True)
+        return out.reshape(*lead, n)
 
     default_m, default_n, default_k, default_warps, default_stages = _pick_tiles(rows, n, k)
     block_m = block_m or default_m
@@ -739,4 +745,5 @@ __all__ = [
     "nvfp4_w4a16_available",
     "nvfp4_w4a16_linear",
     "scaled_wxa16_available",
+    "scaled_wxa16_available_for",
 ]

@@ -420,7 +420,7 @@ def test_awq_marlin_scale_fallback_bits8_bounds_forward_scratch():
 @pytest.mark.cuda
 @pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
 def test_awq_marlin_scale_fallback_dequant_path(monkeypatch):
-    monkeypatch.setattr(marlin_awq_module, "awq_dequantize_triton", None)
+    monkeypatch.setattr(marlin_awq_module.awq_decode, "native_available", lambda device: False)
     _assert_awq_marlin_scale_fallback(4, 20261239)
 
 

@@ -3,6 +3,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # GPTQ Triton decode and small-M dispatch
 
+For single-iteration evaluation on NVIDIA SM80+, TorchLinear decodes continuous INT3 weights and zero points with CUDA. The decoder reads three INT32 words per 32 codes, including the two codes that span words. It respects the range-checked output dtype. Planar layouts, training and scale gradients bypass this kernel. When Triton is enabled, FP32 outputs above 16,777,216 elements keep the Triton path because the 4096 × 11008 benchmark showed no consistent CUDA gain.
+
 On Intel XPU, backend selection verifies the installed Triton runtime by decoding a 32 × 32 INT4 matrix on the current device. The probe checks every output against the expected value and caches the result per device. It uses fixed inputs so validation leaves the model RNG unchanged.
 
 GPTQ inference has two fused Triton kernels for the shapes where a full
@@ -325,3 +327,31 @@ Introduced in [PR #3999](https://github.com/ModelCloud/GPTQModel/pull/3999) for
 [issue #3982](https://github.com/ModelCloud/GPTQModel/issues/3982). The
 range-safe decode gate was added for
 [issue #5738](https://github.com/ModelCloud/GPTQModel/issues/5738) in PR #5920.
+
+## Native decode and reduction dispatch
+
+| Operation | Previous path | Current selection |
+| --- | --- | --- |
+| TorchLinear continuous INT3 | Triton or Torch | CUDA for eligible evaluation, with the original choices for unsupported layouts and wide FP32 |
+| AWQ and Paro weight expansion | Triton | CUDA for supported inputs. Paro prefers Triton for 16-bit outputs above 16,777,216 elements when available. |
+| MXFP8 W8A16 | Triton decode | CUDA for small batches and weights, or when Triton is absent |
+| NF28 | Triton plane decode and reduction | CUDA for eligible planes and split-K reductions. Flat untagged small prefill keeps its Triton finish. |
+| SealKV scale fitting | Triton or Torch | CUDA or Torch |
+
+```mermaid
+flowchart TD
+    A[TorchLinear.dequantize_weight] --> B{Continuous INT3 eval, one iteration, no scale gradient?}
+    B -->|No| F{Triton enabled and eligible?}
+    B -->|Yes| C{FP32 above 16M elements and Triton enabled?}
+    C -->|Yes| F
+    C -->|No| D["_int3_cuda.decode checks SM80+, layout and dtype"]
+    D -->|Unsupported| F
+    D -->|Supported| E[cutlass_int3_decode]
+    F -->|Yes| G[_dequantize_weight_triton]
+    F -->|No| H[Portable Torch decode]
+    E --> I[Range-checked output]
+    G --> I
+    H --> I
+    E -. Launch failure .-> J[Raise CUDA error]
+    style J fill:#fcc,color:#111
+```
