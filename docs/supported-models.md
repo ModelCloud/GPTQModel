@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [GroupViT image-text scoring](#groupvit-image-text-scoring) | `groupvit` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
@@ -1628,6 +1629,21 @@ Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack Q, K, V, attention output and both feed-forward
 projections in each vision layer. The text tower, embedding layers, norms,
 feature projections and logit scale stay dense. AWQ folds no scales.
+
+### GroupViT image-text scoring
+
+Load [NVIDIA GroupViT GCC-YFCC](https://huggingface.co/nvidia/groupvit-gcc-yfcc/tree/751f6d9a37c9e9e42ba527cc99d3c21b137bd2a3)
+with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", device="cpu", convert_bin=True)`.
+DataShoal converts the PyTorch ZIP checkpoint once. For a PIL image, prepare
+`inputs = model.processor(images=image, text=["a cat", "a dog"])` and read
+`model.model(**inputs).logits_per_image` with one column per prompt. Tokenicer
+handles the text. This port covers retrieval and zero-shot image classification.
+Pixel segmentation is outside its scope.
+
+Calibrate with image-only rows from `dict(model.processor(images=image))`.
+GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
+vision blocks. The two grouping operations, later vision stages, text encoder
+and projection heads stay dense. AWQ applies no scale folds.
 
 ### CLIPSeg RD64 refined
 

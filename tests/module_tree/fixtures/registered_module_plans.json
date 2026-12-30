@@ -39,6 +39,7 @@
     "clip": "CLIPQModel",
     "siglip": "SiglipQModel",
     "chinese_clip": "ChineseCLIPQModel",
+    "groupvit": "GroupViTQModel",
     "clipseg": "CLIPSegQModel",
     "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
@@ -1959,6 +1960,17 @@
     },
     "ChineseCLIPQModel/gptq": {
       "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GroupViTQModel/gptq": {
+      "layers": ["vision_model.stages.0.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
