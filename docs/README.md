@@ -311,6 +311,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [QQQ native activation quantization scratch](kernel-scratch-lifecycle.md#qqq-native-activation-quantization-scratch)
 - [QQQ small-batch reduce scratch](kernel-scratch-lifecycle.md#qqq-small-batch-reduce-scratch)
+- [AVX512-BF16 INT4 recovery scratch](kernel-scratch-lifecycle.md#avx512-bf16-int4-recovery-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
 - [Portable Torch helper scratch](kernel-scratch-lifecycle.md#portable-torch-helper-scratch)
