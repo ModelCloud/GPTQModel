@@ -49,6 +49,7 @@ from ..quantization.config import (
     META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
+    META_FIELD_OSAQ_ENABLED,
     META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
     META_FIELD_RESCOMP_ENABLED,
@@ -1020,6 +1021,10 @@ def _astro_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _osaq_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 def _qronos_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
@@ -1038,6 +1043,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
     (META_FIELD_ASTRO_ENABLED, lambda cfg: _astro_meta(getattr(cfg, "astro", None))),
+    (META_FIELD_OSAQ_ENABLED, lambda cfg: _osaq_meta(getattr(cfg, "osaq", None))),
     (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
     (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
@@ -1047,7 +1053,12 @@ _SAVE_META_FIELDS = (
 def _stamp_save_meta(quantize_config) -> None:
     """Write the save-only config fields into ``meta`` in one ordered pass."""
     for key, getter in _SAVE_META_FIELDS:
-        quantize_config.meta_set(key=key, value=getter(quantize_config))
+        value = getter(quantize_config)
+        if key == META_FIELD_OSAQ_ENABLED and value is None:
+            if quantize_config.meta is not None:
+                quantize_config.meta.pop(key, None)
+            continue
+        quantize_config.meta_set(key=key, value=value)
 
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:

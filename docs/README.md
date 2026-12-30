@@ -93,6 +93,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
 - [Astro activation-guided weight preprocessing](astro.md)
+- [OSAQ outlier self-absorption preprocessing](osaq.md)
 - [Qronos first-code and damped-tail rounding](qronos.md)
 - [DRQ distributionally robust integer-code refinement](drq.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)

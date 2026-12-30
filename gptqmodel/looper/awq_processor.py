@@ -86,13 +86,16 @@ from ..quantization.config import (
     Fallback,
     FallbackStrategy,
     MSEConfig,
+    OSAQConfig,
     QuantizeConfig,
     _normalize_drq,
     _normalize_mse,
+    _normalize_osaq,
     resolve_quant_format,
 )
 from ..quantization.drq import refine_drq
 from ..quantization.fallback_smooth import affine_range_with_zero, symmetric_range_from_bounds
+from ..quantization.osaq import osaq_preprocess
 from ..quantization.quantizer import narrowing_loses_codes
 from ..utils.attn_mask import (
     align_single_head_capture,
@@ -124,6 +127,11 @@ from .rotary import RotaryReplayMixin
 
 
 log = setup_logger()
+
+
+# Bound the transient materialized activation chunk while accumulating an
+# OSAQ Gram matrix. The Hessian itself is N x N and local to one module.
+_OSAQ_HESSIAN_CHUNK_BYTES = 16 * 1024 * 1024
 
 
 class _AWQScaleGroupError(ValueError):
@@ -1396,6 +1404,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             resolver = getattr(self.qcfg, "resolve_module_config", None)
             resolved_cfg = resolver(module.full_name) if resolver is not None else {}
         return _normalize_drq(resolved_cfg.get("drq", getattr(self.qcfg, "drq", None)))
+
+    def _module_osaq(self, module: NamedModule, resolved_cfg=None) -> Optional[OSAQConfig]:
+        """Resolve the effective OSAQ configuration for one AWQ module."""
+        if resolved_cfg is None:
+            resolved_cfg = get_resolved_module_config(module)
+        if resolved_cfg is None:
+            resolver = getattr(self.qcfg, "resolve_module_config", None)
+            resolved_cfg = resolver(module.full_name) if resolver is not None else {}
+        return _normalize_osaq(
+            resolved_cfg.get("osaq", getattr(self.qcfg, "osaq", None))
+        )
 
     def _fallback_for_module(self, resolved_cfg=None, module_name: Optional[str] = None) -> Optional[Fallback]:
         """Resolve the fallback policy that applies to one module.
@@ -4321,7 +4340,10 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if isinstance(unwrap(module), tuple(SUPPORTS_MODULE_TYPES))
         }
 
-        if input_feat is None and any(self._module_drq(module) for module in named_childs.values()):
+        if input_feat is None and any(
+            self._module_drq(module) is not None or self._module_osaq(module) is not None
+            for module in named_childs.values()
+        ):
             input_feat = self._layer_input_features(state)
 
         log.warning(
@@ -6905,6 +6927,288 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         for ref_chunk in reference_output:
             yield ref_chunk
 
+    @staticmethod
+    def _osaq_input_feature(
+        named_module: NamedModule,
+        name: str,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+    ) -> Optional[torch.Tensor]:
+        """Find the captured input feature for one module."""
+        if not input_feat:
+            return None
+        feature = input_feat.get(name)
+        if feature is None:
+            full_name = getattr(named_module, "full_name", None)
+            if full_name is not None:
+                feature = input_feat.get(full_name)
+        if feature is None:
+            feature = input_feat.get(getattr(named_module, "name", ""))
+        return feature
+
+    @staticmethod
+    def _osaq_feature_rows(
+        feature: Optional[torch.Tensor],
+        *,
+        original_cols: int,
+        padded_cols: int,
+        module_label: str,
+    ) -> Optional[torch.Tensor]:
+        """Flatten a module's captured input to rows over original columns only.
+
+        Tensor-parallel padding appends zero columns to the weight, and a
+        caller may also have padded the captured activations. OSAQ must never
+        feed those columns into the Gram matrix or the row softmax.
+        """
+        if feature is None:
+            return None
+        if not isinstance(feature, torch.Tensor):
+            raise ValueError(
+                f"AWQ OSAQ activation for `{module_label}` must be a tensor, "
+                f"got {type(feature).__name__}."
+            )
+        if feature.numel() == 0:
+            return None
+        if feature.dim() == 0:
+            raise ValueError(
+                f"AWQ OSAQ activation for `{module_label}` must have at least one dimension."
+            )
+        width = int(feature.shape[-1])
+        if width == original_cols:
+            selected = feature
+        elif padded_cols != original_cols and width == padded_cols:
+            selected = feature[..., :original_cols]
+        else:
+            raise ValueError(
+                f"AWQ OSAQ activation width {width} does not match module input width "
+                f"{original_cols} (padded width {padded_cols}) for `{module_label}`."
+            )
+        rows = selected.detach().reshape(-1, original_cols)
+        return rows if rows.shape[0] > 0 else None
+
+    @staticmethod
+    def _osaq_hessian_from_rows(
+        rows: torch.Tensor,
+        *,
+        module_label: str,
+        work_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Build ``H = X^T X / T`` in bounded activation chunks."""
+        total_rows = int(rows.shape[0])
+        columns = int(rows.shape[1])
+        if total_rows <= 0 or columns <= 0:
+            raise ValueError(
+                f"AWQ OSAQ module `{module_label}` has no calibration rows for its Hessian."
+            )
+        # MPS cannot allocate the default FP64 Gram. Stage only one chunk at a time.
+        device = rows.device
+        if device.type == "mps" and work_dtype == torch.float64:
+            device = torch.device("cpu")
+        hessian = torch.zeros(
+            (columns, columns), dtype=work_dtype, device=device
+        )
+        bytes_per_row = max(
+            1, columns * torch.empty((), dtype=work_dtype).element_size()
+        )
+        chunk_rows = max(
+            1, min(total_rows, _OSAQ_HESSIAN_CHUNK_BYTES // bytes_per_row)
+        )
+        for start in range(0, total_rows, chunk_rows):
+            chunk = rows[start : start + chunk_rows]
+            if not bool(torch.isfinite(chunk).all()):
+                raise ValueError(
+                    f"AWQ OSAQ activation features for `{module_label}` contain "
+                    "non-finite values."
+                )
+            if chunk.device != device:
+                chunk = chunk.cpu()
+            work = chunk.to(dtype=work_dtype)
+            hessian.addmm_(work.transpose(0, 1), work)
+        hessian.div_(float(total_rows))
+        if not bool(torch.isfinite(hessian).all()):
+            raise ValueError(
+                f"AWQ OSAQ Hessian for `{module_label}` contains non-finite values."
+            )
+        return hessian
+
+    @staticmethod
+    def _osaq_skipped_diagnostics(
+        module_label: str,
+        layer_index: Optional[int],
+        *,
+        rows: int,
+        columns: int,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Scalar-only diagnostics for an OSAQ module with no usable Hessian."""
+        return {
+            "module": module_label,
+            "layer_index": layer_index,
+            "rows": int(rows),
+            "columns": int(columns),
+            "k": 0,
+            "total_energy": 0.0,
+            "selected_energy": 0.0,
+            "energy_fraction": 0.0,
+            "max_residual": 0.0,
+            "skipped": True,
+            "reason": reason,
+        }
+
+    @staticmethod
+    @contextmanager
+    def _osaq_precision_context(*devices: Any):
+        """Disable ambient autocast on every device OSAQ math can touch."""
+        device_types: List[str] = []
+        for value in devices:
+            if torch.is_tensor(value):
+                device = value.device
+            elif isinstance(value, torch.device):
+                device = value
+            elif isinstance(value, str) and value.strip().lower() != "auto":
+                try:
+                    device = torch.device(value)
+                except (RuntimeError, ValueError):
+                    continue
+            else:
+                continue
+            if device.type and device.type not in device_types:
+                device_types.append(device.type)
+        if "cpu" not in device_types:
+            device_types.append("cpu")
+        with ExitStack() as stack:
+            for device_type in device_types:
+                if (
+                    torch.amp.is_autocast_available(device_type)
+                    and torch.is_autocast_enabled(device_type)
+                ):
+                    stack.enter_context(
+                        torch.autocast(device_type=device_type, enabled=False)
+                    )
+            yield
+
+    def _apply_osaq_to_module(
+        self,
+        named_module: NamedModule,
+        name: str,
+        input_feat: Optional[Dict[str, torch.Tensor]],
+        weight_for_quant: torch.Tensor,
+        original_cols: int,
+        *,
+        cfg: OSAQConfig,
+    ) -> torch.Tensor:
+        """Apply OSAQ to the original columns of one AWQ module's weight.
+
+        The returned tensor keeps the caller's full column width. Any
+        tensor-parallel padding columns stay zero and never participate in the
+        Gram matrix or the OSAQ row softmax. On missing or zero-energy
+        calibration data the source weight is returned unchanged and scalar
+        diagnostics explain the skip.
+        """
+        module_label = getattr(named_module, "full_name", None) or named_module.name
+        layer_index = getattr(named_module, "layer_index", None)
+        padded_cols = int(weight_for_quant.shape[1])
+        if original_cols <= 0 or original_cols > padded_cols:
+            raise ValueError(
+                f"AWQ OSAQ module `{module_label}` has invalid input width "
+                f"{original_cols} for weight columns {padded_cols}."
+            )
+
+        feature = self._osaq_input_feature(named_module, name, input_feat)
+        rows = self._osaq_feature_rows(
+            feature,
+            original_cols=int(original_cols),
+            padded_cols=padded_cols,
+            module_label=module_label,
+        )
+        if rows is None:
+            diagnostics = self._osaq_skipped_diagnostics(
+                module_label,
+                layer_index,
+                rows=0,
+                columns=original_cols,
+                reason="missing_features",
+            )
+            named_module.state["osaq_diagnostics"] = diagnostics
+            log.warning(
+                "AWQ OSAQ: module `%s` has no captured input features; skipping OSAQ preprocessing.",
+                module_label,
+            )
+            return weight_for_quant
+
+        work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
+        total_rows = int(rows.shape[0])
+        with self._osaq_precision_context(
+            rows.device, weight_for_quant.device, cfg.device
+        ):
+            hessian = self._osaq_hessian_from_rows(
+                rows,
+                module_label=module_label,
+                work_dtype=work_dtype,
+            )
+            if not bool(torch.count_nonzero(hessian)):
+                del hessian
+                diagnostics = self._osaq_skipped_diagnostics(
+                    module_label,
+                    layer_index,
+                    rows=total_rows,
+                    columns=original_cols,
+                    reason="zero_energy",
+                )
+                named_module.state["osaq_diagnostics"] = diagnostics
+                log.warning(
+                    "AWQ OSAQ: module `%s` -> calibration Hessian has no energy; "
+                    "skipping OSAQ preprocessing.",
+                    module_label,
+                )
+                return weight_for_quant
+
+            # ``hessian`` is already normalized to X^T X / T, so the paper's
+            # Hessian scale is one.
+            result = osaq_preprocess(
+                weight_for_quant[:, :original_cols].detach(),
+                hessian,
+                gamma=float(cfg.gamma),
+                temperature=float(cfg.temperature),
+                mu1=float(cfg.mu1),
+                mu2=float(cfg.mu2),
+                work_dtype=work_dtype,
+                device=cfg.device,
+                hessian_scale=1.0,
+                return_aux=False,
+            )
+            del hessian
+        diagnostics = {
+            "module": module_label,
+            "layer_index": layer_index,
+            "rows": total_rows,
+            "columns": int(original_cols),
+            "k": int(result.k),
+            "total_energy": float(result.total_energy),
+            "selected_energy": float(result.selected_energy),
+            "energy_fraction": float(result.energy_fraction),
+            "max_residual": float(result.max_residual),
+            "skipped": bool(result.skipped),
+            "reason": "no_spectral_energy" if result.skipped else None,
+        }
+        named_module.state["osaq_diagnostics"] = diagnostics
+        if result.skipped:
+            log.warning(
+                "AWQ OSAQ: module `%s` -> spectrum has no usable energy; "
+                "skipping OSAQ preprocessing.",
+                module_label,
+            )
+            del result
+            return weight_for_quant
+
+        corrected_original = result.weight
+        del result
+        if original_cols == padded_cols:
+            return corrected_original
+        corrected = weight_for_quant.clone()
+        corrected[:, :original_cols].copy_(corrected_original)
+        corrected[:, original_cols:].zero_()
+        return corrected
+
     def _apply_drq_to_module(
         self,
         named_module: NamedModule,
@@ -7078,9 +7382,13 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         scales_list,
         input_feat: Optional[Dict[str, torch.Tensor]],
     ) -> None:
-        """Pass scaled inputs when the selected modules use DRQ."""
+        """Pass scaled inputs when the selected modules use DRQ or OSAQ."""
 
-        if input_feat and any(self._module_drq(module) for module in named_linears.values()):
+        needs_features = any(
+            self._module_drq(module) is not None or self._module_osaq(module) is not None
+            for module in named_linears.values()
+        )
+        if input_feat is not None and needs_features:
             self.apply_quant(named_linears, scales_list, input_feat=input_feat)
         else:
             self.apply_quant(named_linears, scales_list)
@@ -7134,6 +7442,17 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if pad_cols:
                 pad = weight_for_quant.new_zeros(weight_for_quant.shape[0], pad_cols)
                 weight_for_quant = torch.cat((weight_for_quant, pad), dim=1)
+
+            osaq_cfg = self._module_osaq(named_module, resolved_cfg=resolved_cfg)
+            if osaq_cfg is not None:
+                weight_for_quant = self._apply_osaq_to_module(
+                    named_module,
+                    name,
+                    input_feat,
+                    weight_for_quant,
+                    original_cols,
+                    cfg=osaq_cfg,
+                )
 
             module_sym = self._module_sym(named_module.full_name, resolved_cfg=resolved_cfg)
             fallback_strategy = (

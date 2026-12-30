@@ -52,6 +52,7 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Astro (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
+| [OSAQ](osaq.md) (GPTQ/AWQ preprocessing) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [DRQ](drq.md) (GPTQ/AWQ post-quantization) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
@@ -119,6 +120,12 @@ unchanged. See [MagR](magr.md).
 Astro follows the same checkpoint contract: it preprocesses weights before a
 GPTQ or RTN grid fit, writes the standard GPTQ tensors, and leaves
 `quant_method` unchanged. See [Astro](astro.md).
+
+OSAQ is also not a checkpoint format: it preprocesses a working weight copy
+before a GPTQ, RTN or AWQ grid fit, writes the selected backend's standard
+tensors, and leaves `quant_method` unchanged. Its settings are recorded in
+`meta.osaq`. See [OSAQ](osaq.md).
+
 Qronos is not a checkpoint format either: it replaces the GPTQ first-column
 rounding with a cross-Gram first-code choice and damped tail solve, then
 writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired
