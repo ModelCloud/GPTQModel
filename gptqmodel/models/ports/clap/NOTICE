@@ -3,3 +3,4 @@ described by Wu et al. (arXiv:2211.06687), using native shifted-window
 blocks and Tokenicer. Behavioral reference: Transformers 5.26 ClapModel.
 Configuration and weights: laion/clap-htsat-unfused
 revision 8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a.
+Fused weights: laion/clap-htsat-fused at 365dea6ef167def6676140ed93bbc43f84dabb28.
