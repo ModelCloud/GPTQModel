@@ -245,13 +245,14 @@ class CLIPModelBase(NativeModelBase):
 
 class CLIPTextModel(CLIPModelBase):
     config_class = CLIPTextConfig
+    encoder_class = CLIPEncoder
     input_modalities = ("text",)
     _input_embed_layer = "token_embedding"
 
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = CLIPTextEmbeddings(config)
-        self.encoder = CLIPEncoder(config)
+        self.encoder = self.encoder_class(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.eos_token_id = config.eos_token_id
         self.post_init()

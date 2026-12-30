@@ -8,10 +8,40 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPEncoderLayer, CLIPTextModel
+from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn, CLIPEncoder, CLIPEncoderLayer, CLIPTextModel
 from ..runtime import ModelOutput
 from .checkpoint import normalize_checkpoint_state
 from .configuration import GroupViTConfig
+
+
+class GroupViTAttn(CLIPAttn):
+    def forward(self, hidden_states, attention_mask=None, **kwargs):
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
+        query = (self.q(hidden_states) * self.scale).reshape(shape).transpose(1, 2)
+        key = self.k(hidden_states).reshape(shape).transpose(1, 2)
+        value = self.v(hidden_states).reshape(shape).transpose(1, 2)
+        scores = torch.matmul(query, key.transpose(-1, -2))
+        if attention_mask is not None:
+            scores = scores + attention_mask
+        weights = F.dropout(scores.softmax(dim=-1), p=self.dropout, training=self.training)
+        context = torch.matmul(weights, value).transpose(1, 2).reshape_as(hidden_states)
+        return self.out(context), weights
+
+
+class GroupViTEncoderLayer(CLIPEncoderLayer):
+    attn_class = GroupViTAttn
+
+
+class GroupViTEncoder(CLIPEncoder):
+    layer_class = GroupViTEncoderLayer
+
+
+class GroupViTTextModel(CLIPTextModel):
+    encoder_class = GroupViTEncoder
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
 
 
 class Mixer(nn.Module):
@@ -25,10 +55,13 @@ class Mixer(nn.Module):
 
 
 class Cross(nn.Module):
-    def __init__(self, c, heads):
+    def __init__(self, c, heads, *, pre_scale=True):
         super().__init__()
         d = c.hidden_size
         self.attn_heads = heads
+        self.scale = (d // heads) ** -0.5 if pre_scale else d ** -0.5
+        self.pre_scale = pre_scale
+        self.dropout = c.attention_dropout
         self.q = nn.Linear(d, d)
         self.k = nn.Linear(d, d)
         self.v = nn.Linear(d, d)
@@ -40,14 +73,25 @@ class Cross(nn.Module):
             return x.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
         q, k, v = heads(self.q(groups)), heads(self.k(patches)), heads(self.v(patches))
-        scores = (q * q.size(-1) ** -0.5) @ k.transpose(-1, -2)
+        if self.pre_scale:
+            scores = (q * self.scale) @ k.transpose(-1, -2)
+        else:
+            scores = (q @ k.transpose(-1, -2)) * self.scale
         if routes is not None:
             routes.append(scores.squeeze(1).softmax(1))
         if hard:
-            weights = torch.zeros_like(scores).scatter_(-2, scores.argmax(-2, keepdim=True), 1.0)
+            if self.training:
+                gumbel = torch.distributions.gumbel.Gumbel(
+                    torch.full((), 0.0, device=scores.device, dtype=scores.dtype),
+                    torch.full((), 1.0, device=scores.device, dtype=scores.dtype),
+                )
+                scores = scores + gumbel.sample(scores.shape)
+            probabilities = scores.softmax(dim=-2)
+            hard = torch.zeros_like(scores).scatter_(-2, probabilities.max(-2, keepdim=True)[1], 1.0)
+            weights = hard - probabilities.detach() + probabilities
             weights = weights / (weights.sum(-1, keepdim=True) + self.eps)
         else:
-            weights = scores.softmax(-1)
+            weights = F.dropout(scores.softmax(-1), p=self.dropout, training=self.training)
         return self.out((weights @ v).transpose(1, 2).flatten(2))
 
 
@@ -76,7 +120,7 @@ class Grouping(nn.Module):
         self.norm_post_tokens = norm(c)
         self.norm_x = norm(c)
         self.pre_assign_attn = Refine(c)
-        self.assign = Cross(c, 1)
+        self.assign = Cross(c, 1, pre_scale=False)
         self.norm_new_x = norm(c)
         self.mlp_channels = CLIPMLP(c)
 
@@ -91,7 +135,7 @@ class Grouping(nn.Module):
 class Stage(nn.Module):
     def __init__(self, c, index):
         super().__init__()
-        self.layers = nn.ModuleList(CLIPEncoderLayer(c) for _ in range(c.depths[index]))
+        self.layers = nn.ModuleList(GroupViTEncoderLayer(c) for _ in range(c.depths[index]))
         n = c.num_group_tokens[index]
         if n:
             self.group_token = nn.Parameter(torch.zeros(1, n, c.hidden_size))
@@ -148,12 +192,15 @@ class GroupViTOutput(ModelOutput):
 class GroupViTModel(TypedModelBase):
     config_class = GroupViTConfig
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
 
     def __init__(self, config):
         super().__init__(config)
         self.vision_model = Vision(config.vision_config)
-        self.text_model = CLIPTextModel(config.text_config)
+        self.text_model = GroupViTTextModel(config.text_config)
         h = config.projection_intermediate_dim
 
         def project(width):
