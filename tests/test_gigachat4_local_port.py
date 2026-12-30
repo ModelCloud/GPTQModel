@@ -944,6 +944,8 @@ def test_cache_reorder_repeat_select_crop_and_reset():
 def test_draft_fixture_replay_and_state_keys():
     from safetensors.torch import load_file
 
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
     with deterministic_cpu(), torch.inference_mode():
         config = GigaChat4Config.from_dict(
             json.loads((FIXTURES / "hybrid" / "config.json").read_text())
@@ -952,7 +954,7 @@ def test_draft_fixture_replay_and_state_keys():
         weights = load_file(FIXTURES / "hybrid" / "draft_weights.safetensors")
         assert len(weights) == 43
         assert len(draft.state_dict()) == 43
-        draft.load_state_dict(weights, strict=True)
+        draft.load_state_dict({canonicalize_checkpoint_leaf(k): v for k, v in weights.items()}, strict=True)
         inputs = load_file(FIXTURES / "hybrid" / "draft_inputs.safetensors")
         expected = load_file(FIXTURES / "hybrid" / "draft_expected.safetensors")
         hidden = draft(inputs["ids"], inputs["previous_hidden"])
