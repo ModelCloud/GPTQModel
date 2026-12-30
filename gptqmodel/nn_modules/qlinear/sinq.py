@@ -785,6 +785,7 @@ class SinqLinear(TorchLinear):
         compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
         tile = self._decode_tile_cols()
         x_flat = x.reshape(-1, x.shape[-1])
+        adapter = self.adapter
         bias = self.bias
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
@@ -801,16 +802,20 @@ class SinqLinear(TorchLinear):
         # this path exists to defer.
         with torch.autocast(device_type=x.device.type, enabled=False):
             if not track_grad:
-                # Write each rounded tile straight into the visible output:
-                # the per-column bias and dtype cast are elementwise, so this
-                # avoids a full compute-dtype output and a second copy. The
-                # activation is cast in bounded row chunks, so the wide
-                # reduction does not materialize a full FP32 activation plane.
+                # Write each rounded tile straight into the visible output
+                # when no adapter follows: the per-column bias and dtype cast
+                # are elementwise, so this avoids a full compute-dtype output
+                # and a second copy. With an adapter, keep the base in the
+                # compute dtype so bias and LoRA cancellation happen before
+                # the single final rounding. The activation is cast in bounded
+                # row chunks, so the wide reduction does not materialize a
+                # full FP32 activation plane.
                 rows = x_flat.shape[0]
                 row_chunk = self._decode_row_chunk_rows(rows, compute_dtype)
+                output_dtype = compute_dtype if adapter is not None else x.dtype
                 output = torch.empty(
                     (rows, self.out_features),
-                    dtype=x.dtype,
+                    dtype=output_dtype,
                     device=x_flat.device,
                 )
                 wide_bias = (
@@ -855,9 +860,10 @@ class SinqLinear(TorchLinear):
                 output = output.reshape(out_shape)
                 if bias is not None:
                     output = output + bias.to(device=output.device, dtype=compute_dtype)
+            if adapter is not None:
+                output = adapter.apply(x=x, out=output)
+            if output.dtype != x.dtype:
                 output = output.to(x.dtype)
-            if self.adapter:
-                output = self.adapter.apply(x=x, out=output)
             return output
 
     def _should_use_streaming(self, x: torch.Tensor) -> bool:
