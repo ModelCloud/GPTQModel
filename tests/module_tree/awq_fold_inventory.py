@@ -170,6 +170,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clipseg": {"default": _released("clipseg/config.json")},
     "siglip2": {"default": _released("siglip2/config.json")},
     "vit": {"default": _released("vit/config.json")},
+    "vit-hybrid": {"default": _released("vit_hybrid/config.json")},
     "pvt": {"default": _released("pvt/config.json")},
     "pvt_v2": {"default": _released("pvt_v2/config.json")},
     "glpn": {"default": _released("glpn/config.json")},

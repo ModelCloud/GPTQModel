@@ -1158,6 +1158,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vit.configuration.ViTConfig": [
         "vit"
     ],
+    "gptqmodel.models.ports.vit_hybrid.configuration.ViTHybridConfig": [
+        "vit-hybrid"
+    ],
     "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": [
         "vit_mae"
     ],

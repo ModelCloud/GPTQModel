@@ -54,6 +54,7 @@
     "clipseg": "CLIPSegQModel",
     "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
+    "vit-hybrid": "ViTHybridQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
     "ijepa": "IJepaQModel",
@@ -2136,6 +2137,17 @@
       ]
     },
     "ViTQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViTHybridQModel/gptq": {
       "layers": ["vit.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

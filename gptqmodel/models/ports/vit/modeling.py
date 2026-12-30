@@ -91,6 +91,7 @@ class ManualViTBackbone(ViTBackbone):
 
 
 class ViTForImageClassification(TypedModelBase):
+    backbone_class = ViTBackbone
     config_class = ViTConfig
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
@@ -103,7 +104,7 @@ class ViTForImageClassification(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vit = ViTBackbone(config)
+        self.vit = self.backbone_class(config)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
