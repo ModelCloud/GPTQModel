@@ -769,6 +769,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.bart.configuration_bart.BartConfig": [
         "bart"
     ],
+    "gptqmodel.models.ports.native.clip.configuration_clip.CLIPConfig": [
+        "clip"
+    ],
     "gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config": [
         "idefics2"
     ],
