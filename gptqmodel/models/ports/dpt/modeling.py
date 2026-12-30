@@ -62,7 +62,16 @@ class DPTNeck(DepthNeck):
         return super().forward(projected, grid)
 
 
+class DPTMaskNeck(DPTNeck):
+    @staticmethod
+    def fusion_targets(pyramid):
+        # Double each coarser map even when a stride-two convolution rounded up an odd patch grid.
+        h, w = pyramid[-1].shape[-2:]
+        return [(h * scale, w * scale) for scale in (2, 4, 8, 16)]
+
+
 class DPTModelBase(DinoV2ModelBase):
+    neck_class = DPTNeck
     config_class = DPTConfig
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
@@ -78,7 +87,7 @@ class DPTModelBase(DinoV2ModelBase):
         if config.architectures and config.architectures != [type(self).__name__]:
             raise ValueError("DPT checkpoint architecture does not match the requested head")
         self.vit = DPTBackbone(config)
-        self.neck = DPTNeck(config)
+        self.neck = self.neck_class(config)
 
     def get_input_embeddings(self):
         return None
@@ -121,6 +130,7 @@ class DPTMaskHead(nn.Module):
 
 
 class DPTForSemanticSegmentation(DPTModelBase):
+    neck_class = DPTMaskNeck
     _normalize_checkpoint_state_dict = staticmethod(partial(normalize_checkpoint_state, translate=segmentation_key))
 
     def __init__(self, config):
@@ -131,5 +141,5 @@ class DPTForSemanticSegmentation(DPTModelBase):
         self.post_init()
 
     def predict(self, fused, size, states):
-        logits = F.interpolate(self.decode_head(fused), size=size, mode="bilinear", align_corners=True)
+        logits = F.interpolate(self.decode_head(fused), scale_factor=2, mode="bilinear", align_corners=True)
         return SegformerOutput(logits=logits, hidden_states=states)

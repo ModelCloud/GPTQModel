@@ -184,9 +184,14 @@ class DepthNeck(nn.Module):
         ]
         return self.fuse(pyramid)
 
-    def fuse(self, pyramid):
+    @staticmethod
+    def fusion_targets(pyramid):
         targets = [level.shape[-2:] for level in reversed(pyramid[:-1])]
         targets.append(tuple(2 * dim for dim in pyramid[0].shape[-2:]))
+        return targets
+
+    def fuse(self, pyramid):
+        targets = self.fusion_targets(pyramid)
         state = self.fusion[0](pyramid[-1], targets[0])
         outputs = [state]
         for fuse, target, skip in zip(self.fusion[1:], targets[1:], reversed(pyramid[:-1]), strict=True):

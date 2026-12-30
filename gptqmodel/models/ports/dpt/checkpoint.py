@@ -22,7 +22,9 @@ def segmentation_key(name):
     if name.startswith(("head.head.", "auxiliary_head.head.")):
         branch, _, path = name.partition(".head.")
         index, _, leaf = path.partition(".")
-        target = {"0": "features.conv", "1": "features.batch_norm", "4": "classifier"}[index]
+        target = {"0": "features.conv", "1": "features.batch_norm", "4": "classifier"}.get(index)
+        if target is None:
+            return name
         owner = "decode_head" if branch == "head" else "auxiliary_head"
         return f"{owner}.{target}.{leaf}"
     return checkpoint_key(name)

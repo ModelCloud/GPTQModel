@@ -40,11 +40,11 @@ _TINY = {
 }
 
 
-@pytest.mark.parametrize(("folder", "definition", "model_class", "owners", "digest"), [
+@pytest.mark.parametrize(("folder", "definition", "model_class", "count", "digest"), [
     ("", DPTQModel, DPTForDepthEstimation, 458, "4ba4a5e9a3ac24fc140a30c99aef8e60e381dd98b164a662540f19d60c3c2242"),
     ("ade", DPTSegmentationQModel, DPTForSemanticSegmentation, 524, "4dc12d0744c05254bb1fb23011224167fb88122f77d5fc51301bfcce7ce49e34"),
 ])
-def test_released_inventory_and_vit_plan(folder, definition, model_class, owners, digest):
+def test_released_inventory_and_vit_plan(folder, definition, model_class, count, digest):
     config = DPTConfig.load(_FIXTURE / folder)
     assert select_model_definition("dpt", config) is definition
     assert local_model_loader_for_config(config.to_dict()) is definition.loader
@@ -52,7 +52,7 @@ def test_released_inventory_and_vit_plan(folder, definition, model_class, owners
         model = model_class(config)
     inventory = sorted((key, list(tensor.shape)) for key, tensor in model.state_dict().items())
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
-    assert len(inventory) == owners
+    assert len(inventory) == count
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(definition.module_tree)
     wrapper = object.__new__(definition)
@@ -105,20 +105,22 @@ _ADE = dict(_TINY, architectures=["DPTForSemanticSegmentation"], num_labels=5,
             use_batch_norm_in_fusion_residual=True, use_auxiliary_head=True)
 
 
+@pytest.mark.parametrize("side", [80, 96])
 @torch.inference_mode()
-def test_segmentation_matches_reference():
+def test_segmentation_matches_reference(side):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(82)
         reference = oracle.DPTForSemanticSegmentation(oracle.DPTConfig(**_ADE, attn_implementation="eager")).eval()
         model = DPTForSemanticSegmentation(DPTConfig(**_ADE, attn_implementation="eager")).eval()
-        pixels = torch.randn(2, 3, 96, 96)
+        pixels = torch.randn(2, 3, side, side)
     state = normalize_checkpoint_state(reference.state_dict(), translate=segmentation_key)
     skipped = {name for name in state if name.startswith("neck.fusion.0.skip_residual.")}
     assert len(skipped) == 12
     model.load_state_dict({k: v for k, v in state.items() if k not in skipped}, strict=True)
     expected = reference(pixels, output_hidden_states=True)
     actual = model(pixels, output_hidden_states=True)
+    assert actual.logits.shape == (2, 5, 96, 96)
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
     sizes = [(45, 27), (37, 41)]
@@ -163,7 +165,8 @@ def tiny_release(tmp_path, request):
         assert (segmentation_key if segmentation else checkpoint_key)(published) == owner
         state[published] = state.pop(owner)
     model.save(source, state_dict=state)
-    processor = json.loads((_FIXTURE / "preprocessor_config.json").read_text())
+    assets = _FIXTURE / "ade" if segmentation else _FIXTURE
+    processor = json.loads((assets / "preprocessor_config.json").read_text())
     processor["size"] = {"height": 64, "width": 96}
     (source / "preprocessor_config.json").write_text(json.dumps(processor), encoding="utf-8")
     if segmentation:
