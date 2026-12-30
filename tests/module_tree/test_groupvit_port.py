@@ -43,9 +43,11 @@ def test_group_assignment():
         torch.nn.init.zeros_(layer.bias)
     groups = torch.tensor([[[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]]])
     patches = torch.tensor([[[3.0, 0.0], [1.0, 0.0], [0.0, 2.0]]])
+    routes = []
     torch.testing.assert_close(
-        cross(groups, patches, hard=True), torch.tensor([[[4 / 3, 0.0], [0.0, 1.0], [0.0, 0.0]]])
+        cross(groups, patches, hard=True, routes=routes), torch.tensor([[[4 / 3, 0.0], [0.0, 1.0], [0.0, 0.0]]])
     )
+    torch.testing.assert_close(routes[0], ((groups @ patches.transpose(1, 2)) / 2**0.5).softmax(1))
 
 
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
@@ -91,3 +93,14 @@ def test_groupvit_roundtrip(tmp_path, recipe):
         assert y.logits_per_image.shape == (2, 3)
         assert y.logits_per_image.isfinite().all()
         torch.testing.assert_close(y.logits_per_image, model.model(**x).logits_per_image, atol=0, rtol=0)
+        assert y.segmentation_logits is None
+        masks = packed.model(**x, output_segmentation=True)
+        torch.testing.assert_close(masks.logits_per_image, y.logits_per_image, atol=0, rtol=0)
+        assert masks.segmentation_logits.shape == (2, 3, 64, 64)
+        assert masks.segmentation_logits.isfinite().all()
+        torch.testing.assert_close(
+            masks.segmentation_logits, model.model(**x, output_segmentation=True).segmentation_logits,
+            atol=0, rtol=0,
+        )
+        with pytest.raises(ValueError, match="text prompts"):
+            packed.model(x["pixel_values"], output_segmentation=True)

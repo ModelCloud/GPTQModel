@@ -210,7 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [GroupViT image-text scoring](#groupvit-image-text-scoring) | `groupvit` |
+| [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
@@ -1637,8 +1637,10 @@ with `model = GPTQModel.load("nvidia/groupvit-gcc-yfcc", device="cpu", convert_b
 DataShoal converts the PyTorch ZIP checkpoint once. For a PIL image, prepare
 `inputs = model.processor(images=image, text=["a cat", "a dog"])` and read
 `model.model(**inputs).logits_per_image` with one column per prompt. Tokenicer
-handles the text. This port covers retrieval and zero-shot image classification.
-Pixel segmentation is outside its scope.
+handles the text. For pixel segmentation use
+`scores = model.model(**inputs, output_segmentation=True).segmentation_logits`.
+The shape is `(images, prompts, 224, 224)` on the processed image grid.
+Use `scores.argmax(dim=1)` for the prompt index at each pixel.
 
 Calibrate with image-only rows from `dict(model.processor(images=image))`.
 GPTQ and plain AWQ pack 36 attention and MLP projections across the first six
