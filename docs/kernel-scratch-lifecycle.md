@@ -334,6 +334,149 @@ spanning Q4NX and 3.0 bpw projections, `K x N` in `(2048, 8192)`,
 and `include_bias=False`.  The regression is
 [`tests/kernels/test_exl3_row_tile_memory.py`](../tests/kernels/test_exl3_row_tile_memory.py).
 
+### EXL3 guarded prefill row tiles
+
+The folded FP16/BF16 input-range guard (#5942) writes the final-dtype result
+and keeps its FP32 accumulation buffer. Before this change,
+`bc_linear_exl3_run_guarded` allocated one rotated input `[rows, K]`, one FP32
+accumulation buffer `[rows, N]` and one per-row bound `[rows]` for the whole
+batch, even when `bc_linear_exl3_run_configured` already tiled the unguarded
+path. A guarded Q4NX prefill at `rows=2048`, `K=N=4096` therefore peaked at
+64 MiB; at 4096 rows it peaked at 128 MiB.
+
+`bc_linear_exl3_run_guarded` now reuses the unguarded CUDA row-tile budget.
+When `rows` exceeds the 16 MiB accumulation cap and is at least 128, it
+computes a 64-1024 row tile budget rounded down to the kernel's 16-row
+granularity and balances that budget across the batch. The call allocates one
+rotated-input buffer, one FP32 accumulation buffer and one `row_amax` buffer
+sized to the balanced tile; each tile uses a contiguous slice of them and
+writes its final-dtype result into its slice of `y`. The per-tile
+`Exl3Guard` copies `mode`, `bound` and the validated bias pointer, then
+replaces `out` and `row_amax` with the tile slices. Rows below the budget or
+threshold stay on the single-call path; the ROCm build keeps its existing
+path. Every row is independent, so the output is bitwise identical to
+splitting the batch into separate calls.
+
+```mermaid
+flowchart LR
+    subgraph OLD_G["Before: whole-batch guarded scratch"]
+        XG0["x: M x K"] --> XHG0["xh: M x K fp16"]
+        XG0 --> ACCG0["accum: M x N fp32"]
+        XG0 --> AMG0["row_amax: M fp64"]
+        XHG0 --> KG0["exl3_gemm + folded guard"]
+        ACCG0 --> KG0
+        AMG0 --> KG0
+        KG0 --> YG0["y: M x N fp16 or bf16"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_G["After: guarded row tiles"]
+        XG1["x: M x K"] --> TG1["row tiles 64..1024 rows"]
+        TG1 --> XHG1["xh: tile x K fp16"]
+        TG1 --> ACCG1["accum: tile x N fp32"]
+        TG1 --> AMG1["row_amax: tile fp64"]
+        XHG1 --> KG1["exl3_gemm + folded guard"]
+        ACCG1 --> KG1
+        AMG1 --> KG1
+        KG1 --> YG1["y row slice"]
+    end
+```
+
+Measured with [`scripts/bench_exl3_scratch.py`](../scripts/bench_exl3_scratch.py)
+on synthetic 4096x4096 Q4NX projections with
+`KernelConfig(exl3_fused_gemm=True)` on an RTX 4090 (SM89, shared host),
+`torch 2.15.0+cu132`, median of five rounds of five calls,
+`torch.cuda.max_memory_allocated` delta including the required output tensor:
+
+| Path | Rows | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Guarded Q4NX | 1 | 0.0 MiB | 0.0 MiB | 0.036 ms | 0.036 ms |
+| Guarded Q4NX | 32 | 1.0 MiB | 1.0 MiB | 0.037 ms | 0.038 ms |
+| Guarded Q4NX | 2048 | 64.0 MiB | 40.0 MiB | 1.119 ms | 1.117 ms |
+| Guarded Q4NX | 4096 | 128.0 MiB | 56.0 MiB | 2.230 ms | 2.242 ms |
+
+Rows 1 and 32 stay on the single-call path and are unchanged. The unguarded
+Q4NX and reconstruct paths were not changed by this work. Three alternating
+base/candidate runs put both tiled shapes inside the `scripts/bench_ab.py`
+3.0% A/A noise floor measured on this shared host.
+
+[`tests/kernels/test_exl3_row_tile_memory.py`](../tests/kernels/test_exl3_row_tile_memory.py)
+adds `test_native_guarded_q4nx_row_tiles_bound_prefill_scratch`, which asserts
+the 48 MiB peak bound, bitwise parity against 1024-row slice calls, and CUDA
+Graph capture/replay with changed input for FP16 and BF16, with and without
+bias. On the pre-change tree the same cases fail at 64.0 MiB.
+
+### EXL3 grouped routed-expert prefill chunks
+
+`exl3_moe_grouped` sorts routed `(token, expert)` pairs by expert and packs
+them into groups of at most 64 slots. Its prefill path previously allocated
+three rotated activation planes for every routed pair: `xg` and `xu` of shape
+`[P, H]` FP16 and `xr` of shape `[P, I]` FP16. It also kept a full `[P, H]`
+BF16 `yslot` for the down outputs, and the operator probe allocated a second
+full `[P, H]` FP32 staging tensor before `index_copy_` into `y_probe`.
+
+`grouped_impl` now launches rotate, gate/up and down over wave-aligned expert
+group chunks. The chunk size is aligned to the least common multiple of the
+SM-wave steps of the gate/up and down grids, so the total wave count matches
+the unchunked launch; the target is roughly three chunks. `xg`, `xu` and `xr`
+are sized for one chunk plus one carried group and reused across chunks. When
+a chunk boundary falls inside an expert's adjacent group pair,
+`prefill_chunk_end` includes the odd partner in the chunk so the down
+projection pairing is bit-identical to the unchunked launch; the partner's
+own chunk skips its down pair through the global group parity. The full BF16
+`yslot` stays because the final combine adds each token's slots in route
+order. The probe path writes its unrounded FP32 down rows directly into the
+caller's `y_probe`, removing the second full-size staging tensor and
+`index_copy_`.
+
+```mermaid
+flowchart TD
+    subgraph OLD_M["Before: full routed-pair scratch"]
+        P0["T tokens x topk routes"] --> G0["expert groups of at most 64 slots"]
+        G0 --> X0["xg, xu: P x H fp16<br/>xr: P x I fp16"]
+        X0 --> W130["rotate and gate/up"]
+        W130 --> W20["down projection"]
+        W20 --> Y0["yslot: P x H bf16"]
+        Y0 --> C0["combine slots in route order"]
+        G0 -.-> PR0["probe yslot: P x H fp32<br/>then index_copy_ into y_probe"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW_M["After: wave-aligned group chunks"]
+        P1["T tokens x topk routes"] --> G1["expert groups of at most 64 slots"]
+        G1 --> CH1["chunks aligned to w13 and w2 SM waves"]
+        CH1 --> X1["xg, xu: chunk slots x H fp16<br/>xr: chunk slots x I fp16"]
+        X1 --> W131["rotate and gate/up per chunk"]
+        W131 --> W21["down projection per chunk"]
+        W21 --> Y1["yslot: P x H bf16"]
+        Y1 --> C1["combine slots in route order"]
+        W21 -->|"probe"| YP1["y_probe: P x H fp32 written directly"]
+    end
+```
+
+Measured with the same script and host, for 2.0 bpw `mul1` grouped experts
+with `E=8`, `topk=8`, `H=I=4096`:
+
+| Path | Tokens | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Grouped EXL3 | 8 | 53.2 MiB | 53.2 MiB | 0.408 ms | 0.408 ms |
+| Grouped EXL3 | 2048 | 560.9 MiB | 310.4 MiB | 9.907 ms | 9.301 ms |
+
+Small-token decode stays on the unchanged decode path and keeps its peak.
+The prefill chunking also measured faster than the unchunked launch at the
+2048-token shape, beyond the 3.0% A/A noise floor; the decode latency stayed
+within noise.
+
+[`tests/test_exl3_moe_grouped.py`](../tests/test_exl3_moe_grouped.py) adds
+`test_grouped_prefill_bounds_rotated_scratch`, which asserts a 200 MiB peak
+bound at `H=I=2048`, `T=2048`, `topk=8`, deterministic output, bitwise parity
+with a 128-token slice, and CUDA Graph capture/replay with changed input. On
+the pre-change tree the same test fails at 280.9 MiB.
+
 ## MDBF forward scratch
 
 `MDBFLinear.forward` and `MDBFTritonLinear.forward` keep only the packed sign
