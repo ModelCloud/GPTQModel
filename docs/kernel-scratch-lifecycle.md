@@ -14910,6 +14910,93 @@ scratch; the wide 14336x4096 GPTQ packing case also drops latency.  The
 benchmark JSON includes both `peak_live_mib` and `cuda_peak_mib` for every
 case.
 
+## Planar packing scratch
+
+The split-plane (`gptq_p`) packers previously widened every logical code and
+every output word to `int64`, built a full `int64` result, masked it and cast
+it to a second full `int32` result. `planar_pack_cols` also transposed and
+contiguous-copied the whole input and the whole packed output. On a 4096 x
+14336 7-bit layer that held about 2.1 GiB of transient storage for a 50 MiB
+result.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full int64 planes and full transposes"]
+        C0["values [n, cols]"] --> I0["to int64<br/>full widened input"]
+        I0 --> Q0["shift and mask<br/>full int64 plane"]
+        Q0 --> W0["reshape, shift, sum<br/>full int64 words"]
+        W0 --> M0["mask 32 bits, reshape, cast<br/>second int32 result"]
+        C0 --> T0["transpose and contiguous<br/>full column copy"]
+        T0 --> R0["planar_pack_rows"]
+        R0 --> T1["transpose and contiguous<br/>full column output copy"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded int32 tiles and direct column writes"]
+        C1["values [n, cols]"] --> B1{"rows or columns?"}
+        B1 -- "rows" --> T1["row-block tiles<br/>up to 8 MiB of int32 codes"]
+        B1 -- "cols" --> T2["row tiles<br/>up to 8 MiB of int32 codes"]
+        B1 -. "not divisible by 32" .-> E1["ValueError"]
+        T1 --> S1["int32 plane shift and wrapping sum"]
+        T2 --> S2["int32 plane shift and wrapping sum"]
+        S1 --> D1["write destination row block"]
+        S2 --> D2["write destination column groups"]
+        D1 --> O1["one int32 result"]
+        D2 --> O1
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E1 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Row pack | Full `int64` input, plane, shift and sum tensors, then a full mask/cast copy | Up to 8 MiB `int32` input tiles; each plane is written directly into the preallocated `int32` result |
+| Column pack | Full transposed input copy, row pack, then full transposed output copy | Row tiles of up to 8 MiB packed directly into the `[rows, n * bits // 32]` result |
+| Plane arithmetic | `int64` shifts and sums, masked at the end | The same shifts and sums in `int32`; disjoint bit fields wrap without carries, preserving every output bit |
+| Tile lifetime | Whole-call intermediates | One tile and its plane intermediates; released before the next tile |
+| Retained state | None | None; shift vectors and tile slices are call-local |
+
+The packers keep the same `gptq_p` layout and bitwise output for every width.
+The byte-level regression compares against an independent NumPy layout
+reference across 2/3/4/5/6/7/8-bit widths, row and column orientations, wide
+inputs and multiple partial tiles. On the base commit the CUDA scratch tests
+fail with 524-604 MiB peaks for a 4096 x 4096 matrix; the candidate peaks at
+30.5-39.0 MiB (the returned packed plane plus at most a 32 MiB tile budget).
+[Tests](../tests/test_planar_pack_scratch.py)
+
+Measured with `scripts/bench_planar_pack_scratch.py` on a shared host with an
+idle RTX 4090 (CUDA index 1, SM89), torch 2.15.0+cu132 and CUDA 13.2.  The
+baseline arm emulates the previous full `int64`/transpose implementation; the
+candidate arm is the shipped tile packer.  Both arms run in one process with
+five alternating rounds of eight synchronized calls after two warmups.  Peak is
+the `torch.cuda.max_memory_allocated` delta around one call.  The measured noise
+floor was 3.0%, and every output was bitwise equal across arms.
+
+Command:
+`CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python scripts/bench_planar_pack_scratch.py --device cuda --rounds 5 --iters 8 --warmup 2`
+
+| Shape | Bits / orientation | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | 3-bit rows | 524.00 | 30.50 | 2.294 | 0.441 |
+| 4096 x 4096 | 3-bit cols | 588.00 | 30.50 | 2.440 | 0.555 |
+| 4096 x 4096 | 5-bit rows | 532.00 | 35.00 | 2.331 | 0.446 |
+| 4096 x 4096 | 5-bit cols | 596.00 | 35.00 | 2.478 | 0.558 |
+| 4096 x 4096 | 7-bit rows | 540.00 | 39.00 | 3.366 | 0.641 |
+| 4096 x 4096 | 7-bit cols | 604.00 | 39.00 | 3.515 | 0.816 |
+| 4096 x 14336 | 3-bit rows | 1834.00 | 42.44 | 8.004 | 1.715 |
+| 4096 x 14336 | 3-bit cols | 2058.00 | 45.45 | 8.585 | 1.881 |
+| 4096 x 14336 | 5-bit rows | 1862.00 | 56.88 | 8.226 | 1.679 |
+| 4096 x 14336 | 5-bit cols | 2086.00 | 59.95 | 8.821 | 1.892 |
+| 4096 x 14336 | 7-bit rows | 1890.00 | 70.88 | 11.954 | 2.451 |
+| 4096 x 14336 | 7-bit cols | 2114.00 | 73.95 | 12.597 | 2.772 |
+
+The CPU `TorchDispatchMode` live-storage probe reports the same 524-604 MiB to
+30.5-39.0 MiB reduction for the 4096 x 4096 cases.  CPU wall-clock samples were
+unstable under the shared host load, so only the CUDA latency above is reported
+as speed evidence.
+
 ## AAAC solver, capture and linear scratch
 
 AAAC quantization and inference previously materialized full-width intermediate
@@ -15989,6 +16076,10 @@ still dominated by `torch.linalg.eigh`.  ROCm and MPS were not executed here.
   chunks, unpack GPTQ codes in bounded row chunks with an in-place symmetric
   remap, release the transposed GPTQ copy before transforming, and materialize
   transposed scales in one contiguous cast.
+- Planar 2-8-bit packing keeps at most one 8 MiB `int32` input tile and its
+  plane intermediates live, writes directly into the single packed result, and
+  never materializes a full `int64` or transposed intermediate. The packed bytes
+  stay bitwise identical to the legacy layout.
 - Humming conversion releases checkpoint source tensors before padding and
   drops converted operands before repacking; only transformed operands,
   bias, and the per-layer Stream-K locks buffer remain retained.
