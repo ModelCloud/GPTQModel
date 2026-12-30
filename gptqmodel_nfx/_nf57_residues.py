@@ -6,13 +6,16 @@ See Ozaki, Uchino and Imamura, https://arxiv.org/abs/2504.08009 and related tuni
 Mazumder, Calotoiu and Hoefler, https://arxiv.org/abs/2609.37693. Here both
 operands have an exact common binary scale and the CRT is evaluated in limbs.
 """
+from functools import cache
 from math import prod
 
 import torch
-import triton
-import triton.language as tl
+
+from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
 
 from ._cuda_fixedpoint import _module
+from ._ext import source_root
+from ._nf57_cuda import _encode, _merge
 
 
 _PRIMES = (251, 241, 239, 233, 229, 227, 223, 211, 199, 197, 193, 191, 181,
@@ -30,74 +33,18 @@ _BASIS = tuple(_limbs(_PRODUCT // p) for p in _PRIMES)
 _P = _limbs(_PRODUCT)
 
 
-@triton.jit
-def cutlass_encode(X, R, BAD, count: tl.constexpr, primes: tl.constexpr, mods: tl.constexpr):
-    idx = tl.program_id(0)*128 + tl.arange(0, 128)
-    bits = tl.load(X + idx).to(tl.uint64, bitcast=True)
-    absolute = bits & 0x7fffffffffffffff
-    exponent = (absolute >> 52).to(tl.int32)
-    invalid = (absolute != 0) & ((exponent < 995) | (exponent > 1026))
-    if tl.sum(invalid.to(tl.int32), 0) > 0:
-        tl.atomic_or(BAD, 1)
-    # Within this exponent window every operand equals an 84-bit integer times 2^-80.
-    mantissa = tl.where(absolute == 0, 0, (absolute & 0xfffffffffffff) | 0x10000000000000)
-    shift = tl.maximum(0, tl.minimum(31, exponent - 995))
-    lo = mantissa << shift
-    hi = (mantissa >> 32) >> (32-shift)
-    for j in tl.static_range(25):
-        total = tl.full((128,), 0, tl.int32)
-        for i in tl.static_range(6):
-            if i < 4:
-                word = lo >> (16*i)
-            else:
-                word = hi >> (16*(i-4))
-            total += (word & 65535).to(tl.int32) * mods[j][i]
-        value = total % primes[j]
-        value = tl.where(value > primes[j]//2, value-primes[j], value)
-        tl.store(R + j*count + idx, tl.where(bits >> 63 != 0, -value, value).to(tl.int8))
+def _define(name, values):
+    return f"-D{name}=" + str(values).replace("(", "{").replace(")", "}").replace(" ", "")
 
 
-@triton.jit
-def cutlass_merge(C, Y, start, m: tl.constexpr, width: tl.constexpr, n: tl.constexpr,
-           primes: tl.constexpr, inverses: tl.constexpr, basis: tl.constexpr, product: tl.constexpr):
-    idx = tl.program_id(0)*128 + tl.arange(0, 128)
-    fraction = tl.full((128,), 0, tl.float32)
-    limbs = ()
-    for _ in tl.static_range(11):
-        limbs += (tl.full((128,), 0, tl.int32),)
-    for j in tl.static_range(25):
-        residue = tl.load(C + j*m*width + idx) % primes[j]
-        residue = tl.where(residue < 0, residue + primes[j], residue)
-        coeff = (residue * inverses[j]) % primes[j]
-        fraction += coeff.to(tl.float32) * (1.0/primes[j])
-        updated = ()
-        for i in tl.static_range(11):
-            updated += (limbs[i] + coeff*basis[j][i],)
-        limbs = updated
-    # |dot| < 4096*2^168, and the modulus product exceeds 2^187.
-    # The quotient lies within 1/128 of an integer, so FP32 suffices for
-    # its nearest-integer estimate. All limb arithmetic below is exact.
-    quotient = (fraction + 0.5).to(tl.int32)
-    carry = tl.full((128,), 0, tl.int32)
-    words = ()
-    for i in tl.static_range(11):
-        word = limbs[i] + carry - quotient*product[i]
-        if i < 10:
-            words += (word & 0x3ffff,)
-            carry = word >> 18
-        else:
-            words += (word,)
-    negative = words[10] < 0
-    lower_nonzero = tl.full((128,), 0, tl.int32)
-    value = tl.full((128,), 0, tl.float64)
-    for i in tl.static_range(11):
-        magnitude = -words[i] - lower_nonzero
-        if i < 10:
-            magnitude = magnitude & 0x3ffff
-        magnitude = tl.where(negative, magnitude, words[i])
-        lower_nonzero = lower_nonzero | (words[i] != 0).to(tl.int32)
-        value += magnitude.to(tl.float64) * (2.0**(18*i - 160))
-    tl.store(Y + idx//width*n + start + idx%width, tl.where(negative, -value, value))
+@cache
+def _kernels(device):
+    major, minor = torch.cuda.get_device_capability(device)
+    module, encode = compile_cuda(source_root() / "nf57_residues.cu", b"cutlass_encode", [
+        f"-arch=sm_{major}{minor}", _define("PRIMES", _PRIMES), _define("MODS", _MOD),
+        _define("INVERSES", _INV), _define("BASIS", _BASIS), _define("PRODUCT", _P),
+    ])
+    return module, encode, _check(driver.cuModuleGetFunction(module, b"cutlass_merge"))
 
 
 def residue_linear(layer, x):
@@ -114,15 +61,17 @@ def residue_linear(layer, x):
     output = x.new_empty((m, n))
     decode = layer.load_kernel().decode57_bits
     matmul = _module().residue_mm
+    _, encode, merge = _kernels(x.device)
+    stream = torch.cuda.current_stream(x.device).cuda_stream
     for inputs, result in zip(x.split(batch), output.split(batch)):
-        cutlass_encode[(batch*k//128,)](inputs, a, invalid, batch*k, _PRIMES, _MOD)
+        _encode(encode, stream, inputs, a, invalid)
         for start in range(0, n, width):
             panel = decode(layer.packed[start:start+width], layer.escapes, layer.exp_base, width, k)
-            cutlass_encode[(width*k//128,)](panel.view(torch.float64), b, invalid, width*k, _PRIMES, _MOD)
+            _encode(encode, stream, panel, b, invalid)
             del panel
             if not matmul(a, b, products):
                 return None
-            cutlass_merge[(batch*width//128,)](products, result, start, batch, width, n, _PRIMES, _INV, _BASIS, _P)
+            _merge(merge, stream, products, result, start, width)
     if invalid.item():
         return None
     return output if layer.bias is None else output.add_(layer.bias)

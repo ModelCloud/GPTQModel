@@ -1169,3 +1169,28 @@ def test_nvfp4_wide_dispatch_repair_and_bias(monkeypatch, native):
         expected[1, 0] = 2.0**-9
         expected[0, -1] = 133.0
         torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("clamp", [True, False])
+def test_nvfp4_native_mma_without_triton(monkeypatch, dtype, clamp):
+    device = torch.device("cuda")
+    if not torch.cuda.is_available() or not nvfp4_cuda.gemm_supported(device):
+        pytest.skip("native NVFP4 MMA requires SM89+")
+    monkeypatch.setattr(nvfp4_triton, "TRITON_AVAILABLE", False)
+    assert nvfp4_w4a16_available(device)
+    # Exercise partial output tiles, an unaligned activation and padded scales.
+    n, k = 37, 48
+    x = torch.empty(k * k + 1, device=device, dtype=dtype)[1:].view(k, k)
+    x.copy_(torch.eye(k, device=device, dtype=dtype))
+    q = torch.arange(n * k // 2, device=device).to(torch.uint8).reshape(n, -1)
+    scales = torch.arange(n * 4, device=device).reshape(n, -1).remainder(100).byte()
+    bias = torch.arange(2 * n, device=device, dtype=torch.float32)[::2] / 1024
+    actual = nvfp4_triton.nvfp4_w4a16_linear(
+        x, q, scales, 0.5, bias=bias, clamp_zero_block_scales=clamp,
+    )
+    raw = scales[:, :k // 16].contiguous()
+    if clamp:
+        raw.clamp_min_(1)
+    dense = nvfp4_triton.dequant_nvfp4(q, raw.view(torch.float8_e4m3fn), 0.5)
+    torch.testing.assert_close(actual, (dense.T + bias).to(dtype), atol=0, rtol=0)

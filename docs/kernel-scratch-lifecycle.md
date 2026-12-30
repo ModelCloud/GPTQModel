@@ -2096,7 +2096,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     subgraph NEW["After: in-place and single-plane"]
-        W1["live weight [out, in]"] --> V1["cutlass_awq_clip_kernel<br/>in place on CUDA"]
+        W1["live weight [out, in]"] --> V1["cutlass_awq_clip_kernel<br/>native CUDA in place"]
         V1 --> C1["torch clamp_ fallback<br/>CPU, small, or strided"]
         S1["scales as stored"] --> K1["awq_gemm_kernel<br/>wide-scale path chosen in kernel"]
         K1 --> O1["single result [M, N] in requested output dtype"]
@@ -2107,7 +2107,7 @@ flowchart TD
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| `apply_clip` | `torch.clamp` allocated a second `[out, in]` weight plane, then replaced `.data` storage | `cutlass_awq_clip_kernel` clamps in place on CUDA; torch `clamp_` fallback for CPU, small or strided weights |
+| `apply_clip` | `torch.clamp` allocated a second `[out, in]` weight plane, then replaced `.data` storage | `cutlass_awq_clip_kernel` clamps in place on NVIDIA CUDA. Torch `clamp_` handles ROCm, CPU, small or strided weights |
 | `apply_scale` shared capture | Cloned the full captured activation before dividing it for a second scale group | Records the last applied group's scale and divides once after all groups |
 | `_require_finite_fold` | `torch.isfinite(parameter).all()` promoted the whole half-precision weight to FP32 plus a bool mask | Scans dim-0 tiles of at most 4 Mi elements on the parameter's device |
 | `awq_gemm_triton` single-split result | Allocated an FP32/FP64 result plane and cast a second full output plane | Kernel writes the requested output dtype directly from its wider accumulator |
@@ -2134,13 +2134,21 @@ so it has no extra cast plane to remove.
 
 ### Kernel contract
 
-`cutlass_awq_clip_kernel` (`gptqmodel/quantization/awq/modules/triton/gemm.py`)
-clamps a contiguous FP16/BF16/FP32 AWQ weight in place against
-`[rows, groups, 1]` bounds. It runs one elementwise pass with no allocation,
-preserves NaN and signed-zero behavior with comparisons, and is selected only
-for CUDA weights with at least 1M elements; all other shapes use the Torch
-fallback. Its measured 11008x4096 FP16 peak is below 0.01 MiB (base:
-86.67 MiB) and median 0.206 ms (base: 0.221 ms).
+`cutlass_awq_clip_kernel` (`gptqmodel_ext/awq/nvrtc/clip.cu`)
+clamps contiguous FP16/BF16/FP32 AWQ weights in place against
+`[rows, groups, 1]` bounds. The CUDA kernel uses aligned 16-byte accesses
+where each group permits them, scalar accesses otherwise and 64-bit indexing
+on the current stream. Comparisons preserve NaN and signed zero. The native
+path requires NVIDIA CUDA, NVRTC, CUDA Python bindings and at least 1,048,576
+weights. ROCm and other fallback paths use Torch with row chunks to limit
+temporary storage for negative bounds.
+
+On NVIDIA GB10, an alternating A/B of the clipping helpers with group size
+128 measured 1.03–1.30× speedup over Triton across FP16, BF16 and FP32 for
+1024×1024, 4096×4096 and 11008×4096. Eight rounds of 12 calls after warmup
+gave an A/A control of 33.9 µs in both arms. The widest FP16 and BF16 wins
+were near the 3% noise floor. This measures clipping alone. ROCm timings
+remain unverified.
 
 | Field | Value |
 | --- | --- |
