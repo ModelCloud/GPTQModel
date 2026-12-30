@@ -20,29 +20,23 @@ import torch
 from ...runtime import BatchFeature
 from ...runtime import VideosKwargs
 from ...runtime import Unpack
-from ...runtime import (
-    is_torch_available,
-    is_torchvision_available,
-    is_torchvision_v2_available,
-    is_vision_available,
-)
+from ...runtime import is_torch_available
 from ...runtime import auto_docstring
 from ...runtime import logging
 from ...runtime import TensorType
 from ...runtime import BaseVideoProcessor
 from ...runtime import VideoInput
 
-
-if is_vision_available():
-    from ...runtime import PILImageResampling
+# GPT-QModel: always defined (a Pillow-free fallback enum), so the class body resolves.
+from ...runtime import PILImageResampling
 
 if is_torch_available():
     import torch
 
-if is_torchvision_v2_available():
-    from torchvision.transforms.v2 import functional as tvF
-elif is_torchvision_available():
-    from torchvision.transforms import functional as tvF
+# GPT-QModel: the video processor needs torchvision (the `media` extra, which
+# pins a release with `transforms.v2`); fail on the missing package, not on an
+# unbound `tvF` in a signature.
+from torchvision.transforms.v2 import functional as tvF
 
 
 logger = logging.get_logger(__name__)

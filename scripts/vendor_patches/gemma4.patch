@@ -237,21 +237,26 @@
  logger = logging.get_logger(__name__)
 --- a/gemma4/image_processing_pil_gemma4.py
 +++ b/gemma4/image_processing_pil_gemma4.py
-@@ -22,8 +22,12 @@
+@@ -22,12 +22,13 @@
  from ...runtime import BatchFeature
  from ...runtime import resize
  from ...runtime import ImageInput
 -from ...runtime import ImagesKwargs, Unpack
 -from ...runtime import TensorType, auto_docstring, is_vision_available, logging
+-
+-
+-if is_vision_available():
+-    from ...runtime import PILImageResampling
 +from ...runtime import ImagesKwargs
 +from ...runtime import Unpack
-+from ...runtime import is_vision_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
++# GPT-QModel: always defined (a Pillow-free fallback enum), so the class body resolves.
++from ...runtime import PILImageResampling
  
  
- if is_vision_available():
+ logger = logging.get_logger(__name__)
 --- a/gemma4/processing_gemma4.py
 +++ b/gemma4/processing_gemma4.py
 @@ -18,13 +18,20 @@
@@ -291,25 +296,46 @@
  __all__ = ["Gemma4Processor"]
 --- a/gemma4/video_processing_gemma4.py
 +++ b/gemma4/video_processing_gemma4.py
-@@ -18,16 +18,17 @@
+@@ -18,30 +18,25 @@
  import torch
  
  from ...runtime import BatchFeature
 -from ...runtime import Unpack, VideosKwargs
-+from ...runtime import VideosKwargs
-+from ...runtime import Unpack
- from ...runtime import (
+-from ...runtime import (
 -    TensorType,
 -    auto_docstring,
-     is_torch_available,
-     is_torchvision_available,
-     is_torchvision_v2_available,
-     is_vision_available,
+-    is_torch_available,
+-    is_torchvision_available,
+-    is_torchvision_v2_available,
+-    is_vision_available,
 -    logging,
- )
+-)
++from ...runtime import VideosKwargs
++from ...runtime import Unpack
++from ...runtime import is_torch_available
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +from ...runtime import TensorType
  from ...runtime import BaseVideoProcessor
  from ...runtime import VideoInput
  
+-
+-if is_vision_available():
+-    from ...runtime import PILImageResampling
++# GPT-QModel: always defined (a Pillow-free fallback enum), so the class body resolves.
++from ...runtime import PILImageResampling
+ 
+ if is_torch_available():
+     import torch
+ 
+-if is_torchvision_v2_available():
+-    from torchvision.transforms.v2 import functional as tvF
+-elif is_torchvision_available():
+-    from torchvision.transforms import functional as tvF
++# GPT-QModel: the video processor needs torchvision (the `media` extra, which
++# pins a release with `transforms.v2`); fail on the missing package, not on an
++# unbound `tvF` in a signature.
++from torchvision.transforms.v2 import functional as tvF
+ 
+ 
+ logger = logging.get_logger(__name__)
