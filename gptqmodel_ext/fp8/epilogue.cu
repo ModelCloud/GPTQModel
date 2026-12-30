@@ -11,7 +11,7 @@ extern "C" __global__ void cutlass_fp8_lean_epilogue(
     unsigned short* out, const float* product, const unsigned short* x,
     const unsigned short* codes, const float* scale, const float* bias,
     const float* restore, Index columns, int width, Index ps, Index pc,
-    Index xs, Index xc, Index cs, Index cc, Index ss, Index bs, float minimum) {
+    Index xs, Index xc, Index cs, Index cc, Index ss, Index bs, Index os, float minimum) {
     Index row = blockIdx.x;
     Index col = Index(blockIdx.y) * blockDim.x + threadIdx.x;
     if (col >= columns) return;
@@ -44,5 +44,5 @@ extern "C" __global__ void cutlass_fp8_lean_epilogue(
     }
     unsigned short result;
     asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(result) : "f"(value));
-    out[row * columns + col] = result;
+    out[row * os + col] = result;
 }

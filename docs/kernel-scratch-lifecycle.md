@@ -1617,7 +1617,110 @@ recomputes its small-term mask after the reductions, removing register spills at
 the 32768-element lean width; see
 [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch).
 
+The native lean epilogue's whole-layer code cast and FP32 product are now
+bounded by output-column tiles; see
+[FP8 lean output-column tiling](#fp8-lean-output-column-tiling).
+
 [Tests](../tests/kernels/test_fp8_forward_scratch_bounds.py)
+
+## FP8 lean output-column tiling
+
+The native BF16 FP8 lean W8A16 path in
+[`_forward_lean_scaled_matmul`](../gptqmodel/nn_modules/qlinear/fp8.py)
+cast the whole `[N, K]` FP8 weight into the activation dtype and held one
+`[M, N]` FP32 GEMM product before the
+[`cutlass_fp8_lean_epilogue`](../gptqmodel_ext/fp8/epilogue.cu) scale/bias
+pass.  On a 14336 x 4096 layer the cast alone was 112 MiB on every decode
+call, and a 2048-row prefill held the 112 MiB cast, a 112 MiB product and a
+56 MiB output together.
+
+Output columns are independent in the reduction `y[m, n] = sum_k x[m, k] *
+code[n, k]`.  `_lean_tile_columns` now selects a power-of-two output-column
+width (`4096`, `2048`, `1024`, ...) under two per-call budgets:
+48 MiB total / 32 MiB code panel for `rows <= 256`, and 64 MiB total / 64 MiB
+code panel above that.  `fp8_lean_epilogue_tiled` casts, GEMMs and epilogues
+one panel at a time and writes into the strided output view
+`out[:, start:stop]`.  The epilogue kernel takes an explicit output row stride
+`os`, so no copy or second output allocation is needed.  The prescaled
+activation operand and the returned output stay whole; the tiled code panel
+and FP32 product are the bounded scratch.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-layer cast and product"]
+        W0["weight FP8 N x K"] --> C0["codes = weight.to(activation dtype)<br/>N x K BF16, 2 B per weight"]
+        X0["x_flat M x K"] --> P0["fp8_lean_prescale<br/>scaled M x K BF16 + restore M FP32"]
+        P0 --> MM0["torch.mm full M x N FP32 product"]
+        C0 --> MM0
+        MM0 --> E0["fp8_lean_epilogue<br/>BF16 output M x N"]
+        C0 --> E0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded output-column panels"]
+        X1["x_flat M x K"] --> P1["fp8_lean_prescale once<br/>scaled M x K + restore M"]
+        W1["weight FP8 N x K"] --> T1{"_lean_tile_columns<br/>full panel fits budget?"}
+        P1 --> T1
+        T1 -- "yes" --> F1["full cast + one GEMM + epilogue"]
+        T1 -- "no: power-of-two width" --> L1["fp8_lean_epilogue_tiled"]
+        L1 --> C1["per tile: weight[start:stop].to(dtype)<br/>codes C x K BF16"]
+        C1 --> MM1["torch.mm activations x codes.T<br/>FP32 M x C product"]
+        MM1 --> E1["cutlass_fp8_lean_epilogue<br/>out[:, start:stop], row stride os"]
+        E1 --> MORE1{"more tiles?"}
+        MORE1 -- "yes" --> C1
+        MORE1 -- "no" --> OUT1["returned contiguous BF16 M x N out"]
+        F1 --> OUT1
+        BAD1["unsupported device/width or bad stride"] -.->|"raise"| ERR1["RuntimeError / ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class BAD1,ERR1 failure
+```
+
+Unsupported device/width still fails closed inside the native helper (the
+caller's gate keeps it on the Torch prescale path).  The tile width depends
+only on `(rows, out_features, in_features)`, never on tensor values, so the
+launch pattern is deterministic and CUDA-graph capturable.  Splitting output
+columns leaves each dot product's reduction independent, but the GEMM tile
+shape can select a different cuBLAS reduction order; measured BF16 outputs
+differ from the full-width path by at most one BF16 ULP on random fixtures
+(0.027% of elements on 8192 x 4096 x 2048), and FP64-oracle error is
+unchanged.  No tile or cast tensor is retained after the call.
+
+Measured on an idle RTX 4090 (SM 89, `torch 2.15.0+cu132`, Triton 3.9.0,
+CUDA 13.2) with `CUDA_VISIBLE_DEVICES=0` on a shared host; the other GPUs were
+idle when checked, and no exclusive GPU lock was taken.  Peak is the
+`torch.cuda.max_memory_allocated` delta over the resident module and input,
+including the required output tensor; latency is the interleaved
+`scripts/bench_ab.py` median (6-8 rounds, 20 iterations).  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_lean_scratch.py --rounds 8 --iters 20
+```
+
+| Layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 14336 x 4096 | 1 | 120.19 MiB | 40.18 MiB | 0.3296 ms | 0.2779 ms | 1.19x faster |
+| 14336 x 4096 | 2048 | 280.01 MiB | 112.13 MiB | 1.7337 ms | 1.3910 ms | 1.25x faster |
+| 11008 x 4096 | 1 | 94.18 MiB | 40.17 MiB | 0.2537 ms | 0.2091 ms | 1.21x faster |
+| 11008 x 4096 | 2048 | 215.01 MiB | 99.13 MiB | 1.3477 ms | 1.0936 ms | 1.23x faster |
+| 4096 x 14336 | 1 | 120.17 MiB | 36.16 MiB | 0.3324 ms | 0.2776 ms | 1.20x faster |
+| 4096 x 14336 | 2048 | 208.13 MiB | 116.13 MiB | 1.7067 ms | 1.7401 ms | within noise |
+| 4096 x 11008 | 1 | 94.16 MiB | 29.66 MiB | 0.2540 ms | 0.2151 ms | 1.18x faster |
+| 4096 x 11008 | 2048 | 169.13 MiB | 126.13 MiB | 1.3268 ms | 1.3380 ms | within noise |
+| 4096 x 4096 | 1 | 40.15 MiB | 40.15 MiB | 0.0904 ms | 0.0904 ms | unchanged (under budget) |
+| 4096 x 4096 | 2048 | 88.13 MiB | 72.13 MiB | 0.5049 ms | 0.4280 ms | 1.18x faster |
+
+No measured cell regressed beyond the 3-6% noise floor.  The 4096 x 4096
+decode layer stays on the single-panel path because its 32 MiB code panel is
+already inside the 48 MiB small-row budget; wider layers and long prefills
+split.  The prescaled activation operand is still `M x K`; it is reused by
+every output-column tile and is not duplicated per tile.
+
+[Tests](../tests/kernels/test_fp8_lean_tile_scratch.py),
+[Benchmark](../scripts/bench_fp8_lean_scratch.py)
 
 ## FP4 and NVFP4 transient scratch
 
