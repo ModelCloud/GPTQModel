@@ -345,6 +345,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
         "grounding-dino"
     ],
+    "gptqmodel.models.ports.groupvit.configuration.GroupViTConfig": [
+        "groupvit"
+    ],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": [
         "hiera"
     ],
