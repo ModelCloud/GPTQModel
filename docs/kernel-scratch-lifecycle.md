@@ -3780,8 +3780,10 @@ per-call scratch; no buffer is retained per device, stream or module.
 `invert_blocked_factor` no longer allocates a separate right-product buffer
 for its merge levels.  The right product is staged in the still-unused upper
 triangle of the inverse working matrix, the left launch reads that slot, and
-the final symmetric Gram launch overwrites the whole output.  The right-product
-buffer previously reached `n² / 4` elements (`64 MiB` at FP32 order 8192).
+for orders below 2048 and layout fallbacks the final symmetric Gram launch
+overwrites the whole output; orders of 2048 and above use the in-place output
+workspace below.  The right-product buffer previously reached `n² / 4` elements
+(`64 MiB` at FP32 order 8192).
 
 `run_jacobi` caps its global workspace at one resident wave.  It queries
 `cudaOccupancyMaxActiveBlocksPerMultiprocessor`, allocates
@@ -3798,6 +3800,91 @@ grew as `count * workspace`, reaching `539 MiB` for 2048 FP32 128×128 matrices.
 Measured on RTX 4090 and RTX 5090; the full before/after tables, diagrams and
 reproduction command are in
 [GPU linear algebra](gpu-linalg.md#bounded-cholesky-inverse-and-jacobi-svd-scratch).
+
+### Cholesky inverse in-place output workspace
+
+`invert_blocked_factor` in `cholesky_inverse.cu` previously allocated a full
+`n × n` inverse workspace in addition to the caller's output.  The merge levels
+used the workspace lower triangle for the evolving inverse and its upper
+triangle for the right product, then the final symmetric Gram launch read the
+workspace and wrote both triangles of the output.
+
+For FP32 and FP64 orders of 2048 and above, the output buffer now doubles as
+the inverse workspace when it does not alias the factor, or when an aliased
+factor already occupies the row-major lower-triangle layout the kernels read
+and write.  The merge levels stay in place; the final Gram launch writes its
+results into the still-free upper triangle and stores the diagonal in an
+`n`-element vector, so it never overwrites the lower-triangular inverse it is
+still reading.  A second launch, `cutlass_mirror_gram`, mirrors 32×32 upper
+tiles into the lower triangle through shared memory and fills the diagonal.
+Orders below 2048 keep the separate workspace so the extra mirror launch does
+not dominate their short critical path.  An aliased factor with a physical
+upper-triangle layout (for example a contiguous row-major upper factor) keeps
+the separate workspace and the direct two-sided Gram write.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: separate inverse workspace"]
+        O1["invert_blocked_factor"] --> O2["at::empty(n, n)<br/>inverse workspace"]
+        O2 --> O3["Merge levels write inverse lower<br/>and stage right products upper"]
+        O3 --> O4["Gram reads inverse and writes<br/>both output triangles"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: output buffer is the inverse workspace"]
+        N1["invert_blocked_factor<br/>order at least 2048"] --> N2{"Output aliases factor with<br/>upper physical layout?"}
+        N2 -- yes --> F1["Allocate n x n workspace<br/>direct two-sided Gram"]
+        N2 -- no --> N3["Use output as inverse workspace"]
+        N3 --> N4["Merge levels stage right product<br/>in upper triangle"]
+        N4 --> N5["Gram writes upper triangle<br/>and n-element diagonal vector"]
+        N5 --> N6["cutlass_mirror_gram fills lower triangle<br/>and diagonal"]
+        N6 --> N7["Return symmetric output"]
+        F1 --> N7
+    end
+    classDef fallback fill:#fef3c7,stroke:#b45309,color:#78350f
+    class F1 fallback
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Blocked inverse workspace, orders 2048 and above | `at::empty({n, n})`, one full `n²` matrix alongside the output | Output buffer holds the inverse; only an `n`-element diagonal vector remains |
+| Gram result staging | Gram wrote both output triangles directly | Gram writes the upper triangle and diagonal vector; `cutlass_mirror_gram` fills the lower triangle and diagonal |
+| Orders below 2048 and aliased physical-upper factors | `n²` workspace | Unchanged |
+
+Measured on RTX 4090 and RTX 5090 (torch 2.15.0+cu132) with
+`scripts/bench_gpu_linalg_memory.py` (`torch.cuda.max_memory_allocated`
+deltas; preallocated outputs are excluded from the peak) and an event-timed
+alternating A/B against the base extension.  Orders 512 and 1024 are unchanged
+because the in-place path starts at 2048.  Alternating A/B rounds against the base extension, with the
+documented 3% protocol floor, show no latency regression beyond that floor;
+the host is shared, so small differences remain within run-to-run spread.
+
+| GPU | Order | Output | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 2048 | allocated | 32.00 MiB | 16.01 MiB | 488.5 µs | 490.4 µs |
+| RTX 4090 | 2048 | preallocated | 16.00 MiB | 0.01 MiB | 487.5 µs | 489.6 µs |
+| RTX 4090 | 4096 | allocated | 128.00 MiB | 64.02 MiB | 1920.2 µs | 1929.7 µs |
+| RTX 4090 | 4096 | preallocated | 64.00 MiB | 0.02 MiB | 1914.3 µs | 1924.7 µs |
+| RTX 4090 | 8192 | allocated | 512.00 MiB | 256.03 MiB | 13290.5 µs | 13500.3 µs |
+| RTX 4090 | 8192 | preallocated | 256.00 MiB | 0.03 MiB | 13315.4 µs | 13440.3 µs |
+| RTX 5090 | 2048 | allocated | 32.00 MiB | 16.01 MiB | 411.7 µs | 414.6 µs |
+| RTX 5090 | 2048 | preallocated | 16.00 MiB | 0.01 MiB | 410.7 µs | 414.7 µs |
+| RTX 5090 | 4096 | allocated | 128.00 MiB | 64.02 MiB | 1474.6 µs | 1479.0 µs |
+| RTX 5090 | 4096 | preallocated | 64.00 MiB | 0.02 MiB | 1474.5 µs | 1474.5 µs |
+| RTX 5090 | 8192 | allocated | 512.00 MiB | 256.03 MiB | 10237.7 µs | 10247.4 µs |
+| RTX 5090 | 8192 | preallocated | 256.00 MiB | 0.03 MiB | 10271.6 µs | 10468.8 µs |
+
+When the factor is its own output (`out=factor`), the same peak drop applies:
+at order 8192 the call goes from a 256 MiB workspace to the 0.03 MiB diagonal
+vector.  The in-place path is bitwise identical to the fallback path, and the
+base kernel and this revision produced bitwise-identical outputs for orders
+144, 176, 256, 1024, and 2048 in the A/B run.
+
+Regression tests in `tests/test_gpu_cholesky_inverse.py` assert the bounded
+peak for allocated, preallocated and aliased outputs, and that the in-place
+and fallback Gram paths are bitwise equal for lower and upper layouts.
 
 ### Feature-axis norm fallbacks and CPU exceptional rows
 
