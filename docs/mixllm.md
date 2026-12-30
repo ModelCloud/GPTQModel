@@ -16,6 +16,8 @@ portable Torch forward. The released checkpoints use a separate format.
     `S_c = mean_d |u_d + u_d^2 / 2|`, `u_d = g_d^T delta_c`.
    Combine all calls to a shared projection within a sequence before applying
    the nonlinear score. A sequence that bypasses a projection contributes zero.
+   Excluded target IDs are masked in the loss. Earlier positions still contribute
+   to the gradient when later retained predictions depend on them.
 2. Rank all output rows globally (stable descending order; ties resolve by
    module order and row index) and promote `high_percent` of them to 8-bit.
 3. Quantize high rows with symmetric 8-bit group-128 grids. Quantize remaining

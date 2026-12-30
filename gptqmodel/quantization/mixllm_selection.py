@@ -205,10 +205,8 @@ def collect_mixllm_scores(
                     shifted = logits[:, :-1, :].float()
                     labels = tokens[1:].to(device)
                     if keep_rows is not None:
-                        # Shifted logits at positions 0..L-2 predict targets
-                        # tokens[1..L-1], so exclusion is keyed on target
-                        # positions. The same mask selects the matching input
-                        # rows after dropping the final (unpredicted) position.
+                        # Mask targets only. Earlier positions can still contribute
+                        # to retained losses through causal attention.
                         shifted = shifted[:, keep_rows, :]
                         labels = labels[keep_rows]
                     loss = F.cross_entropy(
@@ -226,13 +224,6 @@ def collect_mixllm_scores(
                                 continue
                             x = input_tensor.reshape(-1, input_tensor.shape[-1]).to(torch.float64)
                             g = output_gradient.reshape(-1, output_gradient.shape[-1]).to(torch.float64)
-                            if keep_rows is not None:
-                                if x.shape[0] != keep_rows.numel() + 1:
-                                    raise MixLLMGradientError(
-                                        f"MixLLM cannot align token exclusions for `{name}`."
-                                    )
-                                x = x[:-1][keep_rows]
-                                g = g[:-1][keep_rows]
                             weight_grad = g.transpose(0, 1) @ x
                             delta = deltas[name].to(device=device)
                             u = (weight_grad * delta).sum(dim=1)

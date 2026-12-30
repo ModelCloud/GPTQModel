@@ -207,7 +207,7 @@ def test_collector_salience_matches_independent_autograd():
         def forward(self, input_ids, use_cache=False):
             del use_cache
             h = self.proj(self.emb(input_ids))
-            return SimpleNamespace(logits=self.head(h))
+            return SimpleNamespace(logits=self.head(h.cumsum(dim=1)))
 
     torch.manual_seed(3)
     model = ToyLM()
@@ -220,7 +220,7 @@ def test_collector_salience_matches_independent_autograd():
     )
     # Independent oracle: one shifted cross-entropy backward pass.
     emb = model.emb(ids).detach().requires_grad_(True)
-    logits = model.head(model.proj(emb))
+    logits = model.head(model.proj(emb).cumsum(dim=1))
     loss = F.cross_entropy(
         logits[:, :-1, :].reshape(-1, 7),
         ids[:, 1:].reshape(-1),
@@ -231,8 +231,8 @@ def test_collector_salience_matches_independent_autograd():
     expected = (u + 0.5 * u.square()).abs().to(torch.float32)
     torch.testing.assert_close(scores["proj"], expected, rtol=1e-5, atol=1e-6)
 
-    # Excluded token IDs filter shifted target positions (tokens[1:]) and the
-    # corresponding input rows (tokens[:-1]), not the final input row.
+    # The prefix sum lets the retained target 5 depend on the projection
+    # at the position predicting the excluded target 4.
     scores_masked = collect_mixllm_scores(
         model, {"proj": model.proj},
         [{"input_ids": ids}], device="cpu",
@@ -240,7 +240,7 @@ def test_collector_salience_matches_independent_autograd():
         exclude_token_ids=(4,),
     )
     emb = model.emb(ids).detach().requires_grad_(True)
-    logits = model.head(model.proj(emb))
+    logits = model.head(model.proj(emb).cumsum(dim=1))
     keep = ids[0, 1:] != 4
     loss_masked = F.cross_entropy(
         logits[:, :-1, :][:, keep, :].reshape(-1, 7),
