@@ -16,6 +16,8 @@ import torch
 #: AWQ's activation-aware scale search scores this many ratios in ``[0, 1)``.
 AWQ_SCALE_GRID = 20
 _AWQ_WEIGHT_STAT_TILE_ELEMENTS = 2 * 1024 * 1024
+_AWQ_REPLAY_TILE_ELEMENTS = 1024 * 1024
+_AWQ_ACTIVATION_WIDE_TILE_ELEMENTS = 1024 * 1024
 
 
 class ScaleSearchError(ValueError):
@@ -53,18 +55,34 @@ def activation_mean(x: torch.Tensor, chunk_rows: int) -> torch.Tensor:
     chunk_rows = max(min(chunk_rows, num_rows), 1)
 
     x_sum = torch.zeros(num_channels, dtype=torch.float32, device=x.device)
+    # CUDA's L1 vector norm consumes a bounded reduction workspace instead of
+    # materializing ``|x|`` for the whole chunk. Its L1 result is bitwise equal
+    # to ``x.abs().sum(dim=0, dtype=float32)`` on CUDA; CPU keeps the exact
+    # existing reduction because its vector norm uses a different summation.
+    use_cuda_norm = x.device.type == "cuda"
     for start in range(0, num_rows, chunk_rows):
         end = min(start + chunk_rows, num_rows)
-        x_sum += x_flat[start:end].abs().sum(dim=0, dtype=torch.float32)
+        chunk = x_flat[start:end]
+        if use_cuda_norm:
+            x_sum.add_(torch.linalg.vector_norm(chunk, ord=1, dim=0, dtype=torch.float32))
+        else:
+            x_sum += chunk.abs().sum(dim=0, dtype=torch.float32)
 
     if x.dtype in (torch.bfloat16, torch.float32) and bool(torch.isinf(x_sum).any()):
         # Finite magnitudes can overflow their FP32 sum while the mean is
         # representable. Retry in wider arithmetic with the same byte budget.
-        wide_rows = max(chunk_rows // 2, 1)
+        wide_rows = (
+            max(_AWQ_ACTIVATION_WIDE_TILE_ELEMENTS // num_channels, 1)
+            if use_cuda_norm
+            else max(chunk_rows // 2, 1)
+        )
         sum_device = "cpu" if x.device.type == "mps" else x.device
         wide_sum = torch.zeros(num_channels, dtype=torch.float64, device=sum_device)
         for rows in x_flat.split(wide_rows):
-            wide_sum.add_(wide_float64(rows).abs_().sum(dim=0))
+            if use_cuda_norm:
+                wide_sum.add_(rows.to(torch.float64).abs_().sum(dim=0))
+            else:
+                wide_sum.add_(wide_float64(rows).abs_().sum(dim=0))
         return wide_sum.div_(num_rows).to(device=x.device, dtype=x.dtype)
 
     return (x_sum / num_rows).to(x.dtype)
@@ -85,13 +103,15 @@ def weight_mean(
     if len(group_sizes) != len(weights):
         raise ValueError("Expected one AWQ group size per linear layer.")
 
-    # On CUDA the complete dim-0 reduction can allocate more scratch than
-    # the normalized matrix itself. Tile same-device half-precision groups,
-    # and sum their exact FP32 normalized values in FP64 before the final cast.
+    # The complete dim-0 reduction can allocate scratch proportional to the
+    # normalized matrix, and FP32 inputs otherwise copy the whole matrix just
+    # to take magnitudes. Tile same-device floating-point groups and sum their
+    # exact FP32 normalized values in FP64 before the final cast.
     bounded = (
-        first_weight.device.type == "cuda"
+        first_weight.device.type in ("cpu", "cuda")
         and all(
-            weight.device == first_weight.device and weight.dtype in (torch.float16, torch.bfloat16)
+            weight.device == first_weight.device
+            and weight.dtype in (torch.float16, torch.bfloat16, torch.float32)
             for weight in weights
         )
         and any(weight.numel() > _AWQ_WEIGHT_STAT_TILE_ELEMENTS for weight in weights)
@@ -233,10 +253,39 @@ def replay_mse(pairs: Iterable[tuple[torch.Tensor, torch.Tensor]], *, device, de
             total_elements += diff.numel()
             continue
         dtype = torch.float32 if ref_chunk.dtype == int_w_output.dtype == torch.float16 else torch.float64
-        diff = ref_chunk.to(dtype=dtype, copy=True)
-        chunk_sq = diff.sub_(int_w_output).square_().sum().double()
-        sq_sum = chunk_sq if sq_sum is None else sq_sum + chunk_sq
-        total_elements += diff.numel()
+        if ref_chunk.shape != int_w_output.shape or ref_chunk.numel() <= _AWQ_REPLAY_TILE_ELEMENTS:
+            tiles = ((ref_chunk, int_w_output),)
+        elif ref_chunk.is_contiguous() and int_w_output.is_contiguous():
+            ref_flat = ref_chunk.view(-1)
+            out_flat = int_w_output.view(-1)
+            tiles = (
+                (
+                    ref_flat[start : start + _AWQ_REPLAY_TILE_ELEMENTS],
+                    out_flat[start : start + _AWQ_REPLAY_TILE_ELEMENTS],
+                )
+                for start in range(0, ref_flat.numel(), _AWQ_REPLAY_TILE_ELEMENTS)
+            )
+        else:
+            leading = ref_chunk.shape[0]
+            row_elements = ref_chunk.numel() // max(leading, 1)
+            if leading and row_elements <= _AWQ_REPLAY_TILE_ELEMENTS:
+                tile_rows = max(1, _AWQ_REPLAY_TILE_ELEMENTS // row_elements)
+                tiles = (
+                    (
+                        ref_chunk[start : start + tile_rows].reshape(-1),
+                        int_w_output[start : start + tile_rows].reshape(-1),
+                    )
+                    for start in range(0, leading, tile_rows)
+                )
+            else:
+                # Broadcast or unusually strided operands keep the original
+                # single-expression path; normal replay chunks are contiguous.
+                tiles = ((ref_chunk, int_w_output),)
+        for ref_tile, out_tile in tiles:
+            diff = ref_tile.to(dtype=dtype, copy=True)
+            tile_sq = diff.sub_(out_tile).square_().sum().double()
+            sq_sum = tile_sq if sq_sum is None else sq_sum + tile_sq
+            total_elements += diff.numel()
     if host_reduction:
         total = host_sq_sum + (float(sq_sum.item()) if sq_sum is not None else 0.0)
         return torch.tensor(total, dtype=torch.float64) / torch.tensor(

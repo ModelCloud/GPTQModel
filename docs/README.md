@@ -282,6 +282,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [OSTQuant training and fusion scratch](kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)
 - [AWQ packing, affine rounding and repack scratch](kernel-scratch-lifecycle.md#awq-packing-affine-rounding-and-repack-scratch)
+- [AWQ search replay and statistics scratch](kernel-scratch-lifecycle.md#awq-search-replay-and-statistics-scratch)
 - [GPTQ fallback and embedding quantization scratch](kernel-scratch-lifecycle.md#gptq-fallback-and-embedding-quantization-scratch)
 - [RTN row-streamed quantization scratch](kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch)
 - [ResComp original-weight snapshot](kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot)

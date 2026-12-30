@@ -10702,6 +10702,131 @@ The regressions are in
 The benchmark is
 [scripts/bench_awq_utils_memory.py](../scripts/bench_awq_utils_memory.py).
 
+## AWQ search replay and statistics scratch
+
+AWQ scale search previously had three transient scratch paths whose size
+followed the captured or replayed chunk instead of a fixed tile:
+
+- `activation_mean` built a full chunk-wide `|x|` plane on CUDA. For a 32,768 ×
+  4,096 FP16 capture that plane was 256 MiB; FP32 doubled it.
+- `weight_mean` only tiled same-device FP16/BF16 CUDA groups. FP32 weights, and
+  CPU groups, still copied the complete normalized weight before reducing it.
+- `replay_mse` widened the complete replay chunk to FP64 for BF16 and FP32
+  (or FP32 for FP16). A 1 GiB replay budget could therefore create a 4 GiB
+  scoring plane.
+
+The bounded flow uses a CUDA L1 vector norm for activation statistics, tiles
+`weight_mean` for FP16/BF16/FP32 on CPU and CUDA, and scores each replay chunk
+in one-million-element tiles. The CUDA L1 norm is bitwise equal to the old
+`abs().sum(dim=0)` result; CPU keeps the old activation reduction because its
+L1 norm uses a different summation. The FP64 overflow retry for extreme BF16 or
+FP32 activation sums also uses one-million-element tiles.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: chunk-wide AWQ search scratch"]
+        X0["captured x chunk"] --> A0["abs(x): full chunk plane"]
+        A0 --> S0["sum FP32 over rows"]
+        W0["FP32 weight"] --> WN0["copy full normalized matrix"]
+        WN0 --> WS0["sum dim 0 in FP32"]
+        R0["reference + replay chunk"] --> D0["widen full chunk to FP64"]
+        D0 --> L0["subtract, square, sum"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded AWQ search scratch"]
+        X1["captured x chunk"] --> V1["CUDA L1 vector norm<br/>bounded reduction workspace"]
+        X1 --> F1["FP32 sum overflow?"]
+        F1 -- yes --> T1["1M-element FP64 row tiles"]
+        T1 --> F1S["FP64 channel sum"]
+        V1 --> F1S
+        W1["large FP32 or FP16/BF16 weight"] --> WT1["2M-element row tile"]
+        WT1 --> WF1["normalize FP32; sum FP64"]
+        WF1 --> WN1{"more rows?"}
+        WN1 -- yes --> WT1
+        WN1 -- no --> WRES["divide and cast"]
+        R1["reference + replay chunk"] --> RT1["1M-element tile"]
+        RT1 --> RD1["widen FP64 or FP32; subtract, square, sum"]
+        RD1 --> RA1["accumulate FP64 scalar"]
+        RA1 --> RN1{"more tiles?"}
+        RN1 -- yes --> RT1
+        RN1 -- no --> RRES["divide by max elements, floor"]
+    end
+```
+
+| Operation | Before | After |
+| --- | --- | --- |
+| `activation_mean` on CUDA | Materializes the full chunk `abs(x)` (up to the chunk budget) | `torch.linalg.vector_norm(ord=1)` with a bounded workspace; FP64 retry tiles at 1M elements |
+| `activation_mean` on CPU | Chunk-wide `abs(x)` | Unchanged exact reduction |
+| `weight_mean` FP32 on CUDA | Copies and normalizes the complete matrix | 2M-element row tiles, FP64 channel accumulation |
+| `weight_mean` FP16/BF16 on CPU | Full-matrix FP32 copy | 2M-element row tiles, FP64 channel accumulation |
+| `replay_mse` | Widens the complete replay chunk (up to 4x its bytes) | 1M-element tiles; FP64 scalar accumulator across tiles |
+| Search selection | Full-chunk reduction | Same candidates, first-minimum tie rule, and FP64 oracle tolerance |
+
+Measured on 2026-12-30 on a shared host with an idle RTX 4090 (SM89),
+`torch 2.15.0+cu132`, load average 13-29, CPU thread count 8. Commands were run
+on the base and candidate trees:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_memory.py --device cuda:0 --warmup 1 --iters 3
+PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_search_memory.py --device cpu --warmup 1 --iters 3 --threads 8
+```
+
+CUDA, columns=4096, capture rows=32768, weight rows=16384, replay rows=43690
+(peak delta in MiB, median latency in ms):
+
+| Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| `activation_mean` FP16 | 352.03 | 96.03 | 0.874 | 0.306 |
+| `activation_mean` FP32 | 608.03 | 96.03 | 1.744 | 0.599 |
+| `weight_mean` FP32 | 352.03 | 24.06 | 2.304 | 2.043 |
+| `weight_mean` FP16 (control) | 24.06 | 24.06 | 1.949 | 1.949 |
+| `replay_mse` FP16 | 682.66 | 8.00 | 5.309 | 4.346 |
+| `replay_mse` BF16 | 1366.01 | 16.00 | 9.934 | 5.588 |
+| `replay_mse` FP32 | 1366.01 | 16.00 | 11.263 | 5.599 |
+
+CPU, columns=1024, capture rows=32768, weight rows=16384, replay rows=4096
+(peak delta in MiB, median latency in ms):
+
+| Operation | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| `activation_mean` FP16 | 64.01 | 64.01 | 35.503 | 39.163 |
+| `activation_mean` FP32 | 128.01 | 128.01 | 23.356 | 25.816 |
+| `weight_mean` FP32 | 64.50 | 8.07 | 12.601 | 7.412 |
+| `weight_mean` FP16 | 64.50 | 8.07 | 12.377 | 6.608 |
+| `replay_mse` FP16 | 16.00 | 8.00 | 6.798 | 0.323 |
+| `replay_mse` BF16 | 32.00 | 16.00 | 11.921 | 0.461 |
+| `replay_mse` FP32 | 32.00 | 16.00 | 12.383 | 0.465 |
+
+The `weight_mean` FP16 CUDA control is unchanged because it was already tiled
+at the same 2M-element budget. CPU activation statistics intentionally retain
+the previous reduction; the slight latency differences are shared-host noise.
+
+Contracts:
+
+- `activation_mean` keeps its output dtype, device and chunk-boundary
+  semantics. CUDA L1 norm matches the old FP32 reduction bitwise on the tested
+  FP16/BF16/FP32, non-contiguous and extreme-value fixtures.
+- `weight_mean` tiles FP16, BF16 and FP32 weights on CPU and CUDA at
+  `_AWQ_WEIGHT_STAT_TILE_ELEMENTS` (2M elements), accumulates channel sums in
+  FP64, and casts the completed mean back to the first member's dtype.
+- `replay_mse` tiles contiguous replay chunks at
+  `_AWQ_REPLAY_TILE_ELEMENTS` (1M elements); non-contiguous inputs are tiled by
+  leading rows when one row fits. FP16 scores use FP32 subtraction/squaring and
+  an FP64 scalar accumulator; BF16 and FP32 use FP64 operands. MPS retains its
+  host-accumulated FP32 path.
+- No scratch is cached between calls and no persistent dequantized or dense
+  weight copy is introduced.
+
+The regression tests are in
+[tests/test_awq_search_scratch.py](../tests/test_awq_search_scratch.py) and the
+benchmark is
+[scripts/bench_awq_search_memory.py](../scripts/bench_awq_search_memory.py).
+
 ## EXL3 held-out scoring scratch
 
 `BestOf` scores each candidate with `held_out_error(weight, quantized,
