@@ -8,6 +8,7 @@ from torch import nn
 from gptqmodel import GPTQConfig, IterativeGPTQConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, GPTQ
+from gptqmodel.quantization import iterative_gptq as iq
 from gptqmodel.quantization.iterative_gptq import (
     IterativeGPTQ,
     _export_grid,
@@ -85,7 +86,20 @@ def test_reencode_reflected_grid_group_order_and_ties(bits):
     assert len(factors) == 1
 
 
-def test_rounded_tie_rejected_and_negative_step_accepted():
+@pytest.mark.parametrize("one_ulp_lower", [False, True])
+def test_rounded_tie_rejected_and_negative_step_accepted(monkeypatch, one_ulp_lower):
+    score = iq._row_loss
+    calls = 0
+
+    def observed(*args):
+        nonlocal calls
+        loss = score(*args)
+        calls += 1
+        if one_ulp_lower and calls == 2:
+            loss[1] = torch.nextafter(loss[1], torch.zeros_like(loss[1]))
+        return loss
+
+    monkeypatch.setattr(iq, "_row_loss", observed)
     cfg = GPTQConfig(bits=3, group_size=128, iterative_gptq=IterativeGPTQConfig(1))
     initial = torch.ones(2, 128)
     initial[0, 0] = -4
@@ -96,6 +110,7 @@ def test_rounded_tie_rejected_and_negative_step_accepted():
         initial, torch.ones(2, 1), cfg, 128, {}, stats,
     )
     assert stats == {"tried": [2], "accepted": [1]}
+    assert calls == 2
     assert torch.equal(out[0], weight[0]) and torch.equal(out[1], initial[1])
     assert steps[:, 0].tolist() == [0.5, 1.0]
     assert zeros[:, 0].tolist() == [3, 4]
@@ -109,6 +124,64 @@ def _solve(layer, x, bits, option):
     result = task.quantize()
     assert task.take_replay_pack().replay is result[0]
     return result, getattr(task, "iterative_gptq_diagnostics", None)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("mode", ["mirror", "symmetric"])
+def test_refinement_retries_only_uncommitted_rows(monkeypatch, device, mode):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    gen = torch.Generator().manual_seed(17)
+    x = torch.randn(384, 256, generator=gen)
+    x[:, 128:] += x[:, :128] * 0.25
+    x = x.to(device)
+    layer = nn.Linear(256, 320, bias=False, device=device)
+    layer.weight.data.copy_(torch.randn(320, 256, generator=gen) / 16)
+    source = layer.weight.detach().clone()
+    option = IterativeGPTQConfig(max_rounds=3, export_mode=mode)
+    refine = iq._refine_rows
+    batches = []
+    failure = None
+
+    def observed(w, *args):
+        batches.append(len(w))
+        result = refine(w, *args)
+        if failure and len(batches) == 2:
+            # The solver already mutated its row diagnostics. Nothing from
+            # this batch should be committed twice.
+            raise failure("injected failure after refinement")
+        return result
+
+    monkeypatch.setattr(iq, "_refine_rows", observed)
+    # Expose a synthetic device budget on CPU as well, without mocking Torch.
+    monkeypatch.setattr(iq, "_cuda_workspace_bytes", lambda device: 1 << 30)
+    reference, expected_stats = _solve(layer, x, 3, option)
+    assert batches == [320]
+    assert expected_stats["tried"][0] == 320 and expected_stats["tried"][1] > 0
+    batches.clear()
+    budget = 128 * (64 * 256 + 32 * 2**2)
+    monkeypatch.setattr(iq, "_cuda_workspace_bytes", lambda device: budget)
+    failure = torch.OutOfMemoryError
+    actual, stats = _solve(layer, x, 3, option)
+    assert batches == [128, 128, 64, 64, 64]
+    assert stats == expected_stats
+    for got, expected in zip(actual[:4], reference[:4]):
+        assert torch.equal(got, expected)
+    error = actual[0].double() - source.double()
+    assert actual[5] == pytest.approx((x.double() @ error.T).square().sum().item() / len(x), rel=1e-6)
+    assert torch.equal(layer.weight, source)
+
+    batches.clear()
+    failure = RuntimeError
+    with pytest.raises(RuntimeError, match="injected failure"):
+        _solve(layer, x, 3, option)
+    assert batches == [128, 128]
+    batches.clear()
+    failure = torch.OutOfMemoryError
+    monkeypatch.setattr(iq, "_cuda_workspace_bytes", lambda device: 0)
+    with pytest.raises(torch.OutOfMemoryError, match="injected failure"):
+        _solve(layer, x, 3, option)
+    assert batches == [1, 1]
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

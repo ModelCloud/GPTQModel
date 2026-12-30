@@ -16,12 +16,21 @@ from torch import nn
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
 from .gar import compute_global_perm, compute_local_perms
-from .gptq import GPTQ
+from .gptq import GPTQ, _is_memory_allocation_failure
 from .quantizer import SCALE_STORAGE_FLOOR, WeightGrid
 
 
 _GROUP = 128
-_ROWS = 256
+_CPU_ROWS = 256
+
+
+def _cuda_workspace_bytes(device):
+    """Budget half the currently free and potentially reusable bytes for row scratch."""
+    if device.type != "cuda":
+        return None
+    free, _ = torch.cuda.mem_get_info(device)
+    cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return (free + max(0, cached)) // 2
 
 
 def _bounded_solve(matrix, rhs, previous, limit):
@@ -207,7 +216,12 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
         )
         fit = _fit_scales(proposal, old_steps, gram, weight_gram[active], midpoint)
         loss = _row_loss(target[active], gram, proposal, fit)
-        accept = loss < current[active]
+        # Shrinking the active set can change GEMM rounding by an ulp.
+        # An identical stored candidate cannot improve the objective.
+        changed = (fit != old_steps).any(dim=1)
+        if attempt:
+            changed |= (proposal != old_codes).any(dim=(1, 2))
+        accept = changed & (loss < current[active])
         selected = active[accept]
         codes[selected] = proposal[accept]
         steps[selected] = fit[accept]
@@ -289,14 +303,30 @@ class IterativeGPTQ(GPTQ):
         exported_zeros = torch.empty_like(refined)
         loss = gram.new_zeros(())
         factors = {}
-        for i in range(0, self.rows, _ROWS):
-            rows = slice(i, i + _ROWS)
-            output[rows], refined[rows], exported_zeros[rows], error = _refine_rows(
-                weight[rows], hessian, gram, safe_move_to(initial[rows], device),
-                safe_move_to(scales[rows], device, dtype=torch.float32),
-                self.qcfg, samples, factors, self.iterative_gptq_diagnostics,
-            )
+        budget = _cuda_workspace_bytes(device)
+        # Approximate live row vectors and FP64 group systems, including solve scratch.
+        row_bytes = 64 * self.columns + 32 * (self.columns // _GROUP) ** 2
+        batch = _CPU_ROWS if budget is None else max(1, budget // row_bytes)
+        start_row = 0
+        while start_row < self.rows:
+            count = min(batch, self.rows - start_row)
+            rows = slice(start_row, start_row + count)
+            # Only successful slices contribute to the histogram or the loss.
+            stats = {key: values.copy() for key, values in self.iterative_gptq_diagnostics.items()}
+            try:
+                output[rows], refined[rows], exported_zeros[rows], error = _refine_rows(
+                    weight[rows], hessian, gram, safe_move_to(initial[rows], device),
+                    safe_move_to(scales[rows], device, dtype=torch.float32),
+                    self.qcfg, samples, factors, stats,
+                )
+            except RuntimeError as exc:
+                if budget is None or count == 1 or not _is_memory_allocation_failure(exc):
+                    raise
+                batch = count // 2
+                continue
+            self.iterative_gptq_diagnostics = stats
             loss += error
+            start_row += count
         replay = self.finalize_replay_pack(output).replay
         return (
             safe_move_to(replay, self.module.weight.device), refined, exported_zeros, g_idx,

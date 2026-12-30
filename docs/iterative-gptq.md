@@ -81,7 +81,7 @@ flowchart TD
     A --> B{Refinement enabled and calibrated?}
     B -->|No| P[Use original GPTQ handoff]
     B -->|Yes| F[_fit_scales and round to FP16]
-    F --> D{Strictly lower _row_loss?}
+    F --> D{Changed grid and strictly lower _row_loss?}
     D -->|No| E[Stop and keep best exportable row]
     D -->|Yes| U[Update signed row in _refine_rows]
     U -->|symmetric| S[_symmetric_candidate]
@@ -108,6 +108,46 @@ For FP16 steps and G128 the unpadded storage per weight is
 `bits + (bits + 16) / 128` bits plus the shared group indices.
 There is no additional sign tensor or inference-time solver.
 Check the selected backend on the target hardware before comparing latency.
+
+### Output-row scheduling
+
+The initial GPTQ pass runs once. In `4f1e364f0`, each 256-row slice
+ran its own loop to completion. CUDA now tries all output rows of a
+projection together when the estimated workspace fits. Each row still
+stops independently and each scale still covers 128 input columns.
+
+After allocating shared buffers, `_cuda_workspace_bytes` budgets half the
+driver's free bytes plus half the unused PyTorch reservation on the
+projection's device. For input width `d` and `m = d / 128` groups, allow
+`64*d + 32*m*m` bytes per row for live vectors and FP64 system scratch.
+This is a heuristic. Concurrent allocations and fragmentation can change
+the usable space. CPU slices retain the 256-row limit.
+
+```mermaid
+flowchart TD
+    A[GPTQ warm start and shared buffers] --> B[_cuda_workspace_bytes]
+    B -->|CUDA| C[Fit as many rows as the estimate allows]
+    B -->|CPU| D[Up to 256 rows]
+    C --> E[_refine_rows with private counters]
+    D --> E
+    E -->|Success| F[Commit rows and counters once]
+    E -->|Failure| G{CUDA allocation failure with multiple rows?}
+    G -->|Yes| H[Halve count and restart at first unfinished row]
+    H --> E
+    G -->|No| X[Propagate original error]
+    F -->|Rows left| E
+    F -->|Complete| P[finalize_replay_pack]
+    classDef reject fill:#fde2e2,stroke:#982020,color:#461313
+    class X reject
+```
+
+On an allocation failure during refinement, retry only the unfinished
+rows from the original GPTQ solution and keep the smaller batch limit.
+A single-row failure, a failure to allocate shared buffers or a numerical
+error propagates to the caller. The retry never changes damping, the round
+limit or the storage policy. A proposal with the same integer codes and
+FP16-rounded scales stops the row even if changing the batch dimension
+shifts the FP64 loss by a rounding unit.
 
 ## Verification
 
