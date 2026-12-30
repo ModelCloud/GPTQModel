@@ -17,6 +17,7 @@ import torch
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT
+from ...quantization.paro.modules.dequant import paro_dequantize as paro_dequantize_triton
 from ...utils import has_gil_disabled
 from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
@@ -70,14 +71,12 @@ def paro_triton_wide_chunk_rows(
 # shipped kernel on every host; ``validate_once`` then reports it unavailable.
 try:
     from ...quantization.paro.modules.triton.gemm import (
-        paro_dequantize_triton,
         paro_gemm_triton_decode,
         paro_gemm_triton_prefill,
     )
 except ModuleNotFoundError as exc:  # pragma: no cover - exercised without Triton
     if (exc.name or "").partition(".")[0] != "triton":
         raise
-    paro_dequantize_triton = None
     paro_gemm_triton_decode = None
     paro_gemm_triton_prefill = None
 
@@ -578,7 +577,7 @@ class ParoTritonLinear(ParoLinear):
         original_shape = x.shape[:-1] + (self.out_features,)
         if self.input_rows(x) == 0:
             # Do not autotune or launch Triton plans for a zero-row matrix.
-            # The Triton dequantizer does not differentiate ``scales``, matching
+            # The packed dequantizer does not differentiate ``scales``, matching
             # the non-empty path; keep the remaining trainable operands alive.
             return self.empty_linear_output(
                 x,

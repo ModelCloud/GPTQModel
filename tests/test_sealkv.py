@@ -2472,6 +2472,40 @@ def test_cuda_per_token_value_scale_fit_keeps_codes_and_lowers_error():
     assert fitted_error < plain_error * 0.995
 
 
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_cuda_fit_scale_respects_arena_rows(width, bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _unpack_codes
+
+    if sealkv_cuda.driver is None:
+        pytest.skip("requires native CUDA")
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        payload = torch.randint(256, (10, width * bits // 8), device="cuda", dtype=torch.uint8)
+        payload[2].zero_()
+        book = torch.randn(1024, device="cuda").sign()
+        book[0] = 0
+        symbols = _unpack_codes(payload[2:9], bits, width)
+        windows = sum(symbols.roll(-i, -1) << (bits * i) for i in range((10 + bits - 1) // bits))
+        values = book[windows & 1023]
+        factors = torch.arange(-2, 5, device="cuda", dtype=torch.float32).view(-1, 1)
+        normalized = values * factors
+        expected = torch.ones(10, device="cuda", dtype=torch.bfloat16)
+        expected[2:9] = torch.where(values.square().sum(1) > 0, factors.flatten().clamp_min(0), 1)
+        for driver in (sealkv_cuda.driver, None):
+            monkeypatch.setattr(sealkv_cuda, "driver", driver)
+            cache = [None] * 5
+            scale = torch.ones_like(expected)
+            for _ in range(2):
+                scale.fill_(1)
+                sealkv_cuda._fit_scale(
+                    normalized, payload, book, scale, bits, width, 7, 2, payload.device.index, stream.cuda_stream, cache,
+                )
+                torch.testing.assert_close(scale, expected, rtol=0, atol=0)
+
+
 def test_value_contrast_rejects_unknown_value_scale_mode():
     with pytest.raises(ValueError, match="value_scales"):
         SealKVConfig.value_contrast_rate2(value_scales="eight-token")

@@ -232,9 +232,9 @@ class Inkling2LoopPackedExpertLinear(nn.Linear):
         return self._materialize_dense_weight()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available
+        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available_for
 
-        if scaled_wxa16_available(x.device):
+        if scaled_wxa16_available_for(x):
             if self.fmt == "nvfp4":
                 return nvfp4_w4a16_linear(
                     x,
@@ -357,9 +357,9 @@ class Inkling2LoopPackedExperts(nn.Module):
         return amax[expert_idx].float() / outer.float().reshape(())
 
     def _matmul(self, x: torch.Tensor, weight, scales, global_scale=None) -> torch.Tensor:
-        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available
+        from ....utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear, scaled_wxa16_available_for
 
-        if scaled_wxa16_available(x.device):
+        if scaled_wxa16_available_for(x):
             if self.fmt == "nvfp4":
                 return nvfp4_w4a16_linear(x, weight, scales, global_scale)
             return mxfp8_w8a16_linear(x, weight, scales)

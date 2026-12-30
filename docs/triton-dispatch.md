@@ -3,6 +3,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # GPTQ Triton decode and small-M dispatch
 
+For single-iteration evaluation on NVIDIA SM80+, TorchLinear decodes continuous INT3 weights and zero points with CUDA. The decoder reads three INT32 words per 32 codes, including the two codes that span words. It respects the range-checked output dtype. Planar layouts, training and scale gradients bypass this kernel. When Triton is enabled, FP32 outputs above 16,777,216 elements keep the Triton path because the 4096 × 11008 benchmark showed no consistent CUDA gain.
+
 On Intel XPU, backend selection verifies the installed Triton runtime by decoding a 32 × 32 INT4 matrix on the current device. The probe checks every output against the expected value and caches the result per device. It uses fixed inputs so validation leaves the model RNG unchanged.
 
 GPTQ inference has two fused Triton kernels for the shapes where a full
