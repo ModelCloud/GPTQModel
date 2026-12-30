@@ -91,8 +91,8 @@ class BloomQModel(BaseQModel):
             return x, kwargs
 
         batch_size, seq_len = x.shape[:2]
-        num_heads = getattr(module, "num_heads", None)
-        if not isinstance(num_heads, int) or num_heads < 1:
+        attn_heads = getattr(module, "attn_heads", None)
+        if not isinstance(attn_heads, int) or attn_heads < 1:
             raise NotImplementedError("Bloom AWQ replay requires an explicit attention head count")
         mask = kwargs.get("attention_mask")
         if (
@@ -106,7 +106,7 @@ class BloomQModel(BaseQModel):
         position_ids = kwargs.get("position_ids")
         if not torch.is_tensor(position_ids):
             position_ids = kwargs.get("_awq_rotary_position_ids")
-        expected_shape = (batch_size * num_heads, 1, seq_len)
+        expected_shape = (batch_size * attn_heads, 1, seq_len)
         if torch.is_tensor(position_ids):
             positions = position_ids
             if positions.dim() == 1:
@@ -119,7 +119,7 @@ class BloomQModel(BaseQModel):
                 if positions.shape[0] == 1 and batch_size > 1:
                     positions = positions.expand(batch_size, -1)
                 kwargs["alibi"] = self._awq_rebuild_alibi(
-                    alibi, positions, num_heads, x.dtype, x.device,
+                    alibi, positions, attn_heads, x.dtype, x.device,
                 )
                 return x, kwargs
         if not torch.is_tensor(alibi) or alibi.shape != expected_shape:
@@ -132,7 +132,7 @@ class BloomQModel(BaseQModel):
         return x, kwargs
 
     @staticmethod
-    def _awq_rebuild_alibi(alibi, position_ids, num_heads, dtype, device):
+    def _awq_rebuild_alibi(alibi, position_ids, attn_heads, dtype, device):
         """Rebuild ALiBi for packed rows from their real positions.
 
         ``build_alibi_tensor`` is ``slope * position`` per key and is
@@ -142,22 +142,22 @@ class BloomQModel(BaseQModel):
 
         from ..ports.native.bloom.modeling_bloom import _get_alibi_slopes
 
-        slopes = _get_alibi_slopes(num_heads, device)
+        slopes = _get_alibi_slopes(attn_heads, device)
         # `build_alibi_tensor` multiplies fp32 slopes by the integer position
         # and only then casts to the activation dtype; match that order so the
         # rebuilt tensor is bit-identical to the captured one.
         slopes = slopes.to(device=device, dtype=torch.float32)
         positions = position_ids.to(device=device, dtype=torch.float32)
         batch = int(positions.shape[0])
-        packed = slopes.view(1, num_heads, 1, 1) * positions.view(batch, 1, 1, -1)
-        return packed.reshape(batch * num_heads, 1, int(positions.shape[-1])).to(dtype)
+        packed = slopes.view(1, attn_heads, 1, 1) * positions.view(batch, 1, 1, -1)
+        return packed.reshape(batch * attn_heads, 1, int(positions.shape[-1])).to(dtype)
 
     def awq_module_replay_chunk_kwargs(self, module, module_kwargs, *, start, length, full_batch_size):
         alibi = module_kwargs.get("alibi")
         if not torch.is_tensor(alibi) or "alibi" not in inspect.signature(module.forward).parameters:
             return {}
-        num_heads = alibi.shape[0] // full_batch_size
-        return {"alibi": alibi[start * num_heads : (start + length) * num_heads]}
+        attn_heads = alibi.shape[0] // full_batch_size
+        return {"alibi": alibi[start * attn_heads : (start + length) * attn_heads]}
 
 
 __all__ = ["BloomQModel"]

@@ -59,7 +59,7 @@ def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_te
         k = module.k_norm(module.k(hidden).view(shape)).transpose(1, 2)
         v = module.v(hidden).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *kwargs["position_embeddings"])
-        group = module.num_key_value_groups
+        group = module.kv_groups
         for index in range(k.shape[1]) if head is None else (head,):
             key = (module.layer_idx, index) if head is None else module.layer_idx
             captured[key] = tuple(
@@ -444,7 +444,7 @@ def reconstruct(
     return output
 
 
-def attention_metrics(q, k, v, kq, vq, start, end, query_count):
+def attn_metrics(q, k, v, kq, vq, start, end, query_count):
     q = q[:, -query_count:]
     q, k, v, kq, vq = (x.double() for x in (q, k, v, kq, vq))
     positions = torch.arange(k.shape[0])
@@ -490,7 +490,7 @@ def budgeted_keys(codec, sample, signs, book, rate2, start, end, query_count, *,
         trial = always.clone()
         if mask is not None:
             trial[start:end] = torch.where(mask.repeat_interleave(16)[:, None], alternative[start:end], trial[start:end])
-        metrics = attention_metrics(q, k, v, trial, v2, start, end, query_count)
+        metrics = attn_metrics(q, k, v, trial, v2, start, end, query_count)
         return label, metrics
 
     yield score_keys("K2V2", k2, None, None)
@@ -702,7 +702,7 @@ def main():
             for seed in range(5):
                 candidate, _ = codec._codec_tables(128, seed, "cptc")
                 key = reconstruct(codec, k, 2, candidate, default, start, end, encoder=encoder)
-                kl = attention_metrics(q, k, v, key, v, start, end, query_count)[3]
+                kl = attn_metrics(q, k, v, key, v, start, end, query_count)[3]
                 candidates.append((kl, seed, candidate))
             _, seed, selected_signs[layer] = min(candidates)
             print(f"Layer {layer} selected seed {seed}", file=sys.stderr)
@@ -739,7 +739,7 @@ def main():
                         kq = cache[name][key]
                     else:
                         vq = cache[name][key]
-                metrics = attention_metrics(q, k, v, kq, vq, start, end, query_count)
+                metrics = attn_metrics(q, k, v, kq, vq, start, end, query_count)
                 print(f"{path},{layer},{label}," + ",".join(f"{value:.9g}" for value in metrics), flush=True)
 
 

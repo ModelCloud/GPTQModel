@@ -21,10 +21,10 @@ from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     Cache,
     DynamicCache,
-    FlashAttentionKwargs,
+    FlashAttnKwargs,
     GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
@@ -164,16 +164,16 @@ class Step3p7Experts(nn.Module):
             slot, token = torch.where(indices.transpose(0, 1) == expert_idx)
             if token.numel() == 0:
                 continue
-            expert_input = tokens[token].float()
-            gate = F.linear(expert_input, self.gate[expert_idx].float())
-            up = F.linear(expert_input, self.up[expert_idx].float())
+            expert_input = tokens[token]
+            gate = F.linear(expert_input, self.gate[expert_idx])
+            up = F.linear(expert_input, self.up[expert_idx])
             gate = F.silu(gate)
             if self.limit is not None:
                 gate = gate.clamp(max=self.limit)
                 up = up.clamp(min=-self.limit, max=self.limit)
-            expert_output = F.linear(gate * up, self.down[expert_idx].float())
+            expert_output = F.linear(gate * up, self.down[expert_idx])
             expert_output = expert_output * weights[token, slot, None].float()
-            output[token] = output[token] + expert_output.to(output.dtype)
+            output.index_add_(0, token, expert_output.to(output.dtype))
 
         return output.reshape(original_shape)
 
@@ -182,12 +182,12 @@ class Step3p7Router(nn.Module):
     def __init__(self, config: Step3p7TextConfig):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.top_k = config.experts_per_token
         self.activation = config.moe_router_activation
         self.need_fp32_gate = config.need_fp32_gate
         self.scaling_factor = float(config.moe_router_scaling_factor)
-        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_size))
+        self.weight = nn.Parameter(torch.empty(self.routed_experts, self.hidden_size))
 
     def forward(
         self,
@@ -195,16 +195,13 @@ class Step3p7Router(nn.Module):
         router_bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         tokens = hidden_states.reshape(-1, self.hidden_size)
-        if self.need_fp32_gate:
-            logits = F.linear(tokens.float(), self.weight.float())
-        else:
-            logits = F.linear(tokens, self.weight).float()
+        logits = F.linear(tokens.to(self.weight.dtype), self.weight)
 
         use_sigmoid = router_bias is not None or self.activation == "sigmoid"
         if use_sigmoid:
-            probabilities = torch.sigmoid(logits)
+            probabilities = torch.sigmoid(logits.float())
         else:
-            probabilities = F.softmax(logits, dim=-1)
+            probabilities = F.softmax(logits.float(), dim=-1)
 
         selection = probabilities
         if router_bias is not None:
@@ -212,8 +209,7 @@ class Step3p7Router(nn.Module):
         _, selected = deterministic_topk(selection, self.top_k, dim=-1)
         weights = probabilities.gather(-1, selected)
         if use_sigmoid:
-            weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
-        weights = weights * self.scaling_factor
+            weights = weights / weights.sum(dim=-1, keepdim=True)
         return logits, weights, selected
 
 
@@ -268,6 +264,7 @@ class Step3p7MoE(nn.Module):
             routed = self._forward_defused(tokens, selected, weights)
         else:
             routed = self.experts(tokens, selected, weights)
+        routed = routed * self.router.scaling_factor
         routed = routed.reshape_as(hidden_states)
         return routed + self.shared_experts(hidden_states)
 
@@ -279,20 +276,20 @@ class Step3p7Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         sliding = self.layer_type == "sliding_attention"
-        self.heads = (
-            config.sliding_attention_heads if sliding else config.attention_heads
+        self.attn_heads = (
+            config.sliding_attn_heads if sliding else config.attn_heads
         )
         self.kv_heads = (
-            config.sliding_attention_key_value_heads
+            config.sliding_attn_kv_heads
             if sliding
-            else config.key_value_heads
+            else config.kv_heads
         )
         self.head_dim = (
-            config.sliding_attention_head_dim if sliding else config.head_dim
+            config.sliding_attn_head_dim if sliding else config.head_dim
         )
-        if self.heads % self.kv_heads:
+        if self.attn_heads % self.kv_heads:
             raise ValueError("Attention heads must be divisible by key-value heads")
-        self.num_key_value_groups = self.heads // self.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         pre_attn_scalar = getattr(config, "query_pre_attn_scalar", None)
         self.scaling = (self.head_dim if pre_attn_scalar is None else pre_attn_scalar) ** -0.5
         self.attention_dropout = config.attention_dropout
@@ -300,7 +297,7 @@ class Step3p7Attn(nn.Module):
         self.sliding_window = config.sliding_window if sliding else None
         self.use_rope = config.use_rope_layers[layer_idx]
 
-        q_width = self.heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
         kv_width = self.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
@@ -313,7 +310,7 @@ class Step3p7Attn(nn.Module):
             self.q_norm = None
             self.k_norm = None
         if config.use_head_wise_attn_gate:
-            self.gate = nn.Linear(config.hidden_size, self.heads, bias=False)
+            self.gate = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         else:
             self.gate = None
 
@@ -323,12 +320,12 @@ class Step3p7Attn(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None,
         cache: Cache | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
+        **kwargs: Unpack[FlashAttnKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, length, _ = hidden_states.shape
         query = (
             self.q(hidden_states)
-            .view(batch, length, self.heads, self.head_dim)
+            .view(batch, length, self.attn_heads, self.head_dim)
             .transpose(1, 2)
         )
         key = (
@@ -352,7 +349,7 @@ class Step3p7Attn(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attend(
@@ -469,7 +466,7 @@ class Step3p7TextModel(Step3p7TextModelBase):
             )
 
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size, padding_idx=self.padding_idx
         )
@@ -617,8 +614,8 @@ class Step3p7VisionAttn(nn.Module):
     def __init__(self, config: Step3p7VisionConfig):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.q = nn.Linear(self.hidden_size, self.hidden_size, bias=True)
         self.k = nn.Linear(self.hidden_size, self.hidden_size, bias=True)
@@ -634,13 +631,13 @@ class Step3p7VisionAttn(nn.Module):
     ) -> torch.Tensor:
         batch, length, _ = hidden_states.shape
         q = self.q(hidden_states).view(
-            batch, length, self.num_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         k = self.k(hidden_states).view(
-            batch, length, self.num_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         v = self.v(hidden_states).view(
-            batch, length, self.num_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         ).transpose(1, 2)
         q = _vision_axial_rope(q, grid_h, grid_w, theta)
         k = _vision_axial_rope(k, grid_h, grid_w, theta)
@@ -1032,7 +1029,7 @@ class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
     def __init__(self, config: Step3p7Config):
         super().__init__(config)
         self.model = Step3p7Model(config)
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.lm_head = nn.Linear(
             config.text_config.hidden_size,
             config.text_config.vocab,
@@ -1173,7 +1170,7 @@ class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
             else self.loss_function(
                 logits=logits,
                 labels=labels,
-                vocab_size=self.vocab_size,
+                vocab_size=self.vocab,
                 **kwargs,
             )
         )

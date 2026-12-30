@@ -8,7 +8,7 @@ from torch import nn
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     capture_outputs,
@@ -45,11 +45,11 @@ class HrmTextAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        width = config.attention_heads * self.head_dim
+        width = config.attn_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
@@ -64,7 +64,7 @@ class HrmTextAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx + cycle_offset)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,
@@ -123,7 +123,7 @@ class HrmTextModel(HrmTextModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.rotary_emb = HrmTextRotaryEmbedding(config)
         self.L_module = HrmTextStack(config)

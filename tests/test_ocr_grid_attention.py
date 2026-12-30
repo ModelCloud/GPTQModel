@@ -29,7 +29,7 @@ def seeded_grid():
 @pytest.mark.parametrize("relative", [True, False])
 def test_grid_attention_matches_dense_rectangular_reference(kind, relative, monkeypatch):
     # Force three queries per tile, including tiles crossing row boundaries.
-    monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 2 * 4 * 20 * 3)
+    monkeypatch.setattr(vision_windows, "_ATTN_SCORE_ELEMENTS", 2 * 4 * 20 * 3)
     config = {"hidden_size": 24, "num_attention_heads": 4, "use_rel_pos": relative}
     if kind == "formula":
         module = PPFormulaNetVisionAttn(PPFormulaNetVisionConfig(**config), 5)
@@ -90,7 +90,7 @@ def test_vision_attention_records_full_weights_only_on_request(encoder, config):
 
 
 def test_grid_training_preserves_dropout_and_pre_dropout_weights(monkeypatch):
-    monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 32)
+    monkeypatch.setattr(vision_windows, "_ATTN_SCORE_ELEMENTS", 32)
     config = PPFormulaNetVisionConfig(hidden_size=16, num_attention_heads=2, attention_dropout=0.3, use_rel_pos=False)
     module = PPFormulaNetVisionAttn(config, 4).train()
     grid = torch.randn(2, 4, 4, 16)

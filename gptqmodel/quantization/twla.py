@@ -79,9 +79,42 @@ TWLA_MAX_ROTATION_DIM = 1024
 #: Bound the flattened rows evaluated together for independent TWLA groups.
 _GROUP_ROW_BUDGET = 16384
 
+#: Bound the transient product of one Torch column-feedback rank-one update.
+_FEEDBACK_UPDATE_BYTES = 8 * 1024 * 1024
+
 
 def _column_feedback_available() -> bool:
     return twla_feedback.available()
+
+
+def _subtract_rank_one(
+    destination: torch.Tensor,
+    error: torch.Tensor,
+    factor: torch.Tensor,
+    *,
+    budget_bytes: int = _FEEDBACK_UPDATE_BYTES,
+) -> None:
+    """Subtract ``error[:, None] * factor[None, :]`` into ``destination``.
+
+    Rows are processed in chunks so the transient product stays within
+    ``budget_bytes``.  Each element still performs the same multiply and the
+    same subtraction, so the result is bitwise identical to the unchunked
+    expression.
+    """
+
+    rows, width = destination.shape
+    if rows == 0 or width == 0:
+        return
+    row_bytes = width * error.element_size()
+    chunk_rows = max(1, int(budget_bytes) // max(1, row_bytes))
+    if chunk_rows >= rows:
+        destination.sub_(error[:, None] * factor[None, :])
+        return
+    for row_start in range(0, rows, chunk_rows):
+        row_stop = min(row_start + chunk_rows, rows)
+        destination[row_start:row_stop].sub_(
+            error[row_start:row_stop, None] * factor[None, :]
+        )
 
 
 def _round_metadata(
@@ -680,13 +713,9 @@ def twla_block_quantize(
         and hinv.dtype == torch.float32
     ):
         if _column_feedback_available():
-            if w.device.type != "cuda" or blocksize <= 1024:
-                feedback_ops = twla_feedback.column_feedback_ops(w.device)
+            feedback_ops = twla_feedback.column_feedback_ops(w.device)
 
     valid_diagonal = None
-    if hinv is not None and feedback_ops is None:
-        diagonal = hinv.diagonal()
-        valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
 
     group_rows = max(1, _GROUP_ROW_BUDGET // max(1, rows))
     batch_groups = (
@@ -732,11 +761,16 @@ def twla_block_quantize(
             alpha_all[:, block_index] = alpha
             mu_all[:, block_index] = mu
 
-            if hinv is None:
+            # The final block has no remaining columns to receive feedback, and
+            # ``w`` is not returned, so its update cannot affect the result.
+            if hinv is None or end == cols:
                 continue
             if feedback_ops is not None:
                 feedback_ops.column_feedback(w, recon, hinv, start, end)
                 continue
+            if valid_diagonal is None:
+                diagonal = hinv.diagonal()
+                valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
             hinv1 = hinv[start:end, start:end]
             count = end - start
             for column in range(count):
@@ -745,11 +779,17 @@ def twla_block_quantize(
                 diagonal = hinv1[column, column]
                 error = (w1[:, column] - recon[:, column]) / diagonal
                 if column + 1 < count:
-                    w1[:, column + 1:] -= (
-                        error[:, None] * hinv1[column, column + 1:][None, :]
+                    _subtract_rank_one(
+                        w1[:, column + 1:],
+                        error,
+                        hinv1[column, column + 1:],
                     )
                 if end < cols:
-                    w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
+                    _subtract_rank_one(
+                        w[:, end:],
+                        error,
+                        hinv[start + column, end:],
+                    )
 
     if group_size == -1:
         g_idx = torch.zeros(cols, dtype=torch.int32, device=w.device)

@@ -39,6 +39,7 @@ from ..quantization.config import (
     FORMAT,
     GGUF_EXPORT_QUANT_METHOD,
     META_FIELD_ACT_GROUP_AWARE,
+    META_FIELD_ASTRO_ENABLED,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
     META_FIELD_EMBEDDING_MODULES,
@@ -48,6 +49,7 @@ from ..quantization.config import (
     META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
+    META_FIELD_OSAQ_ENABLED,
     META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
     META_FIELD_RESCOMP_ENABLED,
@@ -122,7 +124,7 @@ from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whol
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEVICE
 from .ports.native.auto import get_tokenizer_config
-from .ports.runtime import DecisionConfig, TokenizersBackend, is_processor
+from .ports.runtime import DecisionConfig, FeatureExtractionMixin, TokenizersBackend, is_processor
 
 
 log = setup_logger()
@@ -179,6 +181,15 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "squeezellm_rows",
     "squeezellm_cols",
     "squeezellm_vals",
+    "spqr_qweight",
+    "spqr_group_codes",
+    "spqr_ss",
+    "spqr_zs",
+    "spqr_sz",
+    "spqr_zz",
+    "spqr_rows",
+    "spqr_cols",
+    "spqr_vals",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -1021,6 +1032,14 @@ def _magr_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _astro_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
+def _osaq_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 def _qronos_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
@@ -1038,6 +1057,8 @@ _SAVE_META_FIELDS = (
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
+    (META_FIELD_ASTRO_ENABLED, lambda cfg: _astro_meta(getattr(cfg, "astro", None))),
+    (META_FIELD_OSAQ_ENABLED, lambda cfg: _osaq_meta(getattr(cfg, "osaq", None))),
     (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
     (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
@@ -1047,7 +1068,12 @@ _SAVE_META_FIELDS = (
 def _stamp_save_meta(quantize_config) -> None:
     """Write the save-only config fields into ``meta`` in one ordered pass."""
     for key, getter in _SAVE_META_FIELDS:
-        quantize_config.meta_set(key=key, value=getter(quantize_config))
+        value = getter(quantize_config)
+        if key == META_FIELD_OSAQ_ENABLED and value is None:
+            if quantize_config.meta is not None:
+                quantize_config.meta.pop(key, None)
+            continue
+        quantize_config.meta_set(key=key, value=value)
 
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
@@ -1064,8 +1090,9 @@ def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
     # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
-    if hasattr(owner, "processor") and is_processor(owner.processor):
-        owner.processor.save(save_dir)
+    processor = getattr(owner, "processor", None)
+    if is_processor(processor) or isinstance(processor, FeatureExtractionMixin):
+        processor.save(save_dir)
 
 
 def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:
@@ -3083,6 +3110,21 @@ def ModelWriter(cls):
                 gptvq_vector_size=str(quantize_config.vector_size),
                 gptvq_index_bits=str(quantize_config.index_bits),
                 gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
+            )
+        elif quant_method == METHOD.SPQR:
+            metadata_dict.update(
+                quant_method=METHOD.SPQR.value,
+                checkpoint_format=FORMAT.SPQR.value,
+                layout_version=quantize_config.layout_version,
+                spqr_bits=str(quantize_config.bits),
+                spqr_group_size=str(quantize_config.group_size),
+                spqr_row_group_size=str(quantize_config.row_group_size),
+                spqr_outlier_relative_threshold=str(
+                    quantize_config.outlier_relative_threshold
+                ),
+                spqr_simplified_outliers=str(
+                    bool(quantize_config.simplified_outliers)
+                ).lower(),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

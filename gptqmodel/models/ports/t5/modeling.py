@@ -14,7 +14,7 @@ from gptqmodel_torch.baichuan_layers import RMSNorm
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
@@ -37,7 +37,7 @@ from .configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 
 class T5RelativeAttnBias(nn.Embedding):
     def __init__(self, config):
-        super().__init__(config.relative_attention_num_buckets, config.attention_heads)
+        super().__init__(config.relative_attention_num_buckets, config.attn_heads)
         self.max_distance = config.relative_attention_max_distance
         self.bidirectional = not config.is_causal
 
@@ -97,10 +97,10 @@ class T5Attn(nn.Module):
         self.cross = cross
         self.attention_dropout = config.dropout if attention_dropout is None else attention_dropout
         self.scaling = scaling
-        self.num_key_value_groups = 1
-        self.heads = config.attention_heads
+        self.kv_groups = 1
+        self.attn_heads = config.attn_heads
         self.head_dim = config.attention_head_dim
-        inner = self.heads * self.head_dim
+        inner = self.attn_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, inner, bias=False)
         self.k = nn.Linear(config.hidden_size, inner, bias=False)
         self.v = nn.Linear(config.hidden_size, inner, bias=False)
@@ -110,7 +110,7 @@ class T5Attn(nn.Module):
     def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, *,
                 relative_buckets=None, **kwargs):
         def split(projected):
-            return projected.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         query = split(self.q(hidden_states))
         bank = None
@@ -140,7 +140,7 @@ class T5Attn(nn.Module):
         if not self.is_causal:
             # Decoder defaults must not restrict the vision encoder or cross-attention.
             kwargs["is_causal"] = False
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,

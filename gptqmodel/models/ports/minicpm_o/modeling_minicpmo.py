@@ -927,17 +927,17 @@ class MiniCPMO(MiniCPMOModelBase):
             (
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
                 torch.zeros(
                     1,
-                    self.tts.config.attention_heads,
+                    self.tts.config.attn_heads,
                     condition_length - 1,
-                    self.tts.config.hidden_size // self.tts.config.attention_heads,
+                    self.tts.config.hidden_size // self.tts.config.attn_heads,
                     dtype=emb.dtype,
                     device=self.tts.device,
                 ),
@@ -4093,12 +4093,12 @@ class MiniCPMTTS(TypedModelBase):
             model_config = LlamaConfig(
                 hidden_size=config.hidden_size,
                 intermediate_size=config.intermediate_size,
-                attention_heads=config.attention_heads,
+                attn_heads=config.attn_heads,
                 layers_hidden=config.layers_hidden,
-                key_value_heads=config.key_value_heads,
+                kv_heads=config.kv_heads,
                 max_position_embeddings=config.max_position_embeddings,
                 attn_implementation=config.attn_implementation,
-                head_dim=config.hidden_size // config.attention_heads,
+                head_dim=config.hidden_size // config.attn_heads,
             )
 
             self.emb_text = nn.Embedding(config.text_tokens, config.hidden_size)

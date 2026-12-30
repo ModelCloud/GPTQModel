@@ -19,7 +19,7 @@ class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
-        self.head_width = width // config["attention_heads"]
+        self.head_dim = width // config["attn_heads"]
         self.index = index
         self.out_bias = None
         if config["model_type"] == "gpt_neox_japanese" and index == config["layers_hidden"] - 1:
@@ -34,7 +34,7 @@ class _Attn(nn.Module):
     def forward(self, hidden, rotations, mask, cache):
         batch, length, width = hidden.shape
         # NeoX stores Q, K and V consecutively within each attention head.
-        packed = self.fused_qkv(hidden).reshape(batch, length, -1, 3 * self.head_width)
+        packed = self.fused_qkv(hidden).reshape(batch, length, -1, 3 * self.head_dim)
         query, key, value = packed.transpose(1, 2).chunk(3, dim=-1)
         query, key = self.normalize_qk(query, key)
         query, key = apply_rotary_prefix(query, *rotations), apply_rotary_prefix(key, *rotations)

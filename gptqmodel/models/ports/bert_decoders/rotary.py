@@ -4,11 +4,11 @@ import torch
 from torch import nn
 
 from ..native.roberta.modeling_roberta import RobertaSelfAttn, eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS
+from ..runtime import ALL_ATTN_FUNCTIONS
 
 
 def sinusoidal_positions(config):
-    width = config.hidden_size // config.attention_heads
+    width = config.hidden_size // config.attn_heads
     inverse = 10000.0 ** (-torch.arange(0, width, 2, dtype=torch.float) / width)
     angles = torch.outer(torch.arange(config.max_position_embeddings, dtype=torch.float), inverse)
     result = nn.Embedding.from_pretrained(
@@ -30,7 +30,7 @@ class RotaryAttn(RobertaSelfAttn):
         self.rotary_value = config.rotary_value
 
     def forward(self, hidden_states, attention_mask=None, cache=None, rotary_angles=None, **kwargs):
-        shape = (*hidden_states.shape[:2], self.num_attention_heads, self.attention_head_size)
+        shape = (*hidden_states.shape[:2], self.attn_heads, self.head_dim)
         query = self.q(hidden_states).view(shape).transpose(1, 2)
         key = self.k(hidden_states).view(shape).transpose(1, 2)
         value = self.v(hidden_states).view(shape).transpose(1, 2)
@@ -42,7 +42,7 @@ class RotaryAttn(RobertaSelfAttn):
         if cache is not None:
             kv = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             key, value = kv.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = attn(
             self,
             query,

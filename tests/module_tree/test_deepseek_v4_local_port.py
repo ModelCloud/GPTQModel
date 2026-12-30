@@ -19,7 +19,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.awq.utils.packing_utils import dequantize_gemm
 from gptqmodel.quantization.config import AWQConfig
-from tests.test_deepseek_v4_local_port import ATTENTION_TYPES, MLP_TYPES, native_model, source_checkpoint, tiny_config
+from tests.test_deepseek_v4_local_port import ATTN_TYPES, MLP_TYPES, native_model, source_checkpoint, tiny_config
 
 
 COMMON_KEYS = {
@@ -58,7 +58,7 @@ def test_full_native_meta_inventory_matches_pinned_flash_checkpoint():
 
 
 @pytest.mark.parametrize("device", ["cpu", "meta"])
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     with torch.device(device):
@@ -108,7 +108,7 @@ def test_exact_native_and_defused_checkpoint_owners(device, attention, mlp):
     assert plan.find("self_attn.q_a_proj.undeclared") is None
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, attention, mlp):
     model = native_model(attention, mlp)
@@ -168,7 +168,7 @@ def test_featureless_awq_quantizes_and_packs_all_supported_linears(monkeypatch, 
         assert torch.isfinite(model(torch.tensor([[2, 4, 6, 8]])).logits).all()
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_awq_scale_folds_preserve_real_hyper_connected_layer_output(attention, mlp):
     from awq_neutrality import assert_awq_folds_neutral
@@ -225,7 +225,7 @@ def _native_input_layernorm_readers(layer, forward):
     return {name for name, value in inputs.items() if torch.equal(value, captured["norm"])}
 
 
-@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("attention", ATTN_TYPES)
 def test_awq_input_layernorm_fold_skips_width_matched_non_readers(attention):
     from awq_neutrality import assert_awq_folds_neutral
 

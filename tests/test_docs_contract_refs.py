@@ -491,6 +491,8 @@ NOT_EXECUTED_BLOCKS = {
         "downloads `microsoft/VibeVoice-ASR-HF`; `waveform` comes from the prose; needs CUDA",
     ("docs/supported-models.md", "f497bcdf6500"):
         "downloads `facebook/mms-tts-eng`",
+    ("docs/supported-models.md", "965c23558fb8"):
+        "downloads `superb/hubert-base-superb-er`; `waveform` comes from the prose",
     ("docs/tenstorrent.md", "c8803cfe9ce5"):
         "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose",
     ("docs/transformers5-model-ports.md", "b0afff1ee645"):

@@ -100,7 +100,7 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
     assert registry["cases"]["ExaOneQModel/gptq"] == {"layers": ["transformer.h"], "blocks": BLOCKS}
 
 
-ATTENTION_GROUP = ("input_layernorm", ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"], [])
+ATTN_GROUP = ("input_layernorm", ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"], [])
 VALUE_GROUP = ("self_attn.attn.v", ["self_attn.attn.out"], [])
 MLP_GROUPS = [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []), ("mlp.up", ["mlp.down"], [])]
 
@@ -119,7 +119,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kv_heads):
         return model(input_ids=ids, use_cache=False).logits
 
     # v_proj -> out_proj is only an exact fold without GQA head repetition.
-    expected = [ATTENTION_GROUP, *([VALUE_GROUP] if kv_heads == 4 else []), *MLP_GROUPS]
+    expected = [ATTN_GROUP, *([VALUE_GROUP] if kv_heads == 4 else []), *MLP_GROUPS]
     for layer in model.transformer.h:
         assert assert_awq_folds_neutral(ExaOneQModel, model, layer, forward) == expected
 

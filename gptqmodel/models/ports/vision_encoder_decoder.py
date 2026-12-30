@@ -6,7 +6,7 @@ from .configuration import ModelingConfig
 from .model_entry import TypedModelBase
 from .native.bart.modeling_bart import shift_tokens_right
 from .runtime import BaseModelOutput, GenerationMixin
-from .runtime.cache import cross_attention_is_cached
+from .runtime.cache import cross_attn_is_cached
 from .runtime.outputs import unpack_encoder_tuple
 
 
@@ -67,7 +67,7 @@ class VisionEncoderDecoderBase(TypedModelBase, GenerationMixin):
             patches, _, traces = unpack_encoder_tuple(encoder_outputs)
             encoder_outputs = BaseModelOutput(patches, *traces)
         memory = encoder_outputs.last_hidden_state
-        if self.encoder_projection is not None and not cross_attention_is_cached(cache, self.config.decoder.layers_hidden):
+        if self.encoder_projection is not None and not cross_attn_is_cached(cache, self.config.decoder.layers_hidden):
             memory = self.encoder_projection(memory)
         # Even on a cache hit the decoder needs the source length and a cross-attention input.
         return encoder_outputs, memory

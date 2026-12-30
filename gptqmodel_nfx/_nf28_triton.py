@@ -8,6 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
+from . import _nf28_cuda
+
 
 @triton.jit
 def cutlass_weight(High, Mid, Tail, Outliers, offset, BASE: tl.constexpr, TAG: tl.constexpr):
@@ -143,7 +145,7 @@ def cutlass_gemv_partial(
 
 
 def _gemv(x, planes, bias):
-    from ._nf28_splitk import cutlass_finish
+    from ._nf28_splitk import _finish
 
     m, k = x.shape
     n = planes.high.shape[1]
@@ -157,10 +159,7 @@ def _gemv(x, planes, bias):
             m, n, k, planes.exp_base, planes.tag, split, 64, 64,
             num_warps=4, enable_fp_fusion=False,
         )
-        cutlass_finish[(triton.cdiv(y.numel(), 256),)](
-            partials, bias.contiguous() if bias is not None else y, y,
-            y.numel(), n, split, bias is not None, 256,
-        )
+        _finish(partials, bias.contiguous() if bias is not None else None, y)
     return y
 
 
@@ -214,6 +213,11 @@ def try_linear(x, planes, bias=None):
             WEIGHT_SCALE=planes.weight_scale, SPLIT=split, num_warps=warps, num_stages=1, enable_fp_fusion=False,
         )
         if small:
+            # Unescaped flat planes have a faster unsafe-row path in Triton.
+            if _nf28_cuda.driver is not None and planes.tag != -1:
+                return _nf28_cuda.finish_small_prefill(
+                    x, planes, partials, flags, bias_arg if bias is not None else None, y,
+                )
             cutlass_finish_small_prefill[(n // bn, m)](
                 x, planes.high, planes.mid, planes.tail, planes.outliers, partials, flags, bias_arg, y,
                 m, n, k, planes.exp_base, planes.tag, split, bn, bias is not None,

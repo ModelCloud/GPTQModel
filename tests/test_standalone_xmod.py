@@ -76,17 +76,17 @@ def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
     # Distinct routes in the same batch and identical prompts distinguish adapter selection from token effects.
     ids = torch.tensor([[1, 5, 11, 13, 23]] * 3, device=device)
     routes = torch.tensor([2, 0, 2], device=device)
-    attention = ids.ne(1)
-    direct = model(ids, attention_mask=attention, lang_ids=routes).logits
-    _check_logits(direct[attention], reference(input_ids=ids, attention_mask=attention, lang_ids=routes).logits[attention])
+    attn = ids.ne(1)
+    direct = model(ids, attention_mask=attn, lang_ids=routes).logits
+    _check_logits(direct[attn], reference(input_ids=ids, attention_mask=attn, lang_ids=routes).logits[attn])
     _check_logits(direct[0], direct[2])
     assert (direct[0] - direct[1]).abs().max() > 0.05
-    prefix = model(ids[:, :3], attention_mask=attention[:, :3], lang_ids=routes, use_cache=True)
-    ref_prefix = reference(input_ids=ids[:, :3], attention_mask=attention[:, :3], lang_ids=routes, use_cache=True)
+    prefix = model(ids[:, :3], attention_mask=attn[:, :3], lang_ids=routes, use_cache=True)
+    ref_prefix = reference(input_ids=ids[:, :3], attention_mask=attn[:, :3], lang_ids=routes, use_cache=True)
     with pytest.raises(ValueError, match="preserve the cached language"):
-        model(ids[:, 3:], lang_ids=routes.roll(1), attention_mask=attention, cache=prefix.cache)
-    cached = model(ids[:, 3:], attention_mask=attention, cache=prefix.cache, use_cache=True)
-    ref_cached = reference(input_ids=ids[:, 3:], attention_mask=attention, lang_ids=routes,
+        model(ids[:, 3:], lang_ids=routes.roll(1), attention_mask=attn, cache=prefix.cache)
+    cached = model(ids[:, 3:], attention_mask=attn, cache=prefix.cache, use_cache=True)
+    ref_cached = reference(input_ids=ids[:, 3:], attention_mask=attn, lang_ids=routes,
                            cache=ref_prefix.cache, use_cache=True)
     _check_logits(cached.logits, ref_cached.logits)
 
@@ -144,10 +144,10 @@ def test_xmod_base_release_checkpoint_geometry():
     with torch.device("meta"):
         model = StandaloneBert(config)
     geometries, packable = _source_shapes(model)
-    assert model.lm_head.decoder.weight is model.roberta.embeddings.word_embeddings.weight
+    assert model.lm_head.decoder.weight is model.roberta.embeddings.token_embedding.weight
     geometries.pop("lm_head.decoder.weight")
     assert (len(geometries), len(packable)) == (4090, 72)
     canonical = json.dumps(geometries, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(canonical).hexdigest() == "bed6c2529d296297768d258f43f97ab02de69563fb4696d3c4eea319f2a91b05"
+    assert hashlib.sha256(canonical).hexdigest() == "96480c3d985e57a8522062b1a55818839195828caed10db6f5b4eeb86b44ca15"
     with pytest.raises(ValueError, match="is_decoder=true"):
         StandaloneBert(dict(config, architectures=["XmodForMaskedLM"], is_decoder=False))

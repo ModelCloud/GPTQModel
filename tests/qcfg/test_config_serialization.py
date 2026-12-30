@@ -38,6 +38,7 @@ from gptqmodel.quantization.config import (
     ReCastConfig,
     RPTQConfig,
     RTNConfig,
+    SpQRConfig,
     TelemetryConfig,
     TesseraQConfig,
     TSGOConfig,
@@ -68,6 +69,7 @@ CONFIG_CLASSES = (
     AffineQuantConfig,
     RPTQConfig,
     GPTVQConfig,
+    SpQRConfig,
     VQRoundConfig,
     QescConfig,
     TesseraQConfig,
@@ -122,6 +124,23 @@ def test_exl3_config_round_trips_serialized_fields():
     assert reloaded.auto_dtype_cast is AutoDtypeCast.OFF
     assert isinstance(reloaded.telemetry, TelemetryConfig)
     assert isinstance(reloaded.mse, MSEConfig)
+    assert reloaded.to_dict() == payload
+
+
+def test_spqr_config_round_trips_method_specific_fields():
+    config = SpQRConfig(
+        outlier_relative_threshold=0.5,
+        simplified_outliers=True,
+    )
+
+    payload = config.to_dict()
+    assert payload["row_group_size"] == 16
+    assert payload["outlier_relative_threshold"] == 0.5
+    assert payload["simplified_outliers"] is True
+    assert payload["layout_version"] == "spqr-v1"
+
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, SpQRConfig)
     assert reloaded.to_dict() == payload
 
 
@@ -256,6 +275,11 @@ _VQROUND_META_TAIL = (
         (BitsAndBytesConfig, {}, "block_size compress_statistics"),
         (EXL3Config, {"head_bits": 6}, "head_bits out_scales codebook"),
         (RTNConfig, {}, "sym"),
+        (
+            SpQRConfig,
+            {},
+            "row_group_size outlier_relative_threshold simplified_outliers layout_version sym",
+        ),
     ),
 )
 def test_to_dict_declared_top_level_key_order(cls, kwargs, tail):

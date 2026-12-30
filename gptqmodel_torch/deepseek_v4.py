@@ -50,13 +50,13 @@ class _Attn(ops.V4AttnForward, nn.Module):
         self.layer_idx = index
         self.layer_type = cfg.layer_types[index]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
-        self.num_heads, self.head_dim = cfg.attention_heads, cfg.head_dim
-        self.num_key_value_groups = cfg.attention_heads
+        self.attn_heads, self.head_dim = cfg.attn_heads, cfg.head_dim
+        self.kv_groups = cfg.attn_heads
         self.scaling = cfg.head_dim**-0.5
-        self.sinks = nn.Parameter(torch.zeros(self.num_heads))
+        self.sinks = nn.Parameter(torch.zeros(self.attn_heads))
         self.q_a_proj = packed(cfg.hidden_size, cfg.q_lora_rank, cfg.attention_bias)
         self.q_a_norm = ops.DeepseekV4RMSNorm(cfg.q_lora_rank, cfg.rms_norm_eps)
-        self.q_b_proj = packed(cfg.q_lora_rank, self.num_heads * cfg.head_dim, False)
+        self.q_b_proj = packed(cfg.q_lora_rank, self.attn_heads * cfg.head_dim, False)
         self.q_b_norm = ops.DeepseekV4UnweightedRMSNorm(cfg.rms_norm_eps)
         self.kv_proj = packed(cfg.hidden_size, cfg.head_dim, cfg.attention_bias)
         self.kv_norm = ops.DeepseekV4RMSNorm(cfg.head_dim, cfg.rms_norm_eps)

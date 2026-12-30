@@ -89,7 +89,7 @@ class _Llama4Attn(_Attn):
             v,
             mask,
             self.scale if self.scale is not None else self.head_dim**-0.5,
-            self.repeats,
+            self.kv_groups,
             0.0,
             self.training,
             causal=mask is None and q.size(2) > 1,
@@ -144,8 +144,8 @@ class StandaloneLlama4Text(_StandaloneDecoder):
             "intermediate_size_mlp": 16384,
             "layers_hidden": 48,
             "vocab": 202048,
-            "attention_heads": 40,
-            "key_value_heads": 8,
+            "attn_heads": 40,
+            "kv_heads": 8,
             "head_dim": 128,
             "rms_norm_eps": 1e-5,
             "hidden_act": "silu",
@@ -254,7 +254,7 @@ class StandaloneLlama4(_ImageTokenDecoder):
         vision = {
             "hidden_size": 768,
             "layers_hidden": 34,
-            "attention_heads": 16,
+            "attn_heads": 16,
             "channels": 3,
             "intermediate_size": 5632,
             "vision_output_dim": 7680,
@@ -273,7 +273,7 @@ class StandaloneLlama4(_ImageTokenDecoder):
         if vision["vision_output_dim"] != vision["projector_output_dim"]:
             raise ValueError("Llama 4 vision_output_dim must equal the vision adapter output width")
         cfg = SimpleNamespace(**vision)
-        if cfg.image_size % cfg.patch_size or cfg.hidden_size % (4 * cfg.attention_heads):
+        if cfg.image_size % cfg.patch_size or cfg.hidden_size % (4 * cfg.attn_heads):
             raise ValueError("Invalid Llama 4 patch grid or axial rotary head size")
         group = round(1 / cfg.pixel_shuffle_ratio)
         if (

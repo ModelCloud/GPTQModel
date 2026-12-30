@@ -4,14 +4,14 @@
 
 import torch
 from torch import nn
-from ..runtime import is_flash_attention_requested
-from ..runtime import get_vision_attention_seqlens, get_vision_position_ids, get_vision_window_index
+from ..runtime import is_flash_attn_requested
+from ..runtime import get_vision_attn_seqlens, get_vision_position_ids, get_vision_window_index
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     capture_outputs,
@@ -56,24 +56,24 @@ class VisionAttn(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.num_key_value_groups = 1
+        self.attn_heads = config.attn_heads
+        self.kv_groups = 1
         self.is_causal = False
-        self.scaling = (width // self.num_heads) ** -0.5
+        self.scaling = (width // self.attn_heads) ** -0.5
         self.fused_qkv = nn.Linear(width, width * 3)
         self.proj = nn.Linear(width, width)
 
     def project(self, hidden_states):
-        return self.fused_qkv(hidden_states).reshape(hidden_states.size(0), 3, self.num_heads, -1).unbind(1)
+        return self.fused_qkv(hidden_states).reshape(hidden_states.size(0), 3, self.attn_heads, -1).unbind(1)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         n = hidden_states.shape[0]
         q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             values, _ = attn(
                 self,
                 q,
@@ -167,7 +167,7 @@ class PackedVisionModel(Qwen2ModelBase):
         x = self.patch_embed(hidden_states)
         positions = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rotary = self.rotary_emb(x, positions)
-        lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        lengths, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         if self.windowed:
             order, windows = get_vision_window_index(
                 grid_thw, self.spatial_merge_size, self.config.attention_window.pixels, self.config.patch_size, kwargs=kwargs

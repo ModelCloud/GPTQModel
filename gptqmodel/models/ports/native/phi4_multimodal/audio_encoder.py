@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attn_forward
-from ...runtime import ALL_ATTENTION_FUNCTIONS
+from ...runtime import ALL_ATTN_FUNCTIONS
 from ..auto import NativeModelBase
 from .configuration_phi4_multimodal import Phi4MultimodalAudioConfig
 
@@ -47,11 +47,11 @@ class Phi4MultimodalAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout_rate
         self.is_causal = True
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
         self.v = nn.Linear(config.hidden_size, config.hidden_size)
@@ -63,7 +63,7 @@ class Phi4MultimodalAudioAttn(nn.Module):
             proj(hidden_states).reshape(b, s, -1, self.head_dim).transpose(1, 2)
             for proj in (self.q, self.k, self.v)
         )
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, _ = attend(
             self,
             q,
@@ -166,7 +166,7 @@ class Phi4MultimodalAudioRelativeAttnBias(nn.Module):
         self.max_distance = config.bias_max_distance
         self.symmetric = config.bias_symmetric
         self.num_buckets = self.max_distance if self.symmetric else 2 * self.max_distance
-        self.bias_values = nn.Embedding(self.num_buckets, config.attention_heads)
+        self.bias_values = nn.Embedding(self.num_buckets, config.attn_heads)
 
     def forward(self, x):
         positions = torch.arange(x.shape[1], device=x.device)

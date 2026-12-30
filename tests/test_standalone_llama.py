@@ -43,11 +43,11 @@ def released_key_map(target, weights):
         # Container canonicalization only renames a container that exists in
         # the runtime tree (``attn`` -> ``self_attn``, ``mlp`` -> ``feed_forward``).
         container = canonicalize_container_key(name, exists=module_paths.__contains__)
-        attention = canonicalize_attn_key(container)
+        attn = canonicalize_attn_key(container)
         for candidate in (
-            canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
-            canonicalize_checkpoint_leaf(attention),
-            attention,
+            canonicalize_moe_router(canonicalize_checkpoint_leaf(attn)),
+            canonicalize_checkpoint_leaf(attn),
+            attn,
             container,
             name,
         ):
@@ -259,9 +259,9 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
         from gptqmodel import BACKEND, AttnConfig, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
-        attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
+        attn = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attention)
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attn)
         )
         model = wrapped.model.eval()
         from safetensors import safe_open

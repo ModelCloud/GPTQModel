@@ -992,11 +992,11 @@ class Step5TextConfig(ConfigBase):
         return self.num_hidden_layers
 
     @property
-    def attention_heads(self):
+    def attn_heads(self):
         return self.num_attention_heads
 
     @property
-    def key_value_heads(self):
+    def kv_heads(self):
         return self.num_attention_groups
 
     @property

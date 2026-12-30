@@ -14,7 +14,7 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForSequenceClassification,
     GenericForTokenClassification,
@@ -64,7 +64,7 @@ class GemmaAttn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -115,9 +115,9 @@ class GemmaModel(CausalMaskDecoderForward, GemmaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = GemmaTextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(GemmaDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -135,8 +135,8 @@ class GemmaForCausalLM(SlicedCausalLMForward, GemmaModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = GemmaModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

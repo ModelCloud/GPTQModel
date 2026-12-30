@@ -192,8 +192,8 @@ def test_runtime_install_removes_the_replay_exit_hook(dtype):
     model = LlamaForCausalLM(packed.config).to(device="cuda", dtype=dtype).eval()
     qcfg = SimpleNamespace(
         activation_mode="w4a_nvfp4", activation_recipe="least_squares",
-        activation_global_scales=None, activation_attention_mode=None,
-        activation_attention_recipe=None, activation_mlp_fp8_layers=None,
+        activation_global_scales=None, activation_attn_mode=None,
+        activation_attn_recipe=None, activation_mlp_fp8_layers=None,
         dynamic_get=lambda **_kwargs: None,
     )
     install_w4a_llama_replay(model, qcfg)

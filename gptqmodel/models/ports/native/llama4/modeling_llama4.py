@@ -44,7 +44,7 @@ from gptqmodel_torch.nn import rms_norm
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
@@ -129,9 +129,9 @@ class Llama4TextAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_attention_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_attention_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attn_temperature_tuning = config.attn_temperature_tuning
         self.floor_scale = config.floor_scale
@@ -139,8 +139,8 @@ class Llama4TextAttn(nn.Module):
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.use_rope = config.no_rope_layers[layer_idx]
-        q_width = self.num_attention_heads * self.head_dim
-        kv_width = self.num_key_value_heads * self.head_dim
+        q_width = self.attn_heads * self.head_dim
+        kv_width = self.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -163,7 +163,7 @@ class Llama4TextAttn(nn.Module):
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = backend(self, q, k, v, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0, **kwargs)
         return self.out(result.reshape(batch, length, -1)), weights
@@ -290,7 +290,7 @@ vision_eager_attn_forward = eager_attn_forward
 
 class Llama4VisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attn_forward)
         return backend(self, q, k, v, mask, scaling=self.scaling,
                        dropout=self.attention_dropout if self.training else 0, **kwargs)
 

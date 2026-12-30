@@ -127,14 +127,14 @@ def _boundary_policy(name: str, config) -> tuple[str, str | None]:
         if int(parts[2]) in (config.activation_mlp_fp8_layers or ()):
             return "w4afp8", None
         return config.activation_mode, config.activation_recipe
-    mode = config.activation_attention_mode or config.activation_mode
-    recipe = (config.activation_attention_recipe or config.activation_recipe) if mode == "w4a_nvfp4" else None
+    mode = config.activation_attn_mode or config.activation_mode
+    recipe = (config.activation_attn_recipe or config.activation_recipe) if mode == "w4a_nvfp4" else None
     return mode, recipe
 
 
 def _capture_fp32_output(module, operand):
     """Rerun only a failing Linear and capture its final pre-cast accumulator."""
-    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton as kernels
+    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda as kernels
 
     original = kernels.nvfp4_accumulate_group
     captured = []

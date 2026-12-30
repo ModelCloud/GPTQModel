@@ -61,8 +61,8 @@ class StandaloneMossTranscribeDiarize(_AudioTokenDecoder):
             **(config.get("audio_config") or {}),
         }
         text = {
-            "model_type": "qwen3", "hidden_size": 1024, "intermediate_size": 3072, "attention_heads": 16,
-            "key_value_heads": 8, "layers_hidden": 28, "head_dim": 128, "vocab": 151936,
+            "model_type": "qwen3", "hidden_size": 1024, "intermediate_size": 3072, "attn_heads": 16,
+            "kv_heads": 8, "layers_hidden": 28, "head_dim": 128, "vocab": 151936,
             "rope_theta": 1000000.0, **(config.get("text_config") or {}),
         }
         if audio["model_type"] not in ("whisper", "moss_transcribe_diarize_audio") or text["model_type"] != "qwen3":

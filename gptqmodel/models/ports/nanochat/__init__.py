@@ -102,5 +102,5 @@ class NanoChatForCausalLM(LlamaForCausalLM):
         LlamaModelBase.__init__(self, config)
         self.model = NanoChatModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.post_init()

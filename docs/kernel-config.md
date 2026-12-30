@@ -218,8 +218,8 @@ flowchart TD
     B --> C{"KernelConfig validation"}
     C -- Invalid --> X["Raise TypeError or ValueError"]
     C -- Valid --> D["Store attention settings on model modules"]
-    D --> E["sdpa_attention_forward"]
-    D --> F["flash_attention_forward"]
+    D --> E["sdpa_attn_forward"]
+    D --> F["flash_attn_forward"]
     E --> G["use_gqa_in_sdpa<br/>Force native GQA or use the existing heuristic"]
     F --> H{"Explicit deterministic argument?"}
     H -- Yes --> I["_kernel_kwargs uses the call argument"]
@@ -280,6 +280,10 @@ flowchart TD
 
 ### Paro
 
+Paro calibration now uses native CUDA or the Torch fallback. Replace the
+`_ste_triton` part of each retired option with `_ste_cuda` in both
+`KernelConfig` and backend settings. Old names raise `TypeError`.
+
 | Field | Default | Effect |
 | --- | --- | --- |
 | `paro_cache_runtime_dtype` | `False` | Cache the typed runtime rotation state. |
@@ -292,9 +296,9 @@ flowchart TD
 | `paro_triton_autotune_iters` | `4` | Timed launches per candidate. |
 | `paro_triton_autotune_margin` | `0.05` | Relative margin a candidate must win by. |
 | `paro_triton_decode_max_rows` | `8` | Largest row count that uses the decode tile. |
-| `paro_sym_ste_triton` | `True` | Allow the symmetric Triton STE. |
-| `paro_affine_ste_triton` | `True` | Allow the affine Triton STE. |
-| `paro_affine_ste_triton_backward` | `False` | Use the Triton affine backward instead of the hybrid. |
+| `paro_sym_ste_cuda` | `True` | Allow the symmetric CUDA STE. |
+| `paro_affine_ste_cuda` | `True` | Allow the affine CUDA STE. |
+| `paro_affine_ste_cuda_backward` | `False` | Use the CUDA affine backward instead of the hybrid. |
 | `paro_rotate_autotune` | `True` | Autotune the fused-rotation launch shape. |
 | `paro_rotate_cta_m` | `None` | Pin the rotation CTA-M tile to `4`, `8` or `16`. |
 | `paro_rotate_row_pad` | `None` | Pin the rotation row padding to `0` or `2`. |

@@ -20,7 +20,7 @@ class _BaichuanAttn(Attn):
         # Layer-wise calibration replays unpadded full sequences directly.
         if mask is None:
             keep = document_mask(x, x.size(1), 0, None, False)
-            heads = self.num_heads if self.config.position_embedding_type == "alibi" else None
+            heads = self.attn_heads if self.config.position_embedding_type == "alibi" else None
             mask = attn_bias(x, keep, heads)
         output, _ = super().forward(
             x, attention_mask=mask, position_ids=positions, cache=cache, rotary_seq_len=mask.size(-1)
@@ -77,7 +77,7 @@ class StandaloneBaichuan(_StandaloneDecoder):
             keep = document_mask(x, x.size(1), offset, None, False)
         else:
             keep = mask if mask.dtype == torch.bool else mask == 0
-        heads = self.config["attention_heads"] if self.config["position_embedding_type"] == "alibi" else None
+        heads = self.config["attn_heads"] if self.config["position_embedding_type"] == "alibi" else None
         bias = attn_bias(x, keep, heads)
         return super().run_layers(x, input_ids, positions, {None: bias}, cache)
 

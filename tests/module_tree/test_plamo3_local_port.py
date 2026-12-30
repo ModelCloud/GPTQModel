@@ -126,7 +126,7 @@ def test_awq_plain_policy_for_each_layout(prefix):
         assert wrapper.awq_fold_declarations(layer) == []
         features = {
             "self_attn.fused_qkv": torch.zeros(2, config.hidden_size),
-            "self_attn.out": torch.zeros(2, config.attention_heads * config.head_dim),
+            "self_attn.out": torch.zeros(2, config.attn_heads * config.head_dim),
             "mlp.fused_gate_up": torch.zeros(2, config.hidden_size),
             "mlp.down": torch.zeros(2, config.intermediate_size),
         }

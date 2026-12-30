@@ -16,6 +16,7 @@ import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.twla as twla_module
+from gptqmodel.nn_modules.qlinear import twla_cuda
 from gptqmodel.quantization.twla import pack_trits, unpack_trits
 from gptqmodel.utils.arch import tuning_family
 
@@ -415,44 +416,40 @@ def _wide_activation_rows(columns):
     return x
 
 
-def test_narrow_rotated_activations_caps_the_column_tile(
-    triton_gemm_module, monkeypatch
-):
-    _require_fused_family()
-    launches = []
-    real_kernel = triton_gemm_module._narrow_rotated_activations_kernel
+@pytest.mark.parametrize("layout", ["aligned", "offset", "strided", "transposed"])
+def test_narrow_rotated_activations_current_stream_and_capture(layout):
+    if not torch.cuda.is_available() or torch.version.hip or twla_cuda.driver is None:
+        pytest.skip("requires native CUDA narrowing")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        x = _wide_activation_rows(8192)
+        if layout == "offset":
+            x = torch.nn.functional.pad(x, (1, 3))[:, 1:-3]
+        elif layout == "strided":
+            x = x[:, ::2]
+        elif layout == "transposed":
+            x = x.t().contiguous().t()
+        x[0, :4] = torch.tensor([-0.0, 65504., -65504., 2.0**-24], device=x.device)
+        before = twla_cuda._kernel.cache_info()
+        actual = twla_cuda.narrow_rotated_activations(x)
+        after = twla_cuda._kernel.cache_info()
+        assert after.hits + after.misses == before.hits + before.misses + 1
+        torch.testing.assert_close(actual, _narrow_reference(x), rtol=0, atol=0)
+        assert torch.signbit(actual[0][0, 0])
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
+            replay = twla_cuda.narrow_rotated_activations(x)
+        x.copy_(x.flip(0))
+        graph.replay()
+        torch.testing.assert_close(replay, _narrow_reference(x), rtol=0, atol=0)
 
-    class RecordingKernel:
-        def __getitem__(self, grid):
-            def launch(*args, **kwargs):
-                launches.append(kwargs["BLOCK_K"])
-                return real_kernel[grid](*args, **kwargs)
 
-            return launch
-
-    monkeypatch.setattr(
-        triton_gemm_module, "_narrow_rotated_activations_kernel", RecordingKernel()
-    )
-    x = _wide_activation_rows(8192)
-    narrowed, wide = triton_gemm_module._narrow_rotated_activations(x)
-    expected_narrowed, expected_wide = _narrow_reference(x)
-
-    assert launches == [triton_gemm_module._NARROW_BLOCK_K]
-    assert torch.equal(narrowed, expected_narrowed)
-    assert torch.equal(wide, expected_wide)
-
-
-@pytest.mark.parametrize("columns", [32768, 65536])
-def test_narrow_rotated_activations_handles_wide_layers(
-    triton_gemm_module, columns
-):
-    _require_fused_family()
+@pytest.mark.parametrize("columns", [1, 8192, 32768, 65536, 65537])
+def test_narrow_rotated_activations_handles_wide_layers(columns):
+    if not torch.cuda.is_available():
+        pytest.skip("GPU runtime is unavailable")
     x = _wide_activation_rows(columns)
-    narrowed, wide = triton_gemm_module._narrow_rotated_activations(x)
-    expected_narrowed, expected_wide = _narrow_reference(x)
-
-    assert torch.equal(narrowed, expected_narrowed)
-    assert torch.equal(wide, expected_wide)
+    actual = twla_cuda.narrow_rotated_activations(x)
+    torch.testing.assert_close(actual, _narrow_reference(x), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("in_features", [32768, 65536])

@@ -50,11 +50,11 @@ class Florence2VisionAttn(nn.Module):
         super().__init__()
         self.groups = groups
         self.window = window
-        self.qkv = nn.Linear(width, 3 * width, bias=bias)
+        self.fused_qkv = nn.Linear(width, 3 * width, bias=bias)
         self.out = nn.Linear(width, width)
 
     def _attend(self, tokens, channel_attention):
-        query, key, value = self.qkv(tokens).unflatten(-1, (3, self.groups, -1)).permute(2, 0, 3, 1, 4)
+        query, key, value = self.fused_qkv(tokens).unflatten(-1, (3, self.groups, -1)).permute(2, 0, 3, 1, 4)
         if channel_attention:
             query, key, value = (tensor.transpose(-1, -2) for tensor in (query, key, value))
         mixed, _ = encoder_eager_attn(self, query, key, value, scaling=query.size(-1) ** -0.5)

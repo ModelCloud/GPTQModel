@@ -129,7 +129,7 @@ def sdpa_attn(q, k, v, q_cu_seqlens=None, k_cu_seqlens=None, **kwargs):
     return torch.cat(outputs)
 
 
-VL_VISION_ATTENTION_FUNCTIONS = {
+VL_VISION_ATTN_FUNCTIONS = {
     "flash_attention_2": multihead_attn,
     "eager": eager_attn,
     "sdpa": sdpa_attn,
@@ -430,10 +430,10 @@ class MoonViTEncoderLayer(nn.Module):
         use_deterministic_attn: bool = False,
     ):
         super().__init__()
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.hidden_dim = hidden_dim
         self.qkv_hidden_size = hidden_dim if qkv_hidden_size is None else qkv_hidden_size
-        self.hidden_size_per_attention_head = self.qkv_hidden_size // self.num_heads
+        self.head_dim = self.qkv_hidden_size // self.attn_heads
         self.attn_implementation = attn_implementation
         self.use_deterministic_attn = use_deterministic_attn
 
@@ -470,8 +470,8 @@ class MoonViTEncoderLayer(nn.Module):
 
         qkv_shape = xqkv.size()[:-1] + (
             3,
-            self.num_heads,
-            self.hidden_size_per_attention_head,
+            self.attn_heads,
+            self.head_dim,
         )
         # xqkv: (batch_size, seqlen, 3, nheads, headdim)
         xqkv = xqkv.view(*qkv_shape)
@@ -479,7 +479,7 @@ class MoonViTEncoderLayer(nn.Module):
 
         xq, xk = apply_rope(xq, xk, rope_freqs_cis)
 
-        attn_func = VL_VISION_ATTENTION_FUNCTIONS[self.attn_implementation]
+        attn_func = VL_VISION_ATTN_FUNCTIONS[self.attn_implementation]
         attn_out = attn_func(
             xq,
             xk,
@@ -624,7 +624,7 @@ class MoonViT3dModel(TypedModelBase):
             hidden_dim=config.hidden_size,
             num_layers=config.layers_hidden,
             block_cfg={
-                "num_heads": config.attention_heads,
+                "num_heads": config.attn_heads,
                 "hidden_dim": config.hidden_size,
                 "qkv_hidden_size": config.qkv_hidden_size,
                 "mlp_dim": config.intermediate_size,

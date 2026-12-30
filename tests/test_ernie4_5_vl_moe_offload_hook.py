@@ -415,8 +415,8 @@ class _FakeGPTQModel:
             offload_to_disk_path=offload_to_disk_path,
         )
         self.model = model
-        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-        self.ATTENTION_MASKS_DTYPE = torch.long
+        self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTN_MASKS_DTYPE = torch.long
         self.INPUT_EMBEDDING_EXTRA_ARGS = None
         self.quant_region_timer = None
         self._hook_start = hook_start
@@ -474,8 +474,8 @@ class _ErnieFakeGPTQModel(Ernie4_5_VLMoeQModel):
             offload_to_disk=offload_to_disk,
             offload_to_disk_path=offload_to_disk_path,
         )
-        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-        self.ATTENTION_MASKS_DTYPE = torch.long
+        self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTN_MASKS_DTYPE = torch.long
         self.INPUT_EMBEDDING_EXTRA_ARGS = None
         self.quant_region_timer = None
         self._hook_start = hook_start

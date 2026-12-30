@@ -74,8 +74,8 @@ class StepRoboticsVisionAttn(nn.Module):
     def __init__(self, config: StepRoboticsVisionConfig):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.fused_qkv = nn.Linear(self.hidden_size, 3 * self.hidden_size, bias=True)
         self.out = nn.Linear(self.hidden_size, self.hidden_size, bias=True)
@@ -88,7 +88,7 @@ class StepRoboticsVisionAttn(nn.Module):
     ) -> torch.Tensor:
         batch, length, _ = hidden_states.shape
         q, k, v = self.fused_qkv(hidden_states).chunk(3, dim=-1)
-        shape = (batch, length, self.num_heads, self.head_dim)
+        shape = (batch, length, self.attn_heads, self.head_dim)
         q = q.view(shape).transpose(1, 2)
         k = k.view(shape).transpose(1, 2)
         v = v.view(shape).transpose(1, 2)

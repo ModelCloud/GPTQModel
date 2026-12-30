@@ -135,24 +135,24 @@ def test_bloom_awq_replay_supplies_residual_for_mlp():
 def test_bloom_awq_replay_supplies_attention_scaffolding():
     """AWQ block replay must pass residual, attention_mask, and alibi for attention."""
 
-    class _Attention(nn.Module):
-        num_heads = 4
+    class _Attn(nn.Module):
+        attn_heads = 4
 
         def forward(self, hidden_states, residual, alibi, attention_mask):
             raise AssertionError("replay kwargs are what this test exercises")
 
     instance = BloomQModel.__new__(BloomQModel)
     x = torch.randn(2, 8, 32)
-    kwargs = _context(x, _Attention.num_heads)
+    kwargs = _context(x, _Attn.attn_heads)
 
-    new_x, new_kwargs = BloomQModel.awq_module_replay_inputs(instance, _Attention(), x, kwargs)
+    new_x, new_kwargs = BloomQModel.awq_module_replay_inputs(instance, _Attn(), x, kwargs)
 
     assert new_x.shape == (2, 8, 32)
     assert torch.equal(new_kwargs["residual"], new_x)
     assert "attention_mask" in new_kwargs
     assert new_kwargs["attention_mask"].shape == (2, 1, 8, 8)
     assert "alibi" in new_kwargs
-    # alibi shape: (batch_size * num_heads, 1, seq_len)
+    # alibi shape: (batch_size * attn_heads, 1, seq_len)
     assert new_kwargs["alibi"].shape == (2 * 4, 1, 8)
     assert new_kwargs["attention_mask"] is kwargs["attention_mask"]
     assert new_kwargs["alibi"] is kwargs["alibi"]
@@ -183,7 +183,7 @@ def test_bloom_real_submodules_execute_cleanly_with_replay_inputs():
     assert out_mlp.shape == (1, 16, 64)
 
     # 2. Real BloomAttention forward
-    new_x_attn, kwargs_attn = BloomQModel.awq_module_replay_inputs(instance, attn, x, _context(x, attn.num_heads))
+    new_x_attn, kwargs_attn = BloomQModel.awq_module_replay_inputs(instance, attn, x, _context(x, attn.attn_heads))
     out_attn, _ = attn(new_x_attn, **kwargs_attn)
     assert out_attn.shape == (1, 16, 64)
 
@@ -404,8 +404,8 @@ def test_bloom_awq_replay_rebuilds_alibi_for_packed_positions():
 
     heads = 4
 
-    class _Attention(nn.Module):
-        num_heads = heads
+    class _Attn(nn.Module):
+        attn_heads = heads
 
         def forward(self, hidden_states, residual, alibi, attention_mask):
             return hidden_states, None
@@ -422,7 +422,7 @@ def test_bloom_awq_replay_rebuilds_alibi_for_packed_positions():
 
     _, kwargs = BloomQModel.awq_module_replay_inputs(
         instance,
-        _Attention(),
+        _Attn(),
         x,
         {
             "attention_mask": mask,
@@ -449,8 +449,8 @@ def test_bloom_awq_replay_rebuilds_alibi_matching_the_native_builder():
 
     heads = 4
 
-    class _Attention(nn.Module):
-        num_heads = heads
+    class _Attn(nn.Module):
+        attn_heads = heads
 
         def forward(self, hidden_states, residual, alibi, attention_mask):
             return hidden_states, None
@@ -469,7 +469,7 @@ def test_bloom_awq_replay_rebuilds_alibi_matching_the_native_builder():
 
         _, kwargs = BloomQModel.awq_module_replay_inputs(
             instance,
-            _Attention(),
+            _Attn(),
             x,
             {
                 "attention_mask": mask,
@@ -486,8 +486,8 @@ def test_bloom_awq_replay_refuses_a_mismatched_alibi_with_shape_context():
 
     heads = 4
 
-    class _Attention(nn.Module):
-        num_heads = heads
+    class _Attn(nn.Module):
+        attn_heads = heads
 
         def forward(self, hidden_states, residual, alibi, attention_mask):
             return hidden_states, None
@@ -500,7 +500,7 @@ def test_bloom_awq_replay_refuses_a_mismatched_alibi_with_shape_context():
     kwargs["alibi"] = kwargs["alibi"][..., :5]
 
     with pytest.raises(NotImplementedError) as excinfo:
-        BloomQModel.awq_module_replay_inputs(instance, _Attention(), x, kwargs)
+        BloomQModel.awq_module_replay_inputs(instance, _Attn(), x, kwargs)
 
     message = str(excinfo.value)
     assert "alibi" in message

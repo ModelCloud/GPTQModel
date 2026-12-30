@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
     Conv1D,
@@ -58,8 +58,8 @@ class GPT2Attn(nn.Module):
         self.layer_idx = layer_idx
         self.is_cross_attention = is_cross_attention
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
         self.split_size = self.embed_dim
         self.is_causal = True
         self.scale_attn_weights = config.scale_attn_weights
@@ -98,7 +98,7 @@ class GPT2Attn(nn.Module):
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(self, query, key, value, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
@@ -166,9 +166,9 @@ class GPT2ModelBase(NativeModelBase):
 class GPT2Model(GPT2ModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.embed_dim = config.hidden_size
-        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPT2Block(config, i) for i in range(config.layers_hidden))
@@ -234,7 +234,7 @@ class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPT2Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -265,7 +265,7 @@ class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithCrossAttentions(
             loss=loss,
             logits=logits,

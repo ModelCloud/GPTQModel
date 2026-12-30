@@ -25,6 +25,7 @@
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [Reference implementation](https://github.com/xvyaward/owq) · [OWQ guide](owq.md)
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
+* **SpQR** by Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh introduced a sparse-quantized representation for near-lossless LLM weight compression. GPT-QModel independently implements the method and defines its own `spqr-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2306.03078) · [Reference implementation](https://github.com/Vahe1994/SpQR) · [SpQR guide](spqr.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **AffineQuant** by Yuexiao Ma, Huixia Li, Xiawu Zheng, Feng Ling, Xuefeng Xiao, Rui Wang, Shilei Wen, Fei Chao, and Rongrong Ji introduced equivalent affine transformation quantization with a gradual mask for invertible transforms. GPT-QModel independently implements the published algorithm and its own `affinequant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2403.12544v1) · [Reference implementation](https://github.com/bytedance/AffineQuant) · [GPT-QModel guide](affinequant.md)
 * **GPTVQ** by Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough introduced an extension of GPTQ to vector quantization of LLM weights. GPT-QModel independently implements the two-dimensional variant and defines its own `gptvq-d2-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2402.15319v2) · [Reference implementation](https://github.com/Qualcomm-AI-research/gptvq) · [GPT-QModel guide](gptvq.md)
@@ -40,10 +41,12 @@
 * **Qronos** by Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab introduced the first-code and damped-tail rounding solver used by GPT-QModel's `gptqmodel/quantization/qronos.py`. The implementation is clean-room from the paper; no code was copied from the authors' BSD-3-Clause Brevitas implementation. [Paper](https://arxiv.org/abs/2505.11695v3) · [Reference implementation](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) · [Qronos guide](qronos.md)
 * **QESC / EAC-MoE** by Yuanteng Chen, Yuantian Shao, Peisong Wang, and Jian Cheng introduced Quantization with Expert-Selection Calibration for MoE models. GPT-QModel independently implements the Top-K MSE objective in `gptqmodel/quantization/qesc.py` with a frozen teacher and uses standard GPTQ packing for experts. [Paper](https://arxiv.org/abs/2508.01625v1) · [ACL 2025](https://aclanthology.org/2025.acl-long.633/) · [QESC guide](qesc.md)
 * **DRQ** by Yanlong Zhao, Xiaoyuan Cheng, Huihang Liu, Baihua He, Xinyu Zhang, Harrison Bo Hua Zhu, Wenlong Chen, Li Zeng, and Zhuo Sun introduced distributionally robust integer-code refinement for low-bit LLM quantization. GPT-QModel implements the method from the paper in `gptqmodel/quantization/drq.py`; no author reference code was located, so the reference revision, license, and byte parity are UNKNOWN. [Paper](https://arxiv.org/abs/2610.11226v1) · [DRQ guide](drq.md)
+* **OSAQ** by Zhikai Li, Zhen Dong, Xuewen Liu, Jing Zhang, and Qingyi Gu introduced low-curvature outlier self-absorption before weight quantization. GPT-QModel implements the published algorithm clean-room in `gptqmodel/quantization/osaq.py`; no author reference code was located, so the reference revision, license, and byte parity are UNKNOWN. [Paper](https://arxiv.org/abs/2605.04738v2) · [ICML 2026](https://proceedings.mlr.press/v306/li26aj.html) · [OSAQ guide](osaq.md)
 * **SignRound** by Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu introduced sign-based rounding and clipping optimization. GPT-QModel independently implements the solver in `gptqmodel/quantization/signround.py` for individual linear layers and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.05516v5) · [Reference implementation](https://github.com/intel/auto-round) · [SignRound guide](signround.md)
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
+* **Astro** by Xi Chen, Ming Li, Junxi Li, Changsheng Li, Peisong Wang, Lizhong Ding, Ye Yuan, and Guoren Wang introduced activation-guided group l-infinity regularization for outlier-robust LLM post-training quantization. GPT-QModel implements the solver independently in `gptqmodel/quantization/astro.py` before GPTQ or RTN grid fitting. [Paper](https://arxiv.org/abs/2602.07596v1) · [Astro guide](astro.md)
 * **TesseraQ** by Yuhang Li and Priyadarshini Panda introduced block-level reconstruction with progressive adaptive rounding and learned dequantization scales. GPT-QModel implements the method clean-room from the paper and records the reference behaviour differences in its guide; no reference code was copied. [Paper](https://arxiv.org/abs/2410.19103v1) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ) · [TesseraQ guide](tesseraq.md)
 * **VQRound** by Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li introduced vectorized reparameterization of adaptive rounding for LLM quantization. GPT-QModel independently implements the paper's initialization and hardening stages in `gptqmodel/quantization/vqround.py` and exports standard GPTQ checkpoints. [Paper](https://arxiv.org/abs/2602.02151v1) · [Reference implementation](https://github.com/zhoustan/VQRound) · [VQRound guide](vqround.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
@@ -130,6 +133,17 @@
   pages={23901--23923},
   year={2024},
   url={https://proceedings.mlr.press/v235/kim24f.html}
+}
+
+# SpQR
+@misc{dettmers2023spqr,
+  title         = {{SpQR}: A Sparse-Quantized Representation for Near-Lossless {LLM} Weight Compression},
+  author        = {Dettmers, Tim and Svirschevski, Ruslan and Egiazarian, Vage and Kuznedelev, Denis and Frantar, Elias and Ashkboos, Saleh and Borzunov, Alexander and Hoefler, Torsten and Alistarh, Dan},
+  year          = {2023},
+  eprint        = {2306.03078},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2306.03078}
 }
 
 # ReCast
@@ -399,6 +413,19 @@
   url={https://arxiv.org/abs/2610.11226v1}
 }
 
+# OSAQ
+@inproceedings{li2026osaq,
+  title={{OSAQ}: Outlier Self-Absorption for Accurate Low-bit {LLM} Quantization},
+  author={Li, Zhikai and Dong, Zhen and Liu, Xuewen and Zhang, Jing and Gu, Qingyi},
+  booktitle={Proceedings of the 43rd International Conference on Machine Learning},
+  year={2026},
+  series={Proceedings of Machine Learning Research},
+  volume={306},
+  pages={66721--66735},
+  publisher={PMLR},
+  url={https://proceedings.mlr.press/v306/li26aj.html}
+}
+
 # TSGO
 @inproceedings{kim2026tsgo,
   title={Two-Stage Grid Optimization for Group-wise Quantization of {LLMs}},
@@ -433,6 +460,17 @@
   archivePrefix={arXiv},
   url={https://proceedings.neurips.cc/paper_files/paper/2024/hash/9a987c98a7f36cc83f9065df3ca4f9e0-Abstract-Conference.html},
   year={2024}
+}
+
+# Astro
+@misc{chen2026astro,
+  title={{Astro}: Activation-guided Structured Regularization for Outlier-Robust {LLM} Post-Training Quantization},
+  author={Chen, Xi and Li, Ming and Li, Junxi and Li, Changsheng and Wang, Peisong and Ding, Lizhong and Yuan, Ye and Wang, Guoren},
+  year={2026},
+  eprint={2602.07596},
+  archivePrefix={arXiv},
+  primaryClass={cs.LG},
+  url={https://arxiv.org/abs/2602.07596v1}
 }
 
 # MoEQuant

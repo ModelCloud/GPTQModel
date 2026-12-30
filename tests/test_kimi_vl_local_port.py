@@ -200,8 +200,8 @@ def test_config_defaults_and_fixture_ingress():
     assert config.transformers_version == "4.50.3"
     assert config.text_config.vocab == 163840
     assert config.text_config.layers_hidden == 27
-    assert config.text_config.attention_heads == 16
-    assert config.text_config.key_value_heads == 16
+    assert config.text_config.attn_heads == 16
+    assert config.text_config.kv_heads == 16
     assert config.text_config.experts == 64
     assert config.text_config.shared_experts == 2
     assert config.text_config.experts_per_token == 6
@@ -211,7 +211,7 @@ def test_config_defaults_and_fixture_ingress():
     assert config.text_config.routed_scale == pytest.approx(2.446)
     assert config.text_config.rope_parameters["rope_theta"] == pytest.approx(800000.0)
     assert config.vision_config.layers_hidden == 27
-    assert config.vision_config.attention_heads == 16
+    assert config.vision_config.attn_heads == 16
     assert config.vision_config.hidden_size == 1152
     assert config.vision_config.intermediate_size == 4304
     assert config.vision_config.init_pos_emb_height == 64
@@ -221,7 +221,7 @@ def test_config_defaults_and_fixture_ingress():
 
     loaded = KimiVLConfig.load(str(FIXTURE_DIR))
     assert loaded.text_config.layers_hidden == 2
-    assert loaded.text_config.attention_heads == 4
+    assert loaded.text_config.attn_heads == 4
     assert loaded.text_config.experts == 4
     assert loaded.vision_config.layers_hidden == 2
     assert loaded.vision_config.hidden_size == 32

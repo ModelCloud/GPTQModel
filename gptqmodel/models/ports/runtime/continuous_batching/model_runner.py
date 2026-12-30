@@ -18,7 +18,7 @@ import torch
 from torch import nn
 
 from ..generation_config import ContinuousBatchingConfig
-from ..paged_attention_cache import PagedAttentionCache
+from ..paged_attention_cache import PagedAttnCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
 from .input_outputs import ContinuousBatchingAsyncIOs, ContinuousBatchingIOs
 from .requests import RequestState, RequestStatus, create_warmup_future_states
@@ -34,7 +34,7 @@ from .utils import (
 )
 
 
-def infer_max_single_request_tokens(cache: PagedAttentionCache) -> int:
+def infer_max_single_request_tokens(cache: PagedAttnCache) -> int:
     """Returns the largest total length a single request can have on an empty cache, i.e. the largest length for
     which all allocators can be served enough sectors at the same time."""
     dummy_state = RequestState(request_id="", initial_tokens=[])
@@ -58,7 +58,7 @@ class ModelRunner:
         logit_processor: ContinuousBatchingLogitsProcessorList,
         cb_config: ContinuousBatchingConfig,
         inputs_and_outputs: ContinuousBatchingIOs | ContinuousBatchingAsyncIOs,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         do_sample: bool,
         return_logprobs: bool,
     ) -> None:

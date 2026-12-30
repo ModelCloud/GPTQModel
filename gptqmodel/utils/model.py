@@ -240,6 +240,7 @@ MOE_TOPK_FIELD_NAMES = [
 ]
 
 MOE_NUM_EXPERTS_FIELD_NAMES = [
+    "routed_experts",
     "num_experts",
     "moe_num_experts",  # ernie4_5_vl_moe
 ]
@@ -3616,8 +3617,8 @@ def gptqmodel_post_init(
         install_w4a_llama_stream(
             model, quant.activation_mode, quant.activation_recipe,
             global_scales=quant.activation_global_scales,
-            attention_mode=quant.activation_attention_mode,
-            attention_recipe=quant.activation_attention_recipe,
+            attention_mode=quant.activation_attn_mode,
+            attention_recipe=quant.activation_attn_recipe,
             mlp_fp8_layers=quant.activation_mlp_fp8_layers,
             fused_norms=bool(resolve_model_rotation(quant)),
         )
@@ -4119,6 +4120,7 @@ class MODALITY(str, Enum):
     MASKED_VIDEO_MODELING = "masked_video_modeling"
     VIDEO_CLASSIFICATION = "video_classification"
     IMAGE_CLASSIFICATION = "image_classification"
+    IMAGE_SUPER_RESOLUTION = "image_super_resolution"
     MASKED_IMAGE_MODELING = "masked_image_modeling"
     INSTANCE_SEGMENTATION = "instance_segmentation"
     SEMANTIC_SEGMENTATION = "semantic_segmentation"
@@ -6653,7 +6655,7 @@ def find_moe_routing_modules(model):
 def _get_local_expert_count(module: nn.Module) -> Optional[int]:
     """Return the expert cardinality owned by one router module.
 
-    Most MoE implementations expose ``num_experts`` directly.  K2 Horizon's
+    Native routers expose ``routed_experts``. Other routers may use ``num_experts``.  K2 Horizon's
     MoVA value router instead owns an ``nn.ModuleList`` called ``v_experts``;
     deriving its local count is important because the model also contains a
     separate 100-expert MLP router.

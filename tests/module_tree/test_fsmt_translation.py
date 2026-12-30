@@ -115,8 +115,8 @@ def test_attention_scaling_matches_reference(dtype, scale):
         embed_dim=32, num_heads=4, dropout=0.0, bias=True, encoder_decoder_attention=False,
     ).to(dtype).eval()
     actual = FSMTForConditionalGeneration(FSMTConfig(**_TINY)).to(dtype).eval()
-    attention = actual.get_encoder().layers[0].self_attn
-    attention.load_state_dict(
+    attn = actual.get_encoder().layers[0].self_attn
+    attn.load_state_dict(
         {
             "q.weight": reference.q_proj.weight,
             "q.bias": reference.q_proj.bias,
@@ -132,7 +132,7 @@ def test_attention_scaling_matches_reference(dtype, scale):
 
     hidden = torch.randn(2, 9, 32, dtype=dtype) * scale
     expected, expected_weights = reference(hidden.transpose(0, 1).contiguous(), None, output_attentions=True)
-    observed, observed_weights = attention(hidden)
+    observed, observed_weights = attn(hidden)
     tolerance = {torch.float32: 2e-6, torch.float16: 5e-5, torch.bfloat16: 2e-4}[dtype]
     torch.testing.assert_close(observed, expected.transpose(0, 1), atol=tolerance, rtol=tolerance)
     torch.testing.assert_close(observed_weights, expected_weights, atol=tolerance, rtol=tolerance)

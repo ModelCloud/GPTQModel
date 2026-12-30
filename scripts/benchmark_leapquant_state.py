@@ -56,7 +56,7 @@ def main():
         "--backend",
         choices=("auto", "torch"),
         default="auto",
-        help="auto uses the fused Triton kernels when available; torch forces the portable path",
+        help="auto uses the fused native CUDA kernels when available; torch forces the portable path",
     )
     parser.add_argument("--tokens", type=int, default=64)
     parser.add_argument("--repeats", type=int, default=10)
@@ -94,7 +94,7 @@ def main():
                 bits=args.bits,
                 window=window,
                 rank=args.rank,
-                use_triton=args.backend != "torch",
+                use_cuda=args.backend != "torch",
             ),
             gate_dim=1, device=device,
         )

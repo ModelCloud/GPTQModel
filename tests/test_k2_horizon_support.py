@@ -133,11 +133,11 @@ def test_k2_horizon_awq_attention_groups_with_mha_widths(variant, overrides):
     model = K2HorizonForCausalLM(variant_config(variant, num_key_value_heads=4, **overrides)).eval()
     mova = variant == "mova"
     layer = next(layer for layer in model.model.layers if hasattr(layer.self_attn, "v_router") is mova)
-    attention = layer.self_attn
+    attn = layer.self_attn
     if not mova:
-        assert attention.v.out_features == attention.out.in_features
+        assert attn.v.out_features == attn.out.in_features
     if variant != "dense":
-        assert attention.q_norm.weight.numel() == attention.k_norm.weight.numel() == model.config.hidden_size
+        assert attn.q_norm.weight.numel() == attn.k_norm.weight.numel() == model.config.hidden_size
     qmodel = K2HorizonQModel.__new__(K2HorizonQModel)
     nn.Module.__init__(qmodel)
     qmodel.__dict__["model"] = model
@@ -151,14 +151,14 @@ def test_k2_horizon_awq_attention_groups_with_mha_widths(variant, overrides):
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     groups = {id(node["prev_op"]): node["layers"] for node in nodes}
-    assert all(attention.out not in layers for layers in groups.values())
-    assert id(getattr(attention, "q_norm", None)) not in groups
-    assert id(getattr(attention, "k_norm", None)) not in groups
+    assert all(attn.out not in layers for layers in groups.values())
+    assert id(getattr(attn, "q_norm", None)) not in groups
+    assert id(getattr(attn, "k_norm", None)) not in groups
     if mova:
         assert id(layer.input_layernorm) not in groups
     else:
-        expected = [attention.q, attention.k, attention.v]
-        expected += [attention.gate] if getattr(attention, "gate", None) is not None else []
+        expected = [attn.q, attn.k, attn.v]
+        expected += [attn.gate] if getattr(attn, "gate", None) is not None else []
         assert groups[id(layer.input_layernorm)] == expected
     assert id(layer.post_attn_layernorm) in groups
 

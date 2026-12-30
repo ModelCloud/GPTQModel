@@ -72,7 +72,7 @@ def _validate_layer_indices(config: ConfigBase, per_layer_overrides: dict[int, d
         )
 
 
-def _validate_sliding_window_and_attention_chunk_size(
+def _validate_sliding_window_and_attn_chunk_size(
     config: ConfigBase, per_layer_overrides: dict[int, dict[str, Any]]
 ) -> None:
     problematic_indices = []
@@ -182,7 +182,7 @@ def _apply_heterogeneous_config(
     }
 
     _validate_layer_indices(config, normalized_per_layer_overrides)
-    _validate_sliding_window_and_attention_chunk_size(config, normalized_per_layer_overrides)
+    _validate_sliding_window_and_attn_chunk_size(config, normalized_per_layer_overrides)
 
     config._heterogeneity_spec = _modify_config_and_create_heterogeneity_spec(config, normalized_per_layer_overrides)
 

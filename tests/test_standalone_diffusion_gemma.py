@@ -95,8 +95,8 @@ def test_packed_model_matches_encoder_canvas_and_native_sampler(release_layout, 
         torch.testing.assert_close(
             gate.weight, source_weights["model.decoder.self_conditioning.gate.weight"], atol=0, rtol=0,
         )
-        attention = model.text_backbone.layers[0].self_attn
-        assert not torch.equal(attention.q.g_idx, torch.arange(32, dtype=torch.int32) // 16)
+        attn = model.text_backbone.layers[0].self_attn
+        assert not torch.equal(attn.q.g_idx, torch.arange(32, dtype=torch.int32) // 16)
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11, 12], [12, 11, 10, 9, 8, 7, 6, 5, 4]])
     cache = BlockDiffusionCache(model.text_config, 14, 2)
     control = BlockDiffusionCache(config.text_config, 14, 2)

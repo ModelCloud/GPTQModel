@@ -939,7 +939,7 @@ def test_tiled_eager_attention_matches_dense(monkeypatch, dtype, mask_kind):
         )
 
     dense, dense_weights = eager_gqa(query, key, value, mask, 0.5, 2, 0.0, False)
-    monkeypatch.setattr(attention_module, "_ATTENTION_SCORE_ELEMENTS", 2)
+    monkeypatch.setattr(attention_module, "_ATTN_SCORE_ELEMENTS", 2)
     tiled, tiled_weights = tiled_eager_gqa(
         query,
         key,
@@ -967,7 +967,7 @@ def test_tiled_eager_attention_skips_weights_when_not_requested(monkeypatch):
     import gptqmodel_torch.attention as attention_module
     from gptqmodel_torch.attention import tiled_eager_gqa
 
-    monkeypatch.setattr(attention_module, "_ATTENTION_SCORE_ELEMENTS", 2)
+    monkeypatch.setattr(attention_module, "_ATTN_SCORE_ELEMENTS", 2)
     query = torch.randn(1, 2, 5, 4)
     key = torch.randn(1, 1, 5, 4)
     value = torch.randn(1, 1, 5, 4)

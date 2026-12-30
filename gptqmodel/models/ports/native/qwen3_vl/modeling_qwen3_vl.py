@@ -8,7 +8,7 @@ from math import isqrt
 import torch
 from torch import nn
 from ...runtime import (
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
 )
@@ -61,11 +61,11 @@ class Qwen3VLTextAttn(Qwen3Attn):
         self.scaling = self.head_dim**-0.5
         self.layer_type = "full_attention"
         self.sliding_window = None
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query_width = self.head_dim * config.attention_heads
-        key_width = self.head_dim * config.key_value_heads
+        query_width = self.head_dim * config.attn_heads
+        key_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, key_width, bias=config.attention_bias)
@@ -158,7 +158,7 @@ class Qwen3VLVisionModel(Qwen3VLModelBase):
         x = x + (self.pos_embed(indices) * weights.unsqueeze(-1)).sum(1).to(x.dtype)
         positions = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rotary = self.rotary_emb(x, positions)
-        lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        lengths, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         deepstack = []
         for index, block in enumerate(self.blocks):
             x = block(x, cu_seqlens=lengths, position_embeddings=rotary, max_seqlen=maximum, **kwargs)

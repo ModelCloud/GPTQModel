@@ -91,7 +91,7 @@ class _K3MLA(_KimiLatentAttn):
 class _K3DeltaAttn(KimiDeltaAttn):
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
-        self.A_log = nn.Parameter(self.A_log.detach().reshape(self.heads))
+        self.A_log = nn.Parameter(self.A_log.detach().reshape(self.attn_heads))
 
 
 class _K3Layer(_KDALayer):
@@ -224,7 +224,7 @@ class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
 
     def normalize_checkpoint_index(self, index):
         config = self.language_model.config
-        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"].attention_heads,
+        return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"].attn_heads,
                                   config["routed_expert_hidden_size"], config["moe_intermediate_size"])
 
     def prepare_media_inputs(self, input_ids, attention_mask, *, pixel_values=None, grid_thws=None):

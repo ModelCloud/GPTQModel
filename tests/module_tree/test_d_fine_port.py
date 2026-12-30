@@ -12,6 +12,8 @@ from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerA
 from gptqmodel.models.definitions.d_fine import DFineQModel
 from gptqmodel.models.definitions.deimv2 import Deimv2QModel
 from gptqmodel.models.definitions.pp_doclayout_v2 import PPDocLayoutV2QModel
+from gptqmodel.models.definitions.pp_doclayout_v3 import PPDocLayoutV3QModel
+from gptqmodel.models.definitions.pp_doclayout_v4 import PPDocLayoutV4QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.d_fine.checkpoint import checkpoint_key
 from gptqmodel.models.ports.d_fine.modeling import DFineForObjectDetection
@@ -19,6 +21,10 @@ from gptqmodel.models.ports.deimv2.checkpoint import checkpoint_key as deim_key
 from gptqmodel.models.ports.deimv2.modeling import Deimv2ForObjectDetection
 from gptqmodel.models.ports.pp_doclayout_v2.checkpoint import checkpoint_key as layout_key
 from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObjectDetection
+from gptqmodel.models.ports.pp_doclayout_v3.checkpoint import checkpoint_key as page_key
+from gptqmodel.models.ports.pp_doclayout_v3.modeling import PPDocLayoutV3ForObjectDetection
+from gptqmodel.models.ports.pp_doclayout_v4.checkpoint import checkpoint_key as polygon_key
+from gptqmodel.models.ports.pp_doclayout_v4.modeling import PPDocLayoutV4ForObjectDetection
 from gptqmodel.models.ports.runtime.vision import deformable_bilinear_sample
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -26,6 +32,8 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports"
 DETECTORS = pytest.mark.parametrize("definition, detector, translate", [
     (PPDocLayoutV2QModel, PPDocLayoutV2ForObjectDetection, layout_key),
+    (PPDocLayoutV3QModel, PPDocLayoutV3ForObjectDetection, page_key),
+    (PPDocLayoutV4QModel, PPDocLayoutV4ForObjectDetection, polygon_key),
     (DFineQModel, DFineForObjectDetection, checkpoint_key),
     (Deimv2QModel, Deimv2ForObjectDetection, deim_key),
 ])
@@ -45,6 +53,12 @@ def test_d_fine_released_tensor_inventory_and_projection_plan(definition, detect
     if definition is PPDocLayoutV2QModel:
         assert len(owners) == 1003
         assert digest == "95fd582deeee4ef178b55c70984e202c2794c3404c1e2ac9b4a4b548fff04140"
+    elif definition is PPDocLayoutV3QModel:
+        assert len(owners) == 907
+        assert digest == "2492cef07264d9d16e6d6532e630e671b17dfeb59f52b8ae1fce87e16b1639c7"
+    elif definition is PPDocLayoutV4QModel:
+        assert len(owners) == 931
+        assert digest == "c9eb1d48b1ae997a03c4b6eaf6b197e7408e68f398b38792231aca291916b488"
     elif definition is Deimv2QModel:
         assert len(owners) == 619
         assert digest == "67dea682b57b528092b9e0516db146b1bac9e67051d6d49c7e36f52d349548c7"
@@ -100,8 +114,14 @@ def test_d_fine_rectangular_logits_and_boxes_match_reference(definition, detecto
     pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
     expected = reference(pixel_values=pixels)
     actual = native(pixel_values=pixels)
-    if definition is PPDocLayoutV2QModel:
+    if definition in (PPDocLayoutV2QModel, PPDocLayoutV3QModel):
         torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=2e-4, rtol=1e-4)
+    if definition is PPDocLayoutV3QModel:
+        torch.testing.assert_close(actual.out_masks, expected.out_masks, atol=2e-4, rtol=1e-4)
+        torch.testing.assert_close(actual.init_reference_points, expected.init_reference_points)
+    if definition is PPDocLayoutV4QModel:
+        for key in ("warp_params", "relative_order_logits", "successor_order_logits", "init_reference_points"):
+            torch.testing.assert_close(actual[key], expected[key], atol=2e-4, rtol=1e-4)
     torch.testing.assert_close(actual.logits, expected.logits, atol=2e-4, rtol=1e-4)
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=1e-5, rtol=1e-5)
 
@@ -141,6 +161,11 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
         released_aliases["reading_order.encoder.layer.0.attention.self.query.weight"] = (
             "reading_order.layers.0.self_attn.q.weight"
         )
+    if definition is PPDocLayoutV3QModel:
+        released_aliases["model.decoder_global_pointer.dense.weight"] = "model.fused_qk.weight"
+    if definition is PPDocLayoutV4QModel:
+        released_aliases["model.decoder_roor_global_pointer.q_proj.weight"] = "model.successor.q.weight"
+        released_aliases["model.decoder_order_head.5.bias"] = "model.relative.proj.5.bias"
     state = native.state_dict()
     for released, owner in released_aliases.items():
         assert translate(released) == owner
@@ -164,26 +189,37 @@ def test_d_fine_nested_assets_and_encoder_quantization(tmp_path, method, definit
     }
     assert packed.tokenizer is None
     assert packed.processor.image_processor.size == {"height": 192, "width": 224}
-    channels = 32 if definition is PPDocLayoutV2QModel else 16
+    channels = 32 if definition in (PPDocLayoutV2QModel, PPDocLayoutV3QModel, PPDocLayoutV4QModel) else 16
     assert packed.model.model.backbone.stem.layers[0].conv.weight.shape == (channels, 3, 3, 3)
     encoded = packed.processor(images[0]).to(torch.bfloat16)
     with torch.inference_mode():
         before, after = working(**encoded), packed(**encoded)
-    if definition is PPDocLayoutV2QModel:
+    if definition in (PPDocLayoutV2QModel, PPDocLayoutV3QModel):
         torch.testing.assert_close(after.order_logits, before.order_logits, atol=0, rtol=0)
+    if definition is PPDocLayoutV3QModel:
+        torch.testing.assert_close(after.out_masks, before.out_masks, atol=0, rtol=0)
+    if definition is PPDocLayoutV4QModel:
+        for key in ("warp_params", "relative_order_logits", "successor_order_logits"):
+            assert torch.isfinite(after[key]).all()
+            torch.testing.assert_close(before[key], after[key], atol=0, rtol=0)
+        assert after.pred_boxes.shape == (1, 12, 10)
+        assert after.warp_params.shape == (1, 5)
     assert torch.isfinite(after.logits).all()
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
 
 
-def test_layout_page_processor_preserves_multilabel_regions_and_reading_order():
+@pytest.mark.parametrize("version", [2, 3])
+def test_layout_page_processor_preserves_multilabel_regions_and_reading_order(version):
     from types import SimpleNamespace
 
     from PIL import Image
 
     from gptqmodel.models.ports.pp_doclayout_v2.processing import PPDocLayoutV2ImageProcessor
+    from gptqmodel.models.ports.pp_doclayout_v3.processing import PPDocLayoutV3ImageProcessor
 
-    processor = PPDocLayoutV2ImageProcessor.load(FIXTURES / "pp_doclayout_v2")
+    processor_class = PPDocLayoutV3ImageProcessor if version == 3 else PPDocLayoutV2ImageProcessor
+    processor = processor_class.load(FIXTURES / f"pp_doclayout_v{version}")
     outputs = SimpleNamespace(
         logits=torch.tensor([[[8.0, 7.0], [-1.0, 6.0], [-2.0, -3.0]]]),
         pred_boxes=torch.tensor([[[0.5, 0.5, 0.5, 0.5], [0.25, 0.5, 0.5, 1.0], [0.4, 0.5, 0.1, 0.1]]]),
@@ -201,3 +237,175 @@ def test_layout_page_processor_preserves_multilabel_regions_and_reading_order():
     pixels = processor(image, return_tensors="pt").pixel_values
     assert pixels.shape == (1, 3, 800, 800)
     assert pixels[0, 0, 0, 0] == 1
+
+
+def test_mask_boxes_use_exclusive_pixel_edges_and_zero_for_empty_queries():
+    from gptqmodel.models.ports.pp_doclayout_v3.modeling import mask_boxes
+
+    active = torch.zeros(1, 3, 4, 8, dtype=torch.bool)
+    active[0, 0, 1:3, 2:6] = True
+    active[0, 1, -1, -1] = True
+    expected = torch.tensor([[[.5, .5, .5, .5], [15 / 16, 7 / 8, 1 / 8, 1 / 4], [0., 0., 0., 0.]]])
+    torch.testing.assert_close(mask_boxes(active), expected)
+
+
+def test_mask_boxes_normalize_corners_before_refinement():
+    from gptqmodel.models.ports.pp_doclayout_v3.modeling import mask_boxes
+
+    # Rounding extents before normalization changes the decoder's sampling grid.
+    mask = torch.zeros(1, 1, 4, 80, dtype=torch.bool)
+    mask[..., 72:73] = True
+    left, right = torch.tensor([72., 73.]) / 80
+    expected = torch.stack(((left + right) / 2, right - left))
+    torch.testing.assert_close(mask_boxes(mask)[0, 0, ::2], expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("overrides", [{"x4_feat_dim": 32}, {"mask_feature_channels": [32, 64]},
+                                       {"learn_initial_query": True}])
+def test_layout_v3_rejects_incompatible_mask_guidance(overrides):
+    detector = PPDocLayoutV3ForObjectDetection
+    with pytest.raises(ValueError, match="mask-guided"):
+        detector.config_class.from_dict({**_release_config(detector), **overrides})
+
+
+def test_layout_v4_quadrilaterals_and_reading_order():
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.pp_doclayout_v4.modeling import OrderFusion, PolygonDecoder
+    from gptqmodel.models.ports.pp_doclayout_v4.processing import PPDocLayoutV4ImageProcessor
+
+    boxes = torch.tensor([[
+        [0.75, 0.75, 0.25, 0.375, 0.75, 0.375, 0.75, 0.625, 0.25, 0.625],
+        [0.25, 0.25, 0.25, 0.375, 0.75, 0.375, 0.75, 0.625, 0.25, 0.625],
+    ]])
+    torch.testing.assert_close(PolygonDecoder.sampling_boxes(boxes),
+                               torch.tensor([[[0.75, 0.75, 0.5, 0.25], [0.25, 0.25, 0.5, 0.25]]]))
+    fusion = OrderFusion(SimpleNamespace(s2r_a_init=1.0, s2r_b_init=1.0, s2r_steps=3, s2r_damping=0.5))
+    order = fusion(torch.zeros(1, 2, 2), torch.tensor([[[-10000., -100.], [100., -10000.]]]))
+    torch.testing.assert_close(order, torch.tensor([[[0., -1.], [1., 0.]]]))
+    output = SimpleNamespace(pred_boxes=boxes, relative_order_logits=order, successor_order_logits=order,
+                             logits=torch.tensor([[[4., -1.], [-1., 1.]]]), warp_params=torch.ones(1, 5))
+    process = PPDocLayoutV4ImageProcessor().post_process_object_detection
+    page, = process(output, target_sizes=[(80, 200)])
+    assert page["labels"].tolist() == [1, 0]
+    assert page["boxes"].tolist() == [[0., 10., 100., 30.], [100., 50., 200., 70.]]
+    assert process(output, threshold=1, target_sizes=[(80, 200)])[0]["polygon_points"].shape == (0, 4, 2)
+    output.logits[0, 0, 1] = 3
+    duplicate, = process(output, target_sizes=[(80, 200)])
+    assert duplicate["order_seq"].tolist() == [0, 0]
+    assert duplicate["labels"].tolist() == [0, 1]
+    assert duplicate["boxes"].tolist() == [[100., 50., 200., 70.]] * 2
+
+
+def test_layout_v4_resize_rounds_after_bicubic_interpolation():
+    from gptqmodel.models.ports.pp_doclayout_v4.processing import PPDocLayoutV4ImageProcessor
+    from gptqmodel.models.ports.runtime.image_utils import SizeDict
+
+    image = torch.randint(2, (1, 3, 48, 64), dtype=torch.uint8, generator=torch.Generator().manual_seed(42)) * 255
+    expected = torch.nn.functional.interpolate(image.float(), (32, 32), mode="bicubic", align_corners=False)
+    processor = PPDocLayoutV4ImageProcessor()
+    actual = processor.resize(image, SizeDict(height=32, width=32), resample=processor.resample)
+    torch.testing.assert_close(actual, expected.clamp(0, 255).round().to(torch.uint8))
+
+
+def test_layout_v4_successor_chain_decays_over_three_hops():
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.pp_doclayout_v4.modeling import OrderFusion
+
+    fusion = OrderFusion(SimpleNamespace(s2r_a_init=2.0, s2r_b_init=1.0, s2r_steps=3, s2r_damping=0.5))
+    successors = torch.full((1, 4, 4), -10000.)
+    successors.diagonal(offset=1, dim1=-2, dim2=-1).fill_(100.)
+    relative = torch.zeros_like(successors)
+    relative[0, 3, 0] = 0.25
+    order = fusion(relative, successors)
+    torch.testing.assert_close(order[0, 0], torch.tensor([0., 2., 1., 0.25]))
+    torch.testing.assert_close(order, -order.transpose(-1, -2))
+
+
+def test_layout_v4_successor_links_keep_chains_together_and_break_cycles():
+    from gptqmodel.models.ports.pp_doclayout_v4.processing import _reading_ranks
+
+    relative = torch.full((5, 5), 10.).triu(1)
+    relative = relative - relative.T
+    successor = torch.full_like(relative, -10.)
+    successor[3, 1] = 8
+    successor[1, 4] = 6
+    successor[4, 3] = 2
+    assert _reading_ranks(relative, successor).argsort().tolist() == [0, 2, 3, 1, 4]
+
+
+def _layout_v2_reference_pair(thresholds):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from gptqmodel.models.ports.pp_doclayout_v2.configuration import PPDocLayoutV2Config
+    from gptqmodel.models.ports.pp_doclayout_v2.modeling import PPDocLayoutV2ForObjectDetection
+
+    settings = {**_release_config(PPDocLayoutV2ForObjectDetection), "num_queries": 12, "class_thresholds": thresholds}
+    with torch.random.fork_rng():
+        torch.manual_seed(4)
+        reference_config = transformers.PPDocLayoutV2Config(**settings)
+        reference_config._attn_implementation = "eager"
+        reference = transformers.PPDocLayoutV2ForObjectDetection(reference_config).eval()
+    local = PPDocLayoutV2ForObjectDetection(
+        PPDocLayoutV2Config(**settings, attn_implementation="eager")
+    ).eval()
+    mapped = {layout_key(name): value for name, value in reference.state_dict().items()}
+    local.load_state_dict(
+        {name: value for name, value in mapped.items() if name in local.state_dict()},
+        strict=False,
+    )
+    return reference, local
+
+
+def _zero_layout_heads(model):
+    for module in model.model.decoder.class_embed:
+        for parameter in module.parameters():
+            parameter.data.zero_()
+    for module in model.model.decoder.bbox_embed:
+        for parameter in module.parameters():
+            parameter.data.zero_()
+
+
+@torch.inference_mode()
+def test_layout_v2_includes_probabilities_equal_to_threshold():
+    reference, local = _layout_v2_reference_pair([0.5] * 25)
+    _zero_layout_heads(reference)
+    _zero_layout_heads(local)
+    pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+    assert (actual.order_logits > -9999).sum() == (expected.order_logits > -9999).sum() == 132
+
+
+@torch.inference_mode()
+def test_layout_v2_clamps_reading_order_boxes():
+    reference, local = _layout_v2_reference_pair([0.0] * 25)
+    for model in (reference, local):
+        _zero_layout_heads(model)
+        for head in model.model.decoder.bbox_embed:
+            head.layers[-1].bias.data.copy_(torch.tensor([0.5, 0.5, 2.0, 2.0]))
+    pixels = torch.rand(2, 3, 96, 128, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_layout_v2_bf16_reading_order_matches_reference():
+    reference, local = _layout_v2_reference_pair([0.0] * 25)
+    reference = reference.to(torch.bfloat16)
+    local = local.to(torch.bfloat16)
+    pixels = torch.rand(2, 3, 96, 128, dtype=torch.bfloat16, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_layout_v2_fp16_reading_order_stays_finite():
+    _, local = _layout_v2_reference_pair([0.0] * 25)
+    local = local.to(torch.float16)
+    pixels = torch.rand(2, 3, 96, 128, dtype=torch.float16, generator=torch.Generator().manual_seed(19))
+    assert torch.isfinite(local(pixels).order_logits).all()

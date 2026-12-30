@@ -12,7 +12,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...rotary import INTERLEAVED, RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -66,8 +66,8 @@ class CohereAttn(DenseGqaAttn):
         super().__init__(config, layer_idx)
         self.use_qk_norm = self._supports_qk_norm and config.use_qk_norm
         if self.use_qk_norm:
-            self.q_norm = CohereLayerNorm((config.attention_heads, self.head_dim), config.layer_norm_eps)
-            self.k_norm = CohereLayerNorm((config.key_value_heads, self.head_dim), config.layer_norm_eps)
+            self.q_norm = CohereLayerNorm((config.attn_heads, self.head_dim), config.layer_norm_eps)
+            self.k_norm = CohereLayerNorm((config.kv_heads, self.head_dim), config.layer_norm_eps)
 
     @lpcd_gqa(interleaved=True)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
@@ -83,7 +83,7 @@ class CohereAttn(DenseGqaAttn):
             query, key = self.apply_rotary(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self,
             query,
@@ -153,7 +153,7 @@ class CohereModel(CohereModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(self.decoder_class(config, index) for index in range(config.layers_hidden))
         self.norm = self.make_norm(config)
@@ -210,7 +210,7 @@ class CohereForCausalLM(CohereModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder_model_class(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.logit_scale = config.logit_scale
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
@@ -242,7 +242,7 @@ class CohereForCausalLM(CohereModelBase, GenerationMixin):
         logits = self.lm_head(output.last_hidden_state[:, selection]) * self.logit_scale
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         extra = {"router_logits": output.router_logits} if hasattr(output, "router_logits") else {}
         return self.lm_output_class(
             **extra,

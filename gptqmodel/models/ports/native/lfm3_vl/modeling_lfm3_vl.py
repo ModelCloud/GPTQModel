@@ -10,7 +10,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalBaseModelOutputWithPast,
@@ -86,12 +86,12 @@ class Lfm3VlVisionAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.head_dim = c.hidden_size // c.attention_heads
-        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.head_dim = c.hidden_size // c.attn_heads
+        self.kv_groups = c.attn_heads // c.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.q = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
-        width = c.key_value_heads * self.head_dim
+        width = c.kv_heads * self.head_dim
         self.k = nn.Linear(c.hidden_size, width, bias=False)
         self.v = nn.Linear(c.hidden_size, width, bias=False)
         self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
@@ -106,7 +106,7 @@ class Lfm3VlVisionAttn(nn.Module):
             self.q_norm(project(self.q)), self.k_norm(project(self.k)), *position_embeddings, unsqueeze_dim=1
         )
         q, k, v = (z.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for z in (q, k, project(self.v)))
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         values, weights = zip(
             *(fn(self, a, b, c, None, scaling=self.scaling, is_causal=False, **kwargs) for a, b, c in zip(q, k, v))
         )
@@ -157,7 +157,7 @@ class Lfm3VlVisionModel(Lfm3VlModelBase):
         self.patch_embed = nn.Linear(
             c.in_channels * c.patch_size**2 * c.temporal_patch_size, c.hidden_size, bias=False
         )
-        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.attention_heads, c.rope_parameters["rope_theta"])
+        self.rotary_emb = AxialRotaryEmbedding(c.hidden_size // c.attn_heads, c.rope_parameters["rope_theta"])
         self.embedding_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.layers = nn.ModuleList(Lfm3VlVisionLayer(c, i) for i in range(c.layers_hidden))
         self.post_init()

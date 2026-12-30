@@ -26,7 +26,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     Cache,
     ConfigBase,
@@ -37,9 +37,9 @@ from ..runtime import (
     auto_docstring,
     capture_outputs,
     get_max_seqlen,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_position_ids,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     maybe_autocast,
     merge_with_config_defaults,
 )
@@ -79,7 +79,7 @@ class Lfm3VlVisionRotaryEmbedding(nn.Module):
     def compute_axial_rope_parameters(config: Lfm3VlVisionConfig, **kwargs) -> tuple[torch.Tensor, float]:
         """Inverse frequencies of the axial RoPE over half the head dimension per axis, with an attention scaling of 1."""
         base = config.rope_parameters["rope_theta"]
-        spatial_dim = config.hidden_size // config.attention_heads // 2
+        spatial_dim = config.hidden_size // config.attn_heads // 2
         inv_freq = 1.0 / (base ** (torch.arange(0, spatial_dim, 2, dtype=torch.float) / spatial_dim))
         return inv_freq, 1.0
 
@@ -112,17 +112,17 @@ class Lfm3VlVisionAttn(nn.Module):
     def __init__(self, config: Lfm3VlVisionConfig):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = 0.0
         self.is_causal = False
-        self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(self.num_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
         self.k_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
 
@@ -136,11 +136,11 @@ class Lfm3VlVisionAttn(nn.Module):
         **kwargs,
     ) -> torch.Tensor:
         seq_length = hidden_states.shape[0]
-        query_states = self.q_norm(self.q(hidden_states).view(seq_length, self.num_heads, self.head_dim))
+        query_states = self.q_norm(self.q(hidden_states).view(seq_length, self.attn_heads, self.head_dim))
         key_states = self.k_norm(
-            self.k(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
+            self.k(hidden_states).view(seq_length, self.kv_heads, self.head_dim)
         )
-        value_states = self.v(hidden_states).view(seq_length, self.num_key_value_heads, self.head_dim)
+        value_states = self.v(hidden_states).view(seq_length, self.kv_heads, self.head_dim)
 
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb_vision(query_states, key_states, cos, sin)
@@ -149,11 +149,11 @@ class Lfm3VlVisionAttn(nn.Module):
         key_states = key_states.transpose(0, 1).unsqueeze(0)
         value_states = value_states.transpose(0, 1).unsqueeze(0)
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
 
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             max_seqlen = get_max_seqlen(cu_seqlens, self.config, kwargs={"max_seqlen": max_seqlen})
             attn_output, attn_weights = attn_interface(
                 self,
@@ -374,7 +374,7 @@ class Lfm3VlVisionModel(Lfm3VlModelBase):
             The temporal, height and width dimensions of the patch grid of each image or video.
         """
         position_ids = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
-        cu_seqlens, max_seqlen = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        cu_seqlens, max_seqlen = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         frame_shapes = get_vision_frame_shapes(grid_thw)
 
         hidden_states = self.patchifier(pixel_values.to(self.patchifier.weight.dtype))

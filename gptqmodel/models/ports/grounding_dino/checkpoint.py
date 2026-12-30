@@ -49,7 +49,7 @@ _FUSION_PATHS = {
     "attn.out_vision_proj": "cross_attn.out_vision",
     "attn.out_text_proj": "cross_attn.out_text",
 }
-_ATTENTION_SLOTS = {
+_ATTN_SLOTS = {
     "query": "q", "key": "k", "value": "v", "out_proj": "out",
     "value_proj": "v", "output_proj": "out",
     "sampling_offsets": "offset_projection", "attention_weights": "weight_projection",
@@ -82,6 +82,6 @@ def checkpoint_key(name):
         path = name.split(".")
         path = [_LAYER_PATHS.get(piece, piece) for piece in path]
         if path[-3] in ("self_attn", "cross_attn_text", "cross_attn_vision"):
-            path[-2] = _ATTENTION_SLOTS.get(path[-2], path[-2])
+            path[-2] = _ATTN_SLOTS.get(path[-2], path[-2])
         return ".".join(path)
     return name

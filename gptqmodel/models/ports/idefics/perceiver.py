@@ -13,7 +13,7 @@ class IdeficsPerceiverAttn(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.head_dim = config.head_dim
-        projected = config.attention_heads * self.head_dim
+        projected = config.attn_heads * self.head_dim
         self.context_layernorm = nn.LayerNorm(width)
         self.latents_layernorm = nn.LayerNorm(width)
         self.q = nn.Linear(width, projected, bias=False)

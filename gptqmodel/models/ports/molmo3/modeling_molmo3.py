@@ -14,7 +14,7 @@ from ..native.llama.modeling_llama import eager_attn_forward
 from ..native.qwen3.modeling_qwen3 import Qwen3Attn, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
@@ -106,14 +106,14 @@ class VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = False
-        self.q = nn.Linear(input_width, config.attention_heads * self.head_dim, bias=config.attention_bias)
-        kv_width = config.key_value_heads * self.head_dim
+        self.q = nn.Linear(input_width, config.attn_heads * self.head_dim, bias=config.attention_bias)
+        kv_width = config.kv_heads * self.head_dim
         self.k = nn.Linear(input_width, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(input_width, kv_width, bias=config.attention_bias)
         self.out = (
-            nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
+            nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=config.attention_bias)
             if output_projection else nn.Identity()
         )
 
@@ -121,7 +121,7 @@ class VisionAttn(nn.Module):
         q = self.q(query).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         k = self.k(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         v = self.v(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         hidden, weights = attn(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
@@ -168,7 +168,7 @@ class Molmo3VisionModel(Molmo3ModelBase):
 class VisionProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width = config.attention_heads * config.head_dim
+        width = config.attn_heads * config.head_dim
         self.gate = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
         self.up = nn.Linear(width, config.intermediate_size, bias=config.mlp_bias)
         self.down = nn.Linear(config.intermediate_size, config.text_hidden_size, bias=config.mlp_bias)

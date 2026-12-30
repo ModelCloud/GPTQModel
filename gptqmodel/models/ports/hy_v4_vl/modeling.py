@@ -109,7 +109,7 @@ class _RotaryEmbedding(DeepseekV32RotaryEmbedding):
 
 
 class _Indexer(DeepseekV32Indexer):
-    def forward(self, hidden_states, q_resid, embedding, mask, positions, cache=None):
+    def forward(self, hidden_states, q_resid, embedding, allowed, bias, cache=None):
         b, t, _ = hidden_states.shape
         query = self.wq_b(q_resid).view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         keys = self.k_norm(self.wk(hidden_states).to(self.k_norm.weight.dtype)).to(query.dtype).unsqueeze(1)
@@ -120,13 +120,16 @@ class _Indexer(DeepseekV32Indexer):
         keys = torch.cat([kr, k0], -1).squeeze(1)
         if cache is not None:
             # HY4 selects physical KV positions, including slots excluded by the causal mask.
-            boundaries = torch.arange(mask.shape[-1] + 1, device=keys.device).expand(b, -1)
+            boundaries = torch.arange(allowed.shape[-1] + 1, device=keys.device).expand(b, -1)
             keys = cache.update_compressed_states(keys, self.layer_idx, boundaries, t)
         dot = (query.float() @ keys.float().transpose(-2, -1).unsqueeze(1)).relu()
         scores = (
             dot * self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).transpose(1, 2).unsqueeze(-1)
         ).sum(1)
-        return (scores + mask).topk(min(self.index_topk, keys.shape[1]), -1).indices
+        if bias is not None:
+            scores = scores + bias
+        scores.masked_fill_(~allowed, -torch.inf)
+        return scores.topk(min(self.index_topk, keys.shape[1]), -1).indices
 
 
 class _IndexedAttn(nn.Module):
@@ -138,7 +141,7 @@ class _IndexedAttn(nn.Module):
         self.config = config
         self.layer_idx = idx
         self.attention_dropout = config.attention_dropout
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
@@ -146,19 +149,19 @@ class _IndexedAttn(nn.Module):
         self.v_head_dim = config.v_head_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
-        self.sinks = nn.Parameter(torch.full((self.num_heads,), config.learnable_sink_init))
+        self.sinks = nn.Parameter(torch.full((self.attn_heads,), config.learnable_sink_init))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, config.projection_norm_eps)
-        self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
+        self.q_b_proj = nn.Linear(config.q_lora_rank, self.attn_heads * self.qk_head_dim, bias=False)
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size, self.kv_lora_rank + self.qk_rope_head_dim, bias=config.attention_bias
         )
         self.kv_a_layernorm = DeepseekV32RMSNorm(self.kv_lora_rank, config.projection_norm_eps)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
-        self.gate = nn.Linear(config.hidden_size, self.num_heads * self.v_head_dim, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.gate = nn.Linear(config.hidden_size, self.attn_heads * self.v_head_dim, bias=False)
         self.skip_topk = config.indexer_types[idx] == "shared"
         self.indexer = None if self.skip_topk else _Indexer(config, idx)
         if self.indexer is not None:
@@ -167,7 +170,7 @@ class _IndexedAttn(nn.Module):
     def forward(self, x, mask, embedding, positions, cache, indices):
         b, t, _ = x.shape
         q_latent = self.q_a_layernorm(self.q_a_proj(x))
-        q = self.q_b_proj(q_latent).view(b, t, self.num_heads, self.qk_head_dim).transpose(1, 2)
+        q = self.q_b_proj(q_latent).view(b, t, self.attn_heads, self.qk_head_dim).transpose(1, 2)
         q0, qr = q.split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         kv, kr = self.kv_a_proj_with_mqa(x).split([self.kv_lora_rank, self.qk_rope_head_dim], -1)
         qr, kr = apply_rotary_pos_emb_interleave(qr, kr.unsqueeze(1), *embedding)
@@ -175,20 +178,26 @@ class _IndexedAttn(nn.Module):
         if cache is not None:
             kv, kr = cache.update(kv, kr, self.layer_idx)
         keys, values = self.expand_kv(kv, kr)
+        allowed = bias = None
+        if mask is not None:
+            if mask.dtype == torch.bool:
+                allowed = mask[:, 0]
+            else:
+                allowed = mask[:, 0] > torch.finfo(mask.dtype).min
+                bias = mask
         if self.indexer is not None:
-            indices = self.indexer(x, q_latent, embedding, mask[:, 0], positions, cache=cache)
+            index_bias = bias[:, 0] if bias is not None else None
+            indices = self.indexer(x, q_latent, embedding, allowed, index_bias, cache=cache)
         kv_length = keys.shape[-2]
         valid = (indices >= 0) & (indices < kv_length)
         selected = torch.zeros((b, t, kv_length), dtype=torch.int32, device=x.device).scatter_add_(
             -1, indices.clamp(0, kv_length - 1).long(), valid.int()
         ).ne(0)
-        if mask is not None:
-            allowed = mask[:, 0]
-            allowed = allowed if allowed.dtype == torch.bool else allowed == 0
+        if allowed is not None:
             selected = selected & allowed
         scores = torch.cat([q0, qr], -1) @ keys.transpose(-2, -1) * self.scaling
-        if mask is not None:
-            scores = scores + mask
+        if bias is not None:
+            scores = scores + bias
         scores = scores.masked_fill(~selected[:, None], torch.finfo(scores.dtype).min)
         bins = self.sinks.view(1, -1, 1, 1).expand(b, -1, t, 1)
         logits = torch.cat((scores, bins), -1)

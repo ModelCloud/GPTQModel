@@ -1,27 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Triton decode kernels for block-scaled FP8 (``FineGrainedFP8``) weights.
+"""Fused W8A16 GEMV for block-scaled FP8 weights.
 
-``TorchFP8Linear`` stores E4M3/E5M2 codes plus a per-block inverse scale -- the
-``weight_block_size=[128, 128]`` layout that transformers' ``FineGrainedFP8``
-and the DeepSeek/Qwen checkpoints write. The row/tensor-scale decode of #5173
-moves such a scale into the FP32 output epilogue, but a block scale varies
-along both axes of the reduction, so that reformulation does not apply and the
-decoded weight has to exist for the GEMM.
-
-The portable path built it with two full-weight passes (a cast, then an
-in-place block scale). Each pass reads and writes the whole layer, so a
-1 B/element format paid several times the weight bytes in traffic before the
-GEMM ran. This module keeps the same arithmetic in one pass, and for the
-batch-1 decode shapes where weight traffic dominates it folds the decode into
-the GEMM so the packed payload is read once and never written.
-
-Both kernels keep FP32 arithmetic and round to the activation dtype once, so
-they match the reference ``weight.float() / expanded_scale`` decode. Neither
-stores a decoded weight on the module: a temporary decodes into memory owned by
-the calling forward and released before it returns, and the fused product has
-no decoded temporary at all.
+The single-pass weight decoder lives in fp8_block_cuda. Re-export its
+entry points for callers of this module.
 """
 
 from __future__ import annotations
@@ -31,6 +14,8 @@ from functools import lru_cache
 from typing import Optional
 
 import torch
+
+from .fp8_block_cuda import FP8_BLOCK_FORMATS, fp8_block_decode, fp8_block_decode_supported
 
 
 try:  # pragma: no cover - import availability is environment dependent
@@ -54,7 +39,7 @@ except Exception:  # pragma: no cover
 #: and ``float8_e5m2fnuz`` are AMD-scaled layouts Triton does not lower there
 #: (``ValueError: type fp8e4b8 not supported in this architecture``), so those
 #: payloads keep the portable Torch decode.
-TRITON_FP8_FORMATS = frozenset({"float8_e4m3fn", "float8_e5m2"})
+TRITON_FP8_FORMATS = FP8_BLOCK_FORMATS
 
 #: Minimum NVIDIA compute capability per Triton FP8 operand type. Triton's
 #: CUDA backend only adds ``fp8e4nv`` -- the type behind ``torch.float8_e4m3fn``
@@ -125,50 +110,6 @@ def _launch_device(device: torch.device):
 if TRITON_AVAILABLE:
 
     @triton_jit
-    def _fp8_block_decode_kernel(
-        w_ptr,
-        s_ptr,
-        out_ptr,
-        rows,
-        cols,
-        swr,
-        swc,
-        ssr,
-        ssc,
-        sor,
-        soc,
-        BLOCK_H: tl.constexpr,
-        BLOCK_W: tl.constexpr,
-        INVERSE: tl.constexpr,
-        BLOCK_R: tl.constexpr,
-        BLOCK_C: tl.constexpr,
-    ):
-        """Decode one tile of codes with its block scale in a single pass."""
-
-        pid_r = tl.program_id(0)
-        pid_c = tl.program_id(1)
-        tr = pid_r * BLOCK_R + tl.arange(0, BLOCK_R)
-        tc = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
-        mask = (tr[:, None] < rows) & (tc[None, :] < cols)
-        codes = tl.load(
-            w_ptr + tr[:, None] * swr + tc[None, :] * swc, mask=mask, other=0.0
-        ).to(tl.float32)
-        scale = tl.load(
-            s_ptr + (tr // BLOCK_H)[:, None] * ssr + (tc // BLOCK_W)[None, :] * ssc,
-            mask=mask,
-            other=1.0,
-        )
-        if INVERSE:
-            value = codes / scale
-        else:
-            value = codes * scale
-        tl.store(
-            out_ptr + tr[:, None] * sor + tc[None, :] * soc,
-            value.to(out_ptr.dtype.element_ty),
-            mask=mask,
-        )
-
-    @triton_jit
     def _wide_block_product(
         x_ptr, w_ptr, s_ptr, m, n, m_mask, n_mask, in_features,
         sxr, sxc, swr, swc, ssr, ssc,
@@ -214,7 +155,6 @@ if TRITON_AVAILABLE:
         BLOCK_M: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
-        RECOMPUTE: tl.constexpr,
     ):
         """Block-scaled W8A16 product without a decoded-weight temporary."""
 
@@ -226,33 +166,30 @@ if TRITON_AVAILABLE:
         m_mask = m < rows
         mask = m_mask[:, None] & n_mask[None, :]
         destination = out_ptr + m[:, None] * sor + n[None, :] * soc
-        if RECOMPUTE:
-            acc = tl.load(destination, mask, other=0.0).to(tl.float32)
-        else:
-            k = tl.arange(0, BLOCK_K)
-            acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
-            for k_block in range(0, in_features // BLOCK_K):
-                # BLOCK_K equals the column block, so one scale covers this step.
-                scale = tl.load(
-                    s_ptr + (n // BLOCK_H) * ssr + k_block * ssc, mask=n_mask, other=1.0
-                )
-                codes = tl.load(
-                    w_ptr + n[:, None] * swr + (k_block * BLOCK_K + k)[None, :] * swc,
-                    mask=n_mask[:, None],
-                    other=0.0,
-                ).to(tl.float32)
-                if INVERSE:
-                    weight = codes / scale[:, None]
-                else:
-                    weight = codes * scale[:, None]
-                x = tl.load(
-                    x_ptr + m[:, None] * sxr + (k_block * BLOCK_K + k)[None, :] * sxc,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-                acc += tl.dot(x, tl.trans(weight).to(x.dtype))
-            if HAS_BIAS:
-                acc += tl.load(bias_ptr + n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
+        k = tl.arange(0, BLOCK_K)
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
+        for k_block in range(0, in_features // BLOCK_K):
+            # BLOCK_K equals the column block, so one scale covers this step.
+            scale = tl.load(
+                s_ptr + (n // BLOCK_H) * ssr + k_block * ssc, mask=n_mask, other=1.0
+            )
+            codes = tl.load(
+                w_ptr + n[:, None] * swr + (k_block * BLOCK_K + k)[None, :] * swc,
+                mask=n_mask[:, None],
+                other=0.0,
+            ).to(tl.float32)
+            if INVERSE:
+                weight = codes / scale[:, None]
+            else:
+                weight = codes * scale[:, None]
+            x = tl.load(
+                x_ptr + m[:, None] * sxr + (k_block * BLOCK_K + k)[None, :] * sxc,
+                mask=m_mask[:, None],
+                other=0.0,
+            )
+            acc += tl.dot(x, tl.trans(weight).to(x.dtype))
+        if HAS_BIAS:
+            acc += tl.load(bias_ptr + n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
         if x_ptr.dtype.element_ty == tl.bfloat16:
             # An ordered comparison is false for both infinities and NaNs.
             nonfinite = mask & ~(tl.abs(acc) < float("inf"))
@@ -267,12 +204,9 @@ if TRITON_AVAILABLE:
                 # tl.where works on the rounded alternatives. Going through
                 # FP32 would add a second rounding to the corrected result.
                 corrected = wide.to(out_ptr.dtype.element_ty)
-                if RECOMPUTE:
-                    tl.store(destination, corrected, nonfinite)
-                else:
-                    result = tl.where(nonfinite, corrected, acc.to(out_ptr.dtype.element_ty))
-                    tl.store(destination, result, mask)
-            elif not RECOMPUTE:
+                result = tl.where(nonfinite, corrected, acc.to(out_ptr.dtype.element_ty))
+                tl.store(destination, result, mask)
+            else:
                 tl.store(destination, acc.to(out_ptr.dtype.element_ty), mask)
         else:
             tl.store(destination, acc.to(out_ptr.dtype.element_ty), mask)
@@ -287,7 +221,7 @@ def triton_fp8_available(device: Optional[torch.device] = None) -> bool:
     qualification before it is enabled there, so ROCm keeps the portable Torch
     decode. This is the environment half of the gate: a payload also has to
     pass :func:`triton_fp8_supports_format` for its own FP8 operand, which is
-    what the two ``*_supported`` payload predicates below check.
+    what the GEMV payload predicate below checks.
     """
 
     if not TRITON_AVAILABLE or not torch.cuda.is_available():
@@ -298,95 +232,6 @@ def triton_fp8_available(device: Optional[torch.device] = None) -> bool:
     from .rocm import IS_ROCM
 
     return not IS_ROCM
-
-
-@lru_cache(maxsize=None)
-def _decode_tile(*_key) -> tuple[int, int]:
-    """Measured decode tile: one block-row band by one block-column band."""
-
-    return (32, 128)
-
-
-def fp8_block_decode_supported(
-    codes: torch.Tensor,
-    scale: torch.Tensor,
-    *,
-    fp8_format: str,
-    block_size: tuple[int, int],
-    dtype: torch.dtype,
-) -> bool:
-    """Whether :func:`fp8_block_decode` accepts this payload.
-
-    The kernel follows arbitrary strides, so only the geometry and the dtype
-    are constrained, together with the device and format the Triton operand
-    needs. Non-divisible or padded/cropped checkpoint scales, and a format the
-    target cannot lower, keep the portable decode.
-    """
-
-    if not TRITON_AVAILABLE or codes.device.type != "cuda":
-        return False
-    if not triton_fp8_supports_format(codes.device, fp8_format):
-        return False
-    if codes.ndim != 2 or scale.device != codes.device or scale.dtype != torch.float32:
-        return False
-    if dtype not in (torch.float16, torch.bfloat16, torch.float32):
-        return False
-    rows, cols = codes.shape
-    block_rows, block_cols = int(block_size[0]), int(block_size[1])
-    if block_rows <= 0 or block_cols <= 0:
-        return False
-    if rows % block_rows or cols % block_cols:
-        return False
-    return scale.shape == (rows // block_rows, cols // block_cols)
-
-
-def fp8_block_decode(
-    codes: torch.Tensor,
-    scale: torch.Tensor,
-    *,
-    block_size: tuple[int, int],
-    inverse: bool,
-    dtype: torch.dtype,
-) -> torch.Tensor:
-    """Decode block-scaled FP8 codes into *dtype* in one kernel pass.
-
-    ``codes`` is ``[out, in]`` FP8 and ``scale`` is the per-block scale of
-    shape ``[out // block_rows, in // block_cols]`` (the exact divisible
-    layout). The result is a new tensor owned by the caller; nothing is cached.
-    """
-
-    if not TRITON_AVAILABLE:
-        raise RuntimeError("FP8 block decode: Triton is not available.")
-    rows, cols = codes.shape
-    block_rows, block_cols = int(block_size[0]), int(block_size[1])
-    if rows % block_rows or cols % block_cols:
-        raise ValueError("FP8 block decode requires block-divisible geometry.")
-    if scale.shape != (rows // block_rows, cols // block_cols):
-        raise ValueError("FP8 block decode requires the exact per-block scale shape.")
-    out = torch.empty((rows, cols), dtype=dtype, device=codes.device)
-    tile_r, tile_c = _decode_tile(block_rows, block_cols)
-    grid = (triton.cdiv(rows, tile_r), triton.cdiv(cols, tile_c))
-    with _launch_device(codes.device):
-        _fp8_block_decode_kernel[grid](
-            codes,
-            scale,
-            out,
-            rows,
-            cols,
-            codes.stride(0),
-            codes.stride(1),
-            scale.stride(0),
-            scale.stride(1),
-            out.stride(0),
-            out.stride(1),
-            BLOCK_H=block_rows,
-            BLOCK_W=block_cols,
-            INVERSE=inverse,
-            BLOCK_R=tile_r,
-            BLOCK_C=tile_c,
-            num_warps=4,
-        )
-    return out
 
 
 @lru_cache(maxsize=None)
@@ -500,14 +345,11 @@ def fp8_block_gemv(
     bias: Optional[torch.Tensor] = None,
     block_m: Optional[int] = None,
     block_n: Optional[int] = None,
-    recompute_nonfinite_out: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Block-scaled W8A16 product that never materialises a decoded weight.
 
     A supplied bias is added in FP32 inside the epilogue, so the output is
     rounded once, exactly like the wide-bias path of ``matmul_fp32_reduce``.
-    Supply ``recompute_nonfinite_out`` with a BF16 GEMM result to revisit
-    only the nonfinite elements in FP64 in the caller's output allocation.
     """
 
     if not TRITON_AVAILABLE:
@@ -521,15 +363,7 @@ def fp8_block_gemv(
     has_bias = bias is not None
     grid_0 = (out_features + block_n - 1) // block_n
     grid_1 = (rows + block_m - 1) // block_m
-    recompute = recompute_nonfinite_out is not None
-    if recompute and (
-        x.dtype != torch.bfloat16
-        or recompute_nonfinite_out.dtype != x.dtype
-        or recompute_nonfinite_out.device != x.device
-        or recompute_nonfinite_out.shape != (rows, out_features)
-    ):
-        raise ValueError("The FP8 correction result must match the BF16 output shape and device.")
-    out = recompute_nonfinite_out if recompute else torch.empty(
+    out = torch.empty(
         (rows, out_features), dtype=x.dtype, device=x.device,
     )
     if rows == 0:
@@ -563,7 +397,6 @@ def fp8_block_gemv(
         block_m,
         block_n,
         block_k,
-        recompute,
     )
     # ``JITFunction.run`` re-binds and re-specializes every runtime argument and
     # rebuilds the cache key on each call; for a batch-1 decode that bookkeeping
@@ -591,7 +424,6 @@ def fp8_block_gemv(
         scale_strides,
         out_strides,
         out.data_ptr() & 15,
-        recompute,
         inverse,
         has_bias,
         block_h,
@@ -629,7 +461,6 @@ def fp8_block_gemv(
             BLOCK_M=block_m,
             BLOCK_N=block_n,
             BLOCK_K=block_k,
-            RECOMPUTE=recompute,
             num_warps=num_warps,
             num_stages=num_stages,
         )

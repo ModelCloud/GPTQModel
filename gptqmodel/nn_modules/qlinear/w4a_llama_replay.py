@@ -303,8 +303,8 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
         raise ValueError("Calibrated producer scales require NVFP4")
     # A mixed stream declares its policy per boundary; resolve the same
     # attention and per-layer MLP policies the runtime installs.
-    attention_mode = getattr(qcfg, "activation_attention_mode", None) or mode
-    attention_recipe = getattr(qcfg, "activation_attention_recipe", None)
+    attention_mode = getattr(qcfg, "activation_attn_mode", None) or mode
+    attention_recipe = getattr(qcfg, "activation_attn_recipe", None)
     if attention_mode == "w4a_nvfp4":
         from ...quantization.activation_floatx import normalize_nvfp4_recipe
 

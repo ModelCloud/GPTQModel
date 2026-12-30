@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -48,7 +48,7 @@ class LasrSubsampler(nn.Module):
 
 class LasrAttn(nn.Module):
     is_causal = False
-    num_key_value_groups = 1
+    kv_groups = 1
 
     def __init__(self, config):
         super().__init__()
@@ -56,7 +56,7 @@ class LasrAttn(nn.Module):
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
         hidden = config.hidden_size
-        attention_width = config.attention_heads * self.head_dim
+        attention_width = config.attn_heads * self.head_dim
         self.q = nn.Linear(hidden, attention_width, bias=config.attention_bias)
         self.k = nn.Linear(hidden, attention_width, bias=config.attention_bias)
         self.v = nn.Linear(hidden, attention_width, bias=config.attention_bias)
@@ -67,7 +67,7 @@ class LasrAttn(nn.Module):
                    for projection in (self.q, self.k, self.v))
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos.to(q.device), sin.to(q.device))
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,

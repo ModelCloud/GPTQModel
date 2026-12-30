@@ -134,14 +134,14 @@ def test_fixture_config_round_trips_and_marks_image_token():
     assert config.image_token_id == 63
     assert config.text_config.hidden_size == 32
     assert config.text_config.layers_hidden == 2
-    assert config.text_config.attention_heads == 4
-    assert config.text_config.key_value_heads == 2
+    assert config.text_config.attn_heads == 4
+    assert config.text_config.kv_heads == 2
     assert config.text_config.head_dim == 8
     assert config.text_config.intermediate_size == 64
     assert config.text_config.vocab == 64
     assert config.vision_config.hidden_size == 32
     assert config.vision_config.layers_hidden == 2
-    assert config.vision_config.attention_heads == 2
+    assert config.vision_config.attn_heads == 2
     assert config.vision_config.image_size == 32
     assert config.vision_config.patch_size == 4
     assert config.projector_bias is False
@@ -333,8 +333,8 @@ def test_full_released_inventory_matches_default_configuration():
     assert config.text_config.vocab == 151936
     assert config.text_config.hidden_size == 4096
     assert config.text_config.layers_hidden == 36
-    assert config.text_config.attention_heads == 32
-    assert config.text_config.key_value_heads == 8
+    assert config.text_config.attn_heads == 32
+    assert config.text_config.kv_heads == 8
     assert config.text_config.head_dim == 128
     assert config.text_config.intermediate_size == 12288
     assert config.text_config.max_position_embeddings == 65536
@@ -343,7 +343,7 @@ def test_full_released_inventory_matches_default_configuration():
     assert set(config.eos_token_id) == {151643, 151645, 151679}
     assert config.vision_config.hidden_size == 1536
     assert config.vision_config.layers_hidden == 47
-    assert config.vision_config.attention_heads == 16
+    assert config.vision_config.attn_heads == 16
     assert config.vision_config.num_channels == 3
     assert config.vision_config.image_size == 728
     assert config.vision_config.patch_size == 14

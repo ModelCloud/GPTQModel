@@ -41,14 +41,14 @@ class LEDAttn(nn.Module):
         self.k_global = nn.Linear(width, width)
         self.v_global = nn.Linear(width, width)
         self.out = nn.Linear(width, width)
-        self.attention_heads = config.attention_heads
-        self.head_dim = width // config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // config.attn_heads
         self.scale = self.head_dim ** -0.5
         self.radius = window // 2
         self.dropout = config.attention_dropout
 
     def split_heads(self, state):
-        return state.unflatten(-1, (self.attention_heads, self.head_dim)).transpose(1, 2)
+        return state.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def probabilities(self, q, k, visible):
         scores = q @ k.transpose(-1, -2)
@@ -60,7 +60,7 @@ class LEDAttn(nn.Module):
     def attend_locally(self, q, k, v, mask, output_attentions):
         length = q.size(2)
         prefix = mask.global_indices.size(1)
-        gather_global = mask.global_indices[:, None, :, None].expand(-1, self.attention_heads, -1, self.head_dim)
+        gather_global = mask.global_indices[:, None, :, None].expand(-1, self.attn_heads, -1, self.head_dim)
         global_k = k.gather(2, gather_global)
         global_v = v.gather(2, gather_global)
         positions = torch.arange(length, device=q.device)
@@ -85,7 +85,7 @@ class LEDAttn(nn.Module):
             if output_attentions:
                 index = query_positions + offsets - first_key
                 rows = probs[..., prefix:].gather(-1, index.clamp(0, last_key - first_key - 1).expand(
-                    q.size(0), self.attention_heads, -1, -1
+                    q.size(0), self.attn_heads, -1, -1
                 ))
                 rows = rows.masked_fill(~((index >= 0) & (index < last_key - first_key)), 0)
                 weights.append(torch.cat((probs[..., :prefix], rows), dim=-1))

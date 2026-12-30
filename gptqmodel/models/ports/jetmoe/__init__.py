@@ -17,7 +17,7 @@ from ..native.llama.modeling_llama import (
     eager_attn_forward,
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoeModelBase
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 from ..runtime import initialization as init
 
 
@@ -116,11 +116,11 @@ class JetMoeAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = idx
-        self.width = config.key_value_heads * config.kv_channels
+        self.width = config.kv_heads * config.kv_channels
         self.head_dim = config.kv_channels
         self.experts = JetMoeExpertPair(config, self.width, self.width)
         self.kv_proj = nn.Linear(config.hidden_size, 2 * self.width, bias=False)
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
 
@@ -135,7 +135,7 @@ class JetMoeAttn(nn.Module):
             k, v = cache.update(k, v, self.layer_idx)
         repeats = self.config.experts_per_token
         k, v = k.repeat(1, repeats, 1, 1), v.repeat(1, repeats, 1, 1)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         features, attn = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.experts.combine(features.reshape(b * t, repeats, self.width), indices, weights).view_as(x), attn
@@ -191,8 +191,8 @@ class JetMoeForCausalLM(Qwen3MoeForCausalLM):
         Qwen3MoeModelBase.__init__(self, config)
         self.model = JetMoeModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.router_aux_loss_coef = config.aux_loss_coef
-        self.num_experts = config.local_experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.local_experts
+        self.experts_per_token = config.experts_per_token
         self.post_init()

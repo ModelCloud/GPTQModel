@@ -23,12 +23,28 @@ __device__ float read_value(Scalar x) {
 __device__ Scalar cast_value(double x) {
 #if TYPE == 0
     return float(x);
+#elif TYPE == 1
+    Scalar value;
+    asm("cvt.rn.f16.f64 %0, %1;" : "=h"(value) : "d"(x));
+    return value;
 #else
     Scalar value;
-#if TYPE == 1
-    asm("cvt.rn.f16.f64 %0, %1;" : "=h"(value) : "d"(x));
-#else
+#if __CUDA_ARCH__ >= 900
     asm("cvt.rn.bf16.f64 %0, %1;" : "=h"(value) : "d"(x));
+#else
+    // cvt.rn.bf16.f64 requires sm_90.  On sm_80/sm_89 convert through float
+    // and round to bf16 with the same round-to-nearest-even rule PyTorch uses.
+    float f;
+    asm("cvt.rn.f32.f64 %0, %1;" : "=f"(f) : "d"(x));
+    unsigned bits = __float_as_uint(f);
+    if ((bits & 0x7f800000u) == 0x7f800000u) {
+        unsigned top = bits >> 16;
+        if (bits & 0x007fffffu) top |= 0x0040u;
+        value = (unsigned short)top;
+    } else {
+        unsigned lsb = (bits >> 16) & 1u;
+        value = (unsigned short)((bits + 0x7fffu + lsb) >> 16);
+    }
 #endif
     return value;
 #endif

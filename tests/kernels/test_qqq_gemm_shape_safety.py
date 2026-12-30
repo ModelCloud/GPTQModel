@@ -87,8 +87,8 @@ def test_qqq_gemm_rejects_undersized_or_mismatched_reduce_buffer_c():
     _require_qqq()
     A, B, C, D, s1, s2, s3, workspace = _valid_operands(max_par=16)
 
-    # m=4 needs 16 rows; 8 rows is undersized.
-    small_c = torch.zeros((8, C.shape[1]), dtype=torch.int32, device=C.device)
+    # m=4 needs 4 rows; 3 rows is undersized.
+    small_c = torch.zeros((3, C.shape[1]), dtype=torch.int32, device=C.device)
     with pytest.raises(RuntimeError, match="C must have shape"):
         qqq_gemm(A, B, small_c, D, s1, s2, s3, workspace, max_par=16)
 
@@ -106,12 +106,12 @@ def test_qqq_gemm_rejects_undersized_or_mismatched_reduce_buffer_c():
 @pytest.mark.parametrize(
     ("m", "max_par", "required_rows"),
     [
-        (1, 16, 16),
+        (1, 16, 1),
         (16, 16, 16),
-        (17, 16, 32),
+        (17, 16, 17),
         (32, 16, 32),
-        (33, 16, 48),
-        (49, 16, 64),
+        (33, 16, 33),
+        (49, 16, 49),
         (64, 16, 64),
         (65, 16, 64),
         (127, 16, 64),

@@ -215,22 +215,22 @@ def _assert_consumer_replay_uses_producer_kv(
     producer_idx,
 ):
     definition = _definition(definition_cls, model)
-    attention = language_model.layers[consumer_idx].self_attn
+    attn = language_model.layers[consumer_idx].self_attn
     producer = language_model.layers[producer_idx].self_attn
-    assert attention.is_kv_shared_layer
+    assert attn.is_kv_shared_layer
     assert producer.store_full_length_kv
-    assert attention.layer_type == producer.layer_type
+    assert attn.layer_type == producer.layer_type
 
-    x, captured = _packed_capture(language_model, attention)
-    out_x, kwargs = definition.awq_module_replay_inputs(attention, x, captured)
+    x, captured = _packed_capture(language_model, attn)
+    out_x, kwargs = definition.awq_module_replay_inputs(attn, x, captured)
 
     assert out_x is x
     # Before the fix this stayed the captured `{}` and the next line raised
     # `KeyError: '<layer_type>'`.
-    output, _ = attention(x, **kwargs)
+    output, _ = attn(x, **kwargs)
     assert output.shape == x.shape
 
-    key, value = kwargs["shared_kv_states"][attention.layer_type]
+    key, value = kwargs["shared_kv_states"][attn.layer_type]
     assert key.shape[-2] == ROWS
     assert value.shape[-2] == ROWS
 
@@ -243,7 +243,7 @@ def _assert_consumer_replay_uses_producer_kv(
         attention_mask=captured["attention_mask"],
         shared_kv_states=reference,
     )
-    ref_key, ref_value = reference[attention.layer_type]
+    ref_key, ref_value = reference[attn.layer_type]
     torch.testing.assert_close(key, ref_key)
     torch.testing.assert_close(value, ref_value)
 
@@ -459,10 +459,10 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
     qmodel.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
 
     for layer_idx in (2, 3):
-        attention = qmodel.model.model.layers[layer_idx].self_attn
-        assert attention.is_kv_shared_layer
-        assert isinstance(attention.q, AwqTorchLinear)
+        attn = qmodel.model.model.layers[layer_idx].self_attn
+        assert attn.is_kv_shared_layer
+        assert isinstance(attn.q, AwqTorchLinear)
         # The output projection no longer joins the input-norm fold, but it
         # must still be quantized: the group retarget must not leave a consumer
         # dense.
-        assert isinstance(attention.out, AwqTorchLinear)
+        assert isinstance(attn.out, AwqTorchLinear)

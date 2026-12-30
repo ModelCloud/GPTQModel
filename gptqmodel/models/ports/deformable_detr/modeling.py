@@ -23,7 +23,7 @@ class DeformableDetrLayer(nn.Module):
             self.cross_attn = DeformableAttn(config, config.decoder_cross_attention_heads, config.decoder_sampling_points)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         else:
-            self.self_attn = DeformableAttn(config, config.attention_heads, config.encoder_sampling_points)
+            self.self_attn = DeformableAttn(config, config.attn_heads, config.encoder_sampling_points)
             self.cross_attn = None
         self.mlp = DFineFeedForward(
             width, config.decoder_ffn_dim if decoder else config.intermediate_size, config.activation_function

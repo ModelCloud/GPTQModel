@@ -570,6 +570,42 @@ def squeezellm_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def spqr_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SpQR two-level affine + sparse outlier module."""
+
+    from ...quantization.spqr_codec import (
+        packed_bytes,
+        spqr_group_count,
+        spqr_row_group_count,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = int(module_config.get("group_size", 16))
+    row_group_size = int(module_config.get("row_group_size", 16))
+    groups = spqr_group_count(in_features, group_size)
+    row_groups = spqr_row_group_count(out_features, row_group_size)
+    max_outliers = out_features * in_features
+    rules = {
+        "spqr_qweight": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, 3)), (torch.uint8,)
+        ),
+        "spqr_group_codes": TensorRule.fixed(
+            (out_features, packed_bytes(2 * groups, 3)), (torch.uint8,)
+        ),
+        "spqr_ss": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_zs": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_sz": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_zz": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_rows": TensorRule.fixed((out_features + 1,), (torch.int32,)),
+        "spqr_cols": TensorRule.bounded(((0, max_outliers),), (torch.int32,)),
+        "spqr_vals": TensorRule.bounded(((0, max_outliers),), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -735,6 +771,7 @@ __all__ = [
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",
+    "spqr_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

@@ -26,7 +26,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.dense_mlp import BiasedDecoderMLP
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -119,14 +119,14 @@ def _apply_loop_shared_kv(
     return loop_share_kv_cache[layer_idx]
 
 
-def _reduce_query_to_kv_groups(query: torch.Tensor, num_kv_groups: int) -> torch.Tensor:
-    num_query_heads = query.shape[1]
-    if num_query_heads == num_kv_groups:
+def _reduce_query_to_kv_heads(query: torch.Tensor, kv_heads: int) -> torch.Tensor:
+    attn_heads = query.shape[1]
+    if attn_heads == kv_heads:
         return query
-    if num_query_heads % num_kv_groups != 0:
-        raise ValueError(f"query heads ({num_query_heads}) must be divisible by KV groups ({num_kv_groups}).")
+    if attn_heads % kv_heads != 0:
+        raise ValueError(f"query heads ({attn_heads}) must be divisible by KV heads ({kv_heads}).")
     return query.reshape(
-        query.shape[0], num_kv_groups, num_query_heads // num_kv_groups, query.shape[2], query.shape[3]
+        query.shape[0], kv_heads, attn_heads // kv_heads, query.shape[2], query.shape[3]
     ).mean(dim=2)
 
 
@@ -140,8 +140,8 @@ def _depth_attn_mix_value(
     source_kv = list(source_kv)
     if not source_kv:
         return current_value
-    num_kv_groups = current_key.shape[1]
-    query_for_kv = _reduce_query_to_kv_groups(query, num_kv_groups)
+    kv_heads = current_key.shape[1]
+    query_for_kv = _reduce_query_to_kv_heads(query, kv_heads)
     if query_for_kv.shape != current_key.shape:
         raise ValueError(f"query/K shape mismatch after GQA grouping: {query_for_kv.shape} vs {current_key.shape}.")
     keys = [key for key, _ in source_kv] + [current_key]
@@ -249,8 +249,8 @@ def _get_double_loop_split_layer_order_with_mhc_loop_indices(
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
+    key_states = repeat_kv(key, module.kv_groups)
+    value_states = repeat_kv(value, module.kv_groups)
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
     if attention_mask is not None:
         if attention_mask.dtype == torch.bool:
@@ -781,18 +781,18 @@ class NanbeigeAttn(nn.Module):
             )
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.max_position_embeddings = config.max_position_embeddings
         self.rope_theta = config.rope_theta
         self.is_causal = True
         self.scaling = self.head_dim ** (-0.5)
-        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=config.attention_bias)
-        self.k = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.v = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
+        self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=config.attention_bias)
+        self.k = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.v = nn.Linear(self.hidden_size, self.kv_heads * self.head_dim, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         if config.qk_layernorm:
             self.q_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
             self.k_norm = NanbeigeRMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -842,9 +842,9 @@ class NanbeigeAttn(nn.Module):
         loop_share_kv_repeat_idx = kwargs.pop("loop_share_kv_repeat_idx", None)
         depth_attention_kv_cache = kwargs.pop("depth_attention_kv_cache", None)
         bsz, q_len, _ = hidden_states.size()
-        query_states = self.q(hidden_states).view(bsz, q_len, self.num_heads, self.head_dim).transpose(1, 2)
-        key_states = self.k(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        value_states = self.v(hidden_states).view(bsz, q_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        query_states = self.q(hidden_states).view(bsz, q_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        key_states = self.k(hidden_states).view(bsz, q_len, self.kv_heads, self.head_dim).transpose(1, 2)
+        value_states = self.v(hidden_states).view(bsz, q_len, self.kv_heads, self.head_dim).transpose(1, 2)
         if self.q_norm is not None:
             query_states = self.q_norm(query_states)
         if self.k_norm is not None:
@@ -882,7 +882,7 @@ class NanbeigeAttn(nn.Module):
         causal_mask = attention_mask
         if attention_mask is not None:
             causal_mask = causal_mask[:, :, :, : key_states.shape[-2]]
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -897,7 +897,7 @@ class NanbeigeAttn(nn.Module):
         if not record_attention:
             # Only the final loop's attention maps are reported (see `NanbeigeModel.forward`).
             attn_weights = None
-        attn_output = attn_output.reshape(bsz, q_len, self.num_heads * self.head_dim)
+        attn_output = attn_output.reshape(bsz, q_len, self.attn_heads * self.head_dim)
         return self.out(attn_output), attn_weights
 
 
@@ -1108,7 +1108,7 @@ class NanbeigeModel(NanbeigeModelBase):
     def __init__(self, config: NanbeigeConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         if config.ngram_embedding.enabled:
             self.ngram_embeddings = NanbeigeNgramEmbedding(config, self.token_embedding)
@@ -1351,7 +1351,7 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = NanbeigeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

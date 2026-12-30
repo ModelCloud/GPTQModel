@@ -32,7 +32,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ..inkling2_loop.conversion import CheckpointRename
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -70,7 +70,7 @@ class InternLM2RotaryEmbedding(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.attention_heads
+        self.dim = config.hidden_size // config.attn_heads
         self.max_position_embeddings = config.max_position_embeddings
         params = config.rope_parameters
         self.base = params["rope_theta"]
@@ -119,14 +119,14 @@ class InternLM2Attn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.fused_qkv = nn.Linear(
-            config.hidden_size, (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim, bias=config.bias,
+            config.hidden_size, (self.attn_heads + 2 * self.kv_heads) * self.head_dim, bias=config.bias,
         )
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
 
@@ -136,19 +136,19 @@ class InternLM2Attn(nn.Module):
         # Upstream eager tensor-parallel simulation omits QKV/output biases.
         tp_eager = tp > 1 and self.config._attn_implementation == "eager"
         if tp_eager:
-            width = self.num_key_value_heads * self.head_dim // tp
+            width = self.kv_heads * self.head_dim // tp
             qkv = torch.cat([F.linear(hidden_states, w) for w in self.fused_qkv.weight.split(width, dim=0)], dim=-1)
         else:
             qkv = self.fused_qkv(hidden_states)
-        qkv = qkv.reshape(batch, length, self.num_key_value_heads, self.num_key_value_groups + 2, self.head_dim)
-        query = qkv[..., :self.num_key_value_groups, :].reshape(batch, length, self.num_heads, self.head_dim)
+        qkv = qkv.reshape(batch, length, self.kv_heads, self.kv_groups + 2, self.head_dim)
+        query = qkv[..., :self.kv_groups, :].reshape(batch, length, self.attn_heads, self.head_dim)
         query = query.transpose(1, 2)
         key, value = qkv[..., -2, :].transpose(1, 2), qkv[..., -1, :].transpose(1, 2)
         cos, sin = position_embeddings
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         output, weights = attn_interface(

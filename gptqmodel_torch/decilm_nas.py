@@ -16,8 +16,8 @@ from .outputs import DecoderOutput
 
 class _NASAttn(_Attn):
     def __init__(self, config, index, part, head_dim, group):
-        heads = config["attention_heads"]
-        super().__init__(config, index, heads, part["key_value_heads"], head_dim, group)
+        heads = config["attn_heads"]
+        super().__init__(config, index, heads, part["kv_heads"], head_dim, group)
         self.window = part["window_length"]
         self.sinks = part["sink_tokens"]
         self.unshifted = part["unshifted_sink"]
@@ -44,7 +44,7 @@ class _NASAttn(_Attn):
 
     def attend(self, q, k, v, mask):
         additive = nas_attn_mask(q, k, mask, self.window, self.sinks, self.unshifted, self.prefill_window)
-        context, _ = eager_gqa(q, k, v, additive, self.head_dim**-0.5, self.repeats, 0.0, self.training)
+        context, _ = eager_gqa(q, k, v, additive, self.head_dim**-0.5, self.kv_groups, 0.0, self.training)
         return context.transpose(1, 2)
 
 
@@ -113,7 +113,7 @@ class StandaloneNemotronNAS(_ScaledRotaryDecoder):
     def __init__(self, config):
         settings = nas_config(config)
         super().__init__(settings)
-        if self.head_dim * config["attention_heads"] != config["hidden_size"]:
+        if self.head_dim * config["attn_heads"] != config["hidden_size"]:
             raise ValueError("DeciLM requires hidden_size to equal head_dim times num_attention_heads")
         self.has_sinks = any(block["attention"].get("sink_tokens") is not None for block in settings["block_configs"])
 

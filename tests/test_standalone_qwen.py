@@ -89,13 +89,13 @@ def _run(mode, path, device, output):
             assert tokens == generate[0, len(prompt) :].tolist()
         results[f"tokens_{i}"] = torch.tensor(tokens)
     padded = torch.tensor([[0, 0, 0, 0, 0, 0, 1, 3, 5], prompts[1]], device=device)
-    attention = padded.ne(0)
-    prefill = model(input_ids=padded, attention_mask=attention, use_cache=True)
-    results["padded_prefill"] = prefill.logits[attention].float().cpu()
+    attn = padded.ne(0)
+    prefill = model(input_ids=padded, attention_mask=attn, use_cache=True)
+    results["padded_prefill"] = prefill.logits[attn].float().cpu()
     last = torch.tensor([[7], [19]], device=device)
     continued = model(
         input_ids=last,
-        attention_mask=torch.cat((attention, torch.ones_like(last)), dim=1),
+        attention_mask=torch.cat((attn, torch.ones_like(last)), dim=1),
         cache=prefill.cache,
         use_cache=True,
     )

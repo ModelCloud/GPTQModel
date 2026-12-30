@@ -112,7 +112,7 @@ class MptModel(MptModelBase):
         if self.config.attn_config.alibi:
             key_length = mask.size(-1) if mask is not None else hidden.size(1) + offset
             bias = build_mpt_alibi_tensor(
-                self.config.attention_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
+                self.config.attn_heads, key_length, self.config.attn_config.alibi_bias_max, hidden.device
             )
         if self.config.attn_config.attn_uses_sequence_id:
             if token_type_ids is None and self.training:
@@ -154,7 +154,7 @@ class MptForCausalLM(TransformerCausalLMForward, MptModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = MptModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         scale = config.logit_scale
         if scale == "inv_sqrt_d_model":
             scale = config.d_model**-0.5

@@ -14,7 +14,7 @@ from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -36,9 +36,9 @@ class DoryAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        q_size = config.attention_heads * self.head_dim
-        kv_size = config.key_value_heads * self.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        q_size = config.attn_heads * self.head_dim
+        kv_size = config.kv_heads * self.head_dim
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
         self.q = nn.Linear(config.hidden_size, q_size, config.attention_bias)
@@ -68,7 +68,7 @@ class DoryAttn(nn.Module):
                 layer = cache.layers[slot]
                 k = torch.cat((layer.keys, k), dim=-2)
                 v = torch.cat((layer.values, v), dim=-2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,

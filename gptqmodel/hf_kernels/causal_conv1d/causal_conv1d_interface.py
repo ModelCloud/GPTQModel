@@ -6,6 +6,9 @@ import torch
 import torch.nn.functional as F
 
 
+_SEQ_IDX_CHUNK_ELEMENTS = 4 * 1024 * 1024
+
+
 def _validate_activation(activation):
     if activation not in [None, "silu", "swish"]:
         raise NotImplementedError("activation must be None, silu, or swish")
@@ -29,15 +32,43 @@ def _causal_conv1d_seq_idx_ref(
 ) -> torch.Tensor:
     batch, dim, seqlen = x.shape
     _, width = weight.shape
-    x_windows = F.pad(x, (width - 1, 0)).unfold(dimension=-1, size=width, step=1)
-    seq_windows = F.pad(seq_idx, (width - 1, 0), value=_seq_idx_pad_value(seq_idx)).unfold(
-        dimension=-1, size=width, step=1
-    )
-    mask = seq_windows.eq(seq_idx.unsqueeze(-1)).unsqueeze(1).to(dtype=x_windows.dtype)
-    out = (x_windows * mask * weight.view(1, dim, 1, width)).sum(dim=-1)
-    if bias is not None:
-        out = out + bias.view(1, dim, 1)
-    return out[:, :, :seqlen]
+    if seqlen == 0:
+        return torch.empty((batch, dim, seqlen), dtype=x.dtype, device=x.device)
+    # Bound the O(batch * dim * seqlen * width) window, mask and product
+    # temporaries by processing the sequence in bounded chunks.
+    per_step = max(1, batch * dim * width)
+    chunk_len = max(1, min(seqlen, _SEQ_IDX_CHUNK_ELEMENTS // per_step))
+    if chunk_len >= seqlen:
+        x_windows = F.pad(x, (width - 1, 0)).unfold(dimension=-1, size=width, step=1)
+        seq_windows = F.pad(seq_idx, (width - 1, 0), value=_seq_idx_pad_value(seq_idx)).unfold(
+            dimension=-1, size=width, step=1
+        )
+        mask = seq_windows.eq(seq_idx.unsqueeze(-1)).unsqueeze(1).to(dtype=x_windows.dtype)
+        out = (x_windows * mask * weight.view(1, dim, 1, width)).sum(dim=-1)
+        if bias is not None:
+            out = out + bias.view(1, dim, 1)
+        return out
+    out = torch.empty((batch, dim, seqlen), dtype=x.dtype, device=x.device)
+    pad_value = _seq_idx_pad_value(seq_idx)
+    weight_view = weight.view(1, dim, 1, width)
+    bias_view = None if bias is None else bias.view(1, dim, 1)
+    for start in range(0, seqlen, chunk_len):
+        end = min(seqlen, start + chunk_len)
+        ctx_start = max(0, start - (width - 1))
+        missing = (width - 1) - (start - ctx_start)
+        x_ctx = x[:, :, ctx_start:end]
+        seq_ctx = seq_idx[:, ctx_start:end]
+        if missing > 0:
+            x_ctx = F.pad(x_ctx, (missing, 0))
+            seq_ctx = F.pad(seq_ctx, (missing, 0), value=pad_value)
+        x_windows = x_ctx.unfold(dimension=-1, size=width, step=1)
+        seq_windows = seq_ctx.unfold(dimension=-1, size=width, step=1)
+        mask = seq_windows.eq(seq_idx[:, start:end].unsqueeze(-1)).unsqueeze(1).to(dtype=x_windows.dtype)
+        chunk = (x_windows * mask * weight_view).sum(dim=-1)
+        if bias_view is not None:
+            chunk = chunk + bias_view
+        out[:, :, start:end] = chunk
+    return out
 
 
 def causal_conv1d_fn(
@@ -156,7 +187,9 @@ def causal_conv1d_update(
         prefix = selected_state.gather(2, width_idx).to(weight.dtype)
         x_new = torch.cat([prefix, x_weight_dtype], dim=-1)
 
-        updated_state = selected_state.clone()
+        # selected_state is either conv_state itself or a fresh index_select
+        # copy, so scattering into it in place removes a full state clone.
+        updated_state = selected_state
         # Only the newest ``state_len`` tokens can survive in a circular cache.
         # Writing every token when ``seqlen > state_len`` repeats modulo
         # indices, and CUDA scatter races on duplicates, which can leave the
@@ -172,10 +205,11 @@ def causal_conv1d_update(
             2, copy_idx, x[..., seqlen - keep :].to(dtype=updated_state.dtype)
         )
 
-    if state_index is None:
-        conv_state.copy_(updated_state)
-    else:
-        conv_state.index_copy_(0, state_index, updated_state)
+    if cache_seqlens is None or state_index is not None:
+        if state_index is None:
+            conv_state.copy_(updated_state)
+        else:
+            conv_state.index_copy_(0, state_index, updated_state)
 
     out = F.conv1d(x_new, weight.unsqueeze(1), bias, padding=0, groups=dim)[:, :, -seqlen:]
     out = _apply_activation(out, activation).to(dtype=dtype_in)

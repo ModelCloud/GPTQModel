@@ -266,12 +266,12 @@ def _reference_logits(model, ids, position_ids):
         v = v.repeat_interleave(c.num_attention_heads // c.num_key_value_heads, dim=1)
         score = (q @ k.transpose(-1, -2)) / math.sqrt(c.head_dim)
         score = score.masked_fill(~allowed, torch.finfo(score.dtype).min)
-        attention = (score.float().softmax(-1).to(x.dtype) @ v).transpose(1, 2)
+        attn = (score.float().softmax(-1).to(x.dtype) @ v).transpose(1, 2)
         if c.attention_gate_func:
-            gate = linear(x, path + ".gate").view_as(attention)
+            gate = linear(x, path + ".gate").view_as(attn)
             gate = F.silu(gate) if c.attention_gate_func == "silu" else F.softplus(gate, beta=math.log(2))
-            attention = attention * gate
-        hidden = hidden + linear(attention.reshape(*x.shape[:-1], -1), path + ".out")
+            attn = attn * gate
+        hidden = hidden + linear(attn.reshape(*x.shape[:-1], -1), path + ".out")
         x = norm(hidden, root + ".post_attn_layernorm", c.layernorm_num_groups)
         if sparse:
             output = routed(x, root + ".mlp", c.num_experts, c.num_experts_per_tok)

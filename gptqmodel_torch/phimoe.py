@@ -37,7 +37,7 @@ class _SparseMixerAttn(_Attn):
             mask = torch.ones(q.size(-2), k.size(-2), dtype=torch.bool, device=q.device).tril()
         if mask is not None and mask.dtype == torch.bool:
             mask = torch.zeros_like(mask, dtype=q.dtype).masked_fill(~mask, torch.finfo(q.dtype).min)
-        context, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, self.repeats, 0.0, False)
+        context, _ = eager_gqa(q, k, v, mask, self.head_dim**-0.5, self.kv_groups, 0.0, False)
         return context.transpose(1, 2)
 
 

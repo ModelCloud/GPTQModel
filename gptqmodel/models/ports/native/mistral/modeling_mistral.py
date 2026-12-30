@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -52,14 +52,14 @@ class MistralAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.head_dim or config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.head_dim or config.hidden_size // config.attn_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         width = config.hidden_size
-        q_width = self.head_dim * config.attention_heads
-        kv_width = self.head_dim * config.key_value_heads
+        q_width = self.head_dim * config.attn_heads
+        kv_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(width, q_width, bias=False)
         self.k = nn.Linear(width, kv_width, bias=False)
         self.v = nn.Linear(width, kv_width, bias=False)
@@ -79,7 +79,7 @@ class MistralAttn(nn.Module):
         q = self.scale_queries(q, kwargs.get("position_ids"))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
@@ -134,8 +134,8 @@ class MistralModel(MistralModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(self.layer_class(config, idx) for idx in range(config.layers_hidden))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = self.rotary_class(config)
@@ -174,7 +174,7 @@ class MistralForCausalLM(MistralModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder_class(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -187,7 +187,7 @@ class MistralForCausalLM(MistralModelBase, GenerationMixin):
         logits = self.lm_head(output.last_hidden_state[:, positions])
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache,
                                       hidden_states=output.hidden_states, attentions=output.attentions)
 

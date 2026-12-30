@@ -262,6 +262,10 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "hiera":
+        from .definitions.hiera import hiera_definition
+
+        return hiera_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "swin":
         from .definitions.swin import swin_definition
 
@@ -276,6 +280,16 @@ def local_model_loader_for_config(payload):
         from .definitions.videomae import videomae_definition
 
         return videomae_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "hubert":
+        from .definitions.hubert import hubert_definition
+
+        return hubert_definition(payload.get("architectures")).loader
+
+    if payload.get("model_type") == "wav2vec2":
+        from .definitions.wav2vec2 import wav2vec2_definition
+
+        return wav2vec2_definition(payload.get("architectures")).loader
 
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
@@ -293,6 +307,10 @@ def local_model_loader_for_config(payload):
         from .definitions.mbart import mbart_definition
 
         return mbart_definition(payload.get("architectures"), payload.get("is_encoder_decoder", True)).loader
+    if payload.get("model_type") == "unispeech-sat":
+        from .definitions.unispeech_sat import unispeech_sat_definition
+
+        return unispeech_sat_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "dpt":
         from .definitions.dpt import dpt_definition
 
@@ -309,6 +327,10 @@ def local_model_loader_for_config(payload):
         from .definitions.marian import marian_definition
 
         return marian_definition(payload.get("architectures")).loader
+    if payload.get("model_type") == "wavlm":
+        from .definitions.wavlm import wavlm_definition
+
+        return wavlm_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "whisper":
         from .definitions.seq_decoders import whisper_definition
 

@@ -214,13 +214,13 @@ def test_vision_attention_against_independent_float64_segment_equations(full, kv
     from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoVisionAttn
 
     torch.manual_seed(41)
-    attention = MiMoVisionAttn(dim=16, num_heads=4, num_kv_heads=kv, head_dim=4,
+    attn = MiMoVisionAttn(dim=16, attn_heads=4, kv_heads=kv, head_dim=4,
                                     use_sinks=True, window_size=1).eval()
-    attention.sinks.data.copy_(torch.tensor([-1.1, -0.3, 0.4, 1.3]))
+    attn.sinks.data.copy_(torch.tensor([-1.1, -0.3, 0.4, 1.3]))
     x = torch.randn(7, 16)
     angles = torch.arange(28).reshape(7, 4).float() / 7
     cos, sin = angles.cos(), angles.sin()
-    q, k, v = F.linear(x.double(), attention.fused_qkv.weight.double(), attention.fused_qkv.bias.double()).split([16, kv*4, kv*4], -1)
+    q, k, v = F.linear(x.double(), attn.fused_qkv.weight.double(), attn.fused_qkv.bias.double()).split([16, kv*4, kv*4], -1)
     q, k, v = q.reshape(7, 4, 4), k.reshape(7, kv, 4), v.reshape(7, kv, 4)
     def rotate(t):
         return torch.cat([-t[..., 2:], t[..., :2]], -1)
@@ -235,12 +235,12 @@ def test_vision_attention_against_independent_float64_segment_equations(full, kv
             if not full:
                 idx = torch.arange(end-start)
                 scores = scores.masked_fill((idx[:, None] - idx[None, :]).abs() > 1, -torch.inf)
-            scores[:, 0] += attention.sinks[h].double()
+            scores[:, 0] += attn.sinks[h].double()
             heads.append(scores.softmax(-1) @ v[start:end, kh])
         pieces.append(torch.cat(heads, -1))
-    expected = F.linear(torch.cat(pieces), attention.proj.weight.double(), attention.proj.bias.double())
+    expected = F.linear(torch.cat(pieces), attn.proj.weight.double(), attn.proj.bias.double())
     with torch.inference_mode():
-        actual = attention(x, torch.tensor([0, 3, 7], dtype=torch.int32), (cos, sin), full_attn=full)
+        actual = attn(x, torch.tensor([0, 3, 7], dtype=torch.int32), (cos, sin), full_attn=full)
     torch.testing.assert_close(actual.double(), expected, atol=2e-7, rtol=2e-5)
 
 

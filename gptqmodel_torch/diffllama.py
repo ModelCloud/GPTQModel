@@ -21,7 +21,7 @@ class _DifferentialAttn(DifferentialMaps, _Attn):
 
     def attend(self, q, k, v, mask):
         output, _ = self.differential_context(
-            q, k, v, mask, groups=self.repeats, eps=self.eps, implementation=self.implementation
+            q, k, v, mask, groups=self.kv_groups, eps=self.eps, implementation=self.implementation
         )
         return output
 
@@ -40,12 +40,12 @@ class StandaloneDiffLlama(_StandaloneDecoder):
             "hidden_size": 2048,
             "intermediate_size": 8192,
             "layers_hidden": 16,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "rms_norm_eps": 1e-5,
             "lambda_std_dev": 0.1,
             **config,
         }
-        if _positive_int(config["attention_heads"], "attention_heads") % 2:
+        if _positive_int(config["attn_heads"], "attn_heads") % 2:
             raise ValueError("Differential attention requires an even number of query heads")
         deviation = config["lambda_std_dev"]
         if type(deviation) not in (int, float) or not math.isfinite(deviation) or deviation < 0:

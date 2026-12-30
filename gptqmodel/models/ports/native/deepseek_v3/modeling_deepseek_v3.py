@@ -14,7 +14,7 @@ from gptqmodel_torch.mla_config import typed_projection
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
@@ -63,8 +63,8 @@ class DeepseekV3Attn(nn.Module):
         self.g_proj = None
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.num_key_value_groups = 1
+        self.attn_heads = config.attn_heads
+        self.kv_groups = 1
         projection = typed_projection(config)
         self.qk_nope_head_dim = projection.content_dim
         self.qk_rope_head_dim = projection.rotary_dim
@@ -74,7 +74,7 @@ class DeepseekV3Attn(nn.Module):
         self.v_head_dim = projection.value_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
-        query_width = self.num_heads * self.qk_head_dim
+        query_width = self.attn_heads * self.qk_head_dim
         if self.q_lora_rank is None:
             self.q = nn.Linear(config.hidden_size, query_width, bias=False)
         else:
@@ -86,9 +86,9 @@ class DeepseekV3Attn(nn.Module):
         )
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.num_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
         )
-        self.out = nn.Linear(self.num_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         rotate = (
@@ -100,7 +100,7 @@ class DeepseekV3Attn(nn.Module):
 
     def expand_kv(self, kv_nope, k_rot):
         return expand_mla_key_value(
-            self.kv_b_proj(kv_nope), k_rot, self.num_heads, self.qk_nope_head_dim, self.v_head_dim
+            self.kv_b_proj(kv_nope), k_rot, self.attn_heads, self.qk_nope_head_dim, self.v_head_dim
         )
 
     def _project_attn(self, hidden_states, position_embeddings, cache):
@@ -112,7 +112,7 @@ class DeepseekV3Attn(nn.Module):
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q)
         q, qr = (
-            query.reshape(batch, length, self.num_heads, -1)
+            query.reshape(batch, length, self.attn_heads, -1)
             .transpose(1, 2)
             .split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         )
@@ -125,7 +125,7 @@ class DeepseekV3Attn(nn.Module):
         return torch.cat((q, qr), -1), key, value, latent_q
 
     def _attend(self, hidden_states, query, key, value, attention_mask, **kwargs):
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             query,

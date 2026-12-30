@@ -78,7 +78,7 @@ class _RadioEncoder(nn.Module):
         self.position_embedding = nn.Parameter(torch.empty(1, self.side**2, width))
         self.prefix_tokens = nn.Parameter(torch.empty(prefix, width))
         block = {
-            "hidden_size": width, "attention_heads": _positive_int(config.get("attention_heads"), "RADIO attention_heads"),
+            "hidden_size": width, "attn_heads": _positive_int(config.get("attn_heads"), "RADIO attn_heads"),
             "intermediate_size": int(width * config.get("mlp_ratio", 4.0)),
             "layer_norm_eps": config.get("layer_norm_eps", 1e-6),
             "hidden_act": config.get("hidden_act", "gelu"),

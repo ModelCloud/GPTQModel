@@ -4,7 +4,7 @@ import copy
 
 import torch
 from torch import nn
-from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
+from ...runtime import get_vision_attn_seqlens, get_vision_position_ids
 
 from ...runtime import (
     BaseModelOutput,
@@ -101,7 +101,7 @@ class Ernie4_5_VLMoeVisionTransformerModel(Ernie4_5_VLMoeModelBase):
         x = self.patch_embed(hidden_states)
         pos = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
         rope = self.rotary_emb(x, pos)
-        cu, maximum = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        cu, maximum = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
         for block in self.blocks:
             x = block(x, cu_seqlens=cu, position_embeddings=rope, max_seqlen=maximum)
         return BaseModelOutput(last_hidden_state=self.ln(x))

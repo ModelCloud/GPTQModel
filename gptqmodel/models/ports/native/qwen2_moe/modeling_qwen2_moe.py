@@ -80,10 +80,10 @@ class Qwen2MoeTopKRouter(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.top_k = config.experts_per_token
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.norm_topk_prob = config.norm_topk_prob
         self.hidden_dim = config.hidden_size
-        self.weight = nn.Parameter(torch.empty(self.num_experts, self.hidden_dim))
+        self.weight = nn.Parameter(torch.empty(self.routed_experts, self.hidden_dim))
 
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
@@ -145,8 +145,8 @@ class Qwen2MoeModel(Qwen2MoeModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen2MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2MoeRotaryEmbedding(config)
@@ -188,10 +188,10 @@ class Qwen2MoeForCausalLM(RoutedCausalLMForward, Qwen2MoeModelBase, GenerationMi
     def __init__(self, config):
         super().__init__(config)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.model = Qwen2MoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

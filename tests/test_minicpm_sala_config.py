@@ -120,8 +120,8 @@ def test_release_config_fields_and_hybrid_layer_schedule():
         "full_attention" if index in RELEASED_FULL_LAYERS else "linear_attention"
         for index in range(32)
     ]
-    assert config.lightning.attention_heads == 32
-    assert config.lightning.key_value_heads == 32
+    assert config.lightning.attn_heads == 32
+    assert config.lightning.kv_heads == 32
     assert isinstance(config.eos_token_id, list)
 
 
@@ -137,8 +137,8 @@ def test_lightning_group_flat_roundtrip_and_conflicts():
         use_output_gate=True,
     )
     lightning = config.lightning
-    assert lightning.attention_heads == 6
-    assert lightning.key_value_heads == 2
+    assert lightning.attn_heads == 6
+    assert lightning.kv_heads == 2
     assert lightning.head_dim == 8
     assert lightning.scale == "1/d"
     assert lightning.use_rope is False
@@ -175,8 +175,8 @@ def test_lightning_group_flat_roundtrip_and_conflicts():
     nested = MiniCPMSALAConfig(
         **base,
         lightning={
-            "attention_heads": 6,
-            "key_value_heads": 2,
+            "attn_heads": 6,
+            "kv_heads": 2,
             "head_dim": 8,
             "scale": "1/d",
             "use_rope": False,
@@ -190,7 +190,7 @@ def test_lightning_group_flat_roundtrip_and_conflicts():
     conflict = _tiny_config().to_dict()
     conflict["lightning_nh"] = 6
     with pytest.raises(ValueError, match="Conflicting"):
-        MiniCPMSALAConfig(**conflict, lightning={"attention_heads": 4})
+        MiniCPMSALAConfig(**conflict, lightning={"attn_heads": 4})
 
 
 def test_sparse_config_mapping_attribute_and_validation():
@@ -476,17 +476,17 @@ def test_rotary_runtime_linear_dynamic_and_longrope_frequencies():
 def test_released_runtime_key_mapping_is_reversible_and_layer_aware():
     config = _tiny_config(mixer_types=["minicpm4", "lightning-attn"])
     mapping = conversion_map(config.layer_types)
-    attention = "model.layers.0.self_attn."
+    attn = "model.layers.0.self_attn."
     mlp = "model.layers.0.mlp."
     examples = [
         ("model.token_embedding.weight", "model.embed_tokens.weight"),
         ("model.final_layernorm.weight", "model.norm.weight"),
         ("lm_head.weight", "lm_head.weight"),
-        (attention + "q.weight", attention + "q_proj.weight"),
-        (attention + "k.weight", attention + "k_proj.weight"),
-        (attention + "v.weight", attention + "v_proj.weight"),
-        (attention + "out.weight", attention + "o_proj.weight"),
-        (attention + "q_norm.weight", attention + "q_norm.weight"),
+        (attn + "q.weight", attn + "q_proj.weight"),
+        (attn + "k.weight", attn + "k_proj.weight"),
+        (attn + "v.weight", attn + "v_proj.weight"),
+        (attn + "out.weight", attn + "o_proj.weight"),
+        (attn + "q_norm.weight", attn + "q_norm.weight"),
         ("model.layers.0.self_attn.gate.weight", "model.layers.0.self_attn.o_gate.weight"),
         ("model.layers.1.self_attn.gate.weight", "model.layers.1.self_attn.z_proj.weight"),
         (mlp + "gate.weight", mlp + "gate_proj.weight"),

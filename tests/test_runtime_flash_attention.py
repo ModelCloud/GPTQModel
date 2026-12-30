@@ -26,7 +26,7 @@ class _Config:
     _attn_implementation = "flash_attention_2"
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, *, is_causal=True):
         super().__init__()
         self.config = _Config()
@@ -108,14 +108,14 @@ def _qkv(seq=3, heads=2, head_dim=4, batch=1):
 
 
 def test_attention_registry_uses_package_flash_function():
-    assert runtime_attention.flash_attention_forward is flash_attention.flash_attention_forward
+    assert runtime_attention.flash_attn_forward is flash_attention.flash_attn_forward
 
 
 def test_flash_attention_direct_path(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv()
-    out, weights = flash_attention.flash_attention_forward(
+    out, weights = flash_attention.flash_attn_forward(
         module,
         q,
         k,
@@ -141,30 +141,30 @@ def test_flash_attention_direct_path(monkeypatch):
 
 def test_flash_attention_casts_fp32_to_module_dtype(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention().to(torch.float16)
+    module = _Attn().to(torch.float16)
     q, k, v = _qkv()
-    flash_attention.flash_attention_forward(module, q, k, v, None)
+    flash_attention.flash_attn_forward(module, q, k, v, None)
     passed_q = calls["func"][0]
     assert passed_q.dtype == torch.float16
 
 
 def test_flash_attention_pads_and_crops_value_head_dim(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q = torch.randn(1, 2, 3, 6)
     k = torch.randn(1, 2, 3, 6)
     v = torch.randn(1, 2, 3, 2)
-    out, _ = flash_attention.flash_attention_forward(module, q, k, v, None)
+    out, _ = flash_attention.flash_attn_forward(module, q, k, v, None)
     assert calls["func"][2].shape == (1, 3, 2, 6)
     assert out.shape == (1, 3, 2, 2)
 
 
 def test_flash_attention_unpads_and_repads_padded_tokens(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv(seq=3)
     mask = torch.tensor([[True, True, False]])
-    out, _ = flash_attention.flash_attention_forward(module, q, k, v, mask)
+    out, _ = flash_attention.flash_attn_forward(module, q, k, v, mask)
     passed_q, _, _, kwargs = calls["varlen"]
     assert passed_q.shape == (2, 2, 4)
     assert torch.equal(kwargs["cu_seqlens_q"], torch.tensor([0, 2], dtype=torch.int32))
@@ -175,10 +175,10 @@ def test_flash_attention_unpads_and_repads_padded_tokens(monkeypatch):
 
 def test_flash_attention_packed_position_ids(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv(seq=4)
     position_ids = torch.tensor([[0, 1, 0, 1]])
-    out, _ = flash_attention.flash_attention_forward(
+    out, _ = flash_attention.flash_attn_forward(
         module, q, k, v, None, position_ids=position_ids
     )
     _, _, _, kwargs = calls["varlen"]
@@ -189,11 +189,11 @@ def test_flash_attention_packed_position_ids(monkeypatch):
 
 def test_flash_attention_paged_path(monkeypatch):
     calls = _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv(seq=1)
     k_cache = torch.randn(1, 1, 4, 4)
     v_cache = torch.randn(1, 1, 4, 4)
-    out, _ = flash_attention.flash_attention_forward(
+    out, _ = flash_attention.flash_attn_forward(
         module,
         q,
         k,
@@ -212,21 +212,21 @@ def test_flash_attention_paged_path(monkeypatch):
 
 def test_flash_attention_warns_for_output_attentions(monkeypatch, caplog):
     _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv()
     with caplog.at_level("WARNING"):
-        flash_attention.flash_attention_forward(module, q, k, v, None, output_attentions=True)
+        flash_attention.flash_attn_forward(module, q, k, v, None, output_attentions=True)
     assert "output_attentions" in caplog.text
 
 
 def test_flash_attention_rejects_zero_dimension(monkeypatch):
     _install_fake_flash_attn(monkeypatch)
-    module = _Attention()
+    module = _Attn()
     q = torch.empty(1, 2, 0, 4)
     k = torch.empty(1, 2, 0, 4)
     v = torch.empty(1, 2, 0, 4)
     with pytest.raises(ValueError, match="zero dimension"):
-        flash_attention.flash_attention_forward(module, q, k, v, None)
+        flash_attention.flash_attn_forward(module, q, k, v, None)
 
 
 def test_flash_attention_missing_kernel_raises(monkeypatch):
@@ -237,7 +237,7 @@ def test_flash_attention_missing_kernel_raises(monkeypatch):
         lambda name: (_ for _ in ()).throw(ImportError(f"no hub kernel for {name}")),
     )
     monkeypatch.setattr(flash_attention, "is_flash_attn_2_available", lambda: False)
-    module = _Attention()
+    module = _Attn()
     q, k, v = _qkv()
     with pytest.raises(ImportError, match="flash_attention_2"):
-        flash_attention.flash_attention_forward(module, q, k, v, None)
+        flash_attention.flash_attn_forward(module, q, k, v, None)

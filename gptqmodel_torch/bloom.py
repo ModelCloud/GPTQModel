@@ -24,14 +24,14 @@ class _Attn(nn.Module):
         super().__init__()
         self.index = index
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
-        self.head_dim = width // self.heads
+        self.attn_heads = config["attn_heads"]
+        self.head_dim = width // self.attn_heads
         self.fused_qkv = packed_linear(config, width, 3 * width, group, True)
         self.out = packed_linear(config, width, width, group, True)
 
     def forward(self, x, slopes, mask, cache):
         batch, length, width = x.shape
-        qkv = self.fused_qkv(x).reshape(batch, length, self.heads, 3, self.head_dim)
+        qkv = self.fused_qkv(x).reshape(batch, length, self.attn_heads, 3, self.head_dim)
         q, k, v = (p.transpose(1, 2) for p in qkv.unbind(3))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
@@ -49,9 +49,9 @@ class _Attn(nn.Module):
                 allowed = allowed.any(dim=1)
             allowed = allowed.expand(batch, -1)
             positions = (allowed.long().cumsum(-1) - 1) * allowed
-        bias = (slopes[None, :, None] * positions[:, None, :]).to(x.dtype).reshape(batch * self.heads, 1, keys)
+        bias = (slopes[None, :, None] * positions[:, None, :]).to(x.dtype).reshape(batch * self.attn_heads, 1, keys)
         scores = bias.baddbmm(q.flatten(0, 1), k.flatten(0, 1).transpose(1, 2), alpha=self.head_dim**-0.5)
-        scores = scores.reshape(batch, self.heads, length, keys)
+        scores = scores.reshape(batch, self.attn_heads, length, keys)
         if mask is not None:
             if mask.dtype == torch.bool:
                 scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
@@ -117,10 +117,10 @@ class StandaloneBloom(_StandaloneDecoder):
             raise ValueError("Standalone BLOOM requires a decoder-only checkpoint")
         config = dict(config)
         config.setdefault("tie_word_embeddings", True)
-        for name in ("hidden_size", "layers_hidden", "attention_heads", "vocab"):
+        for name in ("hidden_size", "layers_hidden", "attn_heads", "vocab"):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
-        if width % config["attention_heads"]:
+        if width % config["attn_heads"]:
             raise ValueError("hidden_size must be divisible by n_head")
         for name in ("tie_word_embeddings", "apply_residual_connection_post_layernorm"):
             if name in config and type(config[name]) is not bool:
@@ -148,5 +148,5 @@ class StandaloneBloom(_StandaloneDecoder):
         return self.transformer.token_embedding_layernorm(hidden)
 
     def rotary_embeddings(self, position_ids, dtype):
-        heads = self.config["attention_heads"]
+        heads = self.config["attn_heads"]
         return alibi_slopes(heads, position_ids.device)

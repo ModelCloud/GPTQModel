@@ -92,3 +92,23 @@ def test_validate_rejects_free_threaded_python_before_triton_3_4(monkeypatch):
         assert "3.4.0" in str(error)
     finally:
         _clear_cache()
+
+
+def test_xpu_probe_fails_closed_when_device_is_unavailable(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import tritonv2
+
+    def unavailable():
+        raise RuntimeError("no XPU")
+
+    monkeypatch.setattr(torch.xpu, "current_device", unavailable)
+    assert not tritonv2.triton_xpu_available()
+
+
+@pytest.mark.parametrize("device", ["cuda", "xpu"])
+def test_runtime_probe_decodes_real_packed_weights(device):
+    from gptqmodel.nn_modules.qlinear.tritonv2 import _probe_decoder
+
+    if not getattr(torch, device).is_available():
+        pytest.skip(f"{device} unavailable")
+    pytest.importorskip("triton")
+    assert _probe_decoder(torch.device(device, getattr(torch, device).current_device()))

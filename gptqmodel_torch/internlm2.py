@@ -86,10 +86,10 @@ class StandaloneInternLM(_StandaloneDecoder):
         self.dispatch_full_prefill = self.dynamic_rotary = rotary["type"] == "dynamic"
         self.original_length = _positive_int(config.get("max_position_embeddings", 2048), "max_position_embeddings")
         super().__init__({**config, "attention_bias": bias, "rotary": {**rotary, "base": self.rotary_base}})
-        heads = config["attention_heads"]
+        heads = config["attn_heads"]
         if self.head_dim < 4 or self.head_dim * heads != config["hidden_size"]:
             raise ValueError("InternLM requires an even head dimension of at least four that divides hidden_size")
-        if config.get("key_value_heads") not in (None, heads):
+        if config.get("kv_heads") not in (None, heads):
             raise ValueError("InternLM requires one key/value head per attention head")
 
     def forward(self, input_ids=None, position_ids=None, attention_mask=None, cache=None, use_cache=False, **inputs):
@@ -138,7 +138,7 @@ class _InternAttn(_Attn):
         self.index = index
         self.head_dim = head_dim
         self.kv_heads = kv_heads
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.per_head_qk_norm = False
         self.scale = None
         width = config["hidden_size"]
@@ -147,8 +147,8 @@ class _InternAttn(_Attn):
 
     def project_qkv(self, x):
         # Each KV group stores all its query heads followed by its own key and value.
-        fused = self.fused_qkv(x).reshape(*x.shape[:2], self.kv_heads, self.repeats + 2, self.head_dim)
-        query, key, value = fused.split((self.repeats, 1, 1), dim=-2)
+        fused = self.fused_qkv(x).reshape(*x.shape[:2], self.kv_heads, self.kv_groups + 2, self.head_dim)
+        query, key, value = fused.split((self.kv_groups, 1, 1), dim=-2)
         return query.flatten(2), key.flatten(2), value.flatten(2)
 
 
@@ -190,7 +190,7 @@ class StandaloneInternLM2(_ScaledRotaryDecoder):
     def __init__(self, config):
         config = internlm2_config(config)
         super().__init__(config)
-        if self.head_dim * config["attention_heads"] != config["hidden_size"]:
+        if self.head_dim * config["attn_heads"] != config["hidden_size"]:
             raise ValueError("InternLM2 head dimensions must cover hidden_size")
         if self.rope["type"] not in ("linear", "dynamic", "default"):
             raise ValueError("Unsupported InternLM2 rotary scaling")

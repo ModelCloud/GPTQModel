@@ -1,11 +1,13 @@
-UniSpeech-SAT CTC
+UniSpeech-SAT CTC, frame classification and XVector
 Independent implementation reusing the native GPT-QModel acoustic encoder,
-CTC head, and Tokenicer provider.
+CTC head, Tokenicer transcript provider, frame classifier and XVector speaker head.
 
 Architecture
 https://arxiv.org/abs/2110.05752
 
 Released checkpoints
+https://huggingface.co/microsoft/unispeech-sat-base-plus-sd/tree/5aba16d1c7a91748fd0f08d26d57587a426aa765
+https://huggingface.co/microsoft/unispeech-sat-base-plus-sv/tree/a492b4bf41b1bd2fa6e6d07c6eae573b3f711b66
 https://huggingface.co/microsoft/unispeech-sat-base-100h-libri-ft/tree/b294556d8d77cc539f9d08bef0ddbb0f60985328
 https://huggingface.co/patrickvonplaten/unispeech-sat-large-timit-ft/tree/db46bdc038d97381a0f4de80bd1c8188750268ee
 

@@ -32,7 +32,7 @@ class _SiglipEncoder(nn.Module):
         if config["vision_use_head"]:
             self.head = nn.Module()
             self.head.probe = nn.Parameter(torch.empty(1, 1, width))
-            self.head.attention = nn.MultiheadAttention(width, config["attention_heads"], batch_first=True)
+            self.head.attention = nn.MultiheadAttention(width, config["attn_heads"], batch_first=True)
             self.head.layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
             self.head.mlp = _VisionMLP(config)
 
@@ -85,7 +85,7 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
             "hidden_size": 768,
             "intermediate_size": 3072,
             "layers_hidden": 12,
-            "attention_heads": 12,
+            "attn_heads": 12,
             "image_size": 224,
             "patch_size": 16,
             "channels": 3,
@@ -100,7 +100,7 @@ class StandaloneDeepseekVL(_ImageTokenDecoder):
             "hidden_size": 4096,
             "intermediate_size": 11008,
             "layers_hidden": 32,
-            "attention_heads": 32,
+            "attn_heads": 32,
         }
         text.update(config.get("text_config") or {})
         if text["model_type"] != "llama" or vision.get("model_type", "siglip_vision_model") != "siglip_vision_model":

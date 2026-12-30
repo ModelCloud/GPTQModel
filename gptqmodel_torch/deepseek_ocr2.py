@@ -126,7 +126,7 @@ class _OcrVision(nn.Module):
         sam = ocr_sam_config(config.get("sam_config"), "deepseek_ocr2_sam_vision_model", "DeepSeek-OCR2")
         encoder = {
             "hidden_size": 896, "intermediate_size": 4864, "layers_hidden": 24,
-            "attention_heads": 14, "key_value_heads": 2, "vocab": 1, "rope_theta": 1000000.0,
+            "attn_heads": 14, "kv_heads": 2, "vocab": 1, "rope_theta": 1000000.0,
             **_subconfig(config.get("encoder_config"), "deepseek_ocr2_encoder"), "model_type": "qwen2",
         }
         channels = sam.get("downsample_channels", (512, 896))

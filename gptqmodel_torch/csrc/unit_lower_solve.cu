@@ -329,10 +329,10 @@ torch::Tensor uls_dl(torch::Tensor backsolved, torch::Tensor solution, torch::Te
   const c10::cuda::OptionalCUDAGuard guard(system.device());
   const int chunk = static_cast<int>(system.size(-1));
   const int width = static_cast<int>(solution.size(-1));
-  auto out = torch::empty(system.sizes(), system.options());
   const long systems = system.numel() / (chunk * chunk);
   // With no right-hand-side columns every gradient of the system is zero.
-  if (width == 0) return torch::zeros_like(system);
+  if (width == 0) return torch::zeros(system.sizes(), system.options());
+  auto out = torch::empty(system.sizes(), system.options());
   if (systems == 0) return out;
 
   const int spb = chunk == 64 ? 2 : 4;

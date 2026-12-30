@@ -21,7 +21,7 @@ def test_lfm2_legacy_config_reconstructs_same_layers_and_logits():
     first = DenseLfm2(legacy)
     assert first.config["layers_hidden"] == 2 and first.config["vocab"] == 32
     assert {"num_hidden_layers", "vocab_size", "num_attention_heads", "num_key_value_heads"}.isdisjoint(first.config)
-    assert first.config["attention_heads"] == 2 and first.config["key_value_heads"] == 1
+    assert first.config["attn_heads"] == 2 and first.config["kv_heads"] == 1
     second = DenseLfm2(first.config)
     assert "intermediate_size" not in legacy
     assert first.config == second.config
@@ -135,7 +135,7 @@ def test_exaone45_normalizes_nested_checkpoint_without_mutation():
     normalized = exaone45_config(checkpoint)
     assert normalized["text_config"]["model_type"] == "exaone4"
     assert normalized["text_config"]["tie_word_embeddings"] is False
-    assert normalized["vision_config"]["key_value_heads"] == 8
+    assert normalized["vision_config"]["kv_heads"] == 8
     assert normalized["vision_config"]["rope_parameters"]["rope_theta"] == 8192
     assert exaone45_config(normalized) == normalized
     assert text["tie_word_embeddings"] is True
@@ -283,12 +283,12 @@ def test_attention_geometry_accepts_either_schema_and_preserves_opaque_fields(fa
 
     metadata = {"num_attention_heads": "vendor metadata", "num_experts": [3, 2, 1]}
     wire = {"model_type": family, head_key: 8, "num_key_value_heads": 2, "quantization_config": metadata}
-    runtime = {"model_type": family, "attention_heads": 8, "key_value_heads": 2, "quantization_config": metadata}
+    runtime = {"model_type": family, "attn_heads": 8, "kv_heads": 2, "quantization_config": metadata}
     assert model_dimensions(wire) == model_dimensions(runtime) == runtime
     assert checkpoint_dimensions(runtime, source=wire) == wire
     assert checkpoint_dimensions(runtime) == wire
     with pytest.raises(ValueError, match="Conflicting"):
-        model_dimensions({**wire, "attention_heads": 4})
+        model_dimensions({**wire, "attn_heads": 4})
 
 
 def test_nested_head_schemas_preserve_effective_and_configured_counts():
@@ -298,9 +298,9 @@ def test_nested_head_schemas_preserve_effective_and_configured_counts():
               "text_config": {"model_type": "falcon", "num_attention_heads": 8,
                               "num_kv_heads": 8, "num_key_value_heads": 1}}
     normalized = model_dimensions(source)
-    assert normalized["text_config"] == {"model_type": "falcon", "attention_heads": 8,
-                                          "configured_key_value_heads": 8, "key_value_heads": 1}
-    assert normalized["vision_config"] == {"attention_heads": 4}
+    assert normalized["text_config"] == {"model_type": "falcon", "attn_heads": 8,
+                                          "configured_kv_heads": 8, "kv_heads": 1}
+    assert normalized["vision_config"] == {"attn_heads": 4}
     assert checkpoint_dimensions(normalized) == source
 
 
@@ -310,7 +310,7 @@ def test_llama_and_phi3_longrope_tables_cross_context_per_request():
     from gptqmodel_torch.phi_config import phi3_config
 
     options = {
-        "hidden_size": 4, "attention_heads": 1, "max_position_embeddings": 16,
+        "hidden_size": 4, "attn_heads": 1, "max_position_embeddings": 16,
         "rope_parameters": {"rope_type": "longrope", "original_max_position_embeddings": 8,
                             "short_factor": [1, 1], "long_factor": [2, 4], "attention_factor": 1.25},
     }

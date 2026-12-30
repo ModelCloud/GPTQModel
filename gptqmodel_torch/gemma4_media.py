@@ -130,9 +130,9 @@ class Gemma4AudioAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         size = config.hidden_size
-        self.head_dim = size // self.heads
+        self.head_dim = size // self.attn_heads
         self.q_scale = self.head_dim**-0.5 / math.log(2)
         self.k_scale = math.log(1 + math.e) / math.log(2)
         window = config.attention_window
@@ -158,14 +158,14 @@ class Gemma4AudioAttn(nn.Module):
         batch, time, size = hidden_states.shape
 
         def heads(proj):
-            return proj(hidden_states).float().unflatten(-1, (self.heads, self.head_dim))
+            return proj(hidden_states).float().unflatten(-1, (self.attn_heads, self.head_dim))
 
         q = heads(self.q) * self.q_scale * F.softplus(self.per_dim_scale)
         k = self.windows(heads(self.k) * self.k_scale)
         v = self.windows(heads(self.v))
         q = F.pad(q, (0, 0, 0, 0, 0, -time % self.chunk)).unflatten(1, (-1, self.chunk)).permute(0, 3, 1, 2, 4)
         content = q @ k.permute(0, 3, 1, 4, 2)
-        rel = self.relative_k_proj(position_embeddings).reshape(-1, self.heads, self.head_dim).to(q.dtype)
+        rel = self.relative_k_proj(position_embeddings).reshape(-1, self.attn_heads, self.head_dim).to(q.dtype)
         relative = (q.flatten(2, 3) @ rel.permute(1, 2, 0)).unflatten(2, q.shape[2:4])
         shifted = F.pad(relative, (0, self.chunk)).flatten(-2)[..., : self.chunk * k.shape[2]].reshape_as(content)
         scores = ((content + shifted) / self.softcap).tanh() * self.softcap
@@ -318,11 +318,11 @@ class Gemma4VisionAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.is_causal = False
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = config.attention_dropout
         size = config.hidden_size
-        query = config.attention_heads * config.head_dim
-        kv = config.key_value_heads * config.head_dim
+        query = config.attn_heads * config.head_dim
+        kv = config.kv_heads * config.head_dim
         self.q = Gemma4ClippableLinear(config, size, query)
         self.k = Gemma4ClippableLinear(config, size, kv)
         self.v = Gemma4ClippableLinear(config, size, kv)

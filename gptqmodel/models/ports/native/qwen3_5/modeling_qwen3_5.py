@@ -91,7 +91,7 @@ class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5Mode
     def __init__(self, config):
         Qwen3_5ModelBase.__init__(self, config)
         self.model = Qwen3_5TextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

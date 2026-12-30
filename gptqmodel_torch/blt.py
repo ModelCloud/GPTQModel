@@ -26,16 +26,16 @@ from .outputs import DecoderOutput
 
 
 _PATCHER = {
-    "hidden_size": 768, "layers_hidden": 14, "attention_heads": 12, "intermediate_size": 2048,
+    "hidden_size": 768, "layers_hidden": 14, "attn_heads": 12, "intermediate_size": 2048,
     "max_position_embeddings": 8192, "rope_theta": 10000.0, "sliding_window": 512,
 }
 _LOCAL = {
-    "hidden_size": 1024, "layers_hidden": 1, "attention_heads": 16, "intermediate_size": 2730,
+    "hidden_size": 1024, "layers_hidden": 1, "attn_heads": 16, "intermediate_size": 2730,
     "max_position_embeddings": 24576, "hidden_size_global": 2048, "cross_attn_k": 2, "cross_attn_all_layers": False,
 }
 _DECODER = _LOCAL | {"layers_hidden": 9, "intermediate_size": 2816, "cross_attn_all_layers": True}
 _GLOBAL = {
-    "hidden_size": 2048, "layers_hidden": 25, "attention_heads": 16, "intermediate_size": 5632,
+    "hidden_size": 2048, "layers_hidden": 25, "attn_heads": 16, "intermediate_size": 5632,
     "max_position_embeddings": 4096,
 }
 
@@ -77,7 +77,7 @@ class _BltAttn(_Attn):
         dropout = self.dropout if self.training else 0.0
         if self.attn_implementation == "eager":
             context, _ = eager_gqa(
-                query, key, value, mask, self.scale, self.repeats, dropout, self.training,
+                query, key, value, mask, self.scale, self.kv_groups, dropout, self.training,
             )
             return context.transpose(1, 2)
         return F.scaled_dot_product_attention(
@@ -88,7 +88,7 @@ class _BltAttn(_Attn):
             is_causal=self.is_causal and mask is None and query.shape[2] > 1,
             scale=self.scale,
             dropout_p=dropout,
-            enable_gqa=self.repeats != 1,
+            enable_gqa=self.kv_groups != 1,
         )
 
 
@@ -97,15 +97,15 @@ class _Blocks(nn.Module):
         super().__init__()
         self.dropout = config.get("dropout", 0.0)
         self.width = _positive_int(config["hidden_size"], "BLT hidden_size")
-        self.heads = _positive_int(config["attention_heads"], "BLT num_attention_heads")
-        self.kv_heads = config.get("key_value_heads")
-        self.kv_heads = self.heads if self.kv_heads is None else _positive_int(self.kv_heads, "BLT num_key_value_heads")
-        self.head_dim = config.get("head_dim") or self.width // self.heads
-        if self.width % self.heads or self.heads % self.kv_heads or self.head_dim < 2 or self.head_dim % 2:
+        self.attn_heads = _positive_int(config["attn_heads"], "BLT num_attention_heads")
+        self.kv_heads = config.get("kv_heads")
+        self.kv_heads = self.attn_heads if self.kv_heads is None else _positive_int(self.kv_heads, "BLT num_key_value_heads")
+        self.head_dim = config.get("head_dim") or self.width // self.attn_heads
+        if self.width % self.attn_heads or self.attn_heads % self.kv_heads or self.head_dim < 2 or self.head_dim % 2:
             raise ValueError("BLT requires evenly sized attention heads with paired rotary channels")
         self.rope = _rope_config(config)
         self.layers = nn.ModuleList(
-            _Layer(config, i, self.heads, self.kv_heads, self.head_dim, group, attn_class=_BltAttn)
+            _Layer(config, i, self.attn_heads, self.kv_heads, self.head_dim, group, attn_class=_BltAttn)
             for i in range(_positive_int(config["layers_hidden"], "BLT num_hidden_layers"))
         )
 
@@ -125,7 +125,7 @@ class _CrossAttn(nn.Module):
         self.attn_implementation = attn_implementation
         self.dropout = dropout
         self.head_dim = width // heads
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.q = nn.Linear(width, width, bias=False)
         self.k = nn.Linear(width, self.head_dim * kv_heads, bias=False)
         self.v = nn.Linear(width, self.head_dim * kv_heads, bias=False)
@@ -144,12 +144,12 @@ class _CrossAttn(nn.Module):
         dropout = self.dropout if self.training else 0.0
         if self.attn_implementation == "eager":
             context, _ = eager_gqa(
-                query, key, value, mask, self.head_dim**-0.5, self.repeats, dropout, self.training,
+                query, key, value, mask, self.head_dim**-0.5, self.kv_groups, dropout, self.training,
             )
             attn = context.transpose(1, 2)
         else:
             attn = F.scaled_dot_product_attention(
-                query, repeat_kv(key, self.repeats), repeat_kv(value, self.repeats),
+                query, repeat_kv(key, self.kv_groups), repeat_kv(value, self.kv_groups),
                 attn_mask=mask, dropout_p=dropout,
             )
         return inputs + self.out(attn.transpose(1, 2).flatten(-2))
@@ -182,7 +182,7 @@ class _LocalBlocks(_Blocks):
         self.cross_attn_layers = nn.ModuleList(
             _CrossAttn(
                 self.width,
-                self.heads,
+                self.attn_heads,
                 self.kv_heads,
                 config["rms_norm_eps"],
                 dropout=config.get("dropout", 0.0),

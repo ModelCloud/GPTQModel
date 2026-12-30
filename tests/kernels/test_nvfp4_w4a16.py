@@ -5,10 +5,9 @@
 
 Inkling 2 Mini stores its routed experts as NVFP4 (layers 0-19) and MXFP8
 (20-23) 3-D parameters. Dequantizing them to BF16 costs ~49 GB for the expert
-stack alone, so both formats get a Triton GEMM that decodes the weight tile
-inside the K loop and never materializes the dense matrix. Neither kernel needs
-`tl.dot_scaled`, CUTLASS or Marlin's scale permutation, so they run on every
-Ampere-and-newer part with a plain BF16/FP16 `tl.dot` and FP32 accumulation.
+stack alone. Both formats decode weight tiles in the K loop and accumulate
+in FP32. Native CUDA serves small eager batches on SM89+, with Triton for
+larger workloads and other supported accelerators.
 
 The NVFP4 contract (NVIDIA ModelOpt, `quant_algo: NVFP4`):
 
@@ -629,3 +628,34 @@ def test_scaled_wxa16_available_is_fullgraph_safe():
         return activation + scaled_wxa16_available(activation.device)
 
     torch.testing.assert_close(probe(x), x + 1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_mxfp8_cuda_without_triton(monkeypatch, dtype):
+    from gptqmodel.utils import nvfp4_cuda, nvfp4_triton
+
+    device = torch.device("cuda")
+    if not torch.cuda.is_available() or not nvfp4_cuda.gemm_supported(device):
+        pytest.skip("native MXFP8 MMA requires SM89+")
+    monkeypatch.setattr(nvfp4_triton, "TRITON_AVAILABLE", False)
+    assert nvfp4_triton.mxfp8_w8a16_available(device)
+    assert scaled_wxa16_available(device)
+
+    assert nvfp4_triton.scaled_wxa16_available_for(torch.ones(1, device=device, dtype=dtype))
+    assert not nvfp4_triton.scaled_wxa16_available_for(torch.ones(1, device=device, dtype=torch.float32))
+    # Unaligned E4M3 storage, padded scale rows and partial tiles.
+    n, k = 19, 64
+    weight = torch.arange(n * k + 1, device=device).byte()[1:].reshape(n, k)
+    weight.masked_fill_((weight & 127) == 127, 0)
+    scales = torch.full((n, 3), 127, device=device, dtype=torch.uint8)
+    scales[0, 0] = 0
+    scales[1, 1] = 254
+    scales[2, 1] = 255
+    x = torch.eye(k, device=device, dtype=dtype)
+    bias = torch.arange(n, device=device, dtype=torch.float32) / 1024
+    actual = mxfp8_w8a16_linear(x, weight, scales, bias=bias)
+    factors = torch.exp2(scales[:, :2].double() - 127)
+    factors[2, 1] = torch.nan
+    dense = weight.view(torch.float8_e4m3fn).double() * factors.repeat_interleave(32, dim=1)
+    expected = x.double() @ dense.T + bias
+    torch.testing.assert_close(actual, expected.to(dtype), atol=0, rtol=0, equal_nan=True)

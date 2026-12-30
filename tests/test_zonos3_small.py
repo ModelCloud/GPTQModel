@@ -40,7 +40,7 @@ def test_release_inventory():
         model = Zonos3Small(Zonos3SmallConfig(**source()))
     inventory = {}
     for name, tensor in model.state_dict().items():
-        published = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+        published = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.").replace(".fused_gate_up", ".gate_up")
         if name.startswith("audio.tower.layers."):
             published = published.replace(".input_layernorm.", ".attention_norm.")
             assert model.checkpoint_key(published) == name
@@ -61,7 +61,7 @@ def test_shards_and_cached_generation(tmp_path):
     state["lm_head.weight"] = state.pop("audio_lm_head.weight")
     state["model.embeddings.embed_tokens.weight"] = state.pop("token_embedding.weight")
     state["model.refcomp_transformer.layers.0.w13.weight"] = torch.cat(
-        state.pop("audio.tower.layers.0.gate_up.weight").chunk(2)[::-1]
+        state.pop("audio.tower.layers.0.fused_gate_up.weight").chunk(2)[::-1]
     )
     qkv = state.pop("audio.tower.layers.0.fused_qkv.weight")
     q, k, v = qkv.chunk(3)
@@ -134,14 +134,14 @@ def test_context_projection():
 @torch.no_grad()
 def test_wave_attention_lookahead_across_chunks():
     model = Zonos3Small(Zonos3SmallConfig(**tiny())).eval()
-    attention = model.audio.wave_encoder.stages[0].layers[0].self_attn
-    attention.window = 6
-    for projection in (attention.q, attention.k):
+    attn = model.audio.wave_encoder.stages[0].layers[0].self_attn
+    attn.window = 6
+    for projection in (attn.q, attn.k):
         projection.weight.zero_()
-    for projection in (attention.v, attention.out):
+    for projection in (attn.v, attn.out):
         torch.nn.init.eye_(projection.weight)
     x = torch.arange(16, dtype=torch.float32)[None, :, None].expand(1, 16, 16)
-    actual = attention(x)
+    actual = attn(x)
     # Uniform scores make the attention output the average of the visible frames.
     expected = torch.stack([x[:, max(i - 5, 0):i + 5].mean(1) for i in range(16)], dim=1)
     torch.testing.assert_close(actual, expected)

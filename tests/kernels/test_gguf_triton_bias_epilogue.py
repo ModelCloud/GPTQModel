@@ -153,18 +153,7 @@ def test_bias_keeps_checkpoint_dtype_without_a_per_forward_fp32_copy():
 
     with torch.inference_mode():
         dot = module._forward_triton(x, output_dtype=torch.float32, wide_dot=False)
-        result_narrow = torch.empty_like(dot, dtype=torch.float16)
-        result_wide = torch.empty_like(dot, dtype=torch.float16)
-        kernel = gguf_triton_module._gguf_bias_cast_output_kernel
-        grid = (gguf_triton_module.triton.cdiv(dot.numel(), 256),)
-        with torch.cuda.device(x.device):
-            kernel[grid](
-                dot, fp16_bias, result_narrow, dot.shape[-1], dot.numel(), 256,
-            )
-            kernel[grid](
-                dot, fp16_bias.float(), result_wide, dot.shape[-1], dot.numel(), 256,
-            )
-        assert torch.equal(result_narrow, result_wide)
+        expected = (dot + fp16_bias.float()).to(x.dtype)
 
         module(x)
         torch.cuda.synchronize()
@@ -184,6 +173,7 @@ def test_bias_keeps_checkpoint_dtype_without_a_per_forward_fp32_copy():
         module.bias.data = fp16_bias
 
     assert actual.dtype == torch.float16
+    assert torch.equal(actual, expected)
     assert torch.equal(actual, widened)
 
 

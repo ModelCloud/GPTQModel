@@ -12,7 +12,7 @@ from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified i
 from gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified import Gemma4UnifiedForCausalLM
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 from gptqmodel.utils.tt_blockfloat_quant import save_blockfloat_model
-from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attention
+from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attn
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -73,7 +73,7 @@ def test_save_keeps_persistent_native_decoder_buffers(tmp_path):
 def test_resave_off_grid_dense_weight_keeps_storage_dtype(tmp_path, dtype):
     released = "model.layers.0.mlp.down_proj.weight"
     runtime = "model.layers.0.mlp.down.weight"
-    model, _ = _packed_attention()
+    model, _ = _packed_attn()
     source = tmp_path / "source"
     save_blockfloat_model(model, str(source), tokenizer=build_wordlevel_tokenizer(32))
 

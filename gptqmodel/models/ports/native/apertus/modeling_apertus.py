@@ -12,7 +12,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
@@ -49,7 +49,7 @@ class ApertusAttn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -86,8 +86,8 @@ class ApertusModel(CausalMaskDecoderForward, ApertusModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(ApertusDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = ApertusRotaryEmbedding(config)
@@ -104,8 +104,8 @@ class ApertusForCausalLM(SlicedCausalLMForward, ApertusModelBase, GenerationMixi
     def __init__(self, config):
         super().__init__(config)
         self.model = ApertusModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

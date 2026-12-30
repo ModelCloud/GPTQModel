@@ -68,7 +68,7 @@ class StandaloneGemma3nText(StandaloneGemma4Text):
         refs = index.refs.copy()
         first = len(self.schedule) - self.config["kv_shared_layers"]
         dim = self.config["head_dim"]
-        kv = dim * self.config["key_value_heads"]
+        kv = dim * self.config["kv_heads"]
         unused = {
             "k_norm.weight": (dim,),
             "k.weight": (kv, self.config["hidden_size"]),

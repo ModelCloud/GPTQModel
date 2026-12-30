@@ -1,0 +1,8 @@
+OWLv2 text-conditioned object detection
+
+Independent implementation against google/owlv2-base-patch16-ensemble
+revision cfd3195ba4ea9592eec887ded089f4c08eff231d (Apache-2.0).
+References: config.json, preprocessor_config.json, model.safetensors,
+the OWLv2 paper (arXiv:2306.09683), and black-box outputs of
+Transformers 5.26.0 Owlv2ForObjectDetection and Owlv2Processor.
+No external implementation code is included.

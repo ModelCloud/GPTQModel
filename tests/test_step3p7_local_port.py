@@ -132,12 +132,12 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.model_type == "step3p5"
     assert text.vocab == 64
     assert text.layers_hidden == 2
-    assert text.attention_heads == 4
-    assert text.key_value_heads == 2
+    assert text.attn_heads == 4
+    assert text.kv_heads == 2
     assert text.head_dim == 8
-    assert text.sliding_attention_heads == 6
-    assert text.sliding_attention_key_value_heads == 2
-    assert text.sliding_attention_head_dim == 8
+    assert text.sliding_attn_heads == 6
+    assert text.sliding_attn_kv_heads == 2
+    assert text.sliding_attn_head_dim == 8
     assert text.sliding_window == 4
     assert text.moe_layers == (1,)
     assert text.experts == 4
@@ -170,7 +170,7 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert vision.model_type == "step3p5_vision"
     assert vision.hidden_size == 32
     assert vision.layers_hidden == 1
-    assert vision.attention_heads == 4
+    assert vision.attn_heads == 4
     assert vision.image_size == 56
     assert vision.patch_size == 7
     assert vision.mlp_ratio == 2.0
@@ -201,7 +201,7 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert released.vision_config.model_type == "perception_encoder"
     assert released.vision_config.hidden_size == 1536
     assert released.vision_config.layers_hidden == 47
-    assert released.vision_config.attention_heads == 16
+    assert released.vision_config.attn_heads == 16
     assert released.vision_config.image_size == 728
     assert released.vision_config.patch_size == 14
     assert released.vision_config.mlp_ratio == 8960 / 1536
@@ -213,12 +213,12 @@ def test_config_fixture_and_released_normalization_roundtrips():
     assert text.max_position_embeddings == 262144
     assert text.layers_hidden == 45
     assert text.nextn_predict_layers == 3
-    assert text.attention_heads == 64
-    assert text.key_value_heads == 8
+    assert text.attn_heads == 64
+    assert text.kv_heads == 8
     assert text.head_dim == 128
-    assert text.sliding_attention_heads == 96
-    assert text.sliding_attention_key_value_heads == 8
-    assert text.sliding_attention_head_dim == 128
+    assert text.sliding_attn_heads == 96
+    assert text.sliding_attn_kv_heads == 8
+    assert text.sliding_attn_head_dim == 128
     assert text.sliding_window == 512
     assert text.experts == 288
     assert text.experts_per_token == 8
@@ -277,7 +277,7 @@ def test_generic_defaults():
     assert vision.model_type == "step3p5_vision"
     assert vision.hidden_size == 1536
     assert vision.layers_hidden == 47
-    assert vision.attention_heads == 16
+    assert vision.attn_heads == 16
     assert vision.image_size == 728
     assert vision.patch_size == 14
     assert vision.layer_scale_init_value == 0.1
@@ -330,7 +330,7 @@ def test_nested_overrides_keep_unspecified_defaults():
     assert config.text_config.hidden_size == 4096
     assert config.vision_config.hidden_size == 64
     assert config.vision_config.layers_hidden == 2
-    assert config.vision_config.attention_heads == 4
+    assert config.vision_config.attn_heads == 4
     assert config.vision_config.mlp_ratio == 8960 / 1536
     assert math.floor(config.vision_config.hidden_size * config.vision_config.mlp_ratio) == 373
 
@@ -1064,7 +1064,7 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     _, weights, selected = router(hidden, moe_layer.router_bias)
     assert selected.tolist() == [[0, 1], [0, 1]]
     torch.testing.assert_close(
-        weights, torch.full((2, 2), 1.5), atol=1e-6, rtol=1e-6
+        weights, torch.full((2, 2), 0.5), atol=1e-6, rtol=1e-6
     )
 
     with torch.no_grad():
@@ -1076,7 +1076,7 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     probabilities = torch.sigmoid(torch.tensor([0.0, 1.0, 2.0, 3.0]))
     assert selected.tolist() == [[1, 3]]
     expected_weights = probabilities[[1, 3]]
-    expected_weights = expected_weights / expected_weights.sum() * 3.0
+    expected_weights = expected_weights / expected_weights.sum()
     torch.testing.assert_close(
         weights, expected_weights.unsqueeze(0), atol=1e-6, rtol=1e-6
     )
@@ -1092,21 +1092,18 @@ def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):
     for token_index in range(2):
         for slot in range(2):
             expert_index = int(selected[token_index, slot])
-            token = tokens[token_index : token_index + 1].float()
+            token = tokens[token_index : token_index + 1]
             gate = torch.nn.functional.silu(
-                torch.nn.functional.linear(
-                    token, experts.gate[expert_index].float()
-                )
+                torch.nn.functional.linear(token, experts.gate[expert_index])
             )
             up = torch.nn.functional.linear(
-                token, experts.up[expert_index].float()
+                token, experts.up[expert_index]
             )
             expert_output = torch.nn.functional.linear(
-                gate * up, experts.down[expert_index].float()
+                gate * up, experts.down[expert_index]
             )
             manual[token_index] += (
-                expert_output[0]
-                * routing_weights[token_index, slot].float()
+                expert_output[0] * routing_weights[token_index, slot].float()
             )
     torch.testing.assert_close(actual, manual, atol=1e-5, rtol=1e-5)
 
@@ -1167,7 +1164,7 @@ from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
 
 source = sys.argv[1]
-config = Step3p7Config.from_pretrained(source)
+config = Step3p7Config.load(source)
 assert config.model_type == "step3p7"
 model, info = Step3p7QModel.loader.load(
     source,

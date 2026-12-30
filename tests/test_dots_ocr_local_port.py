@@ -146,8 +146,8 @@ def test_released_defaults_and_tiny_config():
     assert config.hidden_size == 1536
     assert config.intermediate_size == 8960
     assert config.layers_hidden == 28
-    assert config.attention_heads == 12
-    assert config.key_value_heads == 2
+    assert config.attn_heads == 12
+    assert config.kv_heads == 2
     assert config.head_dim == 128
     assert config.max_position_embeddings == 131072
     assert config.rms_norm_eps == 1e-6
@@ -165,7 +165,7 @@ def test_released_defaults_and_tiny_config():
     assert vision.hidden_size == 1536
     assert vision.intermediate_size == 4224
     assert vision.layers_hidden == 42
-    assert vision.attention_heads == 12
+    assert vision.attn_heads == 12
     assert vision.channels == 3
     assert vision.patch_size == 14
     assert vision.spatial_merge_size == 2
@@ -182,7 +182,7 @@ def test_released_defaults_and_tiny_config():
     assert tiny.hidden_size == 32
     assert tiny.vision_config.embed_dim == 24
     assert tiny.vision_config.hidden_size == 32
-    assert tiny.vision_config.attention_heads == 3
+    assert tiny.vision_config.attn_heads == 3
     assert tiny.vision_config._attn_implementation == "eager"
 
 

@@ -8,14 +8,22 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..conditional_detr.modeling import ConditionalDetrLayer
+from gptqmodel_torch.attention import eager_attn
+
+from ..conditional_detr.modeling import ConditionalDetrAttn, ConditionalDetrLayer
 from ..d_fine.decoder import RegressionHead
-from ..detr.modeling import DetrBackbone, DetrForObjectDetection, DetrLayer, DetrOutput, spatial_inputs
+from ..detr.modeling import DetrAttn, DetrBackbone, DetrForObjectDetection, DetrLayer, DetrOutput, spatial_inputs
 from ..model_entry import TypedModelBase
 from .configuration import DabDetrConfig
 
 
+class DabDetrAttn(DetrAttn):
+    eager_attn_forward = staticmethod(eager_attn)
+
+
 class DabDetrEncoderLayer(DetrLayer):
+    attn_cls = DabDetrAttn
+
     def forward(self, hidden_states, *, position_embeddings, attention_mask, scale_weights, **kwargs):
         w1, b1, w2, b2 = scale_weights
         scale = F.linear(F.linear(hidden_states, w1, b1).relu(), w2, b2)
@@ -47,11 +55,19 @@ def anchor_embedding(boxes, width):
     return torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(-3).to(boxes.dtype)
 
 
+class DabDetrDecoderAttn(ConditionalDetrAttn):
+    eager_attn_forward = staticmethod(eager_attn)
+
+
+class DabDetrDecoderLayer(ConditionalDetrLayer):
+    attn_cls = DabDetrDecoderAttn
+
+
 class DabDetrDecoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.layers = nn.ModuleList(ConditionalDetrLayer(config, i == 0) for i in range(config.decoder_layers))
+        self.layers = nn.ModuleList(DabDetrDecoderLayer(config, i == 0) for i in range(config.decoder_layers))
         self.layernorm = nn.LayerNorm(width)
         self.query_scale = RegressionHead(width, width, width, 2)
         self.ref_point_head = RegressionHead(2 * width, width, width, 2)
@@ -96,6 +112,7 @@ class DabDetrModel(nn.Module):
 
 class DabDetrForObjectDetection(DetrForObjectDetection):
     config_class = DabDetrConfig
+    _supports_sdpa = False
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

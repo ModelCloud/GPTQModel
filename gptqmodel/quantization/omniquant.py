@@ -829,10 +829,8 @@ class OmniQuantBlockTrainer:
         diff = produced.to(dtype=torch.float32) - target.to(dtype=torch.float32)
         if keep is not None:
             keep = keep.to(device=diff.device, dtype=torch.bool)
-            if keep.ndim == 2 and diff.ndim == 3 and keep.shape == diff.shape[:2]:
+            if tuple(keep.shape) == tuple(diff.shape[:-1]):
                 diff = diff[keep]
-            elif keep.numel() == diff.numel():
-                diff = diff.reshape(-1)[keep.reshape(-1)]
             else:
                 keep = None
         if diff.numel() == 0:

@@ -7,13 +7,13 @@ from torch import nn
 from torch.nn import functional as F
 from ...runtime import initialization as init
 from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_recurrent_attention_mask
+from ...runtime import create_causal_mask, create_recurrent_attn_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
@@ -156,14 +156,14 @@ class JambaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, config.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, config.kv_heads * self.head_dim, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -173,7 +173,7 @@ class JambaAttn(nn.Module):
         )
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             q,
@@ -267,7 +267,7 @@ class JambaModel(JambaModelBase):
         x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-        recurrent = create_recurrent_attention_mask(self.config, x, attention_mask, cache)
+        recurrent = create_recurrent_attn_mask(self.config, x, attention_mask, cache)
         causal = create_causal_mask(self.config, x, attention_mask, cache, position_ids)
         for layer in self.layers:
             mask = recurrent if isinstance(layer, JambaMambaDecoderLayer) else causal

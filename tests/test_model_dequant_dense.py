@@ -864,6 +864,7 @@ def test_dequantize_model_awq_checkpoint_reloads(tmp_path):
         ("gguf", "q4_k_m"),
         ("exl3", "exl3"),
         ("gptvq", "gptvq"),
+        ("spqr", "spqr"),
     ],
 )
 def test_dequantize_model_refuses_a_method_without_a_dense_decoder(tmp_path, method, format_name):

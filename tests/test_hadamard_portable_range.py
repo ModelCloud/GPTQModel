@@ -94,11 +94,11 @@ def test_input_hadamard_preserves_llama_output_bias_on_reload():
 
     restored = LlamaForCausalLM(config)
     restored.load_state_dict(model.state_dict())
-    attention = restored.model.layers[0].self_attn
-    torch.testing.assert_close(attention.out.bias, bias, rtol=0, atol=0)
+    attn = restored.model.layers[0].self_attn
+    torch.testing.assert_close(attn.out.bias, bias, rtol=0, atol=0)
     expected_v = torch.zeros(2, 8)
     expected_v[:, 0] = math.sqrt(8)
-    torch.testing.assert_close(attention.v.bias.view(2, 8), expected_v)
+    torch.testing.assert_close(attn.v.bias.view(2, 8), expected_v)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Plain GPTQ and AWQ for UniSpeech-SAT CTC encoder projections."""
+"""Plain GPTQ and AWQ for UniSpeech-SAT encoder projections."""
 
-from ..local import DecoderCheckpointLoader
+from dataclasses import replace
+
+from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wav2vec2.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
 
@@ -15,3 +17,31 @@ class UniSpeechSatCTCQModel(Wav2Vec2CTCQModel):
         checkpoint_key_for_load=checkpoint_key,
     )
     module_tree = ["unispeech_sat", *Wav2Vec2CTCQModel.module_tree[1:]]
+
+
+class UniSpeechSatXVectorQModel(UniSpeechSatCTCQModel):
+    loader = LocalModelLoader(
+        config_class=UniSpeechSatCTCQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.unispeech_sat.modeling.UniSpeechSatForXVector",
+        processor_class="gptqmodel.models.ports.wav2vec2.processing.Wav2Vec2AudioProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    require_load_tokenizer = False
+    modality = []
+    lm_head = "classifier"
+
+
+class UniSpeechSatFrameClassificationQModel(UniSpeechSatXVectorQModel):
+    loader = replace(
+        UniSpeechSatXVectorQModel.loader,
+        model_class="gptqmodel.models.ports.unispeech_sat.modeling.UniSpeechSatForAudioFrameClassification",
+    )
+
+
+def unispeech_sat_definition(architectures):
+    names = tuple(architectures or ())
+    if names == ("UniSpeechSatForAudioFrameClassification",):
+        return UniSpeechSatFrameClassificationQModel
+    if names == ("UniSpeechSatForXVector",):
+        return UniSpeechSatXVectorQModel
+    return UniSpeechSatCTCQModel

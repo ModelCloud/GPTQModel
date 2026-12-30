@@ -68,9 +68,9 @@ class Llama4VisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
-        self.num_key_value_groups = 1
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
+        self.kv_groups = 1
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
@@ -82,7 +82,7 @@ class Llama4VisionAttn(nn.Module):
     def forward(self, hidden_states, freqs_ci, attention_mask=None, cache=None, **kwargs):
         b, s, _ = hidden_states.shape
         q, k, v = (
-            p(hidden_states).view(b, s, self.num_heads, self.head_dim) for p in (self.q, self.k, self.v)
+            p(hidden_states).view(b, s, self.attn_heads, self.head_dim) for p in (self.q, self.k, self.v)
         )
         q, k = vision_apply_rotary_emb(q, k, freqs_ci)
         result, weights = self.attend(
@@ -141,7 +141,7 @@ class Llama4VisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def _compute_freqs_ci(config):
-        width = config.hidden_size // config.attention_heads
+        width = config.hidden_size // config.attn_heads
         side = config.image_size // config.patch_size
         exponent = torch.arange(0, width, 4, dtype=torch.float32) / width
         inv = (config.rope_parameters["rope_theta"] ** exponent).reciprocal()

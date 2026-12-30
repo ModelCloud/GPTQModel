@@ -10,7 +10,6 @@ fails clearly on a ROCm build instead of silently running the HIP kernels.
 
 from __future__ import annotations
 
-import importlib.util
 from functools import lru_cache
 
 import torch
@@ -143,8 +142,12 @@ class NfxCudaLinear(NfxDeviceLinear):
                     and not (torch.is_grad_enabled() and (
                         x.requires_grad or (self.bias is not None and self.bias.requires_grad)
                     ))
-                    and importlib.util.find_spec("triton") is not None
                 )
+                if integer_products:
+                    try:
+                        from . import _nf57_cuda  # noqa: F401
+                    except ImportError:
+                        integer_products = False
                 if residue and integer_products:
                     from ._nf57_residues import residue_linear
 

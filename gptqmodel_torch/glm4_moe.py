@@ -59,8 +59,8 @@ class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
 
         index = rename_checkpoint_keys(index, canonical, self.config["model_type"])
         refs = dict(index.refs)
-        kv = self.config["key_value_heads"] * self.head_dim
-        rows = (("q", self.config["attention_heads"] * self.head_dim), ("k", kv), ("v", kv))
+        kv = self.config["kv_heads"] * self.head_dim
+        rows = (("q", self.config["attn_heads"] * self.head_dim), ("k", kv), ("v", kv))
         for i in range(self.config["layers_hidden"]):
             prefix = f"model.layers.{i}.self_attn."
             for suffix, tail in ((".weight", (self.config["hidden_size"],)), (".bias", ())):

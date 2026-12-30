@@ -2,12 +2,11 @@
 
 Use `LLVQConfig()` to quantize with the native 2-bit
 shape–gain codec. Save and reload with `GPTQModel.save` and `GPTQModel.load`.
-The serialized method and checkpoint format are both `llvq`. On NVIDIA CUDA
-and AMD ROCm GPUs with Triton installed, quantization uses Triton kernels for
-deterministic Golay shortlisting and integer ranking. Inference and Hessian
-feedback use the same Triton kernels to reconstruct all 24 coordinates of each
-packed index. The portable Torch implementation handles CPU and installations
-without Triton. On Apple silicon, `backend="mlx"` (or the automatic MPS
+The serialized method and checkpoint format are both `llvq`.
+On NVIDIA GPUs with CUDA Python bindings and NVRTC, the codec runs native
+CUDA kernels for stable Golay shortlisting, integer ranking and reconstruction
+of all 24 coordinates. The portable Torch implementation handles CPU, ROCm,
+compiled graphs and installations without CUDA bindings. On Apple silicon, `backend="mlx"` (or the automatic MPS
 selection) uses native Metal kernels that unrank the packed shell indices and
 fuse the block dot product for short token batches. The portable Torch decoder
 shares `TetraLinear.forward`; its transient scratch and release flow are
@@ -49,15 +48,15 @@ with a bounded approximate angular search and native checkpoint indexing.
 Tetra uses a different trellis codebook. The methods share the rotation,
 row-scale fitting and block Hessian compensation in GPT-QModel.
 
-## CUDA and ROCm coset lookup
+## CUDA coset lookup
 
-The Triton decoder uses the high 12 bits of the 47-bit shape index to look up
+The CUDA decoder uses the high 12 bits of the 47-bit shape index to look up
 the first coset in a 16 KiB directory. Each bucket spans at most three coset
 boundaries, so two comparisons give the exact coset. The decoder reuses the
 selected offsets to compute the remaining rank. The directory contains only
 index metadata generated from the existing coset offsets.
 
-| Stage | Previous Triton decoder | Current Triton decoder |
+| Stage | Original decoder | Native CUDA decoder |
 | --- | --- | --- |
 | Select coset | Search all 8,192 cosets in thirteen steps | Look up a directory entry and refine it in two steps |
 | Unrank coordinates | Search suffix counts and reload the chosen offset | Keep the chosen offset from the search |
@@ -69,6 +68,18 @@ flowchart LR
     C --> D["Subtract the selected coset offset"]
     D --> E["Unrank coordinates using the selected suffix counts"]
 ```
+
+The shortlist kernel assigns one block per row of 4096 FP32 costs. It compares
+costs first and column indices second, treating both signed zeros equally.
+After each reduction it removes the winning column from subsequent rounds.
+The walk kernel uses signed 64-bit ranks and derives each coordinate from
+the first symbol of its residue class plus four times its ordinal.
+
+On NVIDIA GB10, CUDA events measured 30 calls after ten warmups in alternating
+order. At 2048 points, ranking took 46.30 µs versus 63.09 µs with Triton.
+The eight-candidate shortlist took 159.86 µs versus 165.98 µs. At 262144
+points the one-warp decode launch took 658.43 µs versus 687.73 µs. Timings
+exclude table generation and the surrounding scale and normalization steps.
 
 ## Accuracy checks
 

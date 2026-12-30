@@ -50,7 +50,7 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     TransformersKwargs,
     Unpack,
     accepts_precomputed_kwargs,
@@ -58,8 +58,8 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
-    get_vision_attention_seqlens,
+    create_recurrent_attn_mask,
+    get_vision_attn_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
     merge_with_config_defaults,
@@ -71,7 +71,7 @@ from .configuration_agnes import LAYER_DELTA, LAYER_GLOBAL, AgnesConfig, AgnesTe
 
 
 class AgnesDynamicCache(Cache):
-    """Hybrid 5.23 cache: one `LinearAttentionLayer` per delta layer and one
+    """Hybrid 5.23 cache: one `LinearAttnLayer` per delta layer and one
     `DynamicLayer` per global layer, built from Agnes' own `layer_types`.
 
     Besides the layer states the cache keeps the request's 2D padding mask
@@ -82,7 +82,7 @@ class AgnesDynamicCache(Cache):
 
     def __init__(self, config: AgnesTextConfig):
         super().__init__(layers=[
-            LinearAttentionLayer() if kind == LAYER_DELTA else DynamicLayer()
+            LinearAttnLayer() if kind == LAYER_DELTA else DynamicLayer()
             for kind in config.layer_types
         ])
         self.attention_mask = None
@@ -110,7 +110,7 @@ class AgnesDynamicCache(Cache):
             self.rope_deltas = self.rope_deltas.index_select(0, beam_idx.to(self.rope_deltas.device))
 
     def batch_repeat_interleave(self, repeats):
-        # 5.23 `LinearAttentionLayer` has `reorder_cache` but no batch
+        # 5.23 `LinearAttnLayer` has `reorder_cache` but no batch
         # repeat/select, so route both through `reorder_cache`.
         sample = self.attention_mask if self.attention_mask is not None else self.rope_deltas
         if sample is not None:
@@ -503,7 +503,7 @@ class AgnesVisionModel(AgnesModelBase):
         self.patch_embed = AgnesVisionPatchEmbed(config=config)
         self.pos_embed = nn.Embedding(config.position_embeddings, config.hidden_size)
         self.num_grid_per_side = int(config.position_embeddings**0.5)
-        self.rotary_pos_emb = AgnesVisionRotary((config.hidden_size // config.attention_heads) // 2)
+        self.rotary_pos_emb = AgnesVisionRotary((config.hidden_size // config.attn_heads) // 2)
         self.blocks = nn.ModuleList([AgnesVisionBlock(config) for _ in range(config.layers_hidden)])
         self.merger = AgnesVisionMerger(config=config, use_postshuffle_norm=False)
         self.gradient_checkpointing = False
@@ -524,7 +524,7 @@ class AgnesVisionModel(AgnesModelBase):
             spatial_merge_size=self.config.spatial_merge_size, kwargs=kwargs,
         )
         pos_ids = get_vision_position_ids(grid_thw, self.spatial_merge_size, kwargs=kwargs)
-        cu_seqlens, max_seqlen = get_vision_attention_seqlens(grid_thw, self.config, kwargs=kwargs)
+        cu_seqlens, max_seqlen = get_vision_attn_seqlens(grid_thw, self.config, kwargs=kwargs)
 
         tokens = self.patch_embed(hidden_states)
         tokens = tokens + (self.pos_embed(idx) * w[:, :, None]).sum(1).to(tokens.dtype)
@@ -667,7 +667,7 @@ class AgnesTextModel(AgnesModelBase):
             config=self.config, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
             cache=cache, position_ids=text_positions,
         ) if LAYER_GLOBAL in self.config.layer_types else None
-        delta_mask = create_recurrent_attention_mask(self.config, inputs_embeds, attention_mask, cache)
+        delta_mask = create_recurrent_attn_mask(self.config, inputs_embeds, attention_mask, cache)
 
         h = inputs_embeds
         rope = self.rotary_emb(h, position_ids)
@@ -981,7 +981,7 @@ class AgnesForCausalLM(AgnesModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = AgnesTextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

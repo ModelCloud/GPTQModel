@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -25,9 +25,9 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_compression_mask,
-    get_vision_attention_seqlens,
+    get_vision_attn_seqlens,
     get_vision_position_ids,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
     use_experts_implementation,
@@ -205,14 +205,14 @@ class MiniMaxM3VLAttn(nn.Module):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         width = config.hidden_size
-        self.q = nn.Linear(width, self.head_dim * config.attention_heads, bias=False)
-        self.k = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
-        self.v = nn.Linear(width, self.head_dim * config.key_value_heads, bias=False)
+        self.q = nn.Linear(width, self.head_dim * config.attn_heads, bias=False)
+        self.k = nn.Linear(width, self.head_dim * config.kv_heads, bias=False)
+        self.v = nn.Linear(width, self.head_dim * config.kv_heads, bias=False)
         self.out = nn.Linear(self.q.out_features, width, bias=False)
         self.q_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = MiniMaxM3VLRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -236,7 +236,7 @@ class MiniMaxM3VLAttn(nn.Module):
             counts.scatter_add_(-1, selected.clamp(0, size - 1), ((selected >= 0) & (selected < size)).int())
             attention_mask = torch.where(counts.bool(), q.new_tensor(0), q.new_tensor(torch.finfo(q.dtype).min))
             attention_mask = attention_mask.repeat_interleave(q.size(1) // selected.size(1), dim=1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, mistral.eager_attn_forward
         )
         values, weights = attend(
@@ -410,7 +410,7 @@ class MiniMaxM3VLVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        pairs = (config.hidden_size // config.attention_heads) // 6
+        pairs = (config.hidden_size // config.attn_heads) // 6
         exponents = torch.arange(pairs, device=kwargs.get("device"), dtype=torch.float32) / pairs
         return 1 / config.rope_parameters["rope_theta"] ** exponents, 1.0
 
@@ -423,10 +423,10 @@ class MiniMaxM3VLVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.num_key_value_groups = 1
+        self.attn_heads = config.attn_heads
+        self.kv_groups = 1
         self.is_causal = False
-        self.scaling = (config.hidden_size // self.num_heads) ** -0.5
+        self.scaling = (config.hidden_size // self.attn_heads) ** -0.5
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
         self.v = nn.Linear(config.hidden_size, config.hidden_size)
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
@@ -434,13 +434,13 @@ class MiniMaxM3VLVisionAttn(nn.Module):
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, max_seqlen=None, **kwargs):
         length = hidden_states.size(0)
-        shape = (length, self.num_heads, -1)
+        shape = (length, self.attn_heads, -1)
         cos, sin = [p.unsqueeze(1) for p in position_embeddings]
         q = rotate_partial(self.q(hidden_states).reshape(shape), cos, sin)
         k = rotate_partial(self.k(hidden_states).reshape(shape), cos, sin)
         v = self.v(hidden_states).reshape(shape)
         q, k, v = [item.transpose(0, 1).unsqueeze(0) for item in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, mistral.eager_attn_forward
         )
         options = dict(
@@ -449,7 +449,7 @@ class MiniMaxM3VLVisionAttn(nn.Module):
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             values, weights = attend(
                 self,
                 q,
@@ -515,7 +515,7 @@ class MiniMaxM3VLVisionModel(MiniMaxM3VLModelBase):
         patches = self.embeddings(pixel_values)
         pos = get_vision_position_ids(grid_thw, self.config.spatial_merge_size, include_temporal=True, kwargs=kwargs)
         rotary = self.rotary_emb(patches, pos)
-        lengths, maximum = get_vision_attention_seqlens(grid_thw, self.config, merge_temporal=True, kwargs=kwargs)
+        lengths, maximum = get_vision_attn_seqlens(grid_thw, self.config, merge_temporal=True, kwargs=kwargs)
         hidden = self.pre_layrnorm(patches).unsqueeze(0)
         for layer in self.layers:
             hidden = layer(hidden, position_embeddings=rotary, cu_seqlens=lengths, max_seqlen=maximum, **kwargs)

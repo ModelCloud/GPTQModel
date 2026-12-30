@@ -131,7 +131,7 @@ class Attn(nn.Module):
     ) -> None:
         super().__init__()
         assert dim % num_heads == 0, "dim should be divisible by num_heads"
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.head_dim = dim // num_heads
         self.scale = self.head_dim**-0.5
         self.qk_norm = qk_norm
@@ -147,7 +147,7 @@ class Attn(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, N, C = x.shape
-        qkv = self.fused_qkv(x).reshape(B, N, 3, self.num_heads, self.head_dim)
+        qkv = self.fused_qkv(x).reshape(B, N, 3, self.attn_heads, self.head_dim)
 
         q, k, v = qkv.permute(2, 0, 3, 1, 4).unbind(0)
         q, k = self.q_norm(q), self.k_norm(k)

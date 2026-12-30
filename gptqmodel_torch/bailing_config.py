@@ -36,7 +36,7 @@ def _validate_routing(config):
 
 
 def _profile(config):
-    fields = ("hidden_size", "layers_hidden", "attention_heads", "layer_group_size",
+    fields = ("hidden_size", "layers_hidden", "attn_heads", "layer_group_size",
               "first_k_dense_replace", "moe_intermediate_size", "q_lora_rank")
     released = {
         (2560, 42, 32, 6, 2, 768, None): "3.0",
@@ -76,7 +76,7 @@ def bailing_v3_config(config):
         "rope_interleave": True, **config, "architectures": None, "legacy_gqa": False, "kda_use_full_proj": True,
     }
     count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
-    heads = _positive_int(settings.get("attention_heads"), "attention_heads")
+    heads = _positive_int(settings.get("attn_heads"), "attn_heads")
     period = _positive_int(settings["layer_group_size"], "layer_group_size")
     for key in ("kv_lora_rank", "qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim", "short_conv_kernel_size"):
         _positive_int(settings[key], key)
@@ -87,7 +87,7 @@ def bailing_v3_config(config):
         raise ValueError("Invalid Bailing v3 dense or auxiliary layer count")
     if (
         not settings.get("no_kda_lora", True) or settings.get("use_kda_lora", False)
-        or settings["kda_safe_gate"] is not True or settings.get("key_value_heads", heads) != heads
+        or settings["kda_safe_gate"] is not True or settings.get("kv_heads", heads) != heads
         or settings.get("sliding_window") is not None or settings["qk_rope_head_dim"] % 2
         or settings["gated_attention_proj_granularity_type"] not in (None, "head_wise", "element_wise")
         or any(settings.get(key) for key in ("use_nGPT", "value_norm", "up_proj_norm", "use_mla_nope",
@@ -103,7 +103,7 @@ def bailing_v3_config(config):
         shared_limits=_limits(settings, "share_expert_swiglu_limit_list", count, profile),
     )
     set_kda_options(settings, {
-        "attention_heads": heads, "key_value_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
+        "attn_heads": heads, "kv_heads": heads, "head_dim": _positive_int(settings["head_dim"], "head_dim"),
         "short_conv_kernel_size": settings["short_conv_kernel_size"],
     })
     layer_types = settings.pop("layer_types", None)

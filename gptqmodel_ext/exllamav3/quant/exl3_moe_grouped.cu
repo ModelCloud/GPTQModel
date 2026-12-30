@@ -6,8 +6,10 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <algorithm>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <tuple>
 
 #include "exl3_moe_grouped.cuh"
@@ -242,12 +244,53 @@ void grouped_impl
     at::Tensor grp_expert = at::where(live, e_g, at::zeros({}, i64)).to(at::kInt);
     at::Tensor ntiles = gcum.narrow(0, E - 1, 1).to(at::kInt);
 
-    at::Tensor xg = at::empty({P, H}, x.options());
-    at::Tensor xu = at::empty({P, H}, x.options());
-    at::Tensor xr = at::empty({P, I}, x.options());
+    int smem_rot = 0, smem_w13 = 0, smem_w2 = 0;
+    void* rot = prefill_kernel((int)K, (int)cb, 0, smem_rot);
+    void* w13 = prefill_kernel((int)K, (int)cb, 1, smem_w13);
+    ensure_smem(device, w13, smem_w13);
+    void* w2 = prefill_kernel((int)K, (int)cb, 2, smem_w2);
+    ensure_smem(device, w2, smem_w2);
+
+    // The rotated gate/up/down inputs are consumed one expert-group chunk at
+    // a time, so they are bounded instead of sized for every routed pair.
+    // Each group holds at most 64 slots.  Size a chunk so both grouped GEMM
+    // grids fill whole SM waves: a chunk that ends at a full wave boundary
+    // keeps the total wave count equal to the unchunked launch, so the split
+    // adds only the extra launch overhead.  The down output stays full-size in
+    // BF16 (or is written straight into the probe's FP32 output) because the
+    // final routed sum must add every token's slots in route order.  One extra
+    // group is carried across a chunk boundary when it is the odd partner of
+    // the chunk's last group, so the down-projection pairing matches the
+    // unchunked launch bit for bit; the kernel loop folds that extra group
+    // into block 0 without an extra grid row.
+    const int grid_x_w13 = (int)(I / 128);
+    const int grid_x_w2 = (int)(H / 256);
+    auto wave_blocks = [&](void* kernel, int threads, int smem, int grid_x) -> int64_t
+    {
+        int occupancy = 0;
+        C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+            &occupancy, kernel, threads, smem));
+        if (occupancy < 1) occupancy = 1;
+        const cudaDeviceProp* prop = at::cuda::getDeviceProperties(device);
+        return (int64_t)prop->multiProcessorCount * occupancy;
+    };
+    const int64_t wave_w13 = wave_blocks(w13, exl3p::NTHR, smem_w13, grid_x_w13);
+    const int64_t wave_w2 = wave_blocks(w2, EXL3P_W2_NTHR, smem_w2, grid_x_w2);
+    const int64_t step_w13 = wave_w13 / std::gcd(wave_w13, (int64_t)grid_x_w13);
+    const int64_t step_w2 = wave_w2 / std::gcd(wave_w2, (int64_t)grid_x_w2);
+    const int64_t wave_alignment = std::lcm(step_w13, step_w2);
+    const int64_t target_groups = std::max<int64_t>(1, (cap + 2) / 3);
+    const int64_t groups_per_chunk = std::min<int64_t>(
+        cap, ((target_groups + wave_alignment - 1) / wave_alignment) * wave_alignment);
+    const int64_t slot_cap = std::min<int64_t>(P, (groups_per_chunk + 1) * 64);
+    const int64_t chunk_count = (cap + groups_per_chunk - 1) / groups_per_chunk;
+    at::Tensor xg = at::empty({slot_cap, H}, x.options());
+    at::Tensor xu = at::empty({slot_cap, H}, x.options());
+    at::Tensor xr = at::empty({slot_cap, I}, x.options());
     // Down rows are BF16-rounded; store them as BF16 so the prefill staging
-    // tensor is half its former FP32 size. The probe keeps unrounded FP32 rows.
-    at::Tensor yslot = probe ? at::empty({P, H}, x.options().dtype(at::kFloat))
+    // tensor is half its former FP32 size. The probe keeps unrounded FP32 rows
+    // in the caller's `y_probe` tensor instead of a second full-size copy.
+    at::Tensor yslot = probe ? at::Tensor()
                              : at::empty({P, H}, x.options().dtype(at::kBFloat16));
 
     exl3p::PrefillArgs a{};
@@ -269,25 +312,26 @@ void grouped_impl
     a.xg = reinterpret_cast<half*>(xg.data_ptr());
     a.xu = reinterpret_cast<half*>(xu.data_ptr());
     a.xr = reinterpret_cast<half*>(xr.data_ptr());
-    a.yslot = probe ? yslot.data_ptr<float>() : nullptr;
+    a.yslot = probe ? y_probe->data_ptr<float>() : nullptr;
     a.yslot16 = probe ? nullptr : reinterpret_cast<__nv_bfloat16*>(yslot.data_ptr());
     a.probe_gu = probe ? gu_probe->data_ptr<float>() : nullptr;
     a.h_probe = probe ? reinterpret_cast<const __nv_bfloat16*>(h_probe->data_ptr()) : nullptr;
     at::Tensor order32 = order.to(at::kInt);
     a.order = order32.data_ptr<int>();
 
-    int smem = 0;
-    void* rot = prefill_kernel((int)K, (int)cb, 0, smem);
-    launch(rot, dim3((unsigned)cap, (unsigned)((H + 1023) / 1024)), dim3(256), &a, 0, stream);
-    void* w13 = prefill_kernel((int)K, (int)cb, 1, smem);
-    ensure_smem(device, w13, smem);
-    launch(w13, dim3((unsigned)(I / 128), (unsigned)cap), dim3(exl3p::NTHR), &a, smem, stream);
-    void* w2 = prefill_kernel((int)K, (int)cb, 2, smem);
-    ensure_smem(device, w2, smem);
-    launch(w2, dim3((unsigned)(H / 256), (unsigned)cap), dim3(EXL3P_W2_NTHR), &a, smem, stream);
+    for (int64_t chunk = 0; chunk < chunk_count; ++chunk)
+    {
+        const int64_t g0 = chunk * groups_per_chunk;
+        const int64_t g1 = std::min(cap, g0 + groups_per_chunk);
+        a.grp_begin = (int)g0;
+        a.grp_end = (int)g1;
+        const unsigned groups = (unsigned)(g1 - g0);
+        launch(rot, dim3(groups, (unsigned)((H + 1023) / 1024)), dim3(256), &a, smem_rot, stream);
+        launch(w13, dim3((unsigned)grid_x_w13, groups), dim3(exl3p::NTHR), &a, smem_w13, stream);
+        launch(w2, dim3((unsigned)grid_x_w2, groups), dim3(EXL3P_W2_NTHR), &a, smem_w2, stream);
+    }
     if (probe)
     {
-        y_probe->view({P, H}).index_copy_(0, order, yslot);
         return;
     }
 

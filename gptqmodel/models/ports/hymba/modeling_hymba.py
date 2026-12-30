@@ -25,8 +25,8 @@ from ..runtime import (
     Cache,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionAndFullAttentionLayer,
-    LinearAttentionLayer,
+    LinearAttnAndFullAttnLayer,
+    LinearAttnLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -87,8 +87,8 @@ def _rotate(x, cos, sin):
 class HybridMambaAttnDynamicCache(Cache):
     """Request-owned hybrid state on 5.23 cache layers. A partially updated request must be reset.
 
-    KV producers own a `LinearAttentionAndFullAttentionLayer` (SSM conv/recurrent
-    state plus KV); consumers own a `LinearAttentionLayer` and use the producer's
+    KV producers own a `LinearAttnAndFullAttnLayer` (SSM conv/recurrent
+    state plus KV); consumers own a `LinearAttnLayer` and use the producer's
     tensors directly within each forward. The logical length (KV length on the
     producers) includes memory tokens; `user_token_mask` marks user positions.
     """
@@ -96,7 +96,7 @@ class HybridMambaAttnDynamicCache(Cache):
     is_compileable = False
 
     def __init__(self, config, batch_size):
-        super().__init__(layers=[LinearAttentionAndFullAttentionLayer() if source == i else LinearAttentionLayer()
+        super().__init__(layers=[LinearAttnAndFullAttnLayer() if source == i else LinearAttnLayer()
                                  for i, source in enumerate(config.kv_sources)])
         self._lock = threading.RLock()
         self._depth = 0
@@ -111,8 +111,8 @@ class HybridMambaAttnDynamicCache(Cache):
     @staticmethod
     def _signature(config):
         return tuple(map(repr, (
-            config.hidden_size, config.layers_hidden, config.attention_heads,
-            config.key_value_heads, config.mamba_expand, config.mamba_d_state,
+            config.hidden_size, config.layers_hidden, config.attn_heads,
+            config.kv_heads, config.mamba_expand, config.mamba_d_state,
             config.mamba_d_conv, config.kv_sources, config.memory_tokens,
             config.memory_tokens_interspersed_every, config.rope_type, config.rope_theta,
             config.sliding_window, config.global_attn_idx,
@@ -175,18 +175,18 @@ class HymbaAttn(nn.Module):
     def __init__(self, config, layer_idx, reuse_kv=False):
         super().__init__()
         self.config, self.layer_idx, self.reuse_kv = config, layer_idx, reuse_kv
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.kq_head_dim = config.hidden_size // self.num_heads
-        self.v_head_dim = int(config.mamba_expand * config.hidden_size) // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kq_head_dim = config.hidden_size // self.attn_heads
+        self.v_head_dim = int(config.mamba_expand * config.hidden_size) // self.attn_heads
         self.attention_dropout = config.attention_dropout
         self.q_norm = self.k_norm = None
         if config.kq_norm == "rms":
             self.q_norm = HymbaRMSNorm(self.kq_head_dim)
             self.k_norm = HymbaRMSNorm(self.kq_head_dim)
         elif config.kq_norm == "perhead-rms":
-            self.q_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.num_heads)
-            self.k_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.num_key_value_heads)
+            self.q_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.attn_heads)
+            self.k_norm = PerheadHymbaRMSNorm(self.kq_head_dim, self.kv_heads)
         if config.rope:
             self.rotary_emb = LlamaRotaryEmbedding(config, self.kq_head_dim, config.rope_theta)
 
@@ -194,7 +194,7 @@ class HymbaAttn(nn.Module):
                 attention_mask, kv_last_layer=None, cache=None, use_cache=False,
                 use_swa=False, memory_mask=None, **kwargs):
         batch, length, _ = query_states.shape
-        query = query_states.view(batch, length, self.num_heads, self.kq_head_dim).transpose(1, 2)
+        query = query_states.view(batch, length, self.attn_heads, self.kq_head_dim).transpose(1, 2)
         position_ids = position_ids.to(query.device)
         if self.q_norm is not None:
             query = self.q_norm(query)
@@ -206,8 +206,8 @@ class HymbaAttn(nn.Module):
                 raise ValueError("Hymba KV consumer requires its producer's current key/value tensors")
             key, value = kv_last_layer
         else:
-            key = key_states.view(batch, length, self.num_key_value_heads, self.kq_head_dim).transpose(1, 2)
-            value = value_states.view(batch, length, self.num_key_value_heads, self.v_head_dim).transpose(1, 2)
+            key = key_states.view(batch, length, self.kv_heads, self.kq_head_dim).transpose(1, 2)
+            value = value_states.view(batch, length, self.kv_heads, self.v_head_dim).transpose(1, 2)
             if self.k_norm is not None:
                 key = self.k_norm(key)
             if self.config.rope:
@@ -224,9 +224,9 @@ class HymbaAttn(nn.Module):
                     key, value = cache.update(key, value, self.layer_idx)
         key, value = key.to(query.device), value.to(query.device)
         shared = (key, value)
-        repeats = self.num_heads // self.num_key_value_heads
-        key = key.repeat_interleave(repeats, dim=1)
-        value = value.repeat_interleave(repeats, dim=1)
+        kv_groups = self.attn_heads // self.kv_heads
+        key = key.repeat_interleave(kv_groups, dim=1)
+        value = value.repeat_interleave(kv_groups, dim=1)
         key_length = key.shape[-2]
         key_index = torch.arange(key_length, device=query.device)
         query_index = torch.arange(key_length - length, key_length, device=query.device)
@@ -277,8 +277,8 @@ class HymbaBlock(nn.Module):
         self.time_step_rank, self.ssm_state_size = config.mamba_dt_rank, config.mamba_d_state
         self.conv_kernel_size = config.mamba_d_conv
         self.attn_hidden_size = config.hidden_size
-        self.k_hidden_size = config.key_value_heads * (config.hidden_size // config.attention_heads)
-        self.v_hidden_size = config.key_value_heads * (self.intermediate_size // config.attention_heads)
+        self.k_hidden_size = config.kv_heads * (config.hidden_size // config.attn_heads)
+        self.v_hidden_size = config.kv_heads * (self.intermediate_size // config.attn_heads)
         self.latent_dim = self.intermediate_size + self.attn_hidden_size
         if not reuse_kv:
             self.latent_dim += self.k_hidden_size + self.v_hidden_size
@@ -373,10 +373,10 @@ class HymbaMLP(nn.Module):
 class HymbaSparseMoeBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.num_experts = config.experts
-        self.top_k = config.experts_per_token if self.num_experts > 1 else 1
-        self.router = nn.Linear(config.hidden_size, self.num_experts, bias=False) if self.num_experts > 1 else None
-        self.experts = nn.ModuleList([HymbaMLP(config) for _ in range(self.num_experts)])
+        self.routed_experts = config.experts
+        self.top_k = config.experts_per_token if self.routed_experts > 1 else 1
+        self.router = nn.Linear(config.hidden_size, self.routed_experts, bias=False) if self.routed_experts > 1 else None
+        self.experts = nn.ModuleList([HymbaMLP(config) for _ in range(self.routed_experts)])
 
     def forward(self, hidden_states):
         shape = hidden_states.shape

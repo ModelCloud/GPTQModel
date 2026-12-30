@@ -122,9 +122,9 @@ def test_graph_attention_respects_view_boundaries_and_padding(cross):
     for view, query in enumerate(data):
         other = view ^ int(cross)
         source = data[other, :lengths[other]]
-        attention = layer.self_attn
+        attn = layer.self_attn
         for head in range(4):
             span = slice(head * 64, (head + 1) * 64)
-            dots = attention.q(query)[:, span] @ attention.k(source)[:, span].T
-            expected = (dots / 8).softmax(-1) @ attention.v(source)[:, span]
+            dots = attn.q(query)[:, span] @ attn.k(source)[:, span].T
+            expected = (dots / 8).softmax(-1) @ attn.v(source)[:, span]
             torch.testing.assert_close(seen[0][view, :, span], expected)

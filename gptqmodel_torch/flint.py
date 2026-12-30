@@ -28,7 +28,7 @@ class _FlintAttn(_GptOssAttn):
 
     def attend(self, query, key, value, mask):
         context, _ = eager_gqa(
-            query, key, value, mask, self.scale, self.repeats, 0.0, False,
+            query, key, value, mask, self.scale, self.kv_groups, 0.0, False,
             sinks=self.sinks, causal=True, normalize_sink_weights=True,
             score_dtype=self.score_dtype, weight_dtype=value.dtype,
         )

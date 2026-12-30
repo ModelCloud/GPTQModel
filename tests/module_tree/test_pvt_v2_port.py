@@ -9,7 +9,16 @@ import pytest
 import torch
 from PIL import Image
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+)
 from gptqmodel.models.definitions.pvt_v2 import PvtV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.pvt_v2.checkpoint import checkpoint_key
@@ -80,7 +89,7 @@ def test_pvt_v2_native_and_packed_logits(tmp_path, method):
     model.save(source, state_dict=state)
     native = PvtV2ForImageClassification.load(tmp_path, subfolder=folder, local_files_only=True)
     torch.testing.assert_close(native.state_dict(), model.state_dict(), atol=0, rtol=0)
-    options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": SDPAttn()}
+    options = {"backend": BACKEND.TORCH, "dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn()}
     quant = method(bits=4, group_size=32, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
     wrapped = GPTQModel.load(tmp_path, quant=quant, hub=HubConfig(subfolder=folder, offline=True), **options)
     rows = [wrapped.processor(Image.new("RGB", (84, 52), color)) for color in ("red", "gray", "cyan")]
@@ -105,3 +114,14 @@ def test_pvt_v2_native_and_packed_logits(tmp_path, method):
 def test_pvt_v2_unsupported_attention(kwargs):
     with pytest.raises(ValueError, match="spatial reduction"):
         PvtV2Config(**kwargs)
+
+
+def test_pvt_v2_defaults_to_eager_and_rejects_sdpa():
+    with torch.device("meta"):
+        model = PvtV2ForImageClassification(PvtV2Config(**_TINY))
+    assert model._supports_sdpa is False
+    assert model.config._attn_implementation == "eager"
+    with pytest.raises(ValueError, match="scaled_dot_product_attention"):
+        PvtV2ForImageClassification(
+            PvtV2Config(**_TINY, attn_implementation="sdpa")
+        )

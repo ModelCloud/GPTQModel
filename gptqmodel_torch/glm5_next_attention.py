@@ -17,22 +17,22 @@ class _Glm5DeltaAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
-        self.dim = config["linear_head_dim"]
-        self.heads = config["linear_num_heads"]
+        self.head_dim = config["linear_head_dim"]
+        self.attn_heads = config["linear_num_heads"]
         self.kernel = config["linear_conv_kernel_dim"]
         self.lower_bound = config["linear_lower_bound"]
-        width, projected = config["hidden_size"], self.heads * self.dim
+        width, projected = config["hidden_size"], self.attn_heads * self.head_dim
         for name in ("q", "k", "v"):
             self.add_module(name, packed_linear(config, width, projected, group, False))
             self.add_module(f"{name}_conv1d", nn.Conv1d(projected, projected, self.kernel, groups=projected, bias=False))
-        self.b_proj = nn.Linear(width, self.heads, bias=False)
-        self.f_a_proj = nn.Linear(width, self.dim, bias=False)
-        self.f_b_proj = nn.Linear(self.dim, projected, bias=False)
-        self.g_a_proj = nn.Linear(width, self.dim, bias=False)
-        self.g_b_proj = nn.Linear(self.dim, projected, bias=False)
-        self.A_log = nn.Parameter(torch.zeros(self.heads))
+        self.b_proj = nn.Linear(width, self.attn_heads, bias=False)
+        self.f_a_proj = nn.Linear(width, self.head_dim, bias=False)
+        self.f_b_proj = nn.Linear(self.head_dim, projected, bias=False)
+        self.g_a_proj = nn.Linear(width, self.head_dim, bias=False)
+        self.g_b_proj = nn.Linear(self.head_dim, projected, bias=False)
+        self.A_log = nn.Parameter(torch.zeros(self.attn_heads))
         self.dt_bias = nn.Parameter(torch.zeros(projected))
-        self.o_norm = _RMSNorm(self.dim, config["rms_norm_eps"])
+        self.o_norm = _RMSNorm(self.head_dim, config["rms_norm_eps"])
         self.out = packed_linear(config, projected, width, group, False)
 
     def convolve(self, signal):
@@ -44,18 +44,18 @@ class _Glm5DeltaAttn(nn.Module):
             x = x * mask.unsqueeze(-1).to(x.dtype)
         raw = torch.cat((self.q(x), self.k(x), self.v(x)), dim=-1).transpose(1, 2)
         mixed = F.silu(causal_convolution(self.convolve, self.kernel, raw, cache, self.index)).transpose(1, 2).to(x.dtype)
-        q, k, v = (value.unflatten(-1, (-1, self.dim)).transpose(1, 2).float() for value in mixed.chunk(3, -1))
+        q, k, v = (value.unflatten(-1, (-1, self.head_dim)).transpose(1, 2).float() for value in mixed.chunk(3, -1))
         beta = self.b_proj(x).sigmoid().transpose(1, 2).float()
         decay = self.f_b_proj(self.f_a_proj(x)).float() + self.dt_bias
-        decay = decay.unflatten(-1, (self.heads, self.dim)).transpose(1, 2)
+        decay = decay.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
         decay_rate = self.A_log.float().exp()[None, :, None, None]
         log_decay = (-decay_rate * F.softplus(decay) if self.lower_bound is None
                      else self.lower_bound * (decay_rate * decay).sigmoid())
         state = None if cache is None else cache.get_recurrent_state(self.index)
-        output, state = recurrent_delta(l2norm(q) * self.dim**-0.5, l2norm(k), v, log_decay, beta, state)
+        output, state = recurrent_delta(l2norm(q) * self.head_dim**-0.5, l2norm(k), v, log_decay, beta, state)
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
-        gate = self.g_b_proj(self.g_a_proj(x)).unflatten(-1, (self.heads, self.dim))
+        gate = self.g_b_proj(self.g_a_proj(x)).unflatten(-1, (self.attn_heads, self.head_dim))
         normalized = self.o_norm(output.to(x.dtype).float())
         return self.out((normalized * gate.float().sigmoid()).flatten(-2).to(x.dtype))
 

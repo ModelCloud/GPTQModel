@@ -83,7 +83,7 @@ class StandaloneGemma3(_ImageTokenDecoder):
             "hidden_size": 768,
             "intermediate_size": 3072,
             "layers_hidden": 12,
-            "attention_heads": 12,
+            "attn_heads": 12,
             "image_size": 224,
             "patch_size": 16,
             "channels": 3,
@@ -100,7 +100,7 @@ class StandaloneGemma3(_ImageTokenDecoder):
             "hidden_size": 2304,
             "intermediate_size": 9216,
             "layers_hidden": 26,
-            "attention_heads": 8,
+            "attn_heads": 8,
         }
         text.update(config.get("text_config") or {})
         self.config = config.copy()

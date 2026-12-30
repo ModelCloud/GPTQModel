@@ -46,6 +46,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
 | [AQLM](aqlm.md) | Shared additive codebooks with 1, 2, or 3 nominal bits per weight; stored payload depends on the recipe and layer size | Floating-point activations; portable Torch decode | Required |
 | GPTVQ | 2D vector indices plus per-group codebooks | Floating-point model activations; 2.140625 stored bits per weight for the default layout | Required |
+| [SpQR](spqr.md) | 3-bit two-level affine codes plus FP16 sparse outliers | FP16/BF16; portable Torch decode with FP32 accumulation | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |
 
@@ -330,6 +331,21 @@ A module can retain its original codes. Check [compatible formats and
 settings](drq.md#supported-scope) before adding other options. DRQ requires
 calibration and cannot be combined with GSQ or activation ordering.
 
+### Preprocess outliers with OSAQ
+
+OSAQ is an opt-in preprocessing stage for calibrated GPTQ or AWQ. It adds a
+low-curvature correction to a working copy of each linear weight before the
+selected solver chooses codes, then keeps the existing checkpoint format and
+kernels. Enable it with
+`GPTQConfig(bits=4, group_size=128, desc_act=False, act_group_aware=False, osaq=True)`
+or `AWQConfig(bits=4, group_size=128, osaq=True)`. The GPTQ path also accepts
+`OSAQConfig(solver="rtn")` for a Hessian-free grid fit after the correction.
+
+OSAQ requires calibration activations and cannot be combined with other solver
+refinements, GSQ, MoEQuant calibration, mock quantization, W4A activation
+streams, or activation ordering. See [OSAQ](osaq.md) for the objective,
+compatibility rules and stored-byte behavior.
+
 ### RTN W4A16 without calibration
 
 ```python
@@ -571,6 +587,31 @@ No dense export is provided: `model_dequant` treats AQLM as undecodable. See
 the [AQLM guide](aqlm.md) for the full layout, solver, and compatibility
 contract.
 
+### SpQR two-level affine
+
+```python
+from gptqmodel import BACKEND
+from gptqmodel.quantization import SpQRConfig
+
+qcfg = SpQRConfig(
+    bits=3,
+    group_size=16,
+    row_group_size=16,
+    outlier_relative_threshold=0.2,
+    simplified_outliers=False,
+)
+backend = BACKEND.SPQR_TORCH
+```
+
+SpQR stores 3-bit first-level affine codes in fixed 16×16 tiles, quantizes the
+tile scale and zero grids with a second 3-bit level plus FP16 parameters, and
+keeps sparse outliers as absolute FP16 weights. `outlier_relative_threshold`
+must be non-negative or `inf` (which disables sparse outliers). `desc_act` and
+`sym` must be false, and dynamic overrides may only set `bits=3`. Load
+`spqr-v1` checkpoints with
+`GPTQModel.load`; Transformers, vLLM and SGLang do not read the layout. See
+[SpQR](spqr.md).
+
 ### MACaQ MXFP4 W4A4
 
 ```python
@@ -630,7 +671,7 @@ and keep an engine's pinned dependencies in a separate environment.
 | Mix weight precisions or exclude modules | [Recipe mixes](quantize-api.md#different-settings-for-different-parts) and [fused-module constraints](support-matrix.md#mixed-precision-and-fused-modules) |
 | Describe quantization as staged rules | [Quantization protocol](quantization_protocol.md) |
 | Requantize FP8/FP4 source modules or smooth weights | [Preprocessors](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#preprocessor-pipeline) |
-| Improve GPTQ error compensation | [GPTAQ](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [ResComp](rescomp.md), [JointQ](jointq.md), [Qronos](qronos.md) and [MagR](magr.md) for changes to the solve or its input weights |
+| Improve GPTQ error compensation | [GPTAQ](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [ResComp](rescomp.md), [JointQ](jointq.md), [Qronos](qronos.md), [MagR](magr.md) and [Astro](astro.md) for changes to the solve or its input weights |
 | Recover quality with adapters or train LoRA | [EoRA](eora/README.md) and [PEFT](peft.md) |
 | Handle sparse MoE calibration coverage | [MoE routing and fallback controls](https://github.com/ModelCloud/GPTQModel/wiki/Multimodal-and-MoE-Models#moe-configuration-and-examples) |
 | Tune normalization after quantization | [Norm tuning](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#post-quantization-norm-tuning) |

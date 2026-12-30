@@ -13,15 +13,15 @@ class PixtralVisionRotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.width = config.head_dim
+        self.head_dim = config.head_dim
         self.theta = config.rope_parameters["rope_theta"]
         freq = self.frequencies()
         self.register_buffer("inv_freq", freq, persistent=False)
         self.register_buffer("original_inv_freq", freq.clone(), persistent=False)
 
     def frequencies(self):
-        bins = torch.arange(0, self.width, 2, dtype=torch.float32)
-        frequencies = 1 / (self.theta ** (bins / self.width))
+        bins = torch.arange(0, self.head_dim, 2, dtype=torch.float32)
+        frequencies = 1 / (self.theta ** (bins / self.head_dim))
         return torch.cat((frequencies[::2], frequencies[1::2]))
 
     def forward(self, x, position_ids):

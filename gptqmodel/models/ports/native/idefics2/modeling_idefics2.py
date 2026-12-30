@@ -8,7 +8,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.vision_patches import patch_position_ids
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -127,10 +127,10 @@ class Idefics2PerceiverAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.resampler_head_dim
-        self.num_key_value_groups = config.resampler_n_heads // config.key_value_heads
+        self.kv_groups = config.resampler_n_heads // config.kv_heads
         self.is_causal = False
         qwidth = self.head_dim * config.resampler_n_heads
-        kvwidth = self.head_dim * config.key_value_heads
+        kvwidth = self.head_dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, qwidth, bias=False)
         self.k = nn.Linear(config.hidden_size, kvwidth, bias=False)
         self.v = nn.Linear(config.hidden_size, kvwidth, bias=False)
@@ -145,7 +145,7 @@ class Idefics2PerceiverAttn(nn.Module):
         q, k, v = heads(self.q(latents)), heads(self.k(memory)), heads(self.v(memory))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         values, weights = fn(
             self,
             q,
@@ -227,7 +227,7 @@ class Idefics2Model(Idefics2ModelBase):
         self.text_model = NativeModel.build(config.text_config)
         self.image_seq_len = self.image_sequence_length(config)
         self.image_token_id = config.image_token_id
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.padding_idx = config.text_config.pad_token_id
         self.post_init()
 

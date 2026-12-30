@@ -19,7 +19,7 @@ from typing import Optional
 
 import pcre
 
-from gptqmodel_torch.inkling2_checkpoint_names import _ATTENTION_RENAMES, _GATE_AND_EXPERT_RENAMES, _VISION_RENAMES
+from gptqmodel_torch.inkling2_checkpoint_names import _ATTN_RENAMES, _GATE_AND_EXPERT_RENAMES, _VISION_RENAMES
 
 from ..runtime import ConversionOps, WeightConverter, WeightRenaming
 
@@ -135,7 +135,7 @@ def build_checkpoint_mapping():
         CheckpointRename(source_patterns=r"\.embed\.weight$", target_patterns=r".token_embedding.weight"),
     ]
     mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _VISION_RENAMES]
-    mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _ATTENTION_RENAMES]
+    mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _ATTN_RENAMES]
     mapping += [CheckpointRename(source_patterns=src, target_patterns=dst) for src, dst in _GATE_AND_EXPERT_RENAMES]
     mapping += [
         IndexShiftRename(

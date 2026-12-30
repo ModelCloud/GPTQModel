@@ -29,7 +29,7 @@ SETTINGS = {
     "num_sparse_decoder_layers": 1, "num_experts": 2, "expert_capacity": 16, "dropout_rate": 0.0,
     "decoder_start_token_id": 0, "router_bias": True,
 }
-ATTENTION = {f"{kind}.{projection}" for kind in ("self_attn", "cross_attn") for projection in ("q", "k", "v", "out")}
+ATTN = {f"{kind}.{projection}" for kind in ("self_attn", "cross_attn") for projection in ("q", "k", "v", "out")}
 
 
 def test_released_switch_module_plan():
@@ -41,7 +41,7 @@ def test_released_switch_module_plan():
     owners = {key: list(value.shape) for key, value in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(owners) == 438
-    assert digest == "f080dd5fad5cc6300544548e56e778f3cdb1719dac65f2303f9b8b0224323cd7"
+    assert digest == "a25ab76d15de10b4959eea0a3a75be43d98a5add3af0b9b6579c19af130a309d"
     for stack in (model.encoder, model.decoder):
         assert [i for i, layer in enumerate(stack.layers) if isinstance(layer.mlp, SwitchSparseMLP)] == list(
             range(1, 12, 2)
@@ -55,7 +55,7 @@ def test_released_switch_module_plan():
         mlp = ({"mlp.up", "mlp.down"} if index % 2 == 0 else {
             f"mlp.experts.{expert}.{projection}" for expert in range(8) for projection in ("up", "down")
         })
-        assert observed == ATTENTION | mlp
+        assert observed == ATTN | mlp
         assert wrapper.awq_fold_declarations(layer) == []
     assert plan.find("mlp.experts.0.downstream") is None
 
@@ -137,7 +137,7 @@ def test_switch_native_experts_pack_and_reload(tmp_path, method):
     wrapper.save(destination)
     restored = GPTQModel.load(destination, device="cpu", hub=HubConfig(offline=True), **options)
     assert restored.model.lm_head.weight is restored.model.encoder.token_embedding.weight
-    expected = {f"decoder.layers.{layer}.{leaf}" for layer in range(2) for leaf in ATTENTION}
+    expected = {f"decoder.layers.{layer}.{leaf}" for layer in range(2) for leaf in ATTN}
     expected |= {"decoder.layers.0.mlp.up", "decoder.layers.0.mlp.down"}
     expected |= {f"decoder.layers.1.mlp.experts.{expert}.{leaf}"
                  for expert in range(2) for leaf in ("up", "down")}

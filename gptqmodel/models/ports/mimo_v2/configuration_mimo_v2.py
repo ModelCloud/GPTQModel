@@ -27,7 +27,7 @@ from ..runtime import logging
 logger = logging.get_logger(__name__)
 
 
-_MIMOV2_ATTENTION_PROJECTION_LAYOUTS = {"split", "fused_qkv"}
+_MIMOV2_ATTN_PROJECTION_LAYOUTS = {"split", "fused_qkv"}
 
 _MIMOV2_SPLIT_TP_PLAN = {
     "layers.*.self_attn.q": "colwise",
@@ -82,11 +82,11 @@ class MiMoVisionConfig(dict):
         return self["depth"]
 
     @property
-    def attention_heads(self):
+    def attn_heads(self):
         return self["num_heads"]
 
     @property
-    def key_value_heads(self):
+    def kv_heads(self):
         return self["num_key_value_heads"]
 
 
@@ -164,7 +164,7 @@ class MiMoV2Config(GroupedConfigMixin, ModelingConfig):
 
         if attention_projection_layout is None:
             attention_projection_layout = "split"
-        if attention_projection_layout not in _MIMOV2_ATTENTION_PROJECTION_LAYOUTS:
+        if attention_projection_layout not in _MIMOV2_ATTN_PROJECTION_LAYOUTS:
             raise ValueError(f"Unsupported MiMoV2 attention projection layout: {attention_projection_layout}")
 
         self.attention_projection_layout = attention_projection_layout
@@ -251,7 +251,7 @@ class MiMoV2Config(GroupedConfigMixin, ModelingConfig):
         self.moe_layer_freq = moe_layer_freq
 
         self.vision_config = vision = MiMoVisionConfig(checkpoint_fields(
-            _to_plain_dict(vision_config), layers_hidden="depth", attention_heads="num_heads", key_value_heads="num_key_value_heads",
+            _to_plain_dict(vision_config), layers_hidden="depth", attn_heads="num_heads", kv_heads="num_key_value_heads",
         ))
         if vision:
             vision.setdefault("num_key_value_heads", vision["num_heads"])

@@ -292,9 +292,9 @@ def _process_gguf_tensor(
         num_heads = getattr(config, "num_attention_heads", None)
         num_kv_heads = getattr(config, "num_key_value_heads", None)
         if num_heads is None:
-            num_heads = getattr(config, "attention_heads", None)
+            num_heads = getattr(config, "attn_heads", None)
         if num_kv_heads is None:
-            num_kv_heads = getattr(config, "key_value_heads", None)
+            num_kv_heads = getattr(config, "kv_heads", None)
         if architecture == "deci" and ".attn_k." in name:
             per_layer = getattr(config, "num_key_value_heads_per_layer", None)
             if isinstance(per_layer, (list, tuple)):
@@ -311,7 +311,7 @@ def _process_gguf_tensor(
         tensor = tensor.transpose(-1, -2).contiguous()
     elif architecture == "bloom" and ".attn_qkv." in name:
         config = _model_config(model)
-        num_heads = getattr(config, "attention_heads", None)
+        num_heads = getattr(config, "attn_heads", None)
         if num_heads is None:
             num_heads = getattr(config, "num_attention_heads", None)
         if num_heads is not None:

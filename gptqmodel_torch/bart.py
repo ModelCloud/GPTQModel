@@ -35,7 +35,7 @@ class _CrossAttn(nn.Module):
         attn=F.scaled_dot_product_attention,
     ):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.index = index
         self.attend = attn
         # Production BART retains cross_attn in checkpoint precision.
@@ -45,7 +45,7 @@ class _CrossAttn(nn.Module):
         self.out = linear(width, width, bias=bias)
 
     def split(self, tensor):
-        return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+        return tensor.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
     def forward(self, x, source, mask, cache):
         q = self.split(self.q(x))
@@ -75,7 +75,7 @@ class _SourceLayer(_OPTLayer):
         if config["add_cross_attention"]:
             width = config["hidden_size"]
             self.cross_attn = _CrossAttn(
-                width, config["attention_heads"], index, key_bias=key_bias is not False,
+                width, config["attn_heads"], index, key_bias=key_bias is not False,
                 bias=attention_bias, source_width=config.get("cross_attention_hidden_size"), linear=cross_linear,
                 attn=attn,
             )
@@ -274,7 +274,7 @@ class StandaloneBart(_SourceDecoder):
             raise ValueError(f"Unsupported BART activation_function {activation!r}")
         group = packed_group_size(config)
         config.update(
-            hidden_size=width, attention_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
+            hidden_size=width, attn_heads=heads, ffn_dim=config["decoder_ffn_dim"], enable_bias=True,
             layer_norm_elementwise_affine=True, add_cross_attention=True, do_layer_norm_before=self.pre_norm,
         )
         self.config = config

@@ -146,10 +146,10 @@ class CloverLinearAttn(nn.Module):
         self.hidden_size = config.hidden_size
         self.key_heads = config.linear_num_key_heads
         self.value_heads = config.linear_num_value_heads
-        self.key_dim = config.linear_key_head_dim
-        self.value_dim = config.linear_value_head_dim
-        self.key_width = self.key_heads * self.key_dim
-        self.value_width = self.value_heads * self.value_dim
+        self.key_head_dim = config.linear_key_head_dim
+        self.value_head_dim = config.linear_value_head_dim
+        self.key_width = self.key_heads * self.key_head_dim
+        self.value_width = self.value_heads * self.value_head_dim
         self.conv_width = 2 * self.key_width + self.value_width
         self.kernel = config.linear_conv_kernel_dim
         self.eps = config.rms_norm_eps
@@ -160,7 +160,7 @@ class CloverLinearAttn(nn.Module):
         self.decay = nn.Linear(self.hidden_size, self.value_heads, bias=False)
         self.update_rate = nn.Linear(self.hidden_size, self.value_heads, bias=False)
         self.out = nn.Linear(self.value_width, self.hidden_size, bias=False)
-        self.o_norm = CloverRMSNorm(self.value_dim, self.eps, offset=False)
+        self.o_norm = CloverRMSNorm(self.value_head_dim, self.eps, offset=False)
         self.conv = nn.Conv1d(
             self.conv_width,
             self.conv_width,
@@ -253,7 +253,7 @@ class CloverLinearAttn(nn.Module):
             batch,
             length,
             self.value_heads,
-            self.value_dim,
+            self.value_head_dim,
             dtype=dtype,
             device=q.device,
         )
@@ -276,7 +276,7 @@ class CloverLinearAttn(nn.Module):
             weights = logits.softmax(dim=-1)
             history_values = (
                 torch.einsum("hvd,ihd->hiv", state[row].float(), queries)
-                / math.sqrt(self.key_dim)
+                / math.sqrt(self.key_head_dim)
             )
             current_values = torch.einsum(
                 "hij,jhv->hiv", weights[:, :, :count], vals
@@ -304,8 +304,8 @@ class CloverLinearAttn(nn.Module):
             state = torch.zeros(
                 batch,
                 self.value_heads,
-                self.value_dim,
-                self.key_dim,
+                self.value_head_dim,
+                self.key_head_dim,
                 dtype=torch.float32,
                 device=raw.device,
             )
@@ -322,20 +322,20 @@ class CloverLinearAttn(nn.Module):
             )
         convolved = F.silu(conv * attention_mask[..., None])
         q_raw = convolved[..., : self.key_width].reshape(
-            batch, length, self.key_heads, self.key_dim
+            batch, length, self.key_heads, self.key_head_dim
         )
         k_raw = convolved[..., self.key_width : 2 * self.key_width].reshape(
-            batch, length, self.key_heads, self.key_dim
+            batch, length, self.key_heads, self.key_head_dim
         )
         v_raw = convolved[..., 2 * self.key_width :].reshape(
-            batch, length, self.value_heads, self.value_dim
+            batch, length, self.value_heads, self.value_head_dim
         )
         q = q_raw / torch.sqrt(q_raw.square().sum(-1, keepdim=True) + 1e-6)
         k = k_raw / torch.sqrt(k_raw.square().sum(-1, keepdim=True) + 1e-6)
         q = q.repeat_interleave(self.head_repeats, dim=2)
         k = k.repeat_interleave(self.head_repeats, dim=2)
         z = self.gate(hidden_states).reshape(
-            batch, length, self.value_heads, self.value_dim
+            batch, length, self.value_heads, self.value_head_dim
         )
 
         if preview:
@@ -349,7 +349,7 @@ class CloverLinearAttn(nn.Module):
                 batch,
                 length,
                 self.value_heads,
-                self.value_dim,
+                self.value_head_dim,
                 dtype=dtype,
                 device=hidden_states.device,
             )
@@ -376,7 +376,7 @@ class CloverLinearAttn(nn.Module):
                 output = torch.matmul(
                     updated, query.unsqueeze(-1)
                 ).squeeze(-1)
-                output = output / math.sqrt(self.key_dim)
+                output = output / math.sqrt(self.key_head_dim)
                 state = torch.where(
                     valid[:, None, None, None], updated, state
                 )
@@ -404,29 +404,29 @@ class CloverAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_bias = config.attention_bias
         self.q = nn.Linear(
             self.hidden_size,
-            2 * self.num_heads * self.head_dim,
+            2 * self.attn_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.k = nn.Linear(
             self.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.v = nn.Linear(
             self.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=self.attention_bias,
         )
         self.out = nn.Linear(
-            self.num_heads * self.head_dim,
+            self.attn_heads * self.head_dim,
             self.hidden_size,
             bias=self.attention_bias,
         )
@@ -441,8 +441,8 @@ class CloverAttn(nn.Module):
         allowed: torch.Tensor,
         query_valid: torch.Tensor,
     ) -> torch.Tensor:
-        key = key.repeat_interleave(self.num_key_value_groups, dim=1)
-        value = value.repeat_interleave(self.num_key_value_groups, dim=1)
+        key = key.repeat_interleave(self.kv_groups, dim=1)
+        value = value.repeat_interleave(self.kv_groups, dim=1)
         row_valid = query_valid & allowed.any(dim=-1)
         if self.config.attention_backend == "eager":
             scores = (
@@ -481,14 +481,14 @@ class CloverAttn(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, torch.Tensor | None]]:
         batch, length, _ = hidden_states.shape
         qg = self.q(hidden_states).view(
-            batch, length, self.num_heads, 2 * self.head_dim
+            batch, length, self.attn_heads, 2 * self.head_dim
         )
         query, gate = qg.chunk(2, dim=-1)
         key = self.k(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         )
         value = self.v(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+            batch, length, self.kv_heads, self.head_dim
         )
         query = self.q_norm(query).transpose(1, 2)
         key = self.k_norm(key).transpose(1, 2)
@@ -943,7 +943,7 @@ class CloverMoeModel(CloverMoeModelBase):
         config: CloverMoeConfig,
     ):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(
             config.vocab,
             config.hidden_size,
@@ -1098,7 +1098,7 @@ class CloverMoeModel(CloverMoeModelBase):
                 raise ValueError("input_ids must be a rank-two token matrix")
             if input_ids.dtype == torch.bool or input_ids.is_floating_point():
                 raise ValueError("input_ids must contain integer token IDs")
-            if (input_ids < 0).any() or (input_ids >= self.vocab_size).any():
+            if (input_ids < 0).any() or (input_ids >= self.vocab).any():
                 raise ValueError("input_ids contains an out-of-vocabulary token ID")
             if input_ids.shape[0] == 0 or input_ids.shape[1] == 0:
                 raise ValueError("input_ids must be nonempty")
@@ -1260,7 +1260,7 @@ class CloverMoeModelLM(CloverMoeModelBase, GenerationMixin):
     ):
         super().__init__(config)
         self.model = CloverMoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)

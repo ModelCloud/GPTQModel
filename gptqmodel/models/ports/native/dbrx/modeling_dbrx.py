@@ -11,7 +11,7 @@ from gptqmodel_torch.nn import dbrx_topk
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -33,7 +33,7 @@ from .configuration_dbrx import DbrxConfig
 class DbrxRotaryEmbedding(MistralRotaryEmbedding):
     @staticmethod
     def compute_default_rope_parameters(config, device=None, **kwargs):
-        dim = config.d_model // config.attention_heads
+        dim = config.d_model // config.attn_heads
         exponent = torch.arange(0, dim, 2, device=device, dtype=torch.float32) / dim
         return 1 / config.rope_parameters["rope_theta"] ** exponent, 1.0
 
@@ -43,9 +43,9 @@ class DbrxAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.d_model // config.attention_heads
+        self.head_dim = config.d_model // config.attn_heads
         self.kv_width = self.head_dim * config.attn_config.kv_n_heads
-        self.num_key_value_groups = config.attention_heads // config.attn_config.kv_n_heads
+        self.kv_groups = config.attn_heads // config.attn_config.kv_n_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.fused_qkv = nn.Linear(config.d_model, config.d_model + 2 * self.kv_width, bias=False)
@@ -62,7 +62,7 @@ class DbrxAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                     dropout=self.config.attn_config.attn_pdrop if self.training else 0.0, **kwargs)
         return self.out(result.reshape(batch, length, width)), weights
@@ -149,12 +149,12 @@ class DbrxBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.norm_attn_norm = DbrxNormAttnNorm(config, layer_idx)
-        self.ffn = DbrxFFN(config)
+        self.mlp = DbrxFFN(config)
         self.resid_pdrop = config.resid_pdrop
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual, normalized = self.norm_attn_norm(hidden_states, position_embeddings, attention_mask, cache, **kwargs)
-        return residual + F.dropout(self.ffn(normalized), self.resid_pdrop, self.training)
+        return residual + F.dropout(self.mlp(normalized), self.resid_pdrop, self.training)
 
 
 class DbrxModelBase(NativeModelBase):

@@ -328,7 +328,7 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
 
 
 @pytest.mark.parametrize("dimensions", [
-    {"layers_hidden": 6, "vocab": 128, "attention_heads": 4, "key_value_heads": 2},
+    {"layers_hidden": 6, "vocab": 128, "attn_heads": 4, "kv_heads": 2},
     {"num_hidden_layers": 6, "vocab_size": 128, "num_attention_heads": 4, "num_key_value_heads": 2},
 ])
 def test_custom_attention_interval_survives_config_roundtrip(tmp_path, dimensions):
@@ -341,8 +341,8 @@ def test_custom_attention_interval_survives_config_roundtrip(tmp_path, dimension
     wire = json.loads((tmp_path / "config.json").read_text())
     assert (wire["num_hidden_layers"], wire["vocab_size"]) == (6, 128)
     assert (wire["num_attention_heads"], wire["num_key_value_heads"]) == (4, 2)
-    assert {"layers_hidden", "vocab", "attention_heads", "key_value_heads"}.isdisjoint(wire)
-    assert (restored.attention_heads, restored.key_value_heads) == (4, 2)
+    assert {"layers_hidden", "vocab", "attn_heads", "kv_heads"}.isdisjoint(wire)
+    assert (restored.attn_heads, restored.kv_heads) == (4, 2)
     assert (restored.layers_hidden, restored.vocab, restored.hidden_size) == (6, 128, 64)
     assert (restored.moe_intermediate_size, restored.shared_expert_intermediate_size) == (16, 24)
     assert restored.layer_types == ["linear_attention", "linear_attention", "indexed_attention"] * 2

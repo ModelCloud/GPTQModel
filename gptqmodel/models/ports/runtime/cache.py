@@ -776,7 +776,7 @@ class StaticSlidingWindowLayer(StaticLayer):
     def is_croppable(self) -> bool:
         """Whether `crop` can put this layer back as it was."""
         # Note: since LinearAttention layers have this as a `property`, we also need to access it as a `property` here for mixed classes
-        # such as `LinearAttentionAndStaticSlidingWindowAttentionLayer`, otherwise they complain if we try to set `self.is_croppable` directly
+        # such as `LinearAttnAndStaticSlidingWindowAttnLayer`, otherwise they complain if we try to set `self.is_croppable` directly
         # in the `__init__`
         return self._is_croppable
 
@@ -1309,7 +1309,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         self._quantized_values = (quantized_values.index_select(0, beam_idx), value_scale)
 
 
-class LinearAttentionCacheLayerMixin(ABC):
+class LinearAttnCacheLayerMixin(ABC):
     """Base, abstract class for a linear attention single layer's cache."""
 
     is_croppable = True
@@ -1457,7 +1457,7 @@ class LinearAttentionCacheLayerMixin(ABC):
             self.cumulative_length_linear.add_(1)
 
 
-class LinearAttentionLayer(LinearAttentionCacheLayerMixin):
+class LinearAttnLayer(LinearAttnCacheLayerMixin):
     def lazy_initialization(
         self,
         conv_states: torch.Tensor | None = None,
@@ -1577,13 +1577,13 @@ class LinearAttentionLayer(LinearAttentionCacheLayerMixin):
         return self.recurrent_states[state_idx]
 
 
-class LinearAttentionAndFullAttentionLayer(LinearAttentionLayer, DynamicLayer):
+class LinearAttnAndFullAttnLayer(LinearAttnLayer, DynamicLayer):
     # The dynamic Attention part makes it non-compilable
     is_compileable = False
 
     def __init__(self, number_of_states: int = 1, **kwargs):
         DynamicLayer.__init__(self)
-        LinearAttentionLayer.__init__(self, number_of_states=number_of_states)
+        LinearAttnLayer.__init__(self, number_of_states=number_of_states)
 
     def lazy_initialization(self, *args, **kwargs) -> None:
         # When the Attention cache is used with `update`, `lazy_initialization` is called with 2 positional args
@@ -1592,40 +1592,40 @@ class LinearAttentionAndFullAttentionLayer(LinearAttentionLayer, DynamicLayer):
         # Otherwise, for the LinearAttention cache, when it's called in `update_conv_state` or `update_recurrent_state`, it's
         # always called with 1, 2 or 3 kwarg(s) (cause it needs to know if it's for the conv or ssm states)
         if len(args) == 0 and len(kwargs) in (1, 2, 3):
-            LinearAttentionLayer.lazy_initialization(self, **kwargs)
+            LinearAttnLayer.lazy_initialization(self, **kwargs)
 
     def offload(self):
         DynamicLayer.offload(self)
-        LinearAttentionLayer.offload(self)
+        LinearAttnLayer.offload(self)
 
     def prefetch(self):
         DynamicLayer.prefetch(self)
-        LinearAttentionLayer.prefetch(self)
+        LinearAttnLayer.prefetch(self)
 
     def reset(self) -> None:
-        LinearAttentionLayer.reset(self)
+        LinearAttnLayer.reset(self)
         DynamicLayer.reset(self)
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
-        LinearAttentionLayer.reorder_cache(self, beam_idx)
+        LinearAttnLayer.reorder_cache(self, beam_idx)
         DynamicLayer.reorder_cache(self, beam_idx)
 
     def crop(self, tokens_to_remove: int) -> None:
-        LinearAttentionLayer.crop(self, tokens_to_remove)
+        LinearAttnLayer.crop(self, tokens_to_remove)
         DynamicLayer.crop(self, tokens_to_remove)
 
     def get_seq_length(self) -> int:
         return DynamicLayer.get_seq_length(self)
 
 
-class LinearAttentionAndSlidingWindowAttentionLayer(LinearAttentionLayer, DynamicSlidingWindowLayer):
+class LinearAttnAndSlidingWindowAttnLayer(LinearAttnLayer, DynamicSlidingWindowLayer):
     # The dynamic sliding attention part makes it non-compilable
     is_compileable = False
 
     def __init__(self, sliding_window: int, number_of_states: int = 1, **kwargs):
         DynamicSlidingWindowLayer.__init__(self, sliding_window=sliding_window)
-        LinearAttentionLayer.__init__(self, number_of_states=number_of_states)
+        LinearAttnLayer.__init__(self, number_of_states=number_of_states)
 
     def lazy_initialization(self, *args, **kwargs) -> None:
         # When the Attention cache is used with `update`, `lazy_initialization` is called with 2 positional args
@@ -1634,29 +1634,29 @@ class LinearAttentionAndSlidingWindowAttentionLayer(LinearAttentionLayer, Dynami
         # Otherwise, for the LinearAttention cache, when it's called in `update_conv_state` or `update_recurrent_state`, it's
         # always called with 1, 2 or 3 kwarg(s) (cause it needs to know if it's for the conv or ssm states)
         if len(args) == 0 and len(kwargs) in (1, 2, 3):
-            LinearAttentionLayer.lazy_initialization(self, **kwargs)
+            LinearAttnLayer.lazy_initialization(self, **kwargs)
 
     def reset(self) -> None:
-        LinearAttentionLayer.reset(self)
+        LinearAttnLayer.reset(self)
         DynamicSlidingWindowLayer.reset(self)
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
-        LinearAttentionLayer.reorder_cache(self, beam_idx)
+        LinearAttnLayer.reorder_cache(self, beam_idx)
         DynamicSlidingWindowLayer.reorder_cache(self, beam_idx)
 
     def crop(self, tokens_to_remove: int) -> None:
-        LinearAttentionLayer.crop(self, tokens_to_remove)
+        LinearAttnLayer.crop(self, tokens_to_remove)
         DynamicSlidingWindowLayer.crop(self, tokens_to_remove)
 
     def get_seq_length(self) -> int:
         return DynamicSlidingWindowLayer.get_seq_length(self)
 
 
-class LinearAttentionAndStaticFullAttentionLayer(LinearAttentionLayer, StaticLayer):
+class LinearAttnAndStaticFullAttnLayer(LinearAttnLayer, StaticLayer):
     def __init__(self, max_cache_len: int, number_of_states: int = 1, **kwargs):
         StaticLayer.__init__(self, max_cache_len)
-        LinearAttentionLayer.__init__(self, number_of_states=number_of_states)
+        LinearAttnLayer.__init__(self, number_of_states=number_of_states)
 
     def lazy_initialization(self, *args, **kwargs) -> None:
         # When the Attention cache is used with `update`, `lazy_initialization` is called with 2 positional args
@@ -1665,37 +1665,37 @@ class LinearAttentionAndStaticFullAttentionLayer(LinearAttentionLayer, StaticLay
         # Otherwise, for the LinearAttention cache, when it's called in `update_conv_state` or `update_recurrent_state`, it's
         # always called with 1, 2 or 3 kwarg(s) (cause it needs to know if it's for the conv or ssm states)
         if len(args) == 0 and len(kwargs) in (1, 2, 3):
-            LinearAttentionLayer.lazy_initialization(self, **kwargs)
+            LinearAttnLayer.lazy_initialization(self, **kwargs)
 
     def offload(self):
         StaticLayer.offload(self)
-        LinearAttentionLayer.offload(self)
+        LinearAttnLayer.offload(self)
 
     def prefetch(self):
         StaticLayer.prefetch(self)
-        LinearAttentionLayer.prefetch(self)
+        LinearAttnLayer.prefetch(self)
 
     def reset(self) -> None:
-        LinearAttentionLayer.reset(self)
+        LinearAttnLayer.reset(self)
         StaticLayer.reset(self)
 
     def crop(self, tokens_to_remove: int) -> None:
-        LinearAttentionLayer.crop(self, tokens_to_remove)
+        LinearAttnLayer.crop(self, tokens_to_remove)
         StaticLayer.crop(self, tokens_to_remove)
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
-        LinearAttentionLayer.reorder_cache(self, beam_idx)
+        LinearAttnLayer.reorder_cache(self, beam_idx)
         StaticLayer.reorder_cache(self, beam_idx)
 
     def get_seq_length(self) -> int:
         return StaticLayer.get_seq_length(self)
 
 
-class LinearAttentionAndStaticSlidingWindowAttentionLayer(LinearAttentionLayer, StaticSlidingWindowLayer):
+class LinearAttnAndStaticSlidingWindowAttnLayer(LinearAttnLayer, StaticSlidingWindowLayer):
     def __init__(self, max_cache_len: int, sliding_window: int, number_of_states: int = 1, **kwargs):
         StaticSlidingWindowLayer.__init__(self, max_cache_len=max_cache_len, sliding_window=sliding_window)
-        LinearAttentionLayer.__init__(self, number_of_states=number_of_states)
+        LinearAttnLayer.__init__(self, number_of_states=number_of_states)
 
     def lazy_initialization(self, *args, **kwargs) -> None:
         # When the Attention cache is used with `update`, `lazy_initialization` is called with 2 positional args
@@ -1704,19 +1704,19 @@ class LinearAttentionAndStaticSlidingWindowAttentionLayer(LinearAttentionLayer, 
         # Otherwise, for the LinearAttention cache, when it's called in `update_conv_state` or `update_recurrent_state`, it's
         # always called with 1, 2 or 3 kwarg(s) (cause it needs to know if it's for the conv or ssm states)
         if len(args) == 0 and len(kwargs) in (1, 2, 3):
-            LinearAttentionLayer.lazy_initialization(self, **kwargs)
+            LinearAttnLayer.lazy_initialization(self, **kwargs)
 
     def reset(self) -> None:
-        LinearAttentionLayer.reset(self)
+        LinearAttnLayer.reset(self)
         StaticSlidingWindowLayer.reset(self)
 
     def crop(self, tokens_to_remove: int) -> None:
-        LinearAttentionLayer.crop(self, tokens_to_remove)
+        LinearAttnLayer.crop(self, tokens_to_remove)
         StaticSlidingWindowLayer.crop(self, tokens_to_remove)
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorders the cache for beam search, given the selected beam indices."""
-        LinearAttentionLayer.reorder_cache(self, beam_idx)
+        LinearAttnLayer.reorder_cache(self, beam_idx)
         StaticSlidingWindowLayer.reorder_cache(self, beam_idx)
 
     def get_seq_length(self) -> int:
@@ -1916,11 +1916,11 @@ _LAYER_KIND_BY_CLASS = {
     QuantoQuantizedLayer: "quanto_quantized",
     HQQQuantizedLayer: "hqq_quantized",
     Fp8QuantizedLayer: "fp8_quantized",
-    LinearAttentionLayer: "linear_attention",
-    LinearAttentionAndFullAttentionLayer: "linear_attention_and_full_attention",
-    LinearAttentionAndSlidingWindowAttentionLayer: "linear_attention_and_sliding_window_attention",
-    LinearAttentionAndStaticFullAttentionLayer: "linear_attention_and_static_full_attention",
-    LinearAttentionAndStaticSlidingWindowAttentionLayer: "linear_attention_and_static_sliding_window_attention",
+    LinearAttnLayer: "linear_attention",
+    LinearAttnAndFullAttnLayer: "linear_attention_and_full_attention",
+    LinearAttnAndSlidingWindowAttnLayer: "linear_attention_and_sliding_window_attention",
+    LinearAttnAndStaticFullAttnLayer: "linear_attention_and_static_full_attention",
+    LinearAttnAndStaticSlidingWindowAttnLayer: "linear_attention_and_static_sliding_window_attention",
     DummyLayer: "dummy",
 }
 
@@ -1956,11 +1956,11 @@ DYNAMIC_LAYER_TYPE_MAPPING = {
     "heavily_compressed_attention": DynamicSlidingWindowCompressedLayer,
     # Linear-attention-shaped placeholders (no per-token KV; recurrent state only).
     # "conv" reuses the same cache shape as linear attention but stores a conv state buffer rather than recurrent SSM state
-    "conv": LinearAttentionLayer,
-    "linear_attention": LinearAttentionLayer,
+    "conv": LinearAttnLayer,
+    "linear_attention": LinearAttnLayer,
     # Hybrid layers carry both a linear-attention state and a dynamic-attention state.
-    "hybrid": LinearAttentionAndFullAttentionLayer,
-    "hybrid_sliding": LinearAttentionAndSlidingWindowAttentionLayer,
+    "hybrid": LinearAttnAndFullAttnLayer,
+    "hybrid_sliding": LinearAttnAndSlidingWindowAttnLayer,
     # Dummy layer type for shared KV layers, or layers with legacy name such as "moe" or "mlp" without attention
     "dummy": DummyLayer,
 }
@@ -1974,11 +1974,11 @@ STATIC_LAYER_TYPE_MAPPING = {
     "compressed_sparse_attention": StaticSlidingWindowCompressedLayer,
     "heavily_compressed_attention": StaticSlidingWindowCompressedLayer,
     # LinearAttention layers are considered both static and dynamic (they are static, but are used as-is for any cache type)
-    "conv": LinearAttentionLayer,
-    "linear_attention": LinearAttentionLayer,
+    "conv": LinearAttnLayer,
+    "linear_attention": LinearAttnLayer,
     # Hybrid layers carry both a linear-attention state and a dynamic-attention state.
-    "hybrid": LinearAttentionAndStaticFullAttentionLayer,
-    "hybrid_sliding": LinearAttentionAndStaticSlidingWindowAttentionLayer,
+    "hybrid": LinearAttnAndStaticFullAttnLayer,
+    "hybrid_sliding": LinearAttnAndStaticSlidingWindowAttnLayer,
     # Dummy layer type for shared KV layers, or layers with legacy name such as "moe" or "mlp" without attention
     "dummy": DummyLayer,
 }
@@ -1993,9 +1993,9 @@ class Cache:
 
     Args:
         layers (`Optional`, *optional*):
-            A list of pre-created `CacheLayerMixin` or `LinearAttentionCacheLayerMixin`. If omitted (`None`), then `layer_class_to_replicate`
+            A list of pre-created `CacheLayerMixin` or `LinearAttnCacheLayerMixin`. If omitted (`None`), then `layer_class_to_replicate`
             will be used.
-        layer_class_to_replicate (`type[CacheLayerMixin | LinearAttentionCacheLayerMixin]`, *optional*):
+        layer_class_to_replicate (`type[CacheLayerMixin | LinearAttnCacheLayerMixin]`, *optional*):
             Only used if `layers` is omitted (`None`), in which case it will be used as the base class for each layer,
             and the layers will be added lazily as soon as `update` is called with a `layer_idx` greater than the current
             list of layers.
@@ -2008,8 +2008,8 @@ class Cache:
 
     def __init__(
         self,
-        layers: list[CacheLayerMixin | LinearAttentionCacheLayerMixin | DummyLayer] | None = None,
-        layer_class_to_replicate: type[CacheLayerMixin | LinearAttentionCacheLayerMixin] | None = None,
+        layers: list[CacheLayerMixin | LinearAttnCacheLayerMixin | DummyLayer] | None = None,
+        layer_class_to_replicate: type[CacheLayerMixin | LinearAttnCacheLayerMixin] | None = None,
         offloading: bool = False,
         offload_only_non_sliding: bool = True,
     ):
@@ -2139,7 +2139,7 @@ class Cache:
         """Returns the conv state `state_idx` for the layer `layer_idx`, or None if the layer is not initialized.
         Raises if the layer is not a linear attention layer."""
         layer = self.layers[layer_idx]
-        if not isinstance(layer, LinearAttentionCacheLayerMixin):
+        if not isinstance(layer, LinearAttnCacheLayerMixin):
             raise ValueError(
                 f"Cannot get conv state for non linear attention layer {layer_idx} of type {type(layer).__name__}."
             )
@@ -2167,7 +2167,7 @@ class Cache:
         """
         # NOTE: if we slightly break `update` arg order, we could combine this with it, and allow offloading support
         # out of the box
-        if not isinstance(self.layers[layer_idx], LinearAttentionCacheLayerMixin):
+        if not isinstance(self.layers[layer_idx], LinearAttnCacheLayerMixin):
             raise ValueError("Cannot call `update_conv_state` on a non-LinearAttention layer!")
         conv_states = self.layers[layer_idx].update_conv_state(conv_states, state_idx, **kwargs)
         return conv_states
@@ -2176,7 +2176,7 @@ class Cache:
         """Returns the recurrent state `state_idx` for the layer `layer_idx`, or None if the layer is not initialized.
         Raises an error if the layer is not a linear attention layer."""
         layer = self.layers[layer_idx]
-        if not isinstance(layer, LinearAttentionCacheLayerMixin):
+        if not isinstance(layer, LinearAttnCacheLayerMixin):
             raise ValueError(
                 f"Cannot get recurrent state for non linear attention layer {layer_idx} of type {type(layer).__name__}."
             )
@@ -2202,7 +2202,7 @@ class Cache:
         """
         # NOTE: if we slightly break `update` arg order, we could combine this with it, and allow offloading support
         # out of the box
-        if not isinstance(self.layers[layer_idx], LinearAttentionCacheLayerMixin):
+        if not isinstance(self.layers[layer_idx], LinearAttnCacheLayerMixin):
             raise ValueError("Cannot call `update_conv_state` on a non-LinearAttention layer!")
         recurrent_states = self.layers[layer_idx].update_recurrent_state(recurrent_states, state_idx, **kwargs)
         return recurrent_states
@@ -2277,14 +2277,14 @@ class Cache:
                 layer_idx = next(
                     idx
                     for idx in range(len(self) - 1, -1, -1)
-                    if isinstance(self.layers[idx], LinearAttentionCacheLayerMixin)
+                    if isinstance(self.layers[idx], LinearAttnCacheLayerMixin)
                 )
             except StopIteration:
                 raise ValueError(
                     "`has_previous_state` can only be called on LinearAttention layers, and the current Cache seem to "
                     "only contain Attention layers."
                 )
-        elif not isinstance(self.layers[layer_idx], LinearAttentionCacheLayerMixin):
+        elif not isinstance(self.layers[layer_idx], LinearAttnCacheLayerMixin):
             raise ValueError(
                 f"You called `has_previous_state` on layer index {layer_idx}, but this layer is an {type(self.layers[layer_idx]).__name__} "
                 "layer, which does not support calling it."
@@ -2412,7 +2412,7 @@ class Cache:
     def batch_size(self) -> int:
         """Return the batch size of the cache, or ``-1`` if no layer has been initialized yet
         (e.g. an all-linear-attention cache queried before the first forward)."""
-        # ``LinearAttentionLayer`` sets ``batch_size`` lazily — skip layers that haven't been
+        # ``LinearAttnLayer`` sets ``batch_size`` lazily — skip layers that haven't been
         # initialized yet (``generate`` queries this on a fresh cache during cache-reuse checks).
         values = [layer.batch_size for layer in self.layers if hasattr(layer, "batch_size")]
         if not values:
@@ -2450,7 +2450,7 @@ class Cache:
         """Return whether the layers of the cache are linear attention (Mamba/SSM) layers. Note that layers containing
         both linear and full attention states will return False by this function"""
         return [
-            isinstance(layer, LinearAttentionCacheLayerMixin) and not isinstance(layer, CacheLayerMixin)
+            isinstance(layer, LinearAttnCacheLayerMixin) and not isinstance(layer, CacheLayerMixin)
             for layer in self.layers
         ]
 
@@ -2752,7 +2752,7 @@ class QuantizedCache(Cache):
         super().__init__(layers=layers)
 
 
-def cross_attention_is_cached(cache, layer_count):
+def cross_attn_is_cached(cache, layer_count):
     """All decoder layers must have populated cross-attention keys and values."""
     return isinstance(cache, EncoderDecoderCache) and all(cache.is_updated.get(i, False) for i in range(layer_count))
 
@@ -2977,9 +2977,9 @@ __all__ = [
     "DynamicSlidingWindowLayer",
     "EncoderDecoderCache",
     "KVSharingDict",
-    "LinearAttentionAndFullAttentionLayer",
-    "LinearAttentionCacheLayerMixin",
-    "LinearAttentionLayer",
+    "LinearAttnAndFullAttnLayer",
+    "LinearAttnCacheLayerMixin",
+    "LinearAttnLayer",
     "MtpCache",
     "QuantizedCache",
     "StaticCache",

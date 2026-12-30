@@ -22,13 +22,13 @@ class PanopticModel(DetrModel):
 class BoxAttn(nn.Module):
     def __init__(self, width, heads):
         super().__init__()
-        self.heads = heads
+        self.attn_heads = heads
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
 
     def forward(self, state, memory, mask):
-        q = self.q(state).unflatten(-1, (self.heads, -1))
-        k = self.k(memory).unflatten(-1, (self.heads, -1))
+        q = self.q(state).unflatten(-1, (self.attn_heads, -1))
+        k = self.k(memory).unflatten(-1, (self.attn_heads, -1))
         scores = torch.einsum("bqhd,bshd->bqhs", q * q.shape[-1] ** -0.5, k)
         # Each query has one distribution over all heads and visible pixels.
         return (scores + mask).flatten(2).softmax(-1).view_as(scores)
@@ -78,7 +78,7 @@ class DetrForSegmentation(DetrForObjectDetection):
 
     def build_heads(self, config):
         super().build_heads(config)
-        width, heads = config.hidden_size, config.attention_heads
+        width, heads = config.hidden_size, config.attn_heads
         if width % 128 or heads % 8:
             raise ValueError("DETR mask head requires width divisible by 128 and heads divisible by 8")
         self.bbox_attn = BoxAttn(width, heads)

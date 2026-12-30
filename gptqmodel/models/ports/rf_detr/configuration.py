@@ -38,6 +38,8 @@ class RfDetrConfig(ModelingConfig):
     mask_downsample_ratio: int = 4
     segmentation_head_activation_function: str = "gelu"
     decoder_activation_function: str = "relu"
+    attention_bias: bool = True
+    attention_dropout: float = 0.0
     projector_scale_factors: list[float] | tuple[float, ...] = (1.0,)
 
     def __post_init__(self, **kwargs):

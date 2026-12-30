@@ -125,12 +125,12 @@ class SDARSelfAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
 
-        query_width = self.num_heads * self.head_dim
-        kv_width = self.num_key_value_heads * self.head_dim
+        query_width = self.attn_heads * self.head_dim
+        kv_width = self.kv_heads * self.head_dim
         bias = config.attention_bias
         self.q = nn.Linear(config.hidden_size, query_width, bias=bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=bias)
@@ -151,9 +151,9 @@ class SDARSelfAttn(nn.Module):
         **kwargs,
     ) -> torch.Tensor:
         batch, sequence_length, _ = hidden_states.shape
-        query = self.q(hidden_states).view(batch, sequence_length, self.num_heads, self.head_dim)
-        key = self.k(hidden_states).view(batch, sequence_length, self.num_key_value_heads, self.head_dim)
-        value = self.v(hidden_states).view(batch, sequence_length, self.num_key_value_heads, self.head_dim)
+        query = self.q(hidden_states).view(batch, sequence_length, self.attn_heads, self.head_dim)
+        key = self.k(hidden_states).view(batch, sequence_length, self.kv_heads, self.head_dim)
+        value = self.v(hidden_states).view(batch, sequence_length, self.kv_heads, self.head_dim)
         query = self.q_norm(query).transpose(1, 2)
         key = self.k_norm(key).transpose(1, 2)
         value = value.transpose(1, 2)
@@ -175,7 +175,7 @@ class SDARSelfAttn(nn.Module):
             cache.update(key, value, self.layer_idx)
 
         attn_output = attn_output.transpose(1, 2).reshape(
-            batch, sequence_length, self.num_heads * self.head_dim
+            batch, sequence_length, self.attn_heads * self.head_dim
         )
         return self.out(attn_output)
 
@@ -300,7 +300,7 @@ class SDARModel(SDARModelBase):
             self.padding_idx = pad_token_id
         else:
             self.padding_idx = None
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
             [SDARDecoderLayer(config, layer_idx) for layer_idx in range(config.layers_hidden)]
@@ -376,7 +376,7 @@ class SDARModel(SDARModelBase):
         attention_mask = _normalize_visibility_mask(
             attention_mask,
             batch=batch,
-            heads=self.config.attention_heads,
+            heads=self.config.attn_heads,
             queries=sequence_length,
             keys=keys,
             device=inputs_embeds.device,
@@ -498,7 +498,7 @@ class SDARForCausalLM(SDARModelBase, GenerationMixin):
     def __init__(self, config: SDARConfig):
         super().__init__(config)
         self.model = SDARModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)

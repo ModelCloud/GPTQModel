@@ -11,7 +11,7 @@ from torch import nn
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -61,7 +61,7 @@ class Gemma4UnifiedTextAttn(nn.Module):
         self.scaling = 1.0
         self.head_dim = layer.head_dim
         self.attention_dropout = config.attention_dropout
-        self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
+        self.kv_groups = layer.num_attention_heads // layer.num_key_value_heads
         self.use_alternative_attention = config.attention_k_eq_v and not self.is_sliding
         first_shared = config.layers_hidden - config.kv_shared_layers
         self.is_kv_shared_layer = layer_idx >= first_shared
@@ -104,7 +104,7 @@ class Gemma4UnifiedTextAttn(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             query,
@@ -189,7 +189,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma3TextScaledWordEmbedding(
             config.vocab, config.hidden_size, config.pad_token_id, math.sqrt(config.hidden_size)
         )
@@ -299,7 +299,7 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.text_class(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

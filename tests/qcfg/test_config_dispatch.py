@@ -20,6 +20,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     RTNConfig,
     SmoothMAD,
+    SpQRConfig,
     WeightOnlyConfig,
 )
 from gptqmodel.quantization.dtype import available_float8_dtype_names
@@ -331,6 +332,36 @@ def test_quantize_config_dispatches_gptq_marlin_constructor():
     assert cfg.export_quant_method() == METHOD.GPTQ
 
 
+def test_quantize_config_dispatches_spqr_constructor():
+    cfg = QuantizeConfig(
+        quant_method=METHOD.SPQR,
+        bits=3,
+        group_size=16,
+        row_group_size=16,
+        outlier_relative_threshold=0.35,
+        simplified_outliers=True,
+        layout_version="spqr-v1",
+        desc_act=False,
+        sym=False,
+    )
+
+    assert isinstance(cfg, SpQRConfig)
+    assert cfg.method is METHOD.SPQR
+    assert cfg.quant_method == METHOD.SPQR
+    assert cfg.format is FORMAT.SPQR
+    assert cfg.bits == 3
+    assert cfg.group_size == 16
+    assert cfg.row_group_size == 16
+    assert cfg.outlier_relative_threshold == pytest.approx(0.35)
+    assert cfg.simplified_outliers is True
+    assert cfg.layout_version == "spqr-v1"
+    assert cfg.desc_act is False
+    assert cfg.sym is False
+    init_kwargs = cfg.quant_linear_init_kwargs()
+    assert init_kwargs["row_group_size"] == 16
+    assert init_kwargs["layout_version"] == "spqr-v1"
+
+
 def test_from_quant_config_dispatches_awq_and_loads_zero_point():
     cfg = QuantizeConfig.from_quant_config(
         {
@@ -489,6 +520,7 @@ _FACTORY_CONTRACT = {
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
     "AffineQuantConfig": (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, (), None),
     "GPTVQConfig": (METHOD.GPTVQ, FORMAT.GPTVQ, (), None),
+    "SpQRConfig": (METHOD.SPQR, FORMAT.SPQR, (), None),
     "OmniQuantConfig": (
         METHOD.OMNIQUANT,
         FORMAT.GPTQ,
@@ -584,6 +616,7 @@ _DECLARED_CONTRACT = {
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
     "AffineQuantConfig": (METHOD.AFFINEQUANT, (FORMAT.AFFINEQUANT,), False, False, False),
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
+    "SpQRConfig": (METHOD.SPQR, (FORMAT.SPQR,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
@@ -671,6 +704,7 @@ _RESOLUTION_ORDER = (
     ("recast", "recast", "ReCastConfig"),
     ("affinequant", "affinequant", "AffineQuantConfig"),
     ("gptvq", "gptvq", "GPTVQConfig"),
+    ("spqr", "spqr", "SpQRConfig"),
     ("mdbf", "mdbf_v1", "MDBFConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
     ("nf12", "nf12", "NF12Config"),
@@ -737,6 +771,10 @@ _SUBCLASS_CONSTRUCTOR_KWARGS = {
     "FP8Config": {"format": "float8_e5m2"},
     "BitsAndBytesConfig": {"format": "nf4"},
     "GGUFConfig": {"bits": "q4_k_m"},
+    "SpQRConfig": {
+        "outlier_relative_threshold": 0.5,
+        "simplified_outliers": True,
+    },
 }
 
 # Legacy payloads without `sym` that go through each class's

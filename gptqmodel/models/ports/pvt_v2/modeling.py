@@ -8,4 +8,5 @@ from .configuration import PvtV2Config
 
 class PvtV2ForImageClassification(SegformerForImageClassification):
     config_class = PvtV2Config
+    _supports_sdpa = False
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)

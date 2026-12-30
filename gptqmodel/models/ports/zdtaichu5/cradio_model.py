@@ -537,7 +537,7 @@ def create_vit_from_config(config: RADIOConfig) -> Tuple[VisionTransformer, bool
         patch_size=config.patch_size,
         embed_dim=config.hidden_size,
         depth=config.layers_hidden,
-        num_heads=config.attention_heads,
+        num_heads=config.attn_heads,
         mlp_ratio=config.mlp_ratio,
         qkv_bias=True,
         num_classes=0,

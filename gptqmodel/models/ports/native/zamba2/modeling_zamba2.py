@@ -9,7 +9,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mamba2_ops import gated_rms_norm, selective_scan
 
 from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import ALL_ATTN_FUNCTIONS, GradientCheckpointingLayer
 from ..jamba.modeling_jamba import apply_mask_to_padding_states, causal_conv1d_forward
 from ..mistral import modeling_mistral as mistral
 from ..zamba import modeling_zamba as zamba
@@ -127,7 +127,7 @@ class Zamba2Attn(zamba.ZambaAttn):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = attend(
             self,
             q,

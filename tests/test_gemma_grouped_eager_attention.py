@@ -17,22 +17,22 @@ def device(request):
 
 def test_unmasked_vision_attention_is_bidirectional(device):
     config = SimpleNamespace(
-        hidden_size=16, head_dim=4, attention_heads=4, key_value_heads=2,
+        hidden_size=16, head_dim=4, attn_heads=4, kv_heads=2,
         attention_dropout=1.0, rms_norm_eps=1e-6, use_clipped_linears=False,
     )
     torch.manual_seed(17)
-    attention = Gemma4VisionAttn(config, 0).to(device).eval()
+    attn = Gemma4VisionAttn(config, 0).to(device).eval()
     hidden = torch.randn(2, 5, 16, device=device)
     rotation = torch.ones(2, 5, 4, device=device), torch.zeros(2, 5, 4, device=device)
     valid = torch.ones(2, 1, 1, 5, dtype=torch.bool, device=device)
     with torch.inference_mode():
-        masked, _ = attention(hidden, rotation, attention_mask=valid)
-        unmasked, _ = attention(hidden, rotation)
+        masked, _ = attn(hidden, rotation, attention_mask=valid)
+        unmasked, _ = attn(hidden, rotation)
     torch.testing.assert_close(unmasked, masked, atol=0, rtol=0)
 
-    attention.train()
+    attn.train()
     with torch.no_grad():
-        dropped, _ = attention(hidden, rotation)
+        dropped, _ = attn(hidden, rotation)
     assert torch.count_nonzero(dropped) == 0
 
 

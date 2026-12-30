@@ -54,7 +54,7 @@ class TetraProcessor(SharedInputCaptureProcessor):
         forward: Optional[ForwardConfig] = None,
         calculate_w_wq_diff: bool = False,
     ):
-        if calibration is not None and calibration.has_attention_sink_exclusion and not self.supports_attention_sink_exclusion:
+        if calibration is not None and calibration.has_attn_sink_exclusion and not self.supports_attention_sink_exclusion:
             raise ValueError(
                 "Tetra does not support `SinkTokenPolicy.exclude`; leave it False."
             )
@@ -191,8 +191,8 @@ class TetraProcessor(SharedInputCaptureProcessor):
 
         kernel = getattr(model, "qlinear_kernel", None) or self.linear_cls
         backend = (
-            BACKEND.TETRA_TRITON
-            if getattr(kernel, "QUANT_TYPE", None) == "tetra_triton"
+            BACKEND.TETRA_CUDA
+            if getattr(kernel, "QUANT_TYPE", None) == "tetra_cuda"
             else self.linear_cls.SUPPORTS_BACKENDS[0]
         )
         qmodule = self.build_quant_module(

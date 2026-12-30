@@ -30,7 +30,7 @@ from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -107,8 +107,8 @@ def eager_attn_forward(
     dropout: float = 0.0,
     **kwargs: Unpack[TransformersKwargs],
 ):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
 
     if scaling is None:
         scaling = 1.0 / math.sqrt(query.shape[-1])
@@ -155,24 +155,24 @@ class Spark2_5Attn(nn.Module):
         self.layer_idx = layer_idx
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.headwise_attn_output_gate = config.headwise_attn_output_gate
         self.gate_attn_act_mode = config.gate_attn_act_mode
-        self.q_dim = self.num_heads * self.head_dim
-        self.kv_dim = self.num_key_value_heads * self.head_dim
+        self.q_dim = self.attn_heads * self.head_dim
+        self.kv_dim = self.kv_heads * self.head_dim
 
         qkv_out_dim = self.q_dim + 2 * self.kv_dim
         self.fused_qkv = nn.Linear(self.hidden_size, qkv_out_dim, bias=config.attention_bias)
         self.g_proj = (
-            nn.Linear(self.hidden_size, self.num_heads, bias=config.attention_bias)
+            nn.Linear(self.hidden_size, self.attn_heads, bias=config.attention_bias)
             if self.headwise_attn_output_gate
             else None
         )
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=config.attention_bias)
         self.sliding_window = None
 
     def forward(
@@ -192,11 +192,11 @@ class Spark2_5Attn(nn.Module):
         v = qkv[..., self.q_dim + self.kv_dim :]
         gate_score = self.g_proj(hidden_states) if self.g_proj is not None else None
 
-        q = q.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
-        k = k.view(bsz, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        v = v.view(bsz, seq_len, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        q = q.view(bsz, seq_len, self.attn_heads, self.head_dim).transpose(1, 2)
+        k = k.view(bsz, seq_len, self.kv_heads, self.head_dim).transpose(1, 2)
+        v = v.view(bsz, seq_len, self.kv_heads, self.head_dim).transpose(1, 2)
         if gate_score is not None:
-            gate_score = gate_score.view(bsz, seq_len, self.num_heads, 1)
+            gate_score = gate_score.view(bsz, seq_len, self.attn_heads, 1)
 
         cos, sin = position_embeddings
         q = apply_rotary_pos_emb(q, cos, sin)
@@ -205,7 +205,7 @@ class Spark2_5Attn(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -332,7 +332,7 @@ class Spark2_5Model(Spark2_5ModelBase):
     def __init__(self, config: Spark2_5Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
@@ -447,7 +447,7 @@ class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Spark2_5Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)

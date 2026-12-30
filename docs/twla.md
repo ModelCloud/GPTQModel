@@ -216,7 +216,9 @@ operation order:
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks up to 1024 columns use it, while wider CUDA/ROCm blocks and unmeasured devices keep the Python fallback |
+| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks wider than 1024 columns are split into consecutive 1024-column chunks inside the launcher |
+| Final feedback block | Ran the full feedback pass although no trailing columns remain | Skipped because `w` is not returned and no later block reads those columns |
+| Torch feedback fallback | One full `[rows, tail]` FP32 product per column | Rank-one updates process rows in chunks under an 8 MiB product budget |
 | Calibration-free groups | One E2M call per group, even when groups are independent | Complete groups flattened into bounded chunks and evaluated with one E2M call per chunk |
 | Metadata rounding | One status read per block | One status read per batched chunk; partial groups and calibrated blocks stay per block |
 
@@ -232,16 +234,18 @@ per-block path.
 
 | Field | Contract |
 | --- | --- |
-| Operation | Sequential GPTQ column feedback for one TWLA block: subtract each valid column's quantized error times the matching upper-factor row from the remaining columns |
+| Operation | Sequential GPTQ column feedback for one TWLA block: consume columns `[start, end)` in order, subtract each valid column's quantized error times the matching upper-factor row from columns at and beyond `end`, and skip the final block where `end == cols`; columns inside `[start, end)` are intermediate scratch |
 | Regimes | Quantization-time only; every layer width and row count admitted by the dispatch domain below |
-| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CUDA/ROCm blocks are limited to 1024 columns; wider CUDA blocks and other device types use the Torch fallback |
+| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CPU and CUDA/ROCm accept any block width, and CUDA/ROCm splits blocks wider than 1024 columns inside the launcher. Other device types and `use_native_feedback=False` use the Torch fallback |
 | Layouts | `work` `[rows, cols]` and `recon` `[rows, count]` have unit column stride. Work rows must be disjoint and work storage must be separate from both inputs. `hinv` `[cols, cols]` may be row- or column-major; `work` and `recon` share one device |
-| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does |
+| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does; wide-block chunks and row-chunked fallback updates preserve that order |
 | Determinism | Rows are independent; the column order is fixed; no atomics or cross-row reductions |
 | Arch coverage | CPU, NVIDIA CUDA and AMD ROCm builds use the same scalar arithmetic; the JIT compiles for the host's selected CUDA/ROCm target and does not claim unvalidated architectures |
-| Resources | CPU scratch is one value/error pair per block column per worker; CUDA/ROCm uses static shared memory `4 * 1024 + 1024` bytes and one thread per row-block column (rounded to a 32-thread warp) |
+| Resources | CPU scratch is one value/error pair per block column per worker; each CUDA/ROCm launch uses static shared memory `4 * 1024 + 1024` bytes with no global scratch; the Torch fallback bounds its rank-one product to an 8 MiB row-chunk budget |
 | Runtime | Launches on the caller's current CUDA/HIP stream under a device guard and checks the launch status; no graph-capture declaration (quantization-only path) |
-| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; a block wider than 1024 columns on CUDA/ROCm also uses the fallback |
+| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; CUDA/ROCm blocks of any width stay native |
+
+Scratch lifetimes and measurements are in [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch).
 
 ## Checkpoint layout
 
@@ -364,7 +368,11 @@ flowchart TD
   A["TwlaTorchLinear.forward: FP16 input with KOTMS"] --> B["apply_kronecker in FP32"]
   B --> C{"_can_use_fused?"}
   C -- No --> D["_forward_torch in FP32"]
-  C -- Yes --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  C -- Yes --> X{"Native CUDA narrowing available?"}
+  X -- Yes --> Y["One CUDA block per row"]
+  X -- No --> Z["Bounded Torch chunks"]
+  Y --> E["twla_gemm: FP16 tensor-core pass and range mask"]
+  Z --> E
   E --> F{"Does a row have a coefficient outside the usable FP16 range?"}
   F -- No --> G["Keep ordinary result"]
   F -- Yes --> H["Recompute and replace flagged rows from wide activations"]
@@ -376,7 +384,24 @@ flowchart TD
 | Stage | Before | After |
 | --- | --- | --- |
 | FP16 KOTMS activation | Each rotation product rounded to FP16 | Rotation is FP32 through activation processing |
+| Range mask | Triton through 65536 columns, then a tiled Torch fallback | CUDA narrows and flags each row in one pass for all widths. ROCm and missing CUDA bindings use bounded Torch chunks. |
 | Fused FP16 reduction | Read all rotated values as FP16 | Preserve the usual FP16 result for ordinary rows and replace range-risk rows before their visible output |
+
+The CUDA narrowing kernel reads FP32 activations using 64-bit strides on the
+input device's current stream. Aligned contiguous rows use four-value loads
+and stores. Scalar accesses handle odd widths, unaligned and strided views.
+A block-wide vote flags any FP16 infinity or nonzero input rounded to zero,
+including underflow at the halfway point. Signed zero stays unflagged.
+The contiguous FP16 output and one boolean per row are the only global
+allocations on this path. The [rotation tests](../tests/kernels/test_twla_torch_gpu_gemm.py)
+also verify replay after input changes.
+
+On NVIDIA GB10, the complete `twla_gemm` call with FP16 rotation was faster
+for 1, 16 and 512 rows at both 1024 and 4096 input features (128 outputs,
+group size 128). At width 4096, a single row fell from 197.79 to 185.34 µs
+and 512 rows from 261.54 to 248.82 µs. These are alternating-order CUDA
+event medians over 30 runs per implementation after five warmups. The
+ternary GEMM kernel itself was unchanged. ROCm timings remain unverified.
 
 The fused kernel decodes the packed words, applies the per-group scale and
 shift, and runs the contraction in one launch. The portable loop stays as the

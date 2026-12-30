@@ -7,8 +7,8 @@ Both policies keep the saved GPTQ checkpoint in the ordinary INT32-packed
 `qweight`, `qzeros`, `scales`, and `g_idx` layout.
 
 [W4AFP8](https://github.com/ModelCloud/GPTQModel/wiki/W4AFP8) validates the
-packed layout in `post_init()` and expands centered INT4 codes into E4M3
-operands on each forward pass. Budget temporary memory for that expansion.
+packed layout in `post_init()`. On GB10 it expands centered INT4 codes into
+E4M3 registers inside the GEMM, avoiding a temporary weight matrix.
 [W4A-NVFP4](https://github.com/ModelCloud/GPTQModel/wiki/W4A-NVFP4) builds
 two packed weight planes in `post_init()` and retains them across forwards.
 These derived operands are absent from the saved checkpoint.
@@ -153,9 +153,9 @@ and the E2M1 reconstruction values independently of the production search. The
 production search is local, so it is not required to reach that optimum; the
 contract is that it must not discard every finite candidate.
 
-The GPU Triton packer initializes from a valid Four-Over-Six candidate instead
+The native CUDA packer initializes from a valid Four-Over-Six candidate instead
 of an infinite best error, so it did not return the all-zero result; its
-selection was checked separately against the same input. The Torch and Triton
+selection was checked separately against the same input. The Torch and CUDA
 paths keep the same candidate set and the same normal-magnitude selection.
 
 Contracts:
@@ -178,7 +178,7 @@ scale selection.
 ## FP8 carrier output and empty input
 
 Both W4A linears share `_forward_fp8_operand` for encoded FP8 inputs. The
-Gluon kernel adds the bias in its FP32 accumulator and stores directly in the
+CUDA kernel adds the bias in its FP32 accumulator and stores directly in the
 carrier's model dtype. Earlier it stored a temporary FP32 projection and
 then cast that projection separately. Empty carrier and tensor inputs
 validate their layout and return before staging an E4M3 weight operand.
@@ -187,19 +187,17 @@ validate their layout and return before staging an E4M3 weight operand.
 flowchart TD
     A["W4A FP8 forward"] --> B{"Validated input with zero rows?"}
     B -->|Yes| C["Return model-dtype empty output"]
-    B -->|No| D["fp8_weight_operand"]
+    B -->|No| D["Select packed INT4 or staged E4M3"]
     D --> E["fp8_linear_prepacked"]
     E --> F["FP32 reduction and bias, then model-dtype store"]
 ```
 
 ## Platform support
 
-Both policies are CUDA-only. The FP8 GEMM is a Triton Gluon `mma_v2` kernel
-whose operands carry `NVMMADistributedLayout`, so it lowers to
-`ttg.nvidia_mma`; the INT4-to-E4M3 packers additionally round through PTX
-(`cvt.rn.satfinite.e4m3x2.f32`). HIP supports neither: on gfx1201 Triton
-aborts with `Unsupported DotOp found when converting TritonGPU to LLVM`, and
-the unpacker that does compile returns wrong codes. `torch.cuda.is_available()`
+Both policies require NVIDIA hardware. The grouped FP8 kernel uses native
+PTX `mma.sync` and the packers use PTX E4M3 conversion. The CUDA Python
+bindings load the NVRTC-compiled kernel on the operand device.
+`torch.cuda.is_available()`
 is true on ROCm and `get_device_capability` reports a synthetic SM version, so
 neither can gate this backend. The kernels are declared NVIDIA-only through
 `SUPPORTS_DEVICES`, and validation resolves the requested target with
@@ -209,22 +207,29 @@ policy pins the W4A kernel, so the checkpoint is refused rather than silently
 reloaded with another kernel; re-export the weights without a W4A activation
 policy to load them with `backend=BACKEND.TORCH`.
 
-### Packed W4AFP8 decode on Ada
+### Packed W4AFP8 on GB10 and Ada
 
-On Ada, W4AFP8 forwards with up to 16 rows and K and N of at least 4096
+GB10 consumes packed weights for all batch sizes. On Ada, W4AFP8 forwards with up to 16 rows and K and N of at least 4096
 load INT4 tiles directly. Each tile expands into E4M3 in registers before
 the existing tensor-core dot. The former path staged a full E4M3 operand
-for every forward. Larger prefills and other GPU generations retain the
+for every forward. Larger Ada prefills and other GPU generations retain the
 staged route.
 
 ```mermaid
 flowchart LR
-    A["W4AFP8 activation and packed INT4 weights"] --> B{"Short, wide Ada decode?"}
+    A["W4AFP8 activation and packed INT4 weights"] --> B{"GB10 or short, wide Ada decode?"}
     B -- Yes --> C["Expand each tile in the GEMM"]
     B -- No --> D["Stage E4M3 weight operand"]
     C --> E["FP8 tensor-core dot and original GPTQ scales"]
     D --> E
 ```
+
+On GB10, CUDA event medians improved over Gluon in all 24 grouped GEMM
+comparisons with BF16 scales and output. Six warmups preceded 18 timed
+calls per implementation, alternating the launch order. For a 4096 × 11008
+projection at 512 rows, packed INT4 fell from 2694.05 to 1015.50 µs and
+pre-expanded E4M3 fell from 2078.45 to 1860.00 µs. Outputs matched exactly.
+These timings exclude input and weight preparation.
 
 ## Activation stream boundaries
 
@@ -986,7 +991,7 @@ The hardware-scale refinement evaluates the original M=4 and M=6 seeds,
 solves the least-squares scalar for each E2M1 code assignment, rounds every
 candidate back to E4M3, and accepts only a lower-SSE candidate. An independent
 GB10 test verifies that block SSE never increases relative to Four-Over-Six,
-and the fused Triton packer emits the same FP4 codes and E4M3 scale bytes as
+and the fused CUDA packer emits the same FP4 codes and E4M3 scale bytes as
 the Torch oracle.
 
 A fresh 64-record, 27,455-token GPTQ solve used the refined replay, Hadamard
@@ -1259,7 +1264,7 @@ the coordinate-refined least-squares rule, exact block SSE fell by 10.8%, 9.8%, 
 and 12.4%, respectively. A bounded search over eight adjacent E4M3 bit steps
 recovered the exhaustive optimum on all four samples. The explicit `least_squares_grid`
 recipe performs that search directly on hardware scale encodings; its Torch
-and Triton paths produce identical FP4 code and scale bytes. This changes
+and CUDA paths produce identical FP4 code and scale bytes. This changes
 activation scales only and retains the native packed GPTQ weight representation.
 
 The local grid search costs additional packing work. The GB10 layer benchmark
@@ -1431,7 +1436,7 @@ flowchart TD
     F --> G["Launch pack on padded rows"]
 ```
 
-These are layer microbenchmarks, not full-model throughput. One Triton kernel
+These are layer microbenchmarks, not full-model throughput. One native CUDA kernel
 packs FP4 activation codes and swizzles E4M3 scales; another fuses both FP4
 plane results with the original GPTQ group scale and final output conversion.
 The two exact FP4 weight planes are stored side by side in one nonpersistent
@@ -1440,3 +1445,20 @@ speed goal is not yet met. A fused SM121 GEMM should consume that cache,
 perform all group products, apply the original GPTQ scales after each group,
 and write one result. Keep the independent oracle and saved INT4 checkpoint
 invariants as acceptance gates.
+
+### Portable NVFP4 decode and accumulation scratch
+
+The Torch fallbacks of `nvfp4_decode` and `nvfp4_accumulate_group` in
+[`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py)
+run whenever the NVRTC driver is unavailable or a dimension exceeds the native
+kernel's launch grid. They previously allocated full output-sized FP32 value,
+product and total planes beside the caller-owned output. Both now process
+bounded 16 MiB row chunks: decode uses a signed E2M1 lookup and in-place
+local/global scaling, while accumulation keeps the original single pass while
+it fits and otherwise reuses the accumulator or one chunk-sized work plane.
+Per-element arithmetic, signed zero, output dtypes and CUDA-graph capture are
+unchanged; the native CUDA kernels are untouched. The diagrams, before/after
+measurements and contract are in
+[W4A NVFP4 portable fallback scratch](kernel-scratch-lifecycle.md#w4a-nvfp4-portable-fallback-scratch).
+[Tests](../tests/kernels/test_w4a_nvfp4_fallback_scratch.py),
+[Benchmark](../scripts/bench_w4a_nvfp4_fallback_scratch.py).

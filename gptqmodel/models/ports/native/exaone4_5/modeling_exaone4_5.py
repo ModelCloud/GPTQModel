@@ -5,9 +5,9 @@
 import torch
 from torch import nn
 from ...runtime import GenerationMixin
-from ...runtime import is_flash_attention_requested
+from ...runtime import is_flash_attn_requested
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS
+from ...runtime import ALL_ATTN_FUNCTIONS
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP
@@ -56,23 +56,23 @@ class Exaone4_5_VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
-        self.fused_qkv = nn.Linear(config.hidden_size, self.head_dim * (self.num_heads + 2 * self.num_key_value_heads))
+        self.fused_qkv = nn.Linear(config.hidden_size, self.head_dim * (self.attn_heads + 2 * self.kv_heads))
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
         qkv = self.fused_qkv(hidden_states).reshape(len(hidden_states), -1, self.head_dim)
-        q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=1)
+        q, k, v = qkv.split((self.attn_heads, self.kv_heads, self.kv_heads), dim=1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
-        if is_flash_attention_requested(self.config):
+        if is_flash_attn_requested(self.config):
             out, _ = attend(
                 self,
                 q,

@@ -1631,8 +1631,8 @@ def _paro_fused_affine_kernel_counts() -> dict[str, int]:
     }
 
 
-def _paro_triton_affine_kernel_counts() -> dict[str, int]:
-    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+def _paro_cuda_affine_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules import ste as cuda_ste
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -1652,13 +1652,13 @@ def _paro_triton_affine_kernel_counts() -> dict[str, int]:
 
     return {
         "torch": _paro_cuda_kernel_count(lambda: _run(paro_optimization._AffineQuantDequantSTE)),
-        "triton": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantTritonSTE)),
-        "hybrid": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantHybridSTE)),
+        "cuda": _paro_cuda_kernel_count(lambda: _run(cuda_ste._AffineQuantDequantCudaSTE)),
+        "hybrid": _paro_cuda_kernel_count(lambda: _run(cuda_ste._AffineQuantDequantHybridSTE)),
     }
 
 
-def _paro_triton_value_only_kernel_counts() -> dict[str, int]:
-    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+def _paro_cuda_value_only_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules import ste as cuda_ste
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -1670,7 +1670,7 @@ def _paro_triton_value_only_kernel_counts() -> dict[str, int]:
 
     def _value_only() -> None:
         with torch.no_grad():
-            triton_ste.affine_quant_dequant_ste_forward(
+            cuda_ste.affine_quant_dequant_ste_forward(
                 weight,
                 scale,
                 zero_point,
@@ -1888,11 +1888,11 @@ def test_paro_fused_affine_ste_dispatch_gates():
     assert _dispatch(weight, scale, zero_point.reshape(1, -1)) is None
     # A detached graph has nothing to fuse for.
     assert _dispatch(weight.detach(), scale.detach(), zero_point.detach()) is None
-    # A value-only call has no graph to fuse either, but with Triton it still
+    # A value-only call has no graph to fuse either, but with CUDA it still
     # takes the fused forward instead of the composed reference's ten launches.
     with torch.no_grad():
         value_only = _dispatch(weight, scale, zero_point)
-    if paro_optimization._get_triton_affine_kernels() is None:
+    if paro_optimization._get_cuda_affine_kernels() is None:
         assert value_only is None
     else:
         assert value_only is not None
@@ -1973,25 +1973,27 @@ def test_paro_fused_affine_ste_emits_fewer_kernels_than_composed_reference():
     assert counts["fused"] < counts["composed"]
 
 
-def _paro_triton_affine_ste():
-    """Return the Triton affine STE module, or skip when Triton is not installed."""
-    return pytest.importorskip("gptqmodel.quantization.paro.modules.triton.affine_ste")
+def _paro_cuda_affine_ste():
+    """Import the native STE module."""
+    from gptqmodel.quantization.paro.modules import ste
+
+    return ste
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_matches_composed_reference():
-    """Guard both Triton affine STE nodes against the composed reference graph.
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_matches_composed_reference():
+    """Guard both CUDA affine STE nodes against the composed reference graph.
 
     The fused forward runs in one kernel, so every floating point step has to
     keep the reference rounding: round-to-nearest division, round-half-to-even
     quantization, and the reference clamp order. The oracle is the composed
     graph spelled out here, and the forward value plus the weight, scale, and
-    zero-point gradients all have to agree bitwise for the Triton backward and
+    zero-point gradients all have to agree bitwise for the CUDA backward and
     for the hybrid node that keeps the torch elementwise backward.
     """
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -2026,7 +2028,7 @@ def test_paro_triton_affine_ste_matches_composed_reference():
             grad_outputs=upstream,
         )
 
-        for node in (triton_ste._AffineQuantDequantTritonSTE, triton_ste._AffineQuantDequantHybridSTE):
+        for node in (cuda_ste._AffineQuantDequantCudaSTE, cuda_ste._AffineQuantDequantHybridSTE):
             actual_weight = weight.clone().requires_grad_(True)
             actual_scale = scale.clone().requires_grad_(True)
             actual_zero_point = zero_point.clone().requires_grad_(True)
@@ -2043,9 +2045,9 @@ def test_paro_triton_affine_ste_matches_composed_reference():
             assert torch.equal(actual_grads[2], torch.zeros_like(zero_point))
 
 
-def test_paro_triton_affine_ste_dispatch_and_kill_switch():
+def test_paro_cuda_affine_ste_dispatch_and_kill_switch():
     """Guard the availability probe, the kill switch, and the routed node."""
-    triton_ste = _paro_triton_affine_ste()
+    cuda_ste = _paro_cuda_affine_ste()
     weight = torch.randn(16, 8, dtype=torch.float32, requires_grad=True)
     scale = torch.rand(16, 1, dtype=torch.float32, requires_grad=True)
     zero_point = torch.randn(16, 1, dtype=torch.float32, requires_grad=True)
@@ -2053,7 +2055,7 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     if not torch.cuda.is_available():
         # The kernels are CUDA-only; a host without a GPU must still report
         # availability consistently with the dispatch helper.
-        assert triton_ste.affine_quant_dequant_ste_available() in (True, False)
+        assert cuda_ste.affine_quant_dequant_ste_available() in (True, False)
         return
 
     device = torch.device("cuda", torch.cuda.current_device())
@@ -2062,10 +2064,10 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     zero_point = zero_point.detach().to(device).requires_grad_(True)
     previous_kernel_config = get_kernel_config()
     try:
-        configure_kernel(KernelConfig(paro_affine_ste_triton=False))
-        assert not triton_ste.affine_quant_dequant_ste_available()
+        configure_kernel(KernelConfig(paro_affine_ste_cuda=False))
+        assert not cuda_ste.affine_quant_dequant_ste_available()
         assert (
-            triton_ste.affine_quant_dequant_ste(weight, scale, zero_point, qmin=0, qmax=15, group_size=8) is None
+            cuda_ste.affine_quant_dequant_ste(weight, scale, zero_point, qmin=0, qmax=15, group_size=8) is None
         )
         # The optimization entry point falls back to the torch fused node.
         fallback = paro_optimization.pseudo_quantize_dequant(
@@ -2093,31 +2095,31 @@ def test_paro_triton_affine_ste_dispatch_and_kill_switch():
     assert "AffineQuantDequant" in type(routed.grad_fn).__name__
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_emits_fewer_kernels_than_torch_fused():
-    """Guard the launch-count win that motivates the fused Triton kernels."""
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_emits_fewer_kernels_than_torch_fused():
+    """Guard the launch-count win that motivates the fused CUDA kernels."""
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
-    counts = _run_paro_launch_count_measurement("_paro_triton_affine_kernel_counts")
-    assert counts["triton"] < counts["torch"]
+    counts = _run_paro_launch_count_measurement("_paro_cuda_affine_kernel_counts")
+    assert counts["cuda"] < counts["torch"]
     assert counts["hybrid"] < counts["torch"]
-    assert counts["triton"] <= counts["hybrid"]
+    assert counts["cuda"] <= counts["hybrid"]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
-def test_paro_triton_affine_ste_value_only_forward():
-    """Guard the value-only Triton forward used by the no-grad replay evaluations.
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro CUDA affine STE requires CUDA.")
+def test_paro_cuda_affine_ste_value_only_forward():
+    """Guard the value-only CUDA forward used by the no-grad replay evaluations.
 
     The calibration loop evaluates the replayed model under ``torch.no_grad()``
     once per epoch, so those calls have no graph to fuse but still pay the
     composed reference's ten launches each. They take the fused forward instead,
     and the value has to stay bitwise identical.
     """
-    triton_ste = _paro_triton_affine_ste()
-    if not triton_ste.affine_quant_dequant_ste_available():
-        pytest.skip("Triton affine STE kernels are unavailable on this host.")
+    cuda_ste = _paro_cuda_affine_ste()
+    if not cuda_ste.affine_quant_dequant_ste_available():
+        pytest.skip("CUDA affine STE kernels are unavailable on this host.")
 
     device = torch.device("cuda", torch.cuda.current_device())
     torch.manual_seed(0)
@@ -2141,7 +2143,7 @@ def test_paro_triton_affine_ste_value_only_forward():
                 zero_point_float=zero_point,
                 use_ste=False,
             )
-            actual = triton_ste.affine_quant_dequant_ste_forward(
+            actual = cuda_ste.affine_quant_dequant_ste_forward(
                 weight,
                 scale,
                 zero_point,
@@ -2152,7 +2154,7 @@ def test_paro_triton_affine_ste_value_only_forward():
         assert actual is not None
         assert torch.equal(actual, expected)
 
-    counts = _run_paro_launch_count_measurement("_paro_triton_value_only_kernel_counts")
+    counts = _run_paro_launch_count_measurement("_paro_cuda_value_only_kernel_counts")
     assert counts["value_only"] < counts["composed"]
 
 
@@ -5612,7 +5614,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
             self._attn_implementation = "flash_attention_2"
             self.attn_implementation = "flash_attention_2"
 
-    class _ToyAttention(torch.nn.Module):
+    class _ToyAttn(torch.nn.Module):
         def __init__(self, config):
             super().__init__()
             self.config = config
@@ -5621,7 +5623,7 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
         def __init__(self, config):
             super().__init__()
             self.config = config
-            self.self_attn = _ToyAttention(config)
+            self.self_attn = _ToyAttn(config)
 
     processor = object.__new__(ParoProcessor)
     shared_config = _Config()
@@ -6996,6 +6998,256 @@ def test_paro_pair_grad_is_launch_plan_invariant(rows):
     for plan, outputs in results.items():
         for name, actual, expected in zip(("x", "grad", "theta_grad"), outputs, reference):
             assert torch.equal(actual, expected), f"{name} differs for launch plan {plan}"
+
+
+@pytest.mark.parametrize("krot", [1, 8])
+def test_paro_pair_grad_chunked_partials_match_per_slot_fold(krot):
+    """Guard the bounded rotation-gradient partials against a re-associated sum.
+
+    Above the partial budget the sweep groups 4-row granules into chunks, and
+    each chunk CTA folds its granules in ascending order before writing one
+    partial. The reduce then walks the chunk axis in ascending order. That is
+    only legal while a chunked call stays bit-equal to calling the non-chunked
+    op on each chunk and summing those per-chunk results in ascending order.
+    """
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=krot,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 2048
+    group_size = 128
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(17)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    # 2048 rows => 512 granules, above the 256-chunk cap, so the chunked kernel
+    # runs with 128 slots of 16 rows each.
+    rows = 2048
+    slot_rows = 16
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    out_x, out_g, grad_theta = pair_grad(
+        rotated, grad_out, pairs, theta, group_size, 8, 2
+    )
+
+    folded = torch.zeros_like(grad_theta)
+    slot_xs = []
+    slot_gs = []
+    for slot in range(rows // slot_rows):
+        start = slot * slot_rows
+        slot_x, slot_g, slot_grad = pair_grad(
+            rotated[start : start + slot_rows].contiguous(),
+            grad_out[start : start + slot_rows].contiguous(),
+            pairs,
+            theta,
+            group_size,
+            8,
+            2,
+        )
+        folded = folded + slot_grad
+        slot_xs.append(slot_x)
+        slot_gs.append(slot_g)
+
+    assert torch.equal(grad_theta, folded)
+    assert torch.equal(out_x, torch.cat(slot_xs, dim=0))
+    assert torch.equal(out_g, torch.cat(slot_gs, dim=0))
+
+    # A long shape below the chunk gate still folds the per-granule partials.
+    short_rows = 512
+    short_rotated = torch.randn((short_rows, in_features), generator=generator).to(
+        device="cuda"
+    )
+    short_grad = torch.randn((short_rows, in_features), generator=generator).to(device="cuda")
+    _x, _g, short_grad_theta = pair_grad(
+        short_rotated, short_grad, pairs, theta, group_size, 8, 2
+    )
+    per_granule = torch.zeros_like(short_grad_theta)
+    for granule in range(short_rows // 4):
+        start = granule * 4
+        _x, _g, part = pair_grad(
+            short_rotated[start : start + 4].contiguous(),
+            short_grad[start : start + 4].contiguous(),
+            pairs,
+            theta,
+            group_size,
+            8,
+            2,
+        )
+        per_granule = per_granule + part
+    assert torch.equal(short_grad_theta, per_granule)
+
+
+def test_paro_pair_grad_chunked_launch_plan_invariant():
+    """A chunked shape must stay bit-identical across every launch plan."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 2048
+    group_size = 128
+    krot = 8
+    # 1044 rows => 261 granules, above the 256-chunk cap, so every plan runs
+    # through the chunked sweep with 65 slots, four slots of which carry five
+    # granules (20 rows) to cover a partial CTA tail inside a chunk.
+    rows = 1044
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=41,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(19)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    results = {
+        (cta_m, row_pad): pair_grad(rotated, grad_out, pairs, theta, group_size, cta_m, row_pad)
+        for cta_m in (4, 8, 16)
+        for row_pad in (0, 2)
+    }
+    reference = results[(4, 0)]
+    for plan, outputs in results.items():
+        for name, actual, expected in zip(("x", "grad", "theta_grad"), outputs, reference):
+            assert torch.equal(actual, expected), f"{name} differs for launch plan {plan}"
+
+
+def test_paro_pair_grad_chunked_matches_fp64_oracle():
+    """A chunked prefill gradient must stay within the fp64 autograd tolerance."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to validate the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    # 8192 hidden => at most 128 chunks, so 520 rows (130 granules) is chunked.
+    in_features = 8192
+    group_size = 128
+    krot = 8
+    rows = 520
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(23)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.8, 0.8, generator=generator)
+    theta = theta.to(device="cuda")
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(29)
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+    out_x, _out_g, grad_theta = pair_grad(
+        rotated, grad_out, pairs, theta, group_size, 8, 2
+    )
+
+    theta64 = theta.double().requires_grad_(True)
+    reference = apply_paro_rotation_reference(
+        out_x.double(), pairs, theta64, group_size=group_size
+    )
+    (reference * grad_out.double()).sum().backward()
+    torch.testing.assert_close(grad_theta.double(), theta64.grad, rtol=1e-4, atol=1e-3)
+
+
+def test_paro_pair_grad_chunked_scratch_is_bounded():
+    """Peak transient scratch for a long prefill must stay under the partial budget."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required to measure the Paro fused rotation backward.")
+
+    assert (
+        prewarm_paro_rotation_extension(
+            fused_rotation=True,
+            group_size=128,
+            krot=8,
+            device="cuda",
+        )
+        is True
+    )
+
+    in_features = 4096
+    group_size = 128
+    krot = 8
+    rows = 2048
+    pairs, _mask = build_random_rotation_buffers(
+        in_features=in_features,
+        group_size=group_size,
+        krot=krot,
+        pair_ratio=0.5,
+        seed=31,
+        device=torch.device("cuda"),
+    )
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(29)
+    theta = torch.empty((krot, in_features // 2), dtype=torch.float32)
+    theta.uniform_(-0.25, 0.25, generator=generator)
+    theta = theta.to(device="cuda")
+    rotated = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    grad_out = torch.randn((rows, in_features), generator=generator).to(device="cuda")
+    pair_grad = paro_utils_module._paro_rotation_op("rotate_pair_grad")
+
+    for _ in range(2):
+        warm = pair_grad(rotated, grad_out, pairs, theta, group_size, 8, 2)
+        del warm
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    outputs = pair_grad(rotated, grad_out, pairs, theta, group_size, 8, 2)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del outputs
+
+    # Required outputs are 64 MiB; the bounded partials add at most 16 MiB. The
+    # previous per-granule partials for this shape added 32 MiB (96 MiB peak).
+    assert peak <= 80 * 1024**2, f"pair-grad peak {peak / 1024**2:.2f} MiB exceeded bound"
 
 
 def test_paro_rotation_cache_preserves_bf16(monkeypatch):

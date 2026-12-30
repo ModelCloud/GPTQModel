@@ -10,12 +10,12 @@ from gptqmodel_torch.nn import apply_rotary_prefix
 
 from ..residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -54,12 +54,12 @@ class HybridAttn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        query = config.attention_heads * self.head_dim
-        kv = config.key_value_heads * self.head_dim
+        query = config.attn_heads * self.head_dim
+        kv = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, 2 * query, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv, bias=config.attention_bias)
@@ -78,7 +78,7 @@ class HybridAttn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         x, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                dropout=self.attention_dropout if self.training else 0., **kwargs)
         return self.out(x.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
@@ -199,7 +199,7 @@ class HybridTextModel(HybridModelBase):
         else:
             masks = {
                 "full_attention": create_causal_mask(self.config, x, attention_mask, cache, position_ids=text_positions),
-                "linear_attention": create_recurrent_attention_mask(self.config, x, attention_mask, cache),
+                "linear_attention": create_recurrent_attn_mask(self.config, x, attention_mask, cache),
             }
         for layer in self.layers:
             x = layer(x, position_embeddings=rotary, attention_mask=masks[layer.block_type],

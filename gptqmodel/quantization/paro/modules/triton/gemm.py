@@ -23,13 +23,12 @@ import torch
 import triton
 import triton.language as tl
 
+from gptqmodel.quantization.paro.modules.dequant import SUPPORTED_GROUP_SIZES
+from gptqmodel.quantization.paro.modules.dequant import paro_dequantize as paro_dequantize_triton
 from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.kernel import get_kernel_config
 from gptqmodel.utils.triton_device import get_same_device_cm
 from gptqmodel.utils.triton_jit import jit as triton_jit
-
-
-PARO_TRITON_SUPPORTED_GROUP_SIZES = [-1, 32, 64, 128]
 
 
 # Per-tuning-family launch tiles for the fused Paro GEMM.
@@ -335,60 +334,13 @@ def _validate_shapes(
     assert qzeros.shape[0] == K // group_size and qzeros.shape[1] == N // 8
     assert scales.shape[0] == K // group_size and scales.shape[1] == N
     assert group_size <= K
-    assert group_size in PARO_TRITON_SUPPORTED_GROUP_SIZES or group_size == K
+    assert group_size in SUPPORTED_GROUP_SIZES or group_size == K
     return M, N, K, group_size
 
 
-def paro_dequantize_triton(
-    qweight: torch.Tensor,
-    scales: torch.Tensor,
-    qzeros: torch.Tensor,
-    block_size_x: int = 32,
-    block_size_y: int = 32,
-    dtype: torch.dtype | None = None,
-    col_start: int = 0,
-    col_stop: int | None = None,
-) -> torch.Tensor:
-    """Reconstruct the dense AWQ weight, optionally in ``dtype`` and a column range.
-
-    The kernel accumulates the affine decode in registers and casts once at
-    the store.  When the caller needs a narrower activation dtype than the
-    stored scales (for example FP32 scales with an FP16 activation), writing
-    the narrower dtype directly avoids materializing a full-width weight copy
-    before the cast.  ``col_start`` and ``col_stop`` select an output-column
-    range (both multiples of eight) that is decoded directly from the full
-    packed operands without first copying the selected packed columns.
-    """
-
-    K = qweight.shape[0]
-    N = scales.shape[1]
-    group_size = qweight.shape[0] // qzeros.shape[0]
-    if col_stop is None:
-        col_stop = N
-
-    assert K > 0 and N > 0
-    assert scales.shape[0] == K // group_size and scales.shape[1] == N
-    assert qweight.shape[1] == N // 8
-    assert qzeros.shape[0] == K // group_size and qzeros.shape[1] == N // 8
-    assert group_size <= K
-    assert group_size in PARO_TRITON_SUPPORTED_GROUP_SIZES or group_size == K
-    assert 0 <= col_start <= col_stop <= N
-    assert col_start % 8 == 0 and col_stop % 8 == 0
-
-    # The dequant kernel uses dense offsets for all packed operands.
-    qweight = qweight.contiguous()
-    scales = scales.contiguous()
-    qzeros = qzeros.contiguous()
-
-    word_start = col_start // 8
-    tile_words = (col_stop - col_start) // 8
-    result = torch.empty(
-        qweight.shape[0],
-        tile_words * 8,
-        device=qweight.device,
-        dtype=scales.dtype if dtype is None else dtype,
-    )
-
+def _dequantize_fallback(
+    qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y,
+):
     y = qweight.shape[0]
     x = qweight.shape[1]
 

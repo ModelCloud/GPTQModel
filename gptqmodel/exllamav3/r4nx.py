@@ -104,6 +104,8 @@ from __future__ import annotations
 
 import torch
 
+from .q4nx import unpack_q4nx_states
+
 
 # Odd multiplier selected by the search documented in the module docstring.
 R4NX_MULTIPLIER = 0xBC707477
@@ -123,6 +125,17 @@ R4NX_STEPS = 64
 R4NX_TILE_WEIGHTS = 256
 
 _UINT32_MASK = 0xFFFFFFFF
+# Signed 32-bit multiplier used by the bounded cost search; multiplication
+# wraps mod 2**32 exactly like the native uint32 product.
+_R4NX_MULTIPLIER_I32 = R4NX_MULTIPLIER - (1 << 32)
+
+# Bounded scratch: decode slices, pack slices and the Viterbi live-candidate
+# budget. The encode loop keeps at most _VITERBI_STATE_BUDGET candidate states
+# per chunk so its float/int32 error planes stay bounded independently of tile
+# count.
+_DECODE_CHUNK_STATES = 1 << 20
+_PACK_CHUNK_ROWS = 512
+_VITERBI_STATE_BUDGET = 4_000_000
 
 
 def r4nx_supports_rate(rate: int | float) -> bool:
@@ -153,14 +166,33 @@ def unpack_r4nx_states(packed: torch.Tensor) -> torch.Tensor:
     kv = packed.shape[-1] // 4
     if not r4nx_supports_rate(kv / 4):
         raise ValueError(f"R4NX packed tiles must hold 10, 12, 14, or 16 bit states, got {kv}")
-    halves = packed.to(torch.int64) & 0xFFFF
-    words = halves[..., 0::2] | (halves[..., 1::2] << 16)
-    end = kv * torch.arange(1, R4NX_STEPS + 1, device=packed.device)
-    index = (end - 1) // 32
-    shift = 32 * (index + 1) - end
-    previous = torch.where(index > 0, words[..., (index - 1).clamp_min(0)], 0)
-    window = (previous << 32) | words[..., index]
-    return (window >> shift) & ((1 << (32 - kv)) - 1)
+    return unpack_q4nx_states(packed)
+
+
+def _decode_r4nx_states_chunk(
+    states: torch.Tensor,
+    out: torch.Tensor,
+    shifts: torch.Tensor,
+) -> None:
+    """Decode a flat state chunk into the matching ``(n, 4)`` output slice."""
+    raw = states.to(torch.int64)
+    # int16 state rows carry the packed uint16 field bit pattern; wider
+    # tensors are already non-negative states, but mask for int32 callers.
+    raw.bitwise_and_(0xFFFF if states.dtype == torch.int16 else _UINT32_MASK)
+    product = raw * R4NX_MULTIPLIER
+    del raw
+    product.bitwise_and_(_UINT32_MASK)
+    octets = product.unsqueeze(-1) >> shifts
+    del product
+    octets.bitwise_and_(0xFF)
+    # The low byte's signed interpretation is the exact integer level. Copying
+    # it to FP32 casts and scales in place without a second four-wide int64
+    # plane or an FP32 temporary.
+    levels = octets.to(torch.uint8).view(torch.int8)
+    del octets
+    out.copy_(levels)
+    del levels
+    out.mul_(R4NX_ALPHA)
 
 
 def decode_r4nx_states(states: torch.Tensor) -> torch.Tensor:
@@ -171,15 +203,18 @@ def decode_r4nx_states(states: torch.Tensor) -> torch.Tensor:
     hardware's ``v_mul_lo_u32`` regardless of the input tensor's integer width.
     """
 
-    raw = states.to(torch.int64)
-    # int16 state rows carry the packed uint16 field bit pattern; wider
-    # tensors are already non-negative states, but mask for int32 callers.
-    raw = raw & (0xFFFF if states.dtype == torch.int16 else _UINT32_MASK)
-    product = (raw * R4NX_MULTIPLIER) & _UINT32_MASK
+    out = torch.empty((*states.shape, 4), dtype=torch.float32, device=states.device)
+    if states.numel() == 0:
+        return out
+    flat_states = states.reshape(-1)
+    flat_out = out.view(-1, 4)
     shifts = torch.arange(0, 32, 8, dtype=torch.int64, device=states.device)
-    octets = (product.unsqueeze(-1) >> shifts) & 0xFF
-    levels = torch.where(octets < 128, octets, octets - 256)
-    return levels.to(torch.float32) * R4NX_ALPHA
+    for start in range(0, flat_states.numel(), _DECODE_CHUNK_STATES):
+        stop = min(start + _DECODE_CHUNK_STATES, flat_states.numel())
+        _decode_r4nx_states_chunk(
+            flat_states[start:stop], flat_out[start:stop], shifts
+        )
+    return out
 
 
 def r4nx_codebook(kv: int = 16, *, device=None) -> torch.Tensor:
@@ -204,28 +239,50 @@ def pack_r4nx_states(suffixes: torch.Tensor, kv: int) -> torch.Tensor:
     if kv not in (10, 12, 14, 16):
         raise ValueError(f"R4NX states are 10, 12, 14, or 16 bits, got {kv}")
     device = suffixes.device
-    fields = suffixes.to(torch.int64) & ((1 << kv) - 1)
+    tiles = suffixes.shape[0]
+    out = torch.empty((tiles, 4 * kv), dtype=torch.int16, device=device)
+    if tiles == 0:
+        return out
+    mask = (1 << kv) - 1
     bit_shifts = torch.arange(kv - 1, -1, -1, dtype=torch.int64, device=device)
-    bits = ((fields.unsqueeze(-1) >> bit_shifts) & 1).reshape(-1, R4NX_STEPS * kv)
-    words = bits.reshape(-1, 2 * kv, 32)
-    word_weights = torch.arange(31, -1, -1, dtype=torch.int64, device=device)
-    words = (words * (1 << word_weights)).sum(-1).to(torch.int64)
-    low = (words & 0xFFFF).to(torch.int16)
-    high = (words >> 16).to(torch.int16)
-    # The int16 stream is the little-endian half-word view of the 32-bit words,
-    # which is what ``unpack_q4nx_states`` and the native kernels read back.
-    return torch.stack((low, high), dim=-1).reshape(-1, 4 * kv)
+    word_weights = 1 << torch.arange(31, -1, -1, dtype=torch.int64, device=device)
+    for start in range(0, tiles, _PACK_CHUNK_ROWS):
+        stop = min(start + _PACK_CHUNK_ROWS, tiles)
+        count = stop - start
+        fields = suffixes[start:stop].to(torch.int64)
+        fields.bitwise_and_(mask)
+        bits = (fields.unsqueeze(-1) >> bit_shifts) & 1
+        del fields
+        words = bits.reshape(count, 2 * kv, 32)
+        del bits
+        words.mul_(word_weights)
+        words = words.sum(-1)
+        low = (words & 0xFFFF).to(torch.int16)
+        high = (words >> 16).to(torch.int16)
+        # The int16 stream is the little-endian half-word view of the 32-bit
+        # words, which is what ``unpack_q4nx_states`` and the native kernels
+        # read back.
+        out[start:stop].copy_(torch.stack((low, high), dim=-1).reshape(count, 4 * kv))
+    return out
 
 
 def _decode_cost_states(states: torch.Tensor, target: torch.Tensor, cost: torch.Tensor) -> torch.Tensor:
     """Accumulate the squared error of ``states``' four levels onto *cost*."""
 
-    product = ((states & _UINT32_MASK) * R4NX_MULTIPLIER) & _UINT32_MASK
-    total = cost
+    # Candidate states are non-negative (32 - kv)-bit windows, so the wrapped
+    # 32-bit product is identical to the masked int64 product and stays in a
+    # single bounded int32 plane.
+    product = states.to(torch.int32) * _R4NX_MULTIPLIER_I32
+    total = cost.expand(states.shape).clone()
     for byte in range(4):
-        octet = (product >> (8 * byte)) & 0xFF
-        level = torch.where(octet < 128, octet, octet - 256).to(torch.float32)
-        total = total + (level - target[..., byte]).square()
+        octet = product >> (8 * byte)
+        octet.bitwise_and_(0xFF)
+        level = octet.to(torch.uint8).view(torch.int8).to(torch.float32)
+        del octet
+        level.sub_(target[..., byte])
+        level.square_()
+        total.add_(level)
+        del level
     return total
 
 
@@ -269,7 +326,7 @@ def encode_r4nx_states(
 
     device = weights.device
     tiles = weights.shape[0]
-    fields = torch.arange(suffix_count, dtype=torch.int64, device=device)
+    fields = torch.arange(suffix_count, dtype=torch.int32, device=device)
     out_values = torch.empty((tiles, R4NX_TILE_WEIGHTS), dtype=torch.float32, device=device)
     out_suffixes = torch.empty((tiles, R4NX_STEPS), dtype=torch.int64, device=device)
     if tiles == 0:
@@ -278,13 +335,16 @@ def encode_r4nx_states(
     # Work in codebook units, like the native Q4NX kernel (input / ALPHA).
     targets = (weights / R4NX_ALPHA).reshape(tiles, R4NX_STEPS, 4)
     key_limit = (1 << state_bits) - 1
-    chunk = max(1, min(int(tile_chunk), tiles))
+    # Keep the live candidate plane bounded regardless of tile count and rate.
+    per_tile_states = max(1, beam * suffix_count)
+    budget_chunk = max(1, _VITERBI_STATE_BUDGET // per_tile_states)
+    chunk = max(1, min(int(tile_chunk), tiles, budget_chunk))
 
     for start in range(0, tiles, chunk):
         stop = min(start + chunk, tiles)
         target = targets[start:stop]
         count = stop - start
-        prefixes = torch.zeros((count, 1), dtype=torch.int64, device=device)
+        prefixes = torch.zeros((count, 1), dtype=torch.int32, device=device)
         costs = torch.zeros((count, 1), dtype=torch.float32, device=device)
         history_keys: list[torch.Tensor] = []
         history_classes: list[torch.Tensor] = []
@@ -301,20 +361,28 @@ def encode_r4nx_states(
             # A non-negative float32 bit pattern sorts like the value, so a
             # single int64 key keeps (cost, state) ordered and breaks ties by
             # the smallest state.
-            cost_bits = cost.reshape(count, -1).view(torch.int32).to(torch.int64) << state_bits
-            keys = cost_bits | states.reshape(count, -1)
-            next_prefix = states.reshape(count, -1) & prefix_mask
+            cost_bits = cost.reshape(count, -1).view(torch.int32).to(torch.int64)
+            del cost
+            cost_bits.mul_(1 << state_bits)
+            # The shifted cost leaves the low state_bits zero, so adding the
+            # non-negative state is the same as bitwise OR.
+            cost_bits.add_(states.reshape(count, -1))
+            # The key's low bits are the state; masking them recovers the
+            # successor overlap prefix without a second state-sized plane.
+            next_prefix = cost_bits.bitwise_and(prefix_mask)
+            del states
             best = torch.full(
                 (count, class_count),
                 (0x7F7FFFFF << state_bits) | key_limit,
                 dtype=torch.int64,
                 device=device,
             )
-            best.scatter_reduce_(1, next_prefix, keys, reduce="amin", include_self=True)
+            best.scatter_reduce_(1, next_prefix, cost_bits, reduce="amin", include_self=True)
+            del next_prefix, cost_bits
             keep = min(beam, class_count)
             best_keys, best_classes = torch.topk(best, keep, dim=1, largest=False)
             costs = (best_keys >> state_bits).to(torch.int32).view(torch.float32)
-            prefixes = best_classes
+            prefixes = best_classes.to(torch.int32)
             history_keys.append(best_keys)
             history_classes.append(best_classes)
 

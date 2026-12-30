@@ -405,14 +405,16 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
-from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
 from .definitions.sam import SamQModel  # noqa: E402
+from .definitions.sam2 import Sam2QModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.vitpose import VitPoseQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa: E402
@@ -428,6 +430,7 @@ from .definitions.videomae import VideoMAEQModel, videomae_definition  # noqa: E
 from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
@@ -465,13 +468,13 @@ from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
-from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
-from .definitions.hubert import HubertCTCQModel  # noqa: E402
+from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
+from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.sew import SEWCTCQModel  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
-from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
-from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.wavlm import WavLMCTCQModel, wavlm_definition  # noqa: E402
+from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa: E402
 from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
@@ -499,7 +502,11 @@ from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
+from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
+from .definitions.pp_doclayout_v4 import PPDocLayoutV4QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
+from .definitions.owlvit import OwlViTQModel  # noqa: E402
+from .definitions.owlv2 import Owlv2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.deimv2 import Deimv2QModel  # noqa: E402
@@ -594,6 +601,7 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "audio-spectrogram-transformer": ASTQModel,
+    "swin2sr": Swin2SRQModel,
     "swinv2": Swinv2QModel,
     "focalnet": FocalNetQModel,
     "convnext": ConvNextQModel,
@@ -603,6 +611,7 @@ MODEL_MAP = {
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "sam": SamQModel,
+    "sam2_video": Sam2QModel,
     "vitmatte": VitMatteQModel,
     "vitpose": VitPoseQModel,
     "mobilevit": MobileViTQModel,
@@ -618,6 +627,7 @@ MODEL_MAP = {
     "vivit": VivitQModel,
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
+    "clipseg": CLIPSegQModel,
     "vit": ViTQModel,
     "ijepa": IJepaQModel,
     "vit_msn": ViTMSNQModel,
@@ -664,7 +674,11 @@ MODEL_MAP = {
     "detr": DetrQModel,
     "rt_detr": RTDetrQModel,
     "pp_doclayout_v2": PPDocLayoutV2QModel,
+    "pp_doclayout_v3": PPDocLayoutV3QModel,
+    "pp_doclayout_v4": PPDocLayoutV4QModel,
     "rt_detr_v2": RTDetrV2QModel,
+    "owlvit": OwlViTQModel,
+    "owlv2": Owlv2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
     "deimv2": Deimv2QModel,
@@ -1093,6 +1107,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.RECAST,
     METHOD.AFFINEQUANT,
     METHOD.GPTVQ,
+    METHOD.SPQR,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,
@@ -1295,6 +1310,8 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "hiera":
+        return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin":
         return swin_definition(getattr(config, "architectures", None))
 
@@ -1303,6 +1320,11 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
+
+    if model_type == "hubert":
+        return hubert_definition(getattr(config, "architectures", None))
+    if model_type == "wav2vec2":
+        return wav2vec2_definition(getattr(config, "architectures", None))
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
@@ -1316,6 +1338,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
+    if model_type == "unispeech-sat":
+        return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
         return dpt_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
@@ -1329,6 +1353,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "marian":
         return marian_definition(getattr(config, "architectures", None))
 
+    if model_type == "wavlm":
+        return wavlm_definition(getattr(config, "architectures", None))
     if model_type == "whisper":
         return whisper_definition(getattr(config, "architectures", None))
 
@@ -1833,7 +1859,7 @@ class GPTQModel:
             sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
             flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
             for module in model.modules():
-                if hasattr(module, "num_key_value_groups"):
+                if hasattr(module, "kv_groups"):
                     module._sdpa_force_gqa = sdpa_force_gqa
                 if hasattr(module, "config"):
                     module._flash_attention_deterministic = flash_attention_deterministic

@@ -150,46 +150,45 @@ class IQuestQ1Attn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.kv_heads = config.kv_heads
         self.head_dim = config.head_dim
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.scaling = (
             float(config.softmax_scale)
             if config.softmax_scale is not None
             else float(self.head_dim) ** -0.5
         )
         self.q = nn.Linear(
-            config.hidden_size, self.num_heads * self.head_dim, bias=False
+            config.hidden_size, self.attn_heads * self.head_dim, bias=False
         )
         self.k = nn.Linear(
             config.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=False,
         )
         self.v = nn.Linear(
             config.hidden_size,
-            self.num_key_value_heads * self.head_dim,
+            self.kv_heads * self.head_dim,
             bias=False,
         )
         self.out = nn.Linear(
-            self.num_heads * self.head_dim, config.hidden_size, bias=False
+            self.attn_heads * self.head_dim, config.hidden_size, bias=False
         )
         self.q_norm = IQuestQ1RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = IQuestQ1RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         if config.enable_sink_attention:
             self.sink_key = nn.Parameter(
-                torch.empty(self.num_key_value_heads, self.head_dim)
+                torch.empty(self.kv_heads, self.head_dim)
             )
         else:
             self.sink_key = None
 
     def _head_sink(self) -> torch.Tensor:
-        groups = self.num_heads // self.num_key_value_heads
         head_ids = torch.arange(
-            self.num_heads, device=self.sink_key.device, dtype=torch.long
+            self.attn_heads, device=self.sink_key.device, dtype=torch.long
         )
-        return self.sink_key[head_ids // groups]
+        return self.sink_key[head_ids // self.kv_groups]
 
     def forward(
         self,
@@ -206,13 +205,13 @@ class IQuestQ1Attn(nn.Module):
         position_ids = position_ids.to(hidden_states.device)
 
         q_pre = self.q(hidden_states).view(
-            batch, seq_len, self.num_heads, self.head_dim
+            batch, seq_len, self.attn_heads, self.head_dim
         )
         k_pre = self.k(hidden_states).view(
-            batch, seq_len, self.num_key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         v_pre = self.v(hidden_states).view(
-            batch, seq_len, self.num_key_value_heads, self.head_dim
+            batch, seq_len, self.kv_heads, self.head_dim
         )
         _put_diag(diagnostics, prefix + "q_pre", q_pre)
         _put_diag(diagnostics, prefix + "k_pre", k_pre)
@@ -286,15 +285,15 @@ class IQuestQ1Attn(nn.Module):
                 q, k, v, position_ids, key_positions, attention_mask,
                 window=self.window, scale=self.scaling, sink_key=self.sink_key,
             )
-            context = context.transpose(1, 2).reshape(batch, seq_len, self.num_heads * self.head_dim)
+            context = context.transpose(1, 2).reshape(batch, seq_len, self.attn_heads * self.head_dim)
             return self.out(context), None
 
         keys = key_positions.shape[-1]
         mask = prepare_attn_mask(
-            attention_mask, batch, self.num_heads, seq_len, keys, q.device
+            attention_mask, batch, self.attn_heads, seq_len, keys, q.device
         )
         allowed = attn_visibility(position_ids, key_positions, self.window, mask).expand(
-            batch, self.num_heads, seq_len, keys
+            batch, self.attn_heads, seq_len, keys
         )
         _put_diag(
             diagnostics,
@@ -302,8 +301,8 @@ class IQuestQ1Attn(nn.Module):
             allowed.permute(0, 2, 1, 3),
         )
 
-        key_states = repeat_kv(k, self.num_key_value_groups)
-        value_states = repeat_kv(v, self.num_key_value_groups)
+        key_states = repeat_kv(k, self.kv_groups)
+        value_states = repeat_kv(v, self.kv_groups)
         qf = q.float()
         kf = key_states.float()
         vf = value_states.float()
@@ -367,7 +366,7 @@ class IQuestQ1Attn(nn.Module):
             pre_context_reconstructed_fp32 * phi.unsqueeze(-1)
         )
         context = context_fp32.to(v_pre.dtype).transpose(1, 2).reshape(
-            batch, seq_len, self.num_heads * self.head_dim
+            batch, seq_len, self.attn_heads * self.head_dim
         )
         raw_output = context
         output = self.out(context)
@@ -888,7 +887,7 @@ class IQuestQ1Model(NativeModelBase):
 
         past_length = int(cache.get_seq_length(0)) if cache is not None else 0
         validate_attn_mask(
-            attention_mask, batch_size, self.config.attention_heads, seq_len, past_length + seq_len
+            attention_mask, batch_size, self.config.attn_heads, seq_len, past_length + seq_len
         )
 
         if position_ids is None:
@@ -995,7 +994,7 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
         super().__init__(config)
         self.gradient_checkpointing = False
         self.model = IQuestQ1Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = IQuestQ1LMHead(config)
         describe_text_model(self)
         self.post_init()

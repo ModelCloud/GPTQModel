@@ -92,7 +92,7 @@ sequenceDiagram
 
 | Path | Before | Current |
 | --- | --- | --- |
-| GGUF Triton | `_launch` / `_launch_with_meta` and the cast/restore launches had no device guard. | `gguf_triton.py:1004`, `gguf_triton.py:1027`, and the two `forward` launches enter `torch.cuda.device(x.device)`. |
+| GGUF Triton | Matmul and cast launches lacked device guards. | In `gguf_triton.py`, `_launch` and `_launch_with_meta` select the input device. `_bias_epilogue` selects the output device. |
 | ggml current device | A forward on `cuda:1` left `torch.cuda.current_device()` at 1. | `gguf_cpp.py:799` saves and restores the current device. |
 | ggml stream order | The input copy could read memory before the caller's stream produced it. | `gguf_cpp.py:708` synchronizes the caller's stream before the copy. |
 
@@ -115,13 +115,13 @@ flowchart LR
 | Site | Before | Current |
 | --- | --- | --- |
 | QQQ `cutlass_qqq_quantize` | `X + row * K` | `gptqmodel_ext/qqq/activation.cu` widens the row before multiplication. |
-| W4A `_token_fp8_quant` | `X + row * K` | `w4a_triton.py` casts the row. |
-| W4A `_grouped_fp8_gemm` | int32 row offsets | `w4a_triton.py` uses a 64-bit row index. |
-| GGUF cast kernel | `row * K` | `gguf_triton.py:52` casts the row. |
+| W4A `cutlass_w4a_quantize` | `X + row * K` | `gptqmodel_ext/qqq/activation.cu` widens the row before multiplication. |
+| W4A `_grouped_fp8_gemm` | int32 row offsets | `grouped.cu` uses a 64-bit row index. |
+| GGUF bias repair | `row * N` | The repair kernels in `gguf_triton.py` widen both the row and output width to 64 bits before multiplication. |
 | GGUF Q4_K/Q6_K fused matmuls | `offs_m * stride_xm` | `gguf_triton.py:416` and siblings cast `offs_m`. |
-| NVFP4 pack/decode | int32 row and element offsets | `w4a_nvfp4_triton.py` casts them. |
+| NVFP4 pack/decode | int32 row and element offsets | `gptqmodel_ext/fp8/nvfp4_pack.cu` and `gptqmodel_ext/fp8/nvfp4.cu` widen row addresses. |
 | EXL3 Hadamard | `gridDim.y * 128 * blockIdx.x` in unsigned 32-bit | `hadamard.cu` uses `size_t`. |
-| BitsAndBytes 4-bit fused GEMM | int32 `rows * K` and `rows * N` | `bitsandbytes_triton.py` casts the activation and output row offsets. |
+| BitsAndBytes 4-bit fused GEMM | int32 `rows * K` and `rows * N`; strided operands copied | `bitsandbytes_triton.py` casts the activation and output row offsets and passes activation, packed-weight, codebook, scale and bias strides directly. |
 
 Two launch limits are handled separately. `launch_linear_f32` and
 `launch_linear_fused` in `tt_blockfloat_cuda.cu` map rows to `gridDim.y`, which
@@ -174,8 +174,8 @@ flowchart TD
 | Kernel | Before | Current |
 | --- | --- | --- |
 | GGUF wide-output restore | `N` and `ELEMENTS` constexpr | runtime ints with `do_not_specialize` (`gguf_triton.py:68`) |
-| W4A `_grouped_fp8_gemm` | `M` constexpr | runtime `M` with `do_not_specialize` (`w4a_triton.py`) |
-| NVFP4 pack/decode/accumulate | `M` and `PADDED_M` constexpr | runtime ints with `do_not_specialize` (`w4a_nvfp4_triton.py`) |
+| W4A `_grouped_fp8_gemm` | `M` constexpr | runtime row count in `grouped.cu` |
+| NVFP4 pack/decode/accumulate | `M` and `PADDED_M` constexpr | runtime integers in native CUDA pack, decode and accumulation |
 
 ## Contracts for new kernels
 

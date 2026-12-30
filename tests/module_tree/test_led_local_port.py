@@ -104,7 +104,7 @@ def test_released_led_checkpoint_inventory_and_module_plan():
 
 def test_sparse_attention_obeys_global_and_local_visibility():
     torch.manual_seed(17)
-    attention = LEDForConditionalGeneration(tiny_config()).eval().get_encoder().layers[1].self_attn
+    attn = LEDForConditionalGeneration(tiny_config()).eval().get_encoder().layers[1].self_attn
     hidden = torch.randn(3, 13, 32)
     keep = torch.tensor([[1] * 12 + [0], [1] * 7 + [0] * 6, [0] * 13], dtype=torch.bool)
     global_keep = torch.zeros_like(keep)
@@ -114,22 +114,22 @@ def test_sparse_attention_obeys_global_and_local_visibility():
     assert type(transported) is LEDAttnMask
     assert transported.global_indices.device.type == transported.slots.device.type == "meta"
 
-    actual, local_weights, global_weights = attention(hidden, mask, output_attentions=True)
+    actual, local_weights, global_weights = attn(hidden, mask, output_attentions=True)
     expected = torch.zeros_like(hidden)
-    width = attention.head_dim
+    width = attn.head_dim
 
     def heads(linear, value):
-        return linear(value).reshape(-1, attention.attention_heads, width)
+        return linear(value).reshape(-1, attn.attn_heads, width)
 
     for row in range(hidden.size(0)):
         for i in range(hidden.size(1)):
             if not keep[row, i]:
                 continue
             if global_keep[row, i]:
-                q, k, v = attention.q_global, attention.k_global, attention.v_global
+                q, k, v = attn.q_global, attn.k_global, attn.v_global
                 selected = keep[row]
             else:
-                q, k, v = attention.q, attention.k, attention.v
+                q, k, v = attn.q, attn.k, attn.v
                 neighborhood = (torch.arange(hidden.size(1)) - i).abs() <= 4
                 selected = keep[row] & (neighborhood | global_keep[row])
             query = heads(q, hidden[row, i])
@@ -137,7 +137,7 @@ def test_sparse_attention_obeys_global_and_local_visibility():
             values = heads(v, hidden[row, selected])
             scores = torch.einsum("qhd,khd->qhk", query, keys) / width ** 0.5
             expected[row, i] = torch.einsum("qhk,khd->qhd", scores.softmax(-1), values).flatten()
-    torch.testing.assert_close(actual, attention.out(expected), atol=3e-7, rtol=0)
+    torch.testing.assert_close(actual, attn.out(expected), atol=3e-7, rtol=0)
     assert local_weights.shape == (3, 4, 13, 11)
     assert global_weights.shape == (3, 4, 16, 2)
     assert not local_weights[0, :, [1, 10]].count_nonzero()

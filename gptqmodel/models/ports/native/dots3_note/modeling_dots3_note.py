@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -71,7 +71,7 @@ class Dots3NoteTextAttn(mla.DeepseekV3Attn):
         self.q_a_layernorm = self.norm_class(self.q_lora_rank, config.rms_norm_eps)
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank, config.rms_norm_eps)
         self.k_rope_only_layernorm = self.norm_class(self.qk_rope_head_dim, config.rms_norm_eps)
-        self.g_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+        self.g_proj = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         self.has_indexer = self.layer_type == "indexed_attention"
         if self.has_indexer:
             self.indexer = Dots3NoteTextIndexer(per_layer, layer_idx)
@@ -82,7 +82,7 @@ class Dots3NoteTextAttn(mla.DeepseekV3Attn):
         latent = self.q_a_layernorm(self.q_a_proj(hidden_states)) * (self.config.hidden_size / self.q_lora_rank) ** 0.5
         q = self.q_b_proj(latent)
         q0, qr = (
-            q.reshape(b, s, self.num_heads, -1)
+            q.reshape(b, s, self.attn_heads, -1)
             .transpose(1, 2)
             .split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         )
@@ -96,7 +96,7 @@ class Dots3NoteTextAttn(mla.DeepseekV3Attn):
         mask = attention_mask[self.layer_type] if isinstance(attention_mask, dict) else attention_mask
         if self.has_indexer:
             mask = self.indexed_mask(hidden_states, latent, rotary, mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             query,
@@ -258,7 +258,7 @@ class Dots3NoteAudioAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.head_dim
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
@@ -275,7 +275,7 @@ class Dots3NoteAudioAttn(nn.Module):
         qr, kr = mla.apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
         q = torch.cat((qr, q[..., width:]), -1)
         k = torch.cat((kr, k[..., width:]), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             q,
@@ -384,7 +384,7 @@ class Dots3NoteVisionRotaryEmbedding(nn.Module):
 
     @staticmethod
     def compute_axial_rope_parameters(config, **kwargs):
-        width = config.hidden_size // config.attention_heads // 2
+        width = config.hidden_size // config.attn_heads // 2
         freq = 1.0 / (config.rope_parameters["rope_theta"] ** (torch.arange(0, width, 2).float() / width))
         return freq, 1.0
 
@@ -398,23 +398,23 @@ class Dots3NoteVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=config.attention_bias)
         self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.q_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Dots3NoteRMSNorm(self.head_dim, config.rms_norm_eps)
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
-        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
+        q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.head_dim).unbind(1)
         q, k = self.q_norm(q), self.k_norm(k)
         q, k = mla.apply_rotary_pos_emb(q, k, *position_embeddings, unsqueeze_dim=1)
         streams = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff())
         same = streams[:, None] == streams
         mask = q.new_zeros((1, 1, len(q), len(q))).masked_fill(~same, torch.finfo(q.dtype).min)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, _ = attend(
             self,
             *(t.transpose(0, 1)[None] for t in (q, k, v)),

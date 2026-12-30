@@ -50,8 +50,8 @@ flowchart TD
     B --> C{"_block_decode_eligible<br/>fused=True"}
     C -- "block payload, rows <= fused limit" --> D["_forward_block_gemv<br/>scale inside the K loop"]
     C -- "no" --> E{"_block_decode_eligible<br/>fused=False"}
-    E -- "block payload" --> F["_forward_block_decode<br/>one pass, codes and scale to activation dtype"]
-    F --> G["matmul_fp32_reduce"]
+    E -- "block payload" --> F["_forward_block_decode<br/>one pass per bounded output-column panel"]
+    F --> G["matmul_fp32_reduce per panel<br/>write out[:, start:stop]"]
     E -- "no" --> H["_lean_epilogue_eligible"]
     H -- "row/tensor" --> I["_forward_lean_scaled_matmul"]
     H -- "no" --> J["portable dequantize_weight"]
@@ -64,7 +64,7 @@ flowchart TD
 | Path | Weight traffic per forward | Enabled when |
 | --- | --- | --- |
 | `_forward_block_gemv` (`gptqmodel/utils/fp8_block_triton.py`) | reads the 1 B/element payload once; no decoded temporary | block payload, `float8_e4m3fn`/`float8_e5m2`, CUDA, a target that can lower that FP8 operand, FP16/BF16 activations, exact divisible 128-wide column blocks, decoded weights within the activation dtype's finite range, no autocast or autograd graph, row count at or below the measured fused limit |
-| `_forward_block_decode` | reads 1 B/element, writes the activation dtype once | the same payload conditions without the fused kernel's row/GEMM/grad limits, a decoded weight that narrows into the activation dtype without overflow, and autocast disabled |
+| `_forward_block_decode` | reads 1 B/element once per bounded output-column panel; holds one decoded panel and its FP32 product | exactly divisible NVIDIA payloads with native CUDA support, decoded weights within range, autocast disabled |
 | `_forward_lean_scaled_matmul` | reads 1 B/element, no decoded temporary | row/tensor scales (unchanged, #5146) |
 | portable decode | the two-pass cast and scale | every payload the predicates above reject: E8M0, AMD `fnuz` formats, padded/cropped block scales, non-CUDA, ROCm, an FP8 operand the target cannot lower, `torch.compile`/`export`, autocast, non-contiguous activations |
 
@@ -78,27 +78,77 @@ kernel. The two thresholds are measured, not tuned per call:
 | `out_features < 2048` | M = 64 |
 | `out_features >= 2048` | M = 192 |
 
+## Bounded single-pass decode panels
+
+The single-pass decode used to materialise the whole `[N, K]` activation-dtype
+weight and hold the whole `[M, N]` FP32 product beside it.  Output columns are
+independent in the reduction, so `_forward_block_decode` now decodes and GEMMs
+block-row-aligned output-column panels under an 80 MiB combined decoded-panel
+plus FP32-product budget.  `_block_decode_tile_columns` prefers the measured
+widths (`5120`, `4096`, `2048` down to `128`) and falls back to a block-aligned
+width for unusual block rows.  When the whole weight fits the budget, the
+original single-GEMM path runs unchanged.  Each panel's decoded weight is
+released after its GEMM and repair, and the output is filled in place; a
+differentiable call concatenates the panel results so autograd still covers
+every column.
+
+The old/new flow, measured before/after table, and CUDA-graph/determinism notes
+live in [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling).
+
+| Single-pass decode | Contract |
+| --- | --- |
+| Operation | Decode one block-scale FP8 weight panel to the activation dtype and compute its FP32-reduced GEMM (plus bias), repeating over output columns. |
+| Regimes | Outside the fused product: M above the fused limit (64 for `N < 2048`, 192 otherwise), or a payload the fused gate declines; small-M decode is covered by the fused GEMV and the portable fallback. |
+| Dispatch domain | Exact divisible block payloads with native CUDA support and an activation dtype in `{float16, bfloat16, float32}`.  The panel width is chosen by `_block_decode_tile_columns`; a non-tileable bias (more than one leading axis) keeps the full-width path.  Rejected payloads keep the portable decode. |
+| Layouts | Weight is `[out, in]` FP8; the scale grid is `[out / block_rows, in / block_cols]`.  Each panel slices the weight rows and the corresponding scale rows, preserving the exact block layout.  Output is contiguous `[M, out]` in the activation dtype. |
+| Numerics | Same arithmetic as the full-weight path: the native decoder multiplies or divides each FP8 code by its FP32 block scale and rounds once into the activation dtype; the shared FP32-reduced GEMM adds bias before one output rounding.  Panel splitting changes only the GEMM tile shape and therefore the reduction order. |
+| Determinism | The tile width depends only on shape, dtype and block rows, never on tensor values.  A shape uses one deterministic panel width and reduction order; BF16 outputs can differ from the full-width path by at most one BF16 ULP, with unchanged FP64-oracle error. |
+| Arch coverage | Same as the native block decoder: NVIDIA SM89+ for E4M3, SM80+ for E5M2; validated on RTX 4090 (SM89) and RTX 5090 (SM120).  ROCm keeps the portable decode. |
+| Resources | At most 80 MiB of decoded panel plus FP32 product (subject to one block-row minimum), plus the output tensor.  No persistent decoded weight or panel is retained.  Native decoder uses 128 threads per block and no shared memory. |
+| Runtime contract | No host sync or data-dependent branch; supports explicit CUDA-graph capture when the plan is warmed.  `torch.compile`/`export` keep the Torch decode; autocast keeps the wide path. |
+| Selectability | n/a; internal single-pass path selected by `_block_decode_eligible(fused=False)`.  The fused product remains selectable through the row threshold and payload gate. |
+
 ## Device and format qualification
 
-The operand type a block kernel declares is a property of the payload's FP8
-format, and Triton's CUDA backend only adds `fp8e4nv` -- the type behind
-`torch.float8_e4m3fn` -- to a target's supported operands at SM 8.9 and later.
-`float8_e5m2` lowers to `fp8e5`, which every target supports. Before #5400 the
-gate qualified the environment (CUDA, not ROCm) but not the concrete device
-and format, so an Ampere target selected a kernel that raised
-`ValueError: type fp8e4nv not supported in this architecture` inside the
-layer's forward.
+The former single-pass decode used a Triton tile for every supported payload.
+The CUDA decoder in `gptqmodel_ext/fp8/block_decode.cu` now handles the weight
+conversion independently of the fused W8A16 kernel.
 
 ```mermaid
 flowchart TD
-    A["block payload<br/>exact divisible layout"] --> B{"triton_fp8_available<br/>CUDA, not ROCm"}
-    B -- "no" --> P["portable two-pass decode"]
-    B -- "yes" --> C{"triton_fp8_supports_format<br/>format vs compute capability"}
-    C -- "no: e4m3fn below SM 8.9" --> P
-    C -- "yes" --> D["_forward_block_gemv<br/>or _forward_block_decode"]
-    classDef fallback fill:#fdd,stroke:#c00,color:#000
-    class P fallback
+    A["Divisible block payload on NVIDIA"] --> B{"Eligible for fused Triton GEMV?"}
+    B -- "yes" --> F["Fused product"]
+    B -- "no" --> C{"Native format and CUDA bindings available?"}
+    C -- "no" --> P["Portable decode"]
+    C -- "yes" --> E["Native block decode and FP32-reduced GEMM"]
 ```
+
+| Native block decoder | Contract |
+| --- | --- |
+| Operation | Multiply or divide each FP8 code by its FP32 block scale. Bias belongs to the downstream GEMM. |
+| Regimes | Any activation batch, including decode and prefill, outside the fused product. Positive block dimensions must divide both weight axes. Each axis is below 2³¹. |
+| Dispatch | NVIDIA SM89+ for E4M3 and SM80+ for E5M2 with CUDA Python bindings and NVRTC. FP16, BF16 and FP32 work without Triton. |
+| Layout | Strided codes and scales, exact scale grid, contiguous output. Each thread writes 16 bytes when the block width and alignment permit, otherwise one scalar. Offsets use 64-bit arithmetic. |
+| Numerics | FP32 multiplication or round-to-nearest division, then one cast to FP16, BF16 or FP32. Deterministic and free of atomics. Compare against Torch FP32 elementwise scaling. |
+| Resources and runtime | 128 threads per block, no shared memory, no persistent decoded weights. Use the current stream on the payload device. Warm before graph capture. Traces use Torch. |
+| Validation | NVIDIA GB10, 36 alternating comparisons against the prior Triton decoder. Both FP8 formats, all three outputs, both scale conventions and weight shapes 512 × 512, 4096 × 4096 and 14336 × 4096 matched Torch exactly. |
+
+The alternating-order `scripts/bench_ab.py` harness measured a 3% A/A noise
+floor. CUDA had a lower median in all 36 isolated decode comparisons. One
+512 × 512 BF16 case initially fell within noise and cleared the measured
+noise floor in a longer run. For the single-pass FP16 decode followed by
+GEMM, a 4096 × 4096 projection measured as follows on GB10. These calls
+forced `_forward_block_decode` so the comparison excludes the optional fused
+small-batch path.
+
+| Activation rows | Triton decode + GEMM | CUDA decode + GEMM | Measured noise floor |
+| --- | ---: | ---: | ---: |
+| 1 | 395.4 µs | 363.2 µs | 3.0% |
+| 16 | 429.4 µs | 383.5 µs | 3.0% |
+| 512 | 617.5 µs | 584.8 µs | 3.0% |
+
+The fused GEMV uses Triton's own architecture gates. Its E4M3 operand also
+requires SM89 or newer (#5400).
 
 | Decision input | Before #5400 | After #5400 |
 | --- | --- | --- |
@@ -109,7 +159,7 @@ flowchart TD
 
 The capability is read with `torch.cuda.get_device_capability(device)` for the
 ordinal that owns the payload, inside the payload-derived decode plan, so it is
-resolved once per payload and shares that plan's cache invalidation.
+cached with the plan. The native launcher checks its inputs independently.
 
 ## Failures and fallbacks
 
@@ -143,13 +193,22 @@ resolved once per payload and shares that plan's cache invalidation.
 | `tests/kernels/test_fp8_block_decode_5318.py::test_block_decode_matches_oracle_and_avoids_the_two_pass_cast` | The forward runs no full-weight in-place scale, and its output matches an independent FP64 oracle for FP16/BF16, biased and bias-free, M in 1/3/16/64/128; fails on the pre-fix tree with `forward ran a full-weight in-place scale: ['div_']` |
 | `...::test_block_decode_and_portable_decode_agree` | The accelerated and portable block decodes agree within the activation dtype's rounding limit |
 | `...::test_block_decode_keeps_no_decoded_weight_after_forward` | The single-pass temporary is released before the forward returns and is not retained on the module |
-| `...::test_block_decode_declines_unsupported_payloads` | Non-Triton devices, padded block scales, non-contiguous activations and row/tensor payloads keep the portable decode |
-| `...::test_block_decode_tiles_are_the_measured_ones` | The launch tiles are the measured ones |
+| `...::test_block_decode_declines_unsupported_payloads` | Unavailable CUDA bindings, padded block scales, non-contiguous activations and row/tensor payloads keep the portable decode |
+| `...::test_block_decode_tiles_are_the_measured_ones` | The fused GEMV launch tiles are the measured ones |
 | `...::test_block_decode_keeps_an_out_of_fp16_range_payload_finite` | A decoded weight of 65536 (both scale conventions) stays finite and exact in FP16/BF16/FP32; the FP16 payload leaves the single-pass decode, BF16/FP32 keep it; fails on the pre-fix tree with `non-finite output for torch.float16: tensor([[nan, ...]])` |
 | `...::test_block_decode_range_gate_keeps_the_in_range_fast_path` | The range gate does not move an in-range payload off the fused product: one fused launch, no single-pass decode |
 | `...::test_block_dispatch_skips_an_operand_the_device_cannot_lower` | An SM 8.0 capability keeps the block forward on the portable path and returns the reference value, while the same payload still takes the fused product at the host's real capability; fails on the pre-fix tree with `ValueError: type fp8e4nv not supported in this architecture` |
 | `tests/test_fp8.py::test_block_triton_operand_capability_table` | `float8_e4m3fn` needs SM 8.9+, `float8_e5m2` needs no minimum, and a format outside the table is never a Triton operand |
 | `tests/kernels/test_fp8_kernel.py`, `tests/test_fp8_dequant_inplace.py`, `tests/test_fp8_packed_weight_lifecycle.py`, `tests/test_rocm_fp8_gating.py` | Existing FP8 forward, decode arithmetic, storage lifecycle and ROCm gating behaviour |
+| `tests/kernels/test_fp8_block_decode_tile_scratch.py::test_fp8_block_decode_tile_policy_keeps_block_aligned_budgeted_panels` | The 80 MiB panel policy selects the measured widths, keeps widths block-aligned, and falls back for unusual block rows; fails on the pre-change tree where the helper does not exist |
+| `...::test_fp8_block_decode_tiled_path_bounds_peak_scratch` | An 8192 x 4096 BF16 block layer at M=1024 splits into bounded panels, keeps bitwise parity with the same-commit full-width path, and cuts peak transient allocation by more than 16 MiB |
+| `...::test_fp8_block_decode_tiled_path_matches_fp64_oracle` | FP16/BF16, inverse/multiplier semantics, biased and bias-free tiled outputs match an independent FP64 decode-then-matmul oracle within the activation-dtype rounding limit |
+| `...::test_fp8_block_decode_tiled_w8a8_bounds_scratch_and_matches_oracle` | An 8192 x 4096 W8A8 per-token block fallback at M=128 uses bounded panels, matches an FP64 oracle, and lowers peak transient memory by more than 16 MiB |
+| `...::test_fp8_block_decode_tiled_bf16_repairs_each_panel` | Each BF16 output panel runs the nonfinite repair on its own decoded panel and bias slice, matching the exact expected result |
+| `...::test_fp8_block_decode_tiled_path_is_cuda_graph_capturable` | Tiled eager and captured/replayed outputs stay bitwise equal before and after changing the static input |
+| `...::test_fp8_block_decode_keeps_no_tiled_panel_after_forward` | Every decoded panel is released before the forward returns; no decoded tensor is retained on the module |
+| `...::test_fp8_block_tiled_grad_path_matches_full_panel` | The differentiable tiled branch matches the full-panel output, input gradient and bias gradient on a fixed fixture |
+| `scripts/bench_fp8_block_scratch.py` | Interleaved same-commit full-panel vs tiled A/B for small-M decode and large-M prefill shapes, reporting peak memory and latency |
 
 Measured on sm_89 (torch 2.15.0+cu132, Triton 3.9) with an L2 flush before each
 timed call, batch-1 decode:
@@ -168,24 +227,34 @@ Introduced for issue #5318.
 A finite BF16 activation multiplied by a finite decoded BF16 weight can
 overflow the FP32 accumulator. When the products should cancel, the visible
 output can still be finite. The fused W8A16 path detects nonfinite reductions
-inside the launch. The single-pass decode route releases the temporary
-decoded weight after GEMM and checks the result in a separate device launch.
-The correction recomputes from the original FP8 codes and per-block scales,
-holds the affected reductions and bias in FP64, and rounds once into the
-BF16 output. It can run on the live values during CUDA graph replay.
+inside the launch and revisits them from the packed FP8 codes.
+
+For BF16 inference with single-pass decode, `gptqmodel_ext/fp8/block_repair.cu`
+reuses the GEMM's temporary decoded weight. The CUDA kernel scans eight
+aligned BF16 outputs per thread or one for scalar and strided layouts. It
+recomputes only nonfinite elements in FP64, adds bias, and rounds once to
+BF16. The temporary is released after repair. Both paths inspect live values
+during CUDA graph replay.
 
 ```mermaid
 flowchart TD
-    A["TorchFP8Linear BF16 forward"] --> B{"Fused geometry?"}
-    B -->|Yes| C["fp8_block_gemv accumulates FP32"]
-    B -->|No| D["fp8_block_decode and FP32 GEMM"]
-    D --> E["Release decoded scratch"]
-    C --> F{"Nonfinite tile results?"}
+    A["BF16 inference"] --> B{"Fused geometry and Triton available?"}
+    B -->|Yes| C["Fused product checks FP32 reductions"]
+    B -->|No| D["CUDA decode and GEMM"]
+    D --> E["CUDA scans BF16 results"]
+    C --> F{"Nonfinite results?"}
     E --> F
     F -->|No| G["Return existing result"]
-    F -->|Yes| H["Recompute affected results in FP64 from packed weights"]
-    H --> I["Add bias and round once to BF16"]
+    F -->|Yes| H["Recompute affected reductions and bias in FP64"]
+    H --> I["Round once to BF16"]
 ```
+
+On GB10, isolated repair calls including launch overhead were 1.27×–1.28×
+faster than the previous Triton repair for finite outputs and 1.14×–9.79×
+faster with one infinity. The alternating benchmark used eight rounds of
+16 calls with no bias, a 3% noise floor, and E4M3 weights with 128 × 128
+blocks. Shapes were M = 1, 4, 16, 128 and 1024 with K = N = 4096, plus
+M = 1 with (K, N) = (512, 512) and (4096, 14336).
 
 ### MiMo-V2 source keys during calibration replay
 

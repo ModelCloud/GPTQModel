@@ -52,7 +52,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
         ):
             raise ValueError("StandaloneDream requires full bidirectional text attention")
         width = _positive_int(config.get("hidden_size"), "hidden_size")
-        heads = _positive_int(config.get("attention_heads"), "attention_heads")
+        heads = _positive_int(config.get("attn_heads"), "attn_heads")
         expected_dim = width // heads
         if width % heads or config.get("head_dim", expected_dim) != expected_dim:
             raise ValueError("Dream attention head dimension must match hidden_size / num_attention_heads")
@@ -81,7 +81,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
             return mask[:, None, None, :].bool()
         if (
             not isinstance(mask, torch.Tensor) or mask.ndim != 4
-            or mask.size(0) not in (1, batch) or mask.size(1) not in (1, self.config["attention_heads"])
+            or mask.size(0) not in (1, batch) or mask.size(1) not in (1, self.config["attn_heads"])
             or mask.size(2) not in (1, length) or mask.size(3) != length
             or (mask.dtype != torch.bool and not mask.is_floating_point())
         ):

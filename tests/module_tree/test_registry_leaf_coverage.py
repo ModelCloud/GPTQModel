@@ -66,6 +66,7 @@ _DEFAULT_CONFIG_DEFINITIONS = {"kimi_linear": KimiLinearNativeQModel}
 # the released configs; layer counts are kept small and include every layer kind.
 _HYBRID_CONV_LAYERS = ["conv", "full_attention", "conv", "full_attention"]
 _ROPE_DEFAULT = {"rope_type": "default", "rope_theta": 10000.0}
+_TESTS = Path(__file__).resolve().parents[1]
 CONFIG_PAYLOADS = {
     "xlnet": {"attn_type": "uni"},
     "reformer": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0},
@@ -244,6 +245,17 @@ CONFIG_PAYLOADS = {
             "text_config": {"num_hidden_layers": 1, "shared_expert_intermediate_size": 768},
         },
     },
+    # These ports validate the released layout, so a bare `model_type` config is
+    # rejected. Use the checkpoint config their own port tests load.
+    **{model_type: json.loads((_TESTS / "fixtures" / path / "config.json").read_text()) for model_type, path in (
+        ("granite4_vision", "ports/granite4_vision"),
+        ("sam", "ports/sam"),
+        ("sam2_video", "ports/sam2_video"),
+        ("step3p7", "cleanroom/step3p7"),
+        ("vitmatte", "ports/vitmatte"),
+        ("vitpose", "ports/vitpose"),
+    )},
+    "instructblipvideo": {"video_token_index": 19},
 }
 
 
@@ -443,7 +455,7 @@ def _declared(plan: ModulePlan, path: str) -> bool:
 
     candidates = {path, canonicalize_checkpoint_key(path)}
     for candidate in tuple(candidates):
-        candidates.update(_attention_container_variants(candidate))
+        candidates.update(_attn_container_variants(candidate))
     for resolve in (attn_checkpoint_key_candidates, checkpoint_leaf_candidates,
                     moe_router_checkpoint_candidates):
         for candidate in tuple(candidates):
@@ -459,7 +471,7 @@ def _declared(plan: ModulePlan, path: str) -> bool:
     return False
 
 
-def _attention_container_variants(path: str):
+def _attn_container_variants(path: str):
     """Return the same path under every documented attention container."""
 
     containers = ("attention", "attn", "self_attention", "self_attn")

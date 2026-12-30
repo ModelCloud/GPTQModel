@@ -22,7 +22,7 @@ from gptqmodel.models.ports.jet_nemotron import (
     JetNemotronForCausalLM,
 )
 from gptqmodel.models.ports.jet_nemotron.checkpoint import release_names
-from gptqmodel.models.ports.jet_nemotron.modeling_jet_nemotron import _triton_bf16_mm
+from gptqmodel.models.ports.jet_nemotron.modeling_jet_nemotron import _bf16_state_mm
 from gptqmodel.models.ports.runtime import GenerationConfig
 
 
@@ -189,7 +189,7 @@ def test_fixture_replay_matches_all_frozen_cases():
 def test_config_release_defaults_and_validation():
     config = JetNemotronConfig()
     assert (config.vocab, config.hidden_size, config.intermediate_size) == (151936, 1536, 8960)
-    assert (config.layers_hidden, config.attention_heads, config.key_value_heads) == (28, 12, 2)
+    assert (config.layers_hidden, config.attn_heads, config.kv_heads) == (28, 12, 2)
     assert config.max_position_embeddings == 32768
     assert config.rope_parameters["rope_theta"] == 1000000.0
     assert config.layer_types == ["full_attention"] * 28
@@ -714,11 +714,11 @@ def test_chunk_state_product_preserves_gradients_after_inference():
     left = torch.randn(2, 1, 16, 24, device="cuda", requires_grad=True)
     right = torch.randn(1, 3, 24, 40, device="cuda", requires_grad=True)
     with torch.no_grad():
-        native = _triton_bf16_mm(left, right)
+        native = _bf16_state_mm(left, right)
     reference = left.bfloat16().float() @ right.bfloat16().float()
     torch.testing.assert_close(native, reference, atol=1e-5, rtol=1e-5)
     expected = torch.autograd.grad(reference.square().mean(), (left, right))
-    actual = torch.autograd.grad(_triton_bf16_mm(left, right).square().mean(), (left, right))
+    actual = torch.autograd.grad(_bf16_state_mm(left, right).square().mean(), (left, right))
     for grad, reference_grad in zip(actual, expected, strict=True):
         torch.testing.assert_close(grad, reference_grad)
 
@@ -822,3 +822,14 @@ def test_input_contract_selection_and_loss():
             ignore_index=-100,
         )
         torch.testing.assert_close(loss, expected, atol=1e-6, rtol=1e-5)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="requires CUDA")
+def test_chunk_state_product_strided_history_matches_wide_dot():
+    torch.manual_seed(61)
+    history = torch.randn((1, 8, 4, 16, 128), device="cuda")[:, :, 1]
+    state = torch.randn((1, 8, 128, 128), device="cuda")
+    expected = (history.bfloat16().double() @ state.bfloat16().double()).float()
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        actual = _bf16_state_mm(history, state)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=1e-5)

@@ -86,7 +86,7 @@ def test_plan_accepts_replayed_boundary_after_last_quantized_layer():
     assert plan.after(LoopStep("layer", 1, "model.layers.1")) == 2
 
 
-class _RequiresAttentionMask(torch.nn.Module):
+class _RequiresAttnMask(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.proj = torch.nn.Linear(4, 4)
@@ -96,7 +96,7 @@ class _RequiresAttentionMask(torch.nn.Module):
         return self.proj(hidden_states)
 
 
-class _IgnoresAttentionMask(torch.nn.Module):
+class _IgnoresAttnMask(torch.nn.Module):
     def forward(self, hidden_states, use_cache=False):
         return hidden_states + 1
 
@@ -152,7 +152,7 @@ def test_forward_batch_worker_waits_for_device_before_future_completion(monkeypa
 
 def test_forward_batch_worker_passes_none_attention_mask_when_module_requires_it():
     processor = _DummyProcessor()
-    module = _RequiresAttentionMask()
+    module = _RequiresAttnMask()
     hidden_states = torch.randn(1, 2, 4)
 
     batch_index, module_output, kv_next = looper_helpers.forward_batch_worker(
@@ -178,7 +178,7 @@ def test_forward_batch_worker_passes_none_attention_mask_when_module_requires_it
 
 def test_forward_batch_worker_skips_attention_mask_for_modules_without_the_kwarg():
     processor = _DummyProcessor()
-    module = _IgnoresAttentionMask()
+    module = _IgnoresAttnMask()
     hidden_states = torch.randn(1, 2, 4)
 
     batch_index, module_output, kv_next = looper_helpers.forward_batch_worker(
@@ -267,7 +267,7 @@ def test_forward_batch_worker_skips_rehome_for_a_resident_replica(monkeypatch):
         lambda *args, **kwargs: rehome_calls.append((args, kwargs)),
     )
     processor = _DummyProcessor()
-    module = _IgnoresAttentionMask()
+    module = _IgnoresAttnMask()
     hidden_states = torch.randn(1, 2, 4)
 
     _, module_output, _ = looper_helpers.forward_batch_worker(

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""WavLM CTC with content-conditioned relative bias."""
+"""WavLM acoustic models with content-conditioned relative bias."""
 
 import torch
 from torch import nn
@@ -13,10 +13,12 @@ from ..t5.modeling import T5RelativeAttnBias
 from ..wav2vec2.modeling import (
     Wav2Vec2Encoder,
     Wav2Vec2EncoderLayer,
+    Wav2Vec2ForAudioFrameClassification,
     Wav2Vec2ForCTC,
     Wav2Vec2Model,
     Wav2Vec2PositionEmbedding,
 )
+from ..wav2vec2.xvector import XVectorModel
 from .configuration import WavLMConfig
 
 
@@ -44,7 +46,7 @@ class WavLMAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = heads
+        self.attn_heads = heads
         self.head_dim, remainder = divmod(width, heads)
         if remainder:
             raise ValueError("Attention heads must divide the embedding width")
@@ -54,13 +56,13 @@ class WavLMAttn(nn.Module):
         self.k = WavLMQueryKeyValue(width, width)
         self.v = WavLMQueryKeyValue(width, width)
         self.out = nn.Linear(width, width)
-        self.relative_position_gate = WavLMRelativePositionGate(self.num_heads, self.head_dim)
+        self.relative_position_gate = WavLMRelativePositionGate(self.attn_heads, self.head_dim)
 
     def forward(self, hidden_states, attention_mask=None, *, relative_bias, **kwargs):
         batch, frames, width = hidden_states.shape
 
         def split_heads(projected):
-            return projected.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         query = split_heads(self.q(hidden_states))
         key = split_heads(self.k(hidden_states))
@@ -75,11 +77,11 @@ class WavLMAttn(nn.Module):
         )
         weights = F.dropout(scores.softmax(-1), p=self.dropout, training=self.training)
         context = torch.bmm(weights, value.flatten(0, 1))
-        context = context.reshape(batch, self.num_heads, frames, self.head_dim)
+        context = context.reshape(batch, self.attn_heads, frames, self.head_dim)
         output = self.out(context.transpose(1, 2).reshape(batch, frames, width))
         # The released interface repeats the head-average for each attention head.
-        weights = weights.reshape(batch, self.num_heads, frames, frames).mean(1, keepdim=True)
-        return output, weights.expand(-1, self.num_heads, -1, -1)
+        weights = weights.reshape(batch, self.attn_heads, frames, frames).mean(1, keepdim=True)
+        return output, weights.expand(-1, self.attn_heads, -1, -1)
 
 
 class WavLMPositionEmbedding(Wav2Vec2PositionEmbedding):
@@ -125,6 +127,22 @@ class WavLMModel(Wav2Vec2Model):
 
 
 class WavLMForCTC(Wav2Vec2ForCTC):
+    config_class = WavLMConfig
+    base_model_prefix = "wavlm"
+    acoustic_model_class = WavLMModel
+    _supports_sdpa = False
+    _no_split_modules = ["WavLMEncoderLayer"]
+
+
+class WavLMForXVector(XVectorModel):
+    config_class = WavLMConfig
+    base_model_prefix = "wavlm"
+    acoustic_model_class = WavLMModel
+    _supports_sdpa = False
+    _no_split_modules = ["WavLMEncoderLayer"]
+
+
+class WavLMForAudioFrameClassification(Wav2Vec2ForAudioFrameClassification):
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel

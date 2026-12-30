@@ -60,7 +60,7 @@ def test_minicpm5_attention_preserves_bf16_context_across_prefill_shapes(device)
     from gptqmodel_torch.minicpm5_moe import _MiniCPM5Attn
 
     with torch.device("meta"):
-        attention = _MiniCPM5Attn({"model_type": "minicpm5_moe", "hidden_size": 2048}, 0, 32, 2, 128, None)
+        attn = _MiniCPM5Attn({"model_type": "minicpm5_moe", "hidden_size": 2048}, 0, 32, 2, 128, None)
     generator = torch.Generator(device=device).manual_seed(1)
     query = torch.randn((1, 32, 11, 128), device=device, generator=generator).bfloat16()
     key, value = [
@@ -69,6 +69,6 @@ def test_minicpm5_attention_preserves_bf16_context_across_prefill_shapes(device)
     ]
     positions = torch.arange(11, device=device)
     mask = (positions[6:, None] >= positions[None, :])[None, None]
-    expected = attention.attend(query, key, value, None)[:, :, 6:]
-    cached = attention.attend(query[:, :, 6:], key, value, mask)
+    expected = attn.attend(query, key, value, None)[:, :, 6:]
+    cached = attn.attend(query[:, :, 6:], key, value, mask)
     torch.testing.assert_close(cached, expected, atol=0, rtol=0)

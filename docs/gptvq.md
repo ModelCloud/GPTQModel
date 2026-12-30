@@ -79,11 +79,14 @@ forward fixes the activation dtype; graph capture, compilation and training are
 not supported. Forward runs with gradient recording disabled and releases
 its decoded tiles after use.
 
-`decode_gptvq_weight` keeps the original single-pass path for decoded weights
-of at most 1,048,576 elements, which covers every `GPTVQLinear` forward tile.
-Larger standalone decodes unpack and gather bounded row-block chunks and copy
-each permuted chunk directly into the output, so a full INT64 index plane or a
-second contiguous decoded weight is not materialized beside the result.
+`decode_gptvq_weight` validates once and always unpacks and gathers bounded
+row-block chunks directly into a preallocated output, for standalone decodes
+and `GPTVQLinear` forward tiles alike.  Each chunk independently bounds its
+index plane (2 MiB) and gathered value plane (2 MiB on CPU, 3 MiB on
+accelerators); CPU uses vectorized INT64 nibble unpacking while accelerators
+write INT32 indices in place.  The permuted chunk is copied directly into the
+output view, so neither a full INT64 index plane nor a second contiguous
+decoded weight is materialized beside the result.
 
 Quantization-time scratch is bounded as well: the solver reuses an owned
 Hessian, releases it before allocating the weight work plane, stores 4-bit
@@ -91,7 +94,9 @@ indices in `uint8`, packs in bounded chunks, accumulates large centroid
 distances one coordinate at a time, and evaluates the FP64 calibration loss in
 row and column chunks.  See
 [GPTVQ quantization scratch](kernel-scratch-lifecycle.md#gptvq-quantization-scratch)
-for the lifecycle, contract and measured peak memory.
+for the quantization lifecycle and contract, and
+[AQLM and GPTVQ inference scratch](kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch)
+for the decode/forward lifecycle and measured peaks.
 
 | Kernel contract | `GPTVQLinear` |
 | --- | --- |

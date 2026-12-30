@@ -26,7 +26,7 @@ class _PreNormDecoder(_SourceDecoder):
         for name in (
             "vocab",
             "hidden_size",
-            "attention_heads",
+            "attn_heads",
             "layers_hidden",
             "ffn_dim",
             "max_position_embeddings",
@@ -36,7 +36,7 @@ class _PreNormDecoder(_SourceDecoder):
             if type(cfg[name]) is not bool:
                 raise ValueError(f"{name} must be boolean")
         width = cfg["hidden_size"]
-        if width % cfg["attention_heads"]:
+        if width % cfg["attn_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         if cfg["activation_function"] not in ACT2FN:
             raise ValueError(f"Unsupported {self.family} activation")
@@ -81,7 +81,7 @@ class StandaloneXGLM(_PreNormDecoder):
             "d_model": 1024,
             "ffn_dim": 4096,
             "layers_hidden": 24,
-            "attention_heads": 16,
+            "attn_heads": 16,
             "max_position_embeddings": 2048,
             "scale_embedding": True,
             "tie_word_embeddings": True,
@@ -91,7 +91,7 @@ class StandaloneXGLM(_PreNormDecoder):
             **config,
         }
         cfg.update(
-            hidden_size=cfg["d_model"], attention_heads=cfg["attention_heads"]
+            hidden_size=cfg["d_model"], attn_heads=cfg["attn_heads"]
         )
         return cfg
 
@@ -126,7 +126,7 @@ class StandaloneBioGPT(_PreNormDecoder):
             "hidden_size": 1024,
             "intermediate_size": 4096,
             "layers_hidden": 24,
-            "attention_heads": 16,
+            "attn_heads": 16,
             "max_position_embeddings": 1024,
             "scale_embedding": True,
             "tie_word_embeddings": True,

@@ -46,7 +46,7 @@ class _Attn(nn.Module):
     def __init__(self, config, group, index, cross):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
+        self.attn_heads = config["attn_heads"]
         self.index = index
         self.cross = cross
         self.rotary_value = config.get("rotary_value", False)
@@ -72,7 +72,7 @@ class _Attn(nn.Module):
             self.output.LayerNorm = norm
 
     def split(self, tensor):
-        return tensor.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+        return tensor.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
     def forward(self, hidden, source, mask, cache, rotations=None):
         if self.xmod_pre_norm:
@@ -160,7 +160,7 @@ class _XmodLayer(_Layer):
 
 
 class _LMHead(nn.Module):
-    def __init__(self, config, transform, activation, embedding_width):
+    def __init__(self, config, transform, activation, embedding_width, *, separate_bias):
         super().__init__()
         width, vocab = config["hidden_size"], config["vocab"]
         self.has_dense = config["model_type"] in _ROBERTA_HEADS
@@ -170,7 +170,6 @@ class _LMHead(nn.Module):
             self.layer_norm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         elif self.has_transform:
             self.transform = BertPredictionTransform(width, embedding_width, config["layer_norm_eps"], activation)
-        separate_bias = config["model_type"] in _ROBERTA_HEADS and not config.get("tie_word_embeddings", True)
         self.decoder = nn.Linear(embedding_width, vocab, bias=separate_bias)
         self.bias = nn.Parameter(torch.zeros(vocab))
 
@@ -179,15 +178,21 @@ class _LMHead(nn.Module):
             x = self.layer_norm(F.gelu(self.dense(x)))
         elif self.has_transform:
             x = self.transform(x)
-        # Production restores the canonical prediction bias even when an older
-        # writer also serialized a separate decoder.bias tensor.
-        return F.linear(x, self.decoder.weight, self.bias)
+        bias = self.decoder.bias if self.decoder.bias is not None else self.bias
+        return F.linear(x, self.decoder.weight, bias)
 
 
 class StandaloneBert(_StandaloneDecoder):
     """BERT-family decoder with checkpoint-specific heads and norm placement."""
 
-    def __init__(self, config):
+    @classmethod
+    def from_packed_index(cls, config, index):
+        has_both_biases = "lm_head.bias" in index.refs and "lm_head.decoder.bias" in index.refs
+        return cls(config, has_both_biases=has_both_biases)
+
+    from_dense_index = from_packed_index
+
+    def __init__(self, config, *, has_both_biases=False):
         nn.Module.__init__(self)
         family = config.get("model_type")
         architectures = config.get("architectures")
@@ -208,14 +213,14 @@ class StandaloneBert(_StandaloneDecoder):
             "hidden_size",
             "intermediate_size",
             "layers_hidden",
-            "attention_heads",
+            "attn_heads",
             "max_position_embeddings",
         ):
             _positive_int(config.get(name), name)
         width = config["hidden_size"]
         if family == "xmod":
             validate_xmod_config(config, width)
-        if width % config["attention_heads"]:
+        if width % config["attn_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         eps = _positive_float(config.setdefault("layer_norm_eps", 1e-5 if family == "xlm-roberta-xl" else 1e-12), "layer_norm_eps")
         act = config.get("hidden_act", "gelu_new" if family == "big_bird" else "gelu")
@@ -266,7 +271,7 @@ class StandaloneBert(_StandaloneDecoder):
         elif backbone.has_embeddings_project:
             backbone.embeddings_project = nn.Linear(embedding_width, width)
         if roformer:
-            head_dim = width // config["attention_heads"]
+            head_dim = width // config["attn_heads"]
             if head_dim % 2:
                 raise ValueError("RoFormer requires even attention head dimensions")
             backbone.encoder.embed_positions = nn.Embedding(config["max_position_embeddings"], head_dim, _freeze=True)
@@ -283,6 +288,7 @@ class StandaloneBert(_StandaloneDecoder):
             backbone.set_submodule(self.final_norm, nn.LayerNorm(width, eps=eps))
         self.layer_windows = (None,) * len(backbone.encoder.layer)
         self.window, self.mixed_windows = None, False
+        self.tied_weights = family != "rembert" and config.get("tie_word_embeddings", True)
         generation = family == "bert-generation"
         if family == "electra":
             self.head_path = "generator_lm_head"
@@ -295,14 +301,14 @@ class StandaloneBert(_StandaloneDecoder):
                 output_width = _positive_int(config.get("output_embedding_size", 1664), "output_embedding_size")
                 head = RemBertPredictionHead(width, output_width, eps, activation, config["vocab"])
             else:
-                head = _LMHead(config, not generation, activation, embedding_width)
+                separate_bias = self.relative_to_pad and (has_both_biases or not self.tied_weights)
+                head = _LMHead(config, not generation, activation, embedding_width, separate_bias=separate_bias)
             if self.head_path == "lm_head":
                 self.lm_head = head
             else:
                 self.cls = nn.Module()
                 self.cls.predictions = head
             self.tied_head_key = self.head_path + ".decoder.weight"
-        self.tied_weights = family != "rembert" and config.get("tie_word_embeddings", True)
         self.tied_embedding_key = self.prefix + ".embeddings.token_embedding.weight"
         self.tie_weights()
         self.eval()
@@ -313,9 +319,8 @@ class StandaloneBert(_StandaloneDecoder):
         canonical = self.head_path + ".bias"
         alias = self.head_path + ".decoder.bias"
         refs = dict(index.refs)
-        if self.relative_to_pad and not self.tied_weights:
-            # Untied checkpoints may store distinct outer and projection biases.
-            # Older writers save just one when both names refer to the same tensor.
+        if self.relative_to_pad and self.lm_head.decoder.bias is not None:
+            # Keep independent checkpoint values and restore either missing bias alias.
             if canonical in refs:
                 refs.setdefault(alias, refs[canonical])
             elif alias in refs:

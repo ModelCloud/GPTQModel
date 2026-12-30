@@ -51,7 +51,7 @@ QWEN4_35B_INDEXER_CONFIG: dict[str, Any] = {
 
 # ``LAYER_PATTERN``: three Gated DeltaNet layers, then one QSA layer.
 QWEN4_35B_LAYER_PATTERN: tuple[str, ...] = ("linear_attention",) * 3 + ("full_attention",)
-QWEN4_35B_FULL_ATTENTION_INTERVAL = 4
+QWEN4_35B_FULL_ATTN_INTERVAL = 4
 QWEN4_35B_MAX_POSITION_EMBEDDINGS = 1_048_576
 QWEN4_35B_VOCAB_SIZE = 248_320
 QWEN4_35B_EOS_TOKEN_ID = 248_044
@@ -172,14 +172,14 @@ def normalize_qwen4_text_config(config):
         "vocab",
         "hidden_size",
         "layers_hidden",
-        "attention_heads",
-        "key_value_heads",
+        "attn_heads",
+        "kv_heads",
     ):
         _positive_int(config.get(name), name)
     if not routed:
         _positive_int(config.get("intermediate_size"), "intermediate_size")
     _positive_float(config.setdefault("rms_norm_eps", 1e-6), "rms_norm_eps")
-    if config["attention_heads"] % config["key_value_heads"]:
+    if config["attn_heads"] % config["kv_heads"]:
         raise ValueError("Invalid Qwen4 attention head counts")
     if config["hc_count"] < 2:
         raise ValueError("Qwen4 requires at least two residual streams")

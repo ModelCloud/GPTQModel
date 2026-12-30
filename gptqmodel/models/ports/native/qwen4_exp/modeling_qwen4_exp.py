@@ -72,9 +72,9 @@ class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpModelBase):
     def __init__(self, config):
         Qwen4ExpModelBase.__init__(self, config)
         self.model = Qwen4ExpTextModel(config)
-        self.vocab_size = config.vocab
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.vocab = config.vocab
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

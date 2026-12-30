@@ -14,7 +14,7 @@ def hunyuan_ocr_text_config(config):
         raise ValueError("Expected a HunyuanOCR text configuration")
     text = {
         "hidden_size": 1024, "intermediate_size": 3584, "layers_hidden": 24,
-        "attention_heads": 16, "key_value_heads": 8,
+        "attn_heads": 16, "kv_heads": 8,
         "rms_norm_eps": 1e-5, "hidden_act": "silu", "use_qk_norm": True, **source,
         "model_type": "hunyuan_v1_dense", "architectures": None,
         "quantization_config": config.get("quantization_config"),
@@ -51,7 +51,7 @@ def hunyuan_ocr_vision_config(config, text_width):
         raise ValueError("Expected a HunyuanOCR vision configuration")
     vision = {
         "hidden_size": 1152, "intermediate_size": 4304, "layers_hidden": 27,
-        "attention_heads": 16, "channels": 3,
+        "attn_heads": 16, "channels": 3,
         "max_vit_seq_len": 65536, "interpolate_mode": "bilinear", "hidden_act": "gelu",
         "layer_norm_eps": config.get("rms_norm_eps", 1e-5), **config,
     }
@@ -64,7 +64,7 @@ def validate_patch_vision_config(vision, text_width, family):
     PatchGridConfig.translate(vision, "patch_grid", checkpoint=False)
     grid = vision["patch_grid"]
     for key in (
-        "hidden_size", "intermediate_size", "layers_hidden", "attention_heads", "channels",
+        "hidden_size", "intermediate_size", "layers_hidden", "attn_heads", "channels",
     ):
         _positive_int(vision[key], f"vision_config.{key}")
     _positive_int(grid.patch_edge, "vision_config.patch_size")
@@ -74,13 +74,13 @@ def validate_patch_vision_config(vision, text_width, family):
     _positive_int(vision["max_vit_seq_len"], "vision_config.max_vit_seq_len")
     _positive_float(vision["layer_norm_eps"], "vision_config.layer_norm_eps")
     if (
-        grid.max_image_edge % grid.patch_edge or vision["hidden_size"] % vision["attention_heads"]
+        grid.max_image_edge % grid.patch_edge or vision["hidden_size"] % vision["attn_heads"]
         or grid.frames_per_patch != 1
         or vision.get("add_patchemb_bias", True) is not True
         or vision["interpolate_mode"] not in ("bilinear", "bicubic")
         or vision.get("text_hidden_size", text_width) != text_width
         or vision.get("out_hidden_size", text_width) != text_width
-        or vision.get("key_value_heads", vision["attention_heads"]) != vision["attention_heads"]
+        or vision.get("kv_heads", vision["attn_heads"]) != vision["attn_heads"]
     ):
         raise ValueError(f"Unsupported {family} vision geometry")
     return vision

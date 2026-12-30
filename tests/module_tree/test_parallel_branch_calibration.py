@@ -61,7 +61,7 @@ class TinyParallelCalibrationConfig(ConfigBase):
         super().__init__(**kwargs)
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, hidden: int):
         super().__init__()
         self.q_proj = nn.Linear(hidden, hidden, bias=False)
@@ -104,7 +104,7 @@ class _VisionMlp(nn.Module):
 class _TextBlock(nn.Module):
     def __init__(self, hidden: int):
         super().__init__()
-        self.self_attn = _Attention(hidden)
+        self.self_attn = _Attn(hidden)
         self.mlp = _TextMlp(hidden)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, **kwargs):
@@ -114,7 +114,7 @@ class _TextBlock(nn.Module):
 class _VisionBlock(nn.Module):
     def __init__(self, hidden: int):
         super().__init__()
-        self.self_attn = _Attention(hidden)
+        self.self_attn = _Attn(hidden)
         self.mlp = _VisionMlp(hidden)
 
     def forward(self, hidden_states, cu_seqlens=None, **kwargs):

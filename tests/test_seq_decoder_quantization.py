@@ -19,7 +19,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
                    "encoder_attention_heads": 4, "decoder_ffn_dim": 64, "pad_token_id": 1, "bos_token_id": 0,
                    "eos_token_id": 2, "decoder_start_token_id": 2, "max_position_embeddings": 64, "attn_implementation": "eager"}
     if family == "xglm":
-        options.update(num_layers=1, attention_heads=4, ffn_dim=64)
+        options.update(num_layers=1, attn_heads=4, ffn_dim=64)
     if family == "xlm":
         options = {"vocab_size": 64, "emb_dim": 32, "n_layers": 1, "n_heads": 4, "causal": True}
     if family == "prophetnet":

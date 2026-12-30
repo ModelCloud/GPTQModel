@@ -77,7 +77,7 @@ def tiny_model(kind, **overrides):
     return cls(tiny_config(kind, **overrides)).eval()
 
 
-def set_attention(model, implementation):
+def set_attn(model, implementation):
     # Vision/audio use their fixed upstream attention, not decoder dispatch.
     if isinstance(model, Apertus1p5ForConditionalGeneration):
         model.model.language_model.set_attn_implementation(implementation)
@@ -194,7 +194,7 @@ def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, k
 def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation):
     torch.manual_seed(123)
     model = tiny_model(kind)
-    set_attention(model, implementation)
+    set_attn(model, implementation)
     ids = torch.tensor([[3, 1, 12, 13, 14], [1, 15, 16, 17, 18]])
     mask = ids.ne(3).long()
     with torch.inference_mode():
@@ -213,7 +213,7 @@ def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation
     with safe_open(tmp_path / "model.safetensors", framework="pt") as saved:
         assert set(saved.keys()) == set(model.state_dict())
     restored = type(model).load(tmp_path).eval()
-    set_attention(restored, implementation)
+    set_attn(restored, implementation)
     for name, value in model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[name], value, rtol=0, atol=0)
     with torch.inference_mode():

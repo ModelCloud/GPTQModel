@@ -147,7 +147,7 @@ class _MuseVision(nn.Module):
         count = _positive_int(config.get("layers_hidden"), "vision num_hidden_layers")
         config = {"hidden_act": "gelu", "layer_norm_eps": 1e-5, **config}
         width = _positive_int(config["hidden_size"], "vision hidden_size")
-        heads = _positive_int(config["attention_heads"], "vision num_attention_heads")
+        heads = _positive_int(config["attn_heads"], "vision num_attention_heads")
         self.merge = _positive_int(config.get("merge_size", 2), "merge_size")
         self.width = width
         self.head_dim = width // heads
@@ -165,7 +165,7 @@ class _MuseVision(nn.Module):
         self.ln_pre = nn.LayerNorm(width, eps=eps)
         self.ln_post = nn.LayerNorm(width, eps=eps)
         self.layers = nn.ModuleList(
-            _Block({**config, "attention_heads": heads}, width, gated=False, norm_eps=eps,
+            _Block({**config, "attn_heads": heads}, width, gated=False, norm_eps=eps,
                    split_qkv=True, rotary_fp32=False)
             for _ in range(count)
         )

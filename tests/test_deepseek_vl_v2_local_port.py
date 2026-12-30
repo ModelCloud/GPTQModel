@@ -324,7 +324,7 @@ def test_dense_attention_matches_native_llama_oracle(dtype):
 
     model = DeepseekVLV2ForCausalLM(tiny_config(attn_implementation="eager")).eval().to(dtype)
     assert model.language.config._attn_implementation == "eager"
-    attention = model.language.model.layers[0].self_attn
+    attn = model.language.model.layers[0].self_attn
     rotary = model.language.model.rotary_emb
     config = LlamaConfig(
         hidden_size=16,
@@ -341,7 +341,7 @@ def test_dense_attention_matches_native_llama_oracle(dtype):
         "v.weight": "v_proj.weight",
         "out.weight": "o_proj.weight",
     }
-    native.load_state_dict({release_names[name]: weight for name, weight in attention.state_dict().items()}, strict=True)
+    native.load_state_dict({release_names[name]: weight for name, weight in attn.state_dict().items()}, strict=True)
     hidden = torch.randn(2, 7, 16, dtype=dtype)
     positions = torch.arange(3, 10).unsqueeze(0)
     mask = torch.zeros(2, 1, 7, 7, dtype=dtype).masked_fill(
@@ -351,7 +351,7 @@ def test_dense_attention_matches_native_llama_oracle(dtype):
         expected = native(
             hidden, position_embeddings=LlamaRotaryEmbedding(config)(hidden, positions), attention_mask=mask
         )[0]
-        actual = attention(hidden, position_embeddings=rotary(hidden, positions, 10), attention_mask=mask)[0]
+        actual = attn(hidden, position_embeddings=rotary(hidden, positions, 10), attention_mask=mask)[0]
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 

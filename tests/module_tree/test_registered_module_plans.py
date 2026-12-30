@@ -147,7 +147,7 @@ def test_dbrx_nested_ffn_config_expert_count():
     assert len(expert_names) == 3 * config.ffn_config.moe_num_experts
     for index in range(config.ffn_config.moe_num_experts):
         for projection in ("gate", "up", "down"):
-            assert f"ffn.experts.{index}.{projection}" in expert_names
+            assert f"mlp.experts.{index}.{projection}" in expert_names
 
     # Routers and the pre/post attention norms are checkpoint-owned but never
     # quantized; the definition must declare them explicitly.  Use the tree
@@ -160,7 +160,7 @@ def test_dbrx_nested_ffn_config_expert_count():
         for entry in block
     ]
     for tagged in (
-        "ffn.router.layer:!",
+        "mlp.router.layer:!",
         "norm_attn_norm.norm_1:!",
         "norm_attn_norm.norm_2:!",
     ):

@@ -124,8 +124,8 @@ def checkpoint(path, mode, *, shared_head=False):
     if shared_head:
         state.pop("lm_head.weight")
         config.tie_word_embeddings = False  # The older exports used this field to describe logit scaling.
-    attention = "LocalSelfAttention" if mode == "local" else "TransientGlobalSelfAttention"
-    head = f"encoder.block.0.layer.0.{attention}"
+    attn = "LocalSelfAttention" if mode == "local" else "TransientGlobalSelfAttention"
+    head = f"encoder.block.0.layer.0.{attn}"
     for key in ("q.weight", "relative_attention_bias.weight"):
         state[f"{head}.{key}"] = state.pop(f"encoder.layers.0.self_attn.{key}".replace("relative_attention_bias", "relative_attn_bias"))
     if mode == "transient-global":

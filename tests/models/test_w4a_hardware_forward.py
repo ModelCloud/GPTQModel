@@ -205,8 +205,8 @@ def _pair(dtype, parameterization="physical_weight", *, attention_mode=None, mlp
     config = SimpleNamespace(
         activation_mode="w4a_nvfp4", activation_recipe="least_squares",
         activation_global_scales=None, rotation=None,
-        activation_attention_mode=attention_mode,
-        activation_attention_recipe=None,
+        activation_attn_mode=attention_mode,
+        activation_attn_recipe=None,
         activation_mlp_fp8_layers=mlp_fp8_layers,
         dynamic_get=lambda **_kwargs: None,
     )

@@ -434,7 +434,7 @@ class ModelTest(unittest.TestCase):
     HESSIAN_CHUNK_SIZE = None
     # Calibration opt-in (#4393): drop every attended BOS attention-sink token from every
     # processor's calibration statistics via `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`.
-    EXCLUDE_ATTENTION_SINKS = False
+    EXCLUDE_ATTN_SINKS = False
     WEIGHT_ONLY = None
     BNB_FORMAT = None
     BNB_BLOCK_SIZE = None
@@ -1947,7 +1947,7 @@ class ModelTest(unittest.TestCase):
                         concat_separator=self.DATASET_CONCAT_SEPARATOR,
                         sort=self.DATASET_SORT,
                         batch_size=batch_size,
-                        attention_sink=[SinkTokenPolicy(exclude=self.EXCLUDE_ATTENTION_SINKS)],
+                        attention_sink=[SinkTokenPolicy(exclude=self.EXCLUDE_ATTN_SINKS)],
                     ),
                     backend=self.QUANT_BACKEND,
                 )

@@ -57,9 +57,9 @@ from ..runtime import (
     ModelOutput,
     MoeModelOutputWithPast,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     create_sliding_window_causal_mask,
-    find_first_full_attention_index,
+    find_first_full_attn_index,
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
@@ -107,7 +107,7 @@ def get_relative_distance(
         kv_length, kv_offset, q_offset = q_length, 0, 0
     else:
         if not is_sliding:
-            layer_idx = find_first_full_attention_index(cache)
+            layer_idx = find_first_full_attn_index(cache)
         elif True in cache.is_sliding:
             layer_idx = cache.is_sliding.index(True)
         else:
@@ -271,7 +271,7 @@ class Inkling2LoopTextModel(Inkling2LoopModelBase):
             attention_mask = {
                 "full_attention": create_causal_mask(**mask_kwargs),
                 "sliding_attention": create_sliding_window_causal_mask(**mask_kwargs),
-                "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
+                "linear_attention": create_recurrent_attn_mask(**mask_kwargs),
             }
         relative_distance = {
             "full_attention": get_relative_distance(inputs_embeds, cache, False),

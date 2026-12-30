@@ -17,7 +17,7 @@ from ..model_entry import TypedModelBase
 from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -166,7 +166,7 @@ class Granite4VisionAttn(GraniteAttn):
         value = heads("v")
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         result, weights = attn(
             self,
             query,
@@ -381,8 +381,8 @@ class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Granite4VisionModel(config)
-        self.vocab_size = config.text_config.vocab
-        self.lm_head = nn.Linear(config.text_config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.text_config.vocab
+        self.lm_head = nn.Linear(config.text_config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     @staticmethod
@@ -448,7 +448,7 @@ class Granite4VisionForConditionalGeneration(TypedModelBase, GenerationMixin):
         selected = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(result.last_hidden_state[:, selected]) / self.config.text_config.logits_scaling
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
             if labels is not None
             else None
         )

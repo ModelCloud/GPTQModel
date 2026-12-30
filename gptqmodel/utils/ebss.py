@@ -659,11 +659,11 @@ def _cache_reorder_api(cache: Any) -> Optional[str]:
 
     ``transformers.Cache`` exposes two names for that, and they are *not*
     interchangeable across layer types: ``batch_select_indices`` is missing
-    from ``LinearAttentionLayer``, ``LinearAttentionAndStatic*Layer`` and the
+    from ``LinearAttnLayer``, ``LinearAttentionAndStatic*Layer`` and the
     ``Static*`` layers, while ``reorder_cache`` is the beam-search API every
     shipped layer implements.  Probing the ``Cache`` object alone therefore
     accepted hybrid models and then raised
-    ``AttributeError: 'LinearAttentionLayer' object has no attribute
+    ``AttributeError: 'LinearAttnLayer' object has no attribute
     'batch_select_indices'`` on the first beam step (#6303).
 
     ``"batch"`` keeps the existing fast path wherever it is supported, so

@@ -35,7 +35,7 @@ class _ChatGLMAttn(_InterleavedRotaryAttn):
         self.index = index
         self.head_dim = head_dim
         self.scale = None
-        self.repeats = heads // kv_heads
+        self.kv_groups = heads // kv_heads
         self.grouped_qkv = config.get("multi_query_attention", False)
         width, q, kv = config["hidden_size"], heads * head_dim, kv_heads * head_dim
         self.fused_qkv_widths = (q, kv, kv)
@@ -102,12 +102,12 @@ class StandaloneChatGLM(_StandaloneDecoder):
         layers = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
         config = {
             "vocab": 65024, "hidden_size": 4096, "ffn_hidden_size": 13696, "kv_channels": 128,
-            "attention_heads": 32, "seq_length": 2048, "layernorm_epsilon": 1e-5,
+            "attn_heads": 32, "seq_length": 2048, "layernorm_epsilon": 1e-5,
             **config,
         }
-        for name in ("vocab", "hidden_size", "ffn_hidden_size", "attention_heads", "seq_length"):
+        for name in ("vocab", "hidden_size", "ffn_hidden_size", "attn_heads", "seq_length"):
             _positive_int(config[name], name)
-        width, heads = config["hidden_size"], config["attention_heads"]
+        width, heads = config["hidden_size"], config["attn_heads"]
         head_dim = config["kv_channels"]
         self.head_dim = _positive_int(width // heads if head_dim is None else head_dim, "kv_channels")
         kv_heads = (

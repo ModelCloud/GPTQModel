@@ -263,9 +263,9 @@ class MistralLarge4TextConfig(ModelingConfig):
         self.intermediate_size = _integer("intermediate_size", intermediate_size)
         self.moe_intermediate_size = _integer("moe_intermediate_size", moe_intermediate_size)
         self.layers_hidden = _integer("num_hidden_layers", num_hidden_layers)
-        self.attention_heads = _integer("num_attention_heads", num_attention_heads)
-        self.key_value_heads = _integer("num_key_value_heads", num_key_value_heads)
-        if self.attention_heads != self.key_value_heads:
+        self.attn_heads = _integer("num_attention_heads", num_attention_heads)
+        self.kv_heads = _integer("num_key_value_heads", num_key_value_heads)
+        if self.attn_heads != self.kv_heads:
             raise ValueError("Mistral Large 4 requires equal attention and key/value head counts")
         self.kv_lora_rank = _integer("kv_lora_rank", kv_lora_rank)
         self.v_head_dim = _integer("v_head_dim", v_head_dim)
@@ -384,13 +384,13 @@ class MistralLarge4VisionConfig(ModelingConfig):
         self.hidden_size = _integer("hidden_size", hidden_size)
         self.intermediate_size = _integer("intermediate_size", intermediate_size)
         self.layers_hidden = _integer("num_hidden_layers", num_hidden_layers)
-        self.attention_heads = _integer("num_attention_heads", num_attention_heads)
+        self.attn_heads = _integer("num_attention_heads", num_attention_heads)
         self.channels = _integer("num_channels", num_channels)
-        if self.hidden_size % self.attention_heads:
+        if self.hidden_size % self.attn_heads:
             raise ValueError("vision hidden_size must be divisible by attention heads")
-        derived_head_dim = self.hidden_size // self.attention_heads
+        derived_head_dim = self.hidden_size // self.attn_heads
         if head_dim is not None and _integer("head_dim", head_dim) != derived_head_dim:
-            raise ValueError("vision head_dim must equal hidden_size // attention_heads")
+            raise ValueError("vision head_dim must equal hidden_size // attn_heads")
         self.head_dim = derived_head_dim
         self.image_size = _image_extent("image_size", image_size)
         self.patch_size = _image_extent("patch_size", patch_size)
@@ -415,10 +415,10 @@ class MistralLarge4VisionConfig(ModelingConfig):
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()
         data.pop("layers_hidden", None)
-        data.pop("attention_heads", None)
+        data.pop("attn_heads", None)
         data.pop("channels", None)
         data["num_hidden_layers"] = self.layers_hidden
-        data["num_attention_heads"] = self.attention_heads
+        data["num_attention_heads"] = self.attn_heads
         data["num_channels"] = self.channels
         return data
 

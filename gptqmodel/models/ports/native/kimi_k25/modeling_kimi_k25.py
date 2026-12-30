@@ -12,7 +12,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     GradientCheckpointingLayer,
@@ -84,7 +84,7 @@ class Kimi_K25VisionRotaryEmbedding(nn.Module):
         return self.frequencies(kwargs.get("device")), 1.0
 
     def frequencies(self, device=None):
-        dim = self.config.hidden_size // self.config.attention_heads // 2
+        dim = self.config.hidden_size // self.config.attn_heads // 2
         return 1 / (
             self.config.rope_parameters["rope_theta"] ** (torch.arange(0, dim, 2, device=device).float() / dim)
         )
@@ -110,9 +110,9 @@ class Kimi_K25VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.is_causal = False
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.proj = nn.Linear(config.hidden_size, config.hidden_size)
         self.q = nn.Linear(config.hidden_size, config.hidden_size)
         self.k = nn.Linear(config.hidden_size, config.hidden_size)
@@ -125,7 +125,7 @@ class Kimi_K25VisionAttn(nn.Module):
         q, k, v = [project(p) for p in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos[None], sin[None])
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if segment_lengths is None:
             segment_lengths = cu_seqlens.diff().tolist()
         if self.config._attn_implementation == "sdpa" and len(segment_lengths) > 1 and len(set(segment_lengths)) == 1:

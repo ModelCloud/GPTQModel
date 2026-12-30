@@ -158,16 +158,16 @@ def _force_padding_only_experts(model) -> None:
     only padding rows, while experts 2/3 win every real token.
     """
 
-    gate = model.model.layers[0].mlp.gate
-    num_experts = gate.num_experts
-    top_k = gate.top_k
-    hidden_dim = gate.hidden_dim
+    router = model.model.layers[0].mlp.router
+    routed_experts = router.routed_experts
+    top_k = router.top_k
+    hidden_dim = router.hidden_dim
 
     def forced_forward(hidden_states):
         flat = hidden_states.reshape(-1, hidden_dim)
         real = flat.abs().sum(dim=-1) > 0
         logits = torch.zeros(
-            flat.shape[0], num_experts, device=flat.device, dtype=flat.dtype
+            flat.shape[0], routed_experts, device=flat.device, dtype=flat.dtype
         )
         logits[~real, 0] = 2.0
         logits[~real, 1] = 1.0
@@ -177,7 +177,7 @@ def _force_padding_only_experts(model) -> None:
         values, indices = torch.topk(probs, top_k, dim=-1)
         return logits, values.to(logits.dtype), indices
 
-    gate.forward = forced_forward
+    router.forward = forced_forward
 
 
 def test_padding_only_expert_is_not_zeroed_at_batch_size_above_one(tmp_path: Path):

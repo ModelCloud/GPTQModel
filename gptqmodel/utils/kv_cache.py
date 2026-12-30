@@ -40,6 +40,7 @@ into a total that looks authoritative.
 from collections.abc import Mapping as _MappingABC
 from collections.abc import Sequence as _SequenceABC
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Optional, Sequence, Tuple
 
 import torch
@@ -64,7 +65,7 @@ for _fp8_name in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m
     if isinstance(_fp8_dtype, torch.dtype):
         _DTYPE_ITEMSIZE[_fp8_dtype] = 1
 
-_FULL_ATTENTION_TYPES = frozenset({
+_FULL_ATTN_TYPES = frozenset({
     "full_attention", "attention", "self_attention", "indexed_attention",
     "deepseek_sparse_attention", "sparse_attention", "mla", "multi_latent_attention",
     # A layer that mixes a recurrent branch with an attention branch still keeps
@@ -73,24 +74,24 @@ _FULL_ATTENTION_TYPES = frozenset({
 })
 # transformers maps these to ``DynamicIndexedLayer``, which retains a second
 # ``[batch, seq, index_head_dim]`` key cache next to the latent K/V.
-_INDEXED_ATTENTION_TYPES = frozenset({
+_INDEXED_ATTN_TYPES = frozenset({
     "indexed_attention", "deepseek_sparse_attention", "qwen_sparse_attention",
 })
-_SLIDING_ATTENTION_TYPES = frozenset({
+_SLIDING_ATTN_TYPES = frozenset({
     "sliding_attention", "sliding_window_attention", "window_attention",
     "hybrid_sliding",
 })
 # Llama4's "chunked attention" is not full attention: transformers builds a
 # sliding-window cache for it with ``sliding_window = attention_chunk_size``.
-_CHUNKED_ATTENTION_TYPES = frozenset({"chunked_attention"})
-_COMPRESSED_ATTENTION_TYPES = frozenset({
+_CHUNKED_ATTN_TYPES = frozenset({"chunked_attention"})
+_COMPRESSED_ATTN_TYPES = frozenset({
     "heavily_compressed_attention", "compressed_sparse_attention", "compressed_attention",
 })
 # Block types that carry no attention at all: Nemotron-H dispatches these to
 # ``NemotronHMoE`` / ``NemotronHMLP`` mixers instead of an attention module, so
 # they contribute nothing to the cache.
-_NO_ATTENTION_TYPES = frozenset({"moe", "mlp"})
-_LINEAR_ATTENTION_TYPES = frozenset({
+_NO_ATTN_TYPES = frozenset({"moe", "mlp"})
+_LINEAR_ATTN_TYPES = frozenset({
     "linear_attention", "gated_deltanet", "deltanet", "gla", "recurrent",
     "mamba", "mamba2", "ssm", "lightning_attention",
 })
@@ -699,6 +700,15 @@ def _mla_dims(source: Any, layer_cfg: Any) -> Optional[int]:
         return None
 
 
+def _attn_dimension(value: Any, *, default: Optional[int] = None) -> Optional[int]:
+    """Read an integer shape, with None and integer zero as unset values."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        return None
+    return int(value) or default
+
+
 def _gqa_dims(
         source: Any,
         layer_cfg: Any,
@@ -717,15 +727,19 @@ def _gqa_dims(
         # view. Guessing ``hidden_size // heads`` here is what made Gemma 4
         # report 210 KiB/token, so report unknown instead.
         return None
-    kv_heads = kv_heads or heads
-    if not head_dim and heads and hidden:
+    heads = _attn_dimension(heads)
+    if heads is None:
+        return None
+    kv_heads = _attn_dimension(kv_heads, default=heads)
+    head_dim = _attn_dimension(head_dim, default=0)
+    if kv_heads is None or head_dim is None:
+        return None
+    if head_dim == 0:
+        hidden = _attn_dimension(hidden)
+        if hidden is None:
+            return None
         head_dim = hidden // heads
-    if not (heads and kv_heads and head_dim):
-        return None
-    try:
-        return 2 * int(kv_heads) * int(head_dim)
-    except (TypeError, ValueError):
-        return None
+    return 2 * kv_heads * head_dim if head_dim else None
 
 
 _HYBRID_TYPES = frozenset({"hybrid"})
@@ -949,7 +963,7 @@ def _estimate_for_stack(
             layer_type = _inferred_layer_type(source, layer_cfg)
         window = _positive_int(_safe_get(layer_cfg, "sliding_window", global_window))
 
-        if layer_type in _LINEAR_ATTENTION_TYPES:
+        if layer_type in _LINEAR_ATTN_TYPES:
             state_bytes = _state_bytes(source, layer_cfg, resolved_dtype)
             state_unsized = state_bytes is None
             if state_unsized:
@@ -958,7 +972,7 @@ def _estimate_for_stack(
             resolved.append(LayerCache(
                 kind="linear", state_bytes=state_bytes, state_unsized=state_unsized))
             continue
-        if layer_type in _NO_ATTENTION_TYPES:
+        if layer_type in _NO_ATTN_TYPES:
             resolved.append(LayerCache(kind="block"))
             continue
 
@@ -988,7 +1002,7 @@ def _estimate_for_stack(
         # exact and must say so rather than look authoritative.
         indexer_dims = 0
         indexer_dtype = None
-        if layer_type in _INDEXED_ATTENTION_TYPES:
+        if layer_type in _INDEXED_ATTN_TYPES:
             indexer_dims = _positive_int(
                 _safe_get(layer_cfg, "index_head_dim",
                           _safe_get(source, "index_head_dim"))) or 0
@@ -1010,7 +1024,7 @@ def _estimate_for_stack(
             else:
                 hybrid_state = sized
 
-        if layer_type in _COMPRESSED_ATTENTION_TYPES:
+        if layer_type in _COMPRESSED_ATTN_TYPES:
             rates = _safe_get(source, "compress_rates") or {}
             rate = _positive_int(rates.get(layer_type)) if isinstance(rates, dict) else None
             head_dim = _positive_int(_safe_get(layer_cfg, "head_dim", _safe_get(source, "head_dim")))
@@ -1041,7 +1055,7 @@ def _estimate_for_stack(
                 resolved.append(LayerCache(kind="unknown"))
             continue
 
-        if layer_type in _CHUNKED_ATTENTION_TYPES:
+        if layer_type in _CHUNKED_ATTN_TYPES:
             # Llama4 caps each chunked layer at ``attention_chunk_size`` tokens.
             chunk = _positive_int(_safe_get(layer_cfg, "attention_chunk_size"))
             if chunk is None and layer_cfg is not source:
@@ -1057,8 +1071,8 @@ def _estimate_for_stack(
                 ))
             continue
 
-        known_attention = layer_type in _FULL_ATTENTION_TYPES
-        if layer_type in _SLIDING_ATTENTION_TYPES:
+        known_attention = layer_type in _FULL_ATTN_TYPES
+        if layer_type in _SLIDING_ATTN_TYPES:
             resolved.append(LayerCache(
                 kind=kind, dims=dims,
                 window=None if _safe_get(source, "model_type") == "deepseek_v4" else (window or 1024),
@@ -1146,7 +1160,7 @@ def kv_cache_unavailable_reason(config: Any) -> str:
             reasons.append("layer count not declared")
             continue
         declared = _declared_layer_types(source, int(layers)) or []
-        if declared and all(entry in _LINEAR_ATTENTION_TYPES for entry in declared):
+        if declared and all(entry in _LINEAR_ATTN_TYPES for entry in declared):
             reasons.append("every layer is recurrent")
             continue
         if _mla_dims(source, source) is None and _gqa_dims(source, source) is None:

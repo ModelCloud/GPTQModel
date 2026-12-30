@@ -152,7 +152,7 @@ class DeepseekV4GroupedLinear(nn.Module):
         super().__init__()
         self.groups = config.o_groups
         self.weight = nn.Parameter(
-            torch.empty(self.groups * config.o_lora_rank, config.attention_heads * config.head_dim // self.groups)
+            torch.empty(self.groups * config.o_lora_rank, config.attn_heads * config.head_dim // self.groups)
         )
 
     def forward(self, x):
@@ -278,8 +278,8 @@ class DeepseekV4Compressor(_Compression):
 
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     scores = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
@@ -295,7 +295,7 @@ class V4AttnForward:
     def forward(self, hidden_states, position_embeddings, position_ids, attention_mask, cache=None, **kwargs):
         angles = position_embeddings[self.rope_layer_type]
         q_low = self.q_a_norm(self.q_a_proj(hidden_states))
-        q = self.q_b_norm(self.q_b_proj(q_low).unflatten(-1, (self.num_heads, self.head_dim)))
+        q = self.q_b_norm(self.q_b_proj(q_low).unflatten(-1, (self.attn_heads, self.head_dim)))
         query = _rotate(q, angles).transpose(1, 2)
         kv = _rotate(self.kv_norm(self.kv_proj(hidden_states)), angles).unsqueeze(1)
         if cache is not None:

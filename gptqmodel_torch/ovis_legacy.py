@@ -57,11 +57,11 @@ _LEGACY_VISION_LOAD = (
 )
 
 _AIM_DEFAULTS = {
-    "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "attention_heads": 8,
+    "hidden_size": 1024, "intermediate_size": 2816, "layers_hidden": 24, "attn_heads": 8,
     "channels": 3, "image_size": 224, "patch_size": 14, "rms_norm_eps": 1e-5, "hidden_act": "silu",
 }
 _SIGLIP_DEFAULTS = {
-    "hidden_size": 768, "intermediate_size": 3072, "layers_hidden": 12, "attention_heads": 12,
+    "hidden_size": 768, "intermediate_size": 3072, "layers_hidden": 12, "attn_heads": 12,
     "channels": 3, "image_size": 224, "patch_size": 16, "layer_norm_eps": 1e-6,
     "hidden_act": "gelu_pytorch_tanh", "vision_use_head": True,
 }

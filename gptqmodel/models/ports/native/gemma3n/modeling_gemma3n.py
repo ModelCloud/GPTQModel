@@ -48,7 +48,7 @@ from gptqmodel_torch.gemma3n_media import (
 )
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     DynamicCache,
@@ -125,7 +125,7 @@ class Gemma3nTextAttn(nn.Module):
         self.is_sliding = self.layer_type == "sliding_attention"
         self.sliding_window = config.sliding_window if self.is_sliding else None
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = 1.0
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
@@ -134,11 +134,11 @@ class Gemma3nTextAttn(nn.Module):
         self.store_full_length_kv = (
             not self.is_kv_shared_layer and self.layer_type not in config.layer_types[layer_idx + 1 : first_shared]
         )
-        width = config.attention_heads * self.head_dim
+        width = config.attn_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, width, bias=config.attention_bias)
         self.q_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
         if not self.is_kv_shared_layer:
-            kv_width = config.key_value_heads * self.head_dim
+            kv_width = config.kv_heads * self.head_dim
             self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
             self.k_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -167,7 +167,7 @@ class Gemma3nTextAttn(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,
@@ -258,7 +258,7 @@ class Gemma3nTextModel(Gemma3nModelBase):
         size = self.hidden_size = config.hidden_size
         small = self.hidden_size_per_layer_input = config.ple.embed_dim
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma3TextScaledWordEmbedding(config.vocab, size, self.padding_idx, math.sqrt(size))
         self.layers = nn.ModuleList(Gemma3nTextDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
@@ -363,7 +363,7 @@ class Gemma3nForCausalLM(Gemma3nModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3nTextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -393,7 +393,7 @@ class Gemma3nModel(MediaInputs, Gemma3nModelBase):
         self.audio_tower = Gemma3nAudioEncoder(config.audio_config)
         self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)
         self.embed_audio = Gemma3nMultimodalEmbedder(config.audio_config, config.text_config)
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.vocab_size_per_layer_input = config.text_config.ple.vocab
         self.post_init()
 

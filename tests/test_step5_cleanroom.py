@@ -419,13 +419,18 @@ def test_vision_and_vl_config_contract():
         Step5Config(use_im_start_end="perhaps")
 
 
+def _fixture_runtime_key(key):
+    # Frozen fixture labels predate the abbreviated runtime norm name.
+    return key.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
+
+
 def test_checkpoint_mapping_is_bijection_for_fixtures():
     seen_load = {}
     for case in CASES:
         layout = json.loads((ROOT / case / "layout.json").read_text())
         for released_name, meta in layout.items():
             canonical = step5_checkpoint_key_for_load(released_name)
-            assert canonical == meta["canonical"], (
+            assert canonical == _fixture_runtime_key(meta["canonical"]), (
                 case,
                 released_name,
                 canonical,
@@ -452,7 +457,9 @@ def test_checkpoint_mapping_is_bijection_for_fixtures():
 def test_strict_load_preserves_canonical_names_and_dtypes(artifact_dir):
     for case in ("window", "sparse", "vision_rect"):
         model = _load_case(case, artifact_dir / case)
-        expected = load_file(str(ROOT / case / "weights.safetensors"))
+        frozen = load_file(str(ROOT / case / "weights.safetensors"))
+        expected = {_fixture_runtime_key(name): value for name, value in frozen.items()}
+        assert len(expected) == len(frozen)
         state = model.state_dict()
         assert set(state) == set(expected), case
         for name, tensor in expected.items():
@@ -558,7 +565,7 @@ def test_fixture_replay_sparse(artifact_dir):
 
 def test_sparse_attention_only_reads_selected_history(artifact_dir, monkeypatch):
     model = _load_case("sparse", artifact_dir / "sparse")
-    attention = model.model.layers[0].self_attn
+    attn = model.model.layers[0].self_attn
     sparse = model.config.sparse_config
     block_size = sparse.region_block_size
     length = 8 * block_size + 1
@@ -567,13 +574,13 @@ def test_sparse_attention_only_reads_selected_history(artifact_dir, monkeypatch)
     matmul = torch.matmul
 
     def record_matmul(left, right, *args, **kwargs):
-        if left.ndim >= 4 and left.shape[-1] == attention.head_dim:
+        if left.ndim >= 4 and left.shape[-1] == attn.head_dim:
             key_widths.append(right.shape[-1])
         return matmul(left, right, *args, **kwargs)
 
     monkeypatch.setattr(torch, "matmul", record_matmul)
     with torch.inference_mode():
-        attention.indexer.w.weight.zero_()
+        attn.indexer.w.weight.zero_()
         output = model(input_ids=ids, output_attentions=True, use_cache=False)
 
     # Tied scores select the oldest two complete blocks and the current token.
@@ -970,12 +977,12 @@ def test_forward_options_loss_logits_attention_and_hidden_states(artifact_dir):
         assert torch.allclose(outputs.loss, expected_loss, atol=1e-6, rtol=1e-6)
 
         assert len(outputs.attentions) == 2
-        for attention in outputs.attentions:
-            assert attention.shape == (2, 4, 9, 9)
-            assert torch.isfinite(attention).all()
-            assert attention[0, :, 0, 1:].abs().max() == 0
+        for attn in outputs.attentions:
+            assert attn.shape == (2, 4, 9, 9)
+            assert torch.isfinite(attn).all()
+            assert attn[0, :, 0, 1:].abs().max() == 0
             assert torch.allclose(
-                attention[0].sum(dim=-1), torch.ones((4, 9)), atol=1e-5
+                attn[0].sum(dim=-1), torch.ones((4, 9)), atol=1e-5
             )
         assert len(outputs.hidden_states) == 3
         for hidden in outputs.hidden_states:

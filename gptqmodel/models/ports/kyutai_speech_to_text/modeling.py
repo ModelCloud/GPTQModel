@@ -40,7 +40,7 @@ class KyutaiSpeechToTextModel(MistralModel):
     def __init__(self, config):
         MistralModelBase.__init__(self, config)
         self.padding_idx = config.audio_pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         length = config.vocab + config.num_codebooks * config.codebook_vocab_size + 1
         self.token_embedding = nn.Embedding(length, config.hidden_size, config.audio_pad_token_id)
         self.layers = nn.ModuleList(self.layer_class(config, idx) for idx in range(config.layers_hidden))
@@ -74,7 +74,7 @@ class KyutaiSpeechToTextForConditionalGeneration(MistralForCausalLM):
     def __init__(self, config):
         MistralModelBase.__init__(self, config)
         self.model = KyutaiSpeechToTextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.audio_codec = MimiCodec(config.codec_config)
         self.post_init()

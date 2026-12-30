@@ -100,8 +100,8 @@ def randomize(model, seed=11):
 def test_config_normalization_and_validation():
     config = tiny_config()
     assert config.layers_hidden == 4
-    assert config.attention_heads == 4
-    assert config.key_value_heads == 2
+    assert config.attn_heads == 4
+    assert config.kv_heads == 2
     assert config.head_dim == 4
     assert config.intermediate_size == 12
     assert config.layer_types == ["full_attention"] * 4
@@ -708,7 +708,7 @@ def test_sparse_attention_matches_dense_oracle(device, homogeneous, local_blocks
         blocksparse_homo_head_pattern=homogeneous,
         blocksparse_num_local_blocks=local_blocks,
     )
-    attention = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
+    attn = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
     generator = torch.Generator().manual_seed(21)
     q = torch.randn(2, 4, 11, 4, generator=generator).bfloat16()
     k, v = torch.randn(2, 2, 2, 11, 4, generator=generator).bfloat16()
@@ -729,7 +729,7 @@ def test_sparse_attention_matches_dense_oracle(device, homogeneous, local_blocks
     with torch.inference_mode():
         q, k, v, mask = (tensor.to(device) for tensor in (q, k, v, mask))
         for query_length in (11, 1):
-            actual = attention._sparse_attn(q[:, :, -query_length:], k, v, mask).cpu()
+            actual = attn._sparse_attn(q[:, :, -query_length:], k, v, mask).cpu()
             torch.testing.assert_close(actual, expected[:, :, -query_length:].bfloat16(), atol=0.008, rtol=0.008)
             assert (actual[~keep[:, :, -query_length:].any(-1)] == 0).all()
 

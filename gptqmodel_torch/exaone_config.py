@@ -30,7 +30,7 @@ def exaone_config(config):
     settings = {
         "vocab": 102400,
         "hidden_size": width,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "layers_hidden": config.get("layers_hidden", 32),
         "rms_norm_eps": config.get("rms_norm_eps", config.get("layer_norm_epsilon", 1e-5)),
         "hidden_act": config.get("hidden_act", config.get("activation_function", "silu")),
@@ -56,8 +56,8 @@ def exaone4_config(config):
         "vocab": 102400,
         "layers_hidden": 32,
         "intermediate_size": 16384,
-        "attention_heads": 32,
-        "key_value_heads": 32,
+        "attn_heads": 32,
+        "kv_heads": 32,
         "rms_norm_eps": 1e-5,
         "sliding_window": 4096,
         **config,
@@ -131,7 +131,7 @@ def exaone45_config(config):
     if config.get("model_type") != "exaone4_5" or config.get("architectures") not in (None, [], [architecture]):
         raise ValueError(f"Expected an {architecture} checkpoint")
     text = config.get("text_config") or {}
-    vision = qwen_vision_config(config.get("vision_config") or {}, key_value_heads=8)
+    vision = qwen_vision_config(config.get("vision_config") or {}, kv_heads=8)
     if text.get("model_type") not in (None, "exaone4", "exaone4_5_text") or vision.get("model_type") not in (
         None, "exaone4_5_vision",
     ):

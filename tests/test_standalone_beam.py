@@ -98,11 +98,11 @@ def beam_checkpoint(request, tmp_path_factory):
     shell_keys = set(_source_shapes(load_checkpoint(packed, device="cpu"))[0])
 
     def canonical(name):
-        attention = canonicalize_attn_key(name)
+        attn = canonicalize_attn_key(name)
         for candidate in (
-            canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
-            canonicalize_checkpoint_leaf(attention),
-            attention,
+            canonicalize_moe_router(canonicalize_checkpoint_leaf(attn)),
+            canonicalize_checkpoint_leaf(attn),
+            attn,
             name,
         ):
             if candidate in shell_keys:

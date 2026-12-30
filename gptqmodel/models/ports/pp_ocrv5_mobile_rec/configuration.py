@@ -63,5 +63,5 @@ class PPOCRV5MobileRecConfig(ModelingConfig):
         if isinstance(self.backbone_config, dict) and "model_type" not in self.backbone_config:
             self.backbone_config = {"model_type": PPLCNetV3Config.model_type, **self.backbone_config}
         super().__post_init__(**kwargs)
-        if self.attention_heads < 1 or self.hidden_size % self.attention_heads:
+        if self.attn_heads < 1 or self.hidden_size % self.attn_heads:
             raise ValueError("PP-OCRv5 SVTR heads must divide the hidden width")

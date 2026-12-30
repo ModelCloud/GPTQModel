@@ -162,9 +162,9 @@ def test_llama_and_ripple_use_their_own_declared_projection_sets():
         layer = torch.nn.Module()
         layer.self_attn = torch.nn.Module()
         layer.mlp = torch.nn.Module()
-        for name in ('q_proj', 'k_proj', 'v_proj', 'o_proj', 'g_proj'):
+        for name in ('q', 'k', 'v', 'out', 'g_proj'):
             setattr(layer.self_attn, name, torch.nn.Linear(64, 64, bias=False))
-        for name in ('gate_proj', 'up_proj', 'down_proj'):
+        for name in ('gate', 'up', 'down'):
             setattr(layer.mlp, name, torch.nn.Linear(64, 64, bias=False))
         model.model.layers.append(layer)
     llama = discover_projections(model, model_definition=LlamaQModel)

@@ -97,7 +97,7 @@ def clip_config(config):
             "hidden_size": hidden,
             "intermediate_size": intermediate,
             "layers_hidden": layers,
-            "attention_heads": heads,
+            "attn_heads": heads,
         }
     else:
         values = config.vision_config

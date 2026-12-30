@@ -39,7 +39,7 @@ class Mask2FormerConfig(ModelingConfig):
 
     @property
     def encoder_attention_heads(self):
-        return self.attention_heads
+        return self.attn_heads
 
     def __post_init__(self, **kwargs):
         if isinstance(self.backbone_config, dict):
@@ -65,9 +65,9 @@ class Mask2FormerConfig(ModelingConfig):
                 self.encoder_layers,
                 self.decoder_layers - 1,
                 self.num_queries,
-                self.attention_heads,
+                self.attn_heads,
             )
             < 1
-            or self.hidden_size % self.attention_heads
+            or self.hidden_size % self.attn_heads
         ):
             raise ValueError("Invalid Mask2Former dimensions")

@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -44,8 +44,8 @@ class Olmo3Attn(DenseGqaAttn):
         super().__init__(config, layer_idx)
         self.attention_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.attention_type == "sliding_attention" else None
-        self.q_norm = Olmo3RMSNorm(config.attention_heads * self.head_dim, config.rms_norm_eps)
-        self.k_norm = Olmo3RMSNorm(config.key_value_heads * self.head_dim, config.rms_norm_eps)
+        self.q_norm = Olmo3RMSNorm(config.attn_heads * self.head_dim, config.rms_norm_eps)
+        self.k_norm = Olmo3RMSNorm(config.kv_heads * self.head_dim, config.rms_norm_eps)
 
     @lpcd_gqa(norm_layout="flat")
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
@@ -57,7 +57,7 @@ class Olmo3Attn(DenseGqaAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         kwargs["sliding_window"] = self.sliding_window
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -104,8 +104,8 @@ class Olmo3Model(Olmo3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Olmo3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Olmo3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Olmo3RotaryEmbedding(config)
@@ -148,7 +148,7 @@ class Olmo3ForCausalLM(SlicedCausalLMForward, Olmo3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Olmo3Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

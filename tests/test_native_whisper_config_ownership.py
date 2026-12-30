@@ -53,8 +53,8 @@ def test_whisper_decoder_causality_does_not_change_encoder_states():
 @torch.no_grad()
 def test_whisper_half_query_scaling_and_positional_attention_request():
     config = _config(d_model=24, attn_implementation="eager")
-    attention = WhisperForConditionalGeneration(config).eval().half().model.decoder.layers[0].cross_attn
-    assert attention.k.bias is None
+    attn = WhisperForConditionalGeneration(config).eval().half().model.decoder.layers[0].cross_attn
+    assert attn.k.bias is None
     target = torch.randn(2, 3, 24, dtype=torch.float16)
     source = torch.randn(2, 7, 24, dtype=torch.float16)
 
@@ -62,10 +62,10 @@ def test_whisper_half_query_scaling_and_positional_attention_request():
         return x.view(2, -1, 4, 6).transpose(1, 2)
 
     # Whisper scales Q before the half-precision product, rounding before softmax.
-    query = heads(attention.q(target) * (6 ** -0.5))
-    scores = query @ heads(attention.k(source)).transpose(-1, -2)
+    query = heads(attn.q(target) * (6 ** -0.5))
+    scores = query @ heads(attn.k(source)).transpose(-1, -2)
     expected = scores.softmax(-1)
-    output, weights = attention(target, source, None, None, True)
+    output, weights = attn(target, source, None, None, True)
     torch.testing.assert_close(weights, expected, atol=0, rtol=0)
-    context = (expected @ heads(attention.v(source))).transpose(1, 2).flatten(2)
-    torch.testing.assert_close(output, attention.out(context))
+    context = (expected @ heads(attn.v(source))).transpose(1, 2).flatten(2)
+    torch.testing.assert_close(output, attn.out(context))

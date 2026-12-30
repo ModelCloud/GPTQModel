@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from ...rope_parameters import ROPE_INIT_FUNCTIONS
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -32,7 +32,7 @@ from .configuration_lfm2 import Lfm2Config
 def eager_attn_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
     def grouped(x):
         b, h, t, d = x.shape
-        return x.unsqueeze(2).expand(b, h, module.num_key_value_groups, t, d).reshape(b, -1, t, d)
+        return x.unsqueeze(2).expand(b, h, module.kv_groups, t, d).reshape(b, -1, t, d)
 
     scores = torch.matmul(q, grouped(k).transpose(-1, -2)) * scaling
     if attention_mask is not None:
@@ -90,10 +90,10 @@ class Lfm2Attn(nn.Module):
         self.layer_idx = index
         self.head_dim = c.head_dim
         h = c.hidden_size
-        heads = c.attention_heads_per_layer[index]
+        heads = c.attn_heads_per_layer[index]
         q = heads * self.head_dim
-        kv = c.key_value_heads * self.head_dim
-        self.num_key_value_groups = heads // c.key_value_heads
+        kv = c.kv_heads * self.head_dim
+        self.kv_groups = heads // c.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.sliding_window = (
@@ -139,7 +139,7 @@ class Lfm2Attn(nn.Module):
         q, k = q.to(v.dtype), k.to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, attn = fn(
             self,
             q,

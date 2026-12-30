@@ -23,7 +23,7 @@ def _vision_config(config):
     if not isinstance(config, dict):
         raise ValueError("MiniMax M3 VL requires a vision configuration")
     options = {
-        "patch_size": 14, "channels": 3, "hidden_size": 1280, "attention_heads": 16,
+        "patch_size": 14, "channels": 3, "hidden_size": 1280, "attn_heads": 16,
         "layers_hidden": 32, "intermediate_size": 5120, "hidden_act": "gelu", "layer_norm_eps": 1e-5,
         **config,
     }
@@ -36,7 +36,7 @@ def _vision_config(config):
             raise ValueError(f"Conflicting MiniMax M3 VL {key}")
     for key in (
         "patch_size", "temporal_patch_size", "spatial_merge_size", "channels", "hidden_size",
-        "attention_heads", "layers_hidden", "intermediate_size",
+        "attn_heads", "layers_hidden", "intermediate_size",
     ):
         _positive_int(options[key], f"vision_config.{key}")
     _positive_float(options["layer_norm_eps"], "vision_config.layer_norm_eps")
@@ -55,7 +55,7 @@ def _vision_config(config):
 class _VisionTower(nn.Module):
     def __init__(self, config):
         super().__init__()
-        width, heads = config["hidden_size"], config["attention_heads"]
+        width, heads = config["hidden_size"], config["attn_heads"]
         self.merge = config["spatial_merge_size"]
         self.pairs_per_axis = width // heads // 6
         if width % heads or self.pairs_per_axis < 1:

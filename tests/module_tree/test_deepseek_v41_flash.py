@@ -398,18 +398,18 @@ def test_v41_mtp_forward_is_explicit_and_disabled_during_calibration(model):
 
 
 def test_v41_sparse_attention_uses_only_the_window_and_selected_values(model):
-    attention = model.model.layers[2].self_attn
+    attn = model.model.layers[2].self_attn
     query = torch.arange(2 * 2 * 32).reshape(1, 2, 2, 32).float() / 100
     window = torch.arange(5 * 32).reshape(1, 5, 32).float() / 100
     compressed = -window[:, :3].clone()
     state = V41AttnState(kv=compressed, selected=torch.tensor([[[1, -1], [0, 2]]]))
-    actual = attention._attend(query, window, 3, state)
+    actual = attn._attend(query, window, 3, state)
 
     expected = []
     for token, chosen in enumerate(([1], [0, 2])):
         values = torch.cat((window[0, token:token + 4], compressed[0, chosen]))
         scores = query[0, token] @ values.T / 32**0.5
-        scores = torch.cat((scores, attention.attn_sink[:, None]), dim=-1)
+        scores = torch.cat((scores, attn.attn_sink[:, None]), dim=-1)
         expected.append(scores.softmax(-1)[:, :-1] @ values)
     torch.testing.assert_close(actual[0], torch.stack(expected))
 

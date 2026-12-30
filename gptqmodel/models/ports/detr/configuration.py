@@ -35,10 +35,10 @@ class DetrConfig(ModelingConfig):
             self.layers_hidden,
             self.decoder_layers,
             self.num_queries,
-            self.attention_heads,
+            self.attn_heads,
             self.decoder_attention_heads,
             self.hidden_size,
-        ) < 1 or any(self.hidden_size % n for n in (4, self.attention_heads, self.decoder_attention_heads)):
+        ) < 1 or any(self.hidden_size % n for n in (4, self.attn_heads, self.decoder_attention_heads)):
             raise ValueError("Invalid DETR dimensions")
 
 

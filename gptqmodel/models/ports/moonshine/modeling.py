@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_adjacent_pairs
 from ..model_entry import TypedModelBase
 from ..rotary import INTERLEAVED, RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -51,11 +51,11 @@ class MoonshineAttn(nn.Module):
         self.head_dim = config.head_dim
         self.head_dim_padding = config.head_dim_padding
         self.is_causal = config.is_causal and not cross
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
-        q_width = config.attention_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
+        q_width = config.attn_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         width = config.hidden_size
         bias = config.attention_bias
         self.q = nn.Linear(width, q_width, bias=bias)
@@ -86,7 +86,7 @@ class MoonshineAttn(nn.Module):
         if self.head_dim_padding:
             pad = (0, self.head_dim_padding)
             q, k, v = F.pad(q, pad), F.pad(k, pad), F.pad(v, pad)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
         output, weights = attend(self, q, k, v, mask, scaling=self.scaling,
                                  dropout=self.dropout if self.training else 0.0)
         return self.out(output[..., :self.head_dim].flatten(-2)), weights

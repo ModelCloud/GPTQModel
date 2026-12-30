@@ -369,9 +369,9 @@ def _oracle(weights, config, ids, positions, padding):
         scores = (q.float() @ k.float().transpose(-1, -2)) / dim ** 0.5
         probabilities = scores.masked_fill(~allowed, float("-inf")).softmax(-1).to(v.dtype)
         context = (probabilities @ v).transpose(1, 2).reshape(batch, length, heads * dim)
-        attention = linear(context, prefix + "self_attn.out")
+        attn = linear(context, prefix + "self_attn.out")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
-        hidden = attention + (residual.float() if config.fp32_residual_connection else residual)
+        hidden = attn + (residual.float() if config.fp32_residual_connection else residual)
         normalized = norm(hidden, prefix + "post_attn_layernorm")
         gate, up = linear(normalized, prefix + "mlp.fused_gate_up").chunk(2, -1)
         output = linear(F.silu(gate) * up, prefix + "mlp.down")

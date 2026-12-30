@@ -186,7 +186,7 @@ def _mamba(x, module, mask=None):
     return _linear(normalized, module.out_proj)
 
 
-def _attention(x, module, mask=None):
+def _attn(x, module, mask=None):
     c = module.config
     batch, length = x.shape[:2]
     q = _linear(x, module.q).view(batch, length, c.num_attention_heads, module.head_dim).transpose(1, 2)
@@ -210,7 +210,7 @@ def oracle(model, ids, mask=None):
         if layer.block_type == "mamba":
             delta = _mamba(h, layer.mixer, mask)
         elif layer.block_type == "attention":
-            delta = _attention(h, layer.mixer, mask)
+            delta = _attn(h, layer.mixer, mask)
         else:
             delta = _moe(h, layer.mixer)
         x = x + delta
@@ -318,7 +318,7 @@ def test_left_padding_causality_replay_and_cache_reset():
                 {"attention_mask": mask, "use_cache": False}, torch.device("cpu"))
             replay = layer(captured, **kwargs)
             h = _norm(captured, layer.norm.weight, model.config.layer_norm_epsilon)
-            delta = {"mamba": _mamba, "attention": _attention}.get(layer.block_type)
+            delta = {"mamba": _mamba, "attention": _attn}.get(layer.block_type)
             reference = _moe(h, layer.mixer) if delta is None else delta(h, layer.mixer, mask)
             torch.testing.assert_close(replay.double(), captured.double() + reference, atol=2e-6, rtol=2e-5)
             hidden = replay

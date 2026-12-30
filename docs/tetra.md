@@ -122,9 +122,8 @@ word. The section sums keep the same coordinate order.
 
 ## Inference flow
 
-Two kernels read the same checkpoint. `TetraLinear` is the portable Torch
-decoder; `TetraTritonLinear` (`BACKEND.TETRA_TRITON`) is the fused Triton
-decoder. On Apple silicon, `MlxTetraLinear` (`BACKEND.MLX`) decodes the same
+`TetraLinear` is the portable Torch decoder. `TetraCudaLinear` fuses
+activation rotation, weight decoding and multiplication on NVIDIA GPUs. On Apple silicon, `MlxTetraLinear` (`BACKEND.MLX`) decodes the same
 packed words with Metal trellis/rank tables and fuses the block dot product for
 short token batches. The fused GEMV accumulates in FP32, so it is the exact
 path and carries eight tokens on any shape and sixteen on a layer at least
@@ -134,8 +133,7 @@ to 72 Mi values (288 MB FP32) decode their weight in one call for prefill
 instead of looping over output tiles, and wider layers decode 2048 output rows
 per tile instead of 512. A 4096 x 14336 MLP layer runs at 1.33 ms and 2.09 ms
 at 128 and 512 tokens, 5.3x and 3.8x faster than before.
-kernel. The fused path is explicit-only: AUTO keeps the portable kernel until
-the fused kernel has a measured model-level decode win.
+
 
 ### Portable decoder
 
@@ -192,61 +190,69 @@ coordinate and candidate-path scratch; see
 Timings are medians of three interleaved runs on a shared CPU host with
 synthetic packed codes; absolute values vary with host load.
 
-### Fused Triton decoder
+### Fused CUDA decoder
 
-`tetra_triton_forward` previously launched one program row per activation
-row. CUDA prefills with at least 16 activation rows and a rotation padded to
-at most 4096 values now use four-row tiles. Each tile rotates its rows and
-shares one decode of the packed weight tile before storing the output. CUDA
-decode, larger rotations, and ROCm keep single-row tiles.
+Select `BACKEND.TETRA_CUDA` for the native NVIDIA path. The retired
+`tetra_triton` backend and generic Triton requests for Tetra raise a
+migration error. Use `BACKEND.TETRA_TORCH` for ROCm and CPU.
 
 ```mermaid
 flowchart TD
-    A["tetra_triton_forward"] --> B{"CUDA prefill with rows ≥ 16 and KP ≤ 4096"}
-    B -->|yes| C["tetra_forward_kernel uses BLOCK_M=4"]
-    B -->|no| D["tetra_forward_kernel uses BLOCK_M=1"]
-    C --> E["Rotate rows and decode each packed tile once"]
-    D --> E
-    E --> F["Store output rows under the existing shape masks"]
+    A[Input rows] --> B{Supported width and layout?}
+    B -->|No| C[Portable Torch decoder]
+    B -->|Yes| D[One CUDA block per row tile and 32 outputs]
+    D --> E[Apply signs and Walsh-Hadamard butterflies]
+    E --> F[Mix chunks in shared memory]
+    F --> G[Decode 48-bit words in registers]
+    G --> H[Accumulate FP32 partial products]
+    H --> I[Add tail and bias and cast once]
 ```
 
-```mermaid
-flowchart LR
-    A[x in activation dtype] --> B[Fused Triton launch]
-    B --> C[Row tile: sign diagonal]
-    C --> D[Walsh-Hadamard inside each power-of-two chunk]
-    D --> E[Small orthogonal chunk mix]
-    E --> F[Rotated tile stays in registers]
-    F --> G[Decode one 48-bit word into 24 coordinates]
-    G --> H[FP32 dot accumulate]
-    H --> I{more 24-wide blocks?}
-    I -- yes --> G
-    I -- no --> J[Add the rotated tail columns]
-    J --> K[Add bias once in FP32]
-    K --> L[Cast to the input dtype]
-```
+The previous implementation padded each 24-coordinate word to 32 lanes
+and gathered activations from a register tile. CUDA uses the 24 coordinates
+directly. Four warps partition the packed words, sharing the same rotated
+activation tile. The first warp combines the partial sums in a fixed order.
+A one-dimensional launch grid spans the row and output tiles so batches
+can exceed 65,535 rows.
 
-The fused kernel never writes the rotated activation to global memory: the
-sign diagonal, Walsh-Hadamard stages and small orthogonal mix run in registers
-for the row tile, and the same program immediately consumes them. Each packed
-word is decoded field by field into a 32-wide register tile (the last eight
-lanes are zero, because Triton block dimensions are powers of two) and
-accumulated with `tl.dot` in FP32. The portable decoder's separate `Q x`
-tensor and dense FP32 weight tile do not exist on this path.
-The chunk mix reads the original rotation matrix dimensions. A one-dimensional
-launch grid indexes the input rows and output tiles, including batches with
-more than 65,535 flattened rows.
+| Contract | Behavior |
+| --- | --- |
+| Selection | Explicit NVIDIA backend with CUDA Python bindings and NVRTC. AUTO stays on the portable kernel. |
+| Layout | Contiguous, row-strided and non-viewable FP16, BF16 or FP32 activation rows. Row-strided views pass row and column strides; non-viewable leading layouts of up to four dimensions resolve row offsets from scalar sizes and strides inside the kernel. Byte-packed codes and FP32 checkpoint metadata. Bias can have an arbitrary stride. |
+| Rotation | Up to 8192 input columns and 128 odd chunks. For multiple chunks the power-of-two chunk width must be at most 1024. |
+| Resources | One row per tile below 16 rows. Prefill shares a decoded tile across up to four rows while keeping the FP32 rotation buffer at or below 32 KiB. The activation is read in place, with no full staging copy for supported non-contiguous layouts. |
+| Numerics | FP32 rotation, dot product, tail and bias. One final cast to the input dtype. No atomics. |
+| Execution | Current CUDA device and stream of the input. Eager execution only. Unsupported widths and noncanonical metadata layouts use Torch. Small non-viewable batches (below 32 rows) or deeper than four leading dimensions stage a short contiguous copy. |
+| Verification | [Decoder tests](../tests/kernels/test_tetra_cuda_linear.py) compare with independent Torch decoding, including partial tiles, strided bias, oversized widths, large batches and non-contiguous row layouts. |
 
-The table records what the fused kernel replaces:
 
-| Stage | Portable `TetraLinear` | Fused `TetraTritonLinear` |
-| --- | --- | --- |
-| Activation rotation | `_rotate_activations` materializes a `Q x` tensor | signs, WHT and small block run in registers inside the launch |
-| Weight reconstruction | `_decode_rows` materializes one bounded FP32 row tile per GEMM (`_decode_weights` only when the budget covers every row) | each 48-bit word is decoded into a 32-wide register tile per block |
-| Reduction | `F.linear` over the dense tile | FP32 `tl.dot` accumulation over the same 24-wide blocks |
-| Retained state | packed buffers only | packed buffers only |
+On NVIDIA GB10, the CUDA launcher beat the previous Triton launcher for 1,
+16 and 128 rows in all three cases below. CUDA events timed 20 calls per
+implementation after five warmups, alternating launch order. These are
+synthetic packed weights, so the medians describe this operation alone.
 
-`TetraLinear` and `TetraTritonLinear` keep only the packed payload: `codes`
+| Width × outputs | Input | 1 row, Triton → CUDA | 128 rows, Triton → CUDA |
+| --- | --- | ---: | ---: |
+| 1024 × 1024 | FP16 | 421.30 → 54.43 µs | 903.66 → 221.73 µs |
+| 1024 × 1024 | BF16 | 422.80 → 53.92 µs | 905.68 → 227.20 µs |
+| 4096 × 4096 | FP32 | 31942.90 → 139.36 µs | 33384.80 → 6118.34 µs |
+
+Non-contiguous activations are no longer flattened through a full contiguous
+staging copy.  The launcher classifies contiguous rows, row-strided views and
+non-viewable leading layouts, passing the strides or up to four leading shape
+and stride scalars to the same kernel; only small non-viewable batches or
+deeper leading ranks keep a short staging copy.  The packed buffers, launch
+geometry, arithmetic order and output dtype are unchanged.  See
+[Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch).
+
+| Aspect (4096 × 4096 FP16, row-strided) | Before | After |
+| --- | ---: | ---: |
+| Staging copy per 512-row forward | 4.0 MiB | 0.0 MiB |
+| Peak above resident inputs, 512 rows | 8.0 MiB | 4.0 MiB |
+| Peak above resident inputs, 2048 rows | 32.0 MiB | 16.0 MiB |
+| 2048-row median latency | 46.304 ms | 46.407 ms |
+
+`TetraLinear` and `TetraCudaLinear` keep only the packed payload: `codes`
 (`uint8` `[out, nblocks, 6]`, little-endian words), `row_scales`,
 `gain_centroids`, `rotation_signs`, `rotation_small` and the optional `tail`.
 No module attribute, cache or compiled constant retains a dense weight.
@@ -256,18 +262,6 @@ Both kernels follow the
 forward fixes the activation dtype, every later forward must use it, and the
 output dtype equals the input dtype. The rotation and reductions run in FP32
 under autocast and round once after the bias add.
-
-### Coverage and fallback
-
-- `TetraTritonLinear` declares `CUDA` and `ROCM` only. Other device families
-  select `TetraLinear` (or the portable `*Torch` backend) instead.
-- The fused kernel covers padded rows up to 8,192 columns and up to 128 padded
-  rotation chunks. The chunk mix loads a square tile, so an odd width such as
-  1,025 can exceed the chunk limit even when its row fits. The module uses
-  the portable decoder when either limit is exceeded.
-- The wide-row fallback and the device fallback are explicit. A caller that
-  requests `BACKEND.TETRA_TRITON` on a CPU-only host is rejected by the
-  device contract instead of silently running another method's kernel.
 
 ### Calibration-coverage fallback
 
@@ -449,9 +443,9 @@ extrapolations from measured per-block rates, not a full 4B run.
   GPTQ-style block loop.
 - `gptqmodel/nn_modules/qlinear/tetra_torch.py` owns the runtime and the
   checkpoint buffer set.
-- `gptqmodel/quantization/tetra_triton_kernel.py` owns the fused rotation +
-  48-bit decode + GEMM kernel.
-- `gptqmodel/nn_modules/qlinear/tetra_triton.py` owns the fused runtime and
+- `gptqmodel/quantization/tetra_cuda_kernel.py` launches the native kernel in
+  `gptqmodel_ext/tetra/forward.cu`.
+- `gptqmodel/nn_modules/qlinear/tetra_cuda.py` owns the fused runtime and
   the wide-row fallback.
 - `gptqmodel/looper/tetra_processor.py` wires the quantizer into the looper.
 

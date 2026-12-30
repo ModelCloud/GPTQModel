@@ -98,6 +98,7 @@ REFUSED_HF_QUANT_METHODS = {
     "recast": "ReCast",
     "affinequant": "AffineQuant",
     "gptvq": "GPTVQ",
+    "spqr": "SpQR",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
@@ -132,6 +133,7 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "recast": "`GPTQModel.load`",
     "affinequant": "`GPTQModel.load`",
     "gptvq": "`GPTQModel.load`",
+    "spqr": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
@@ -161,6 +163,7 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "recast": "[ReCast](recast.md)",
     "affinequant": "[AffineQuant](affinequant.md)",
     "gptvq": "[GPTVQ](gptvq.md)",
+    "spqr": "[SpQR](spqr.md)",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 

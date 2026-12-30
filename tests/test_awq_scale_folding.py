@@ -285,10 +285,10 @@ def test_gemma2_mlp_prev_op_is_pre_feedforward_layernorm():
 
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
 
-    attention = next(node for node in nodes if any(module is layer.self_attn.q for module in node["layers"]))
+    attn = next(node for node in nodes if any(module is layer.self_attn.q for module in node["layers"]))
     mlp = next(node for node in nodes if any(module is layer.mlp.gate for module in node["layers"]))
 
-    assert attention["prev_op"] is layer.input_layernorm
+    assert attn["prev_op"] is layer.input_layernorm
     assert mlp["prev_op"] is layer.pre_feedforward_layernorm
     assert mlp["prev_op"] is not layer.post_attn_layernorm
 
@@ -515,7 +515,7 @@ def test_lfm3_native_sandwich_norm_fold_is_output_neutral(layer_type):
     assert _relative_error(after, before) < 1e-5
 
 
-def _tiny_lfm3_attention_model():
+def _tiny_lfm3_attn_model():
     from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
 
@@ -589,7 +589,7 @@ def test_lfm3_attention_operator_norm_fold_is_suppressed():
     group instead. Conv layers have no gate, so they still fold both norms.
     """
 
-    model, layer, input_ids, features = _tiny_lfm3_attention_model()
+    model, layer, input_ids, features = _tiny_lfm3_attn_model()
     qmodel = _bare_lfm3_qmodel()
     qmodel.__dict__["model"] = model
     qmodel.__dict__["effective_module_tree"] = LFM3QModel.module_tree

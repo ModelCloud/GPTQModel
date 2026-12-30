@@ -9,7 +9,17 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel import (
+    BACKEND,
+    AWQConfig,
+    CalibrationConfig,
+    DtypeConfig,
+    EagerAttn,
+    GPTQConfig,
+    GPTQModel,
+    HubConfig,
+    SDPAttn,
+)
 from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
 from gptqmodel.models.definitions.dab_detr import DabDetrQModel
 from gptqmodel.models.definitions.deformable_detr import DeformableDetrQModel
@@ -233,7 +243,7 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
                  for key, t in state.items()}
     dense.save(root, state_dict=state)
     options = {
-        "attn": SDPAttn(),
+        "attn": EagerAttn() if detector is DabDetrForObjectDetection else SDPAttn(),
         "dtypes": DtypeConfig(compute=torch.bfloat16),
         "backend": BACKEND.TORCH,
         "hub": HubConfig(offline=True),

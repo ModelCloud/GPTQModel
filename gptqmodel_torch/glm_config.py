@@ -7,7 +7,7 @@ from .model_config import _positive_int, rotary_parameters
 
 _GLM4_MOE_DEFAULTS = {
     "vocab": 151552, "hidden_size": 4096, "intermediate_size": 10944,
-    "layers_hidden": 46, "attention_heads": 96, "key_value_heads": 8,
+    "layers_hidden": 46, "attn_heads": 96, "kv_heads": 8,
     "rms_norm_eps": 1e-5, "moe_intermediate_size": 1408, "experts_per_token": 8,
     "n_routed_experts": 128, "n_shared_experts": 1, "routed_scaling_factor": 1.0,
     "n_group": 1, "topk_group": 1, "first_k_dense_replace": 1, "norm_topk_prob": True,
@@ -15,7 +15,7 @@ _GLM4_MOE_DEFAULTS = {
 
 
 _VISION_DEFAULTS = {
-    "layers_hidden": 24, "attention_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
+    "layers_hidden": 24, "attn_heads": 12, "hidden_size": 1536, "out_hidden_size": 4096,
     "intermediate_size": 13696, "patch_size": 14, "temporal_patch_size": 2, "spatial_merge_size": 2,
     "in_channels": 3, "hidden_act": "silu", "rms_norm_eps": 1e-5, "image_size": 336,
 }
@@ -35,7 +35,7 @@ def glm_vision_config(config, family, architecture):
     vision_defaults = {**_VISION_DEFAULTS, "attention_bias": False, "tokens_per_second": None}
     if ocr:
         image, video = 59280, 59281
-        vision_defaults.update(hidden_size=1024, out_hidden_size=1536, intermediate_size=4096, attention_heads=16)
+        vision_defaults.update(hidden_size=1024, out_hidden_size=1536, intermediate_size=4096, attn_heads=16)
         if text.get("sliding_window"):
             raise ValueError("GLM-OCR requires full text attention")
         draft = text.get("nextn_predict_layers", 0)
@@ -48,17 +48,17 @@ def glm_vision_config(config, family, architecture):
             vision_defaults["intermediate_size"] = 10944
             text = {
                 "hidden_size": _GLM4_MOE_DEFAULTS["hidden_size"],
-                "attention_heads": _GLM4_MOE_DEFAULTS["attention_heads"], "head_dim": 128, **text,
+                "attn_heads": _GLM4_MOE_DEFAULTS["attn_heads"], "head_dim": 128, **text,
             }
         else:
             image, video = 151343, 151344
             text = {
                 "hidden_size": 4096, "intermediate_size": 13696, "layers_hidden": 40,
-                "attention_heads": 32, "key_value_heads": 2, "rms_norm_eps": 1e-5, "vocab": 151552,
+                "attn_heads": 32, "kv_heads": 2, "rms_norm_eps": 1e-5, "vocab": 151552,
                 **text,
             }
         width = _positive_int(text["hidden_size"], "hidden_size")
-        heads = _positive_int(text["attention_heads"], "attention_heads")
+        heads = _positive_int(text["attn_heads"], "attn_heads")
         if text.get("head_dim") is None:
             if width % heads:
                 raise ValueError("GLM-4V requires whole attention heads")
@@ -113,7 +113,7 @@ def glm4_moe_config(config):
     settings = {**_GLM4_MOE_DEFAULTS, **config}
     if settings.get("head_dim") is None:
         settings["head_dim"] = _positive_int(settings["hidden_size"], "hidden_size") // _positive_int(
-            settings["attention_heads"], "attention_heads"
+            settings["attn_heads"], "attn_heads"
         )
     settings.setdefault("nextn_predict_layers", settings.get("mtp_layers", 1))
     mtp = settings["nextn_predict_layers"]
@@ -128,7 +128,7 @@ def glm_config(config):
     if config.get("mlp_bias"):
         raise ValueError("GLM requires bias-free feedforward projections")
     config = {
-        "key_value_heads": 2,
+        "kv_heads": 2,
         "head_dim": 128,
         "attention_bias": True,
         "rms_norm_eps": 1.5625e-7,

@@ -4,7 +4,7 @@
 import torch
 import triton
 
-from gptqmodel.nn_modules.triton_utils import gptq_gemv, kernels
+from gptqmodel.nn_modules.triton_utils import gptq_gemm, gptq_gemv
 from scripts.bench_ab import ab, format_result
 
 
@@ -21,12 +21,13 @@ def compare(m, q, scales, zeros, groups, weights):
                 gptq_gemv.block_k_for(k, x.device), cfg.block_n, 4, False)
         options = {"num_warps": cfg.num_warps}
     else:
-        # Bypass autotuning so both launches have identical tiles and scheduling.
-        fn = kernels.quant_matmul_248_kernel.fn
-        grid = (m // 64 * (n // 64),)
-        args = (x, q, y, scales, zeros, groups, m, n, k, 4, 15, k, 1, n, 1,
-                n, 1, n, n // 8, 64, 64, 32, 8)
-        options = {"num_warps": 4, "num_stages": 3}
+        fn = gptq_gemm._gptq_gemm_small_m_kernel
+        cfg = gptq_gemm.launch_config(x.device)
+        bm, bn = gptq_gemm.tile_for_m(cfg, m)
+        grid = (triton.cdiv(m, bm), triton.cdiv(n, bn), 1)
+        args = (x, q, scales, zeros, groups, x, y, m, k, n, k // 128, 1,
+                bm, bn, cfg.block_k, 4, False, 1, False)
+        options = {"num_warps": cfg.num_warps, "num_stages": cfg.num_stages}
     stock = triton.jit(fn.fn)
 
     def baseline():

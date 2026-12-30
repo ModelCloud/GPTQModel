@@ -174,10 +174,13 @@ class _UnitLowerSolve(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         system, solution = ctx.saved_tensors
+        needs_system, needs_rhs = ctx.needs_input_grad
+        if not (needs_system or needs_rhs):
+            return None, None
         extension = _extension()
         grad_rhs = extension.backsolve(system, grad.contiguous())
-        grad_system = extension.dl(grad_rhs, solution, system)
-        return grad_system, grad_rhs
+        grad_system = extension.dl(grad_rhs, solution, system) if needs_system else None
+        return grad_system, grad_rhs if needs_rhs else None
 
 
 def unit_lower_solve(system: torch.Tensor, rhs: torch.Tensor) -> torch.Tensor:

@@ -21,6 +21,8 @@ class ChannelNorm(nn.LayerNorm):
 
 
 class Prompts(nn.Module):
+    point_labels = 2
+
     def __init__(self):
         super().__init__()
         self.point_embed = nn.ModuleList(nn.Embedding(1, 256) for _ in range(4))
@@ -34,6 +36,9 @@ class Prompts(nn.Module):
         m.layer_norm1 = ChannelNorm(4, eps=1e-6)
         m.layer_norm2 = ChannelNorm(16, eps=1e-6)
 
+    def point_weight(self, i):
+        return self.point_embed[i].weight
+
     def forward(self, encode, points, labels, boxes, masks):
         sparse = []
         if points is not None:
@@ -43,13 +48,13 @@ class Prompts(nn.Module):
                 points = F.pad(points, (0, 0, 0, 1))
                 labels = F.pad(labels, (0, 1), value=-1)
             x = encode(points + 0.5)
-            for i in range(2):
-                x = x + (labels == i).unsqueeze(-1) * self.point_embed[i].weight
+            for i in range(self.point_labels):
+                x = x + (labels == i).unsqueeze(-1) * self.point_weight(i)
             x = torch.where((labels == -1).unsqueeze(-1), self.not_a_point_embed.weight, x)
             sparse.append(x.masked_fill((labels == -10).unsqueeze(-1), 0))
         if boxes is not None:
             corners = encode(boxes.unflatten(-1, (2, 2)) + 0.5)
-            sparse.append(corners + torch.cat([self.point_embed[i].weight for i in (2, 3)]))
+            sparse.append(corners + torch.cat([self.point_weight(i) for i in (2, 3)]))
         dense = self.no_mask_embed.weight.reshape(1, 256, 1, 1)
         if masks is not None:
             m = self.mask_embed
@@ -141,9 +146,12 @@ class MaskDecoder(nn.Module):
         self.transformer.final_attn_token_to_image.set_attn_implementation(implementation)
 
     def forward(self, features, pos, sparse, multi):
+        return self.decode(features, pos, sparse, multi, skip=None)
+
+    def decode(self, features, pos, sparse, multi, skip):
         b, c, h, w = features.shape
         n = 1 if sparse is None else sparse.shape[1]
-        seed = torch.cat([self.iou_token.weight, self.mask_tokens.weight]).expand(b, n, -1, -1)
+        seed = self.tokens().expand(b, n, -1, -1)
         if sparse is not None:
             seed = torch.cat([seed, sparse], 2)
         t = seed = seed.flatten(0, 1)
@@ -153,11 +161,27 @@ class MaskDecoder(nn.Module):
             t, x = layer(t, x, seed, pos, i == 0)
         t = tr.layer_norm_final_attn(t + tr.final_attn_token_to_image(t + seed, x + pos, x))
         x = x.transpose(1, 2).reshape(-1, c, h, w)
-        x = F.gelu(self.upscale_layer_norm(self.upscale_conv1(x)))
-        x = F.gelu(self.upscale_conv2(x))
+        x = self.upscale_conv1(x)
+        if skip is not None:
+            x = x + skip[1].repeat_interleave(n, 0)
+        x = F.gelu(self.upscale_layer_norm(x))
+        x = self.upscale_conv2(x)
+        if skip is not None:
+            x = x + skip[0].repeat_interleave(n, 0)
+        x = F.gelu(x)
+        return self.predict(t, x, b, n, h, w, multi)
+
+    def tokens(self):
+        return torch.cat([self.iou_token.weight, self.mask_tokens.weight])
+
+    def proposals(self, t, x, b, n, h, w):
         weights = torch.stack([head(t[:, i + 1]) for i, head in enumerate(self.output_hypernetworks_mlps)], 1)
         masks = (weights @ x.flatten(2)).reshape(b, n, 4, 4 * h, 4 * w)
         scores = self.iou_prediction_head(t[:, 0]).reshape(b, n, 4)
+        return scores, masks
+
+    def predict(self, t, x, b, n, h, w, multi):
+        scores, masks = self.proposals(t, x, b, n, h, w)
         keep = slice(1, None) if multi else slice(1)
         return SamOutput(iou_scores=scores[:, :, keep], pred_masks=masks[:, :, keep])
 
@@ -256,20 +280,27 @@ class SamModel(TypedModelBase):
         b = image_embeddings.shape[0]
         if image_embeddings.shape != (b, 256, self.size // 16, self.size // 16):
             raise ValueError("Expected SAM image embeddings on the stride-16 grid")
-        if input_points is not None and (
-            input_points.ndim != 4 or input_points.shape[0] != b or input_points.shape[-1] != 2
-        ):
-            raise ValueError("Expected points shaped [images, prompts, clicks, 2]")
-        if input_labels is not None and (input_points is None or input_labels.shape != input_points.shape[:-1]):
-            raise ValueError("Supply one label per point")
-        if input_boxes is not None:
-            if input_boxes.ndim != 3 or input_boxes.shape[0] != b or input_boxes.shape[-1] != 4:
-                raise ValueError("Expected boxes shaped [images, prompts, 4]")
-            if input_points is not None and input_points.shape[1] != input_boxes.shape[1]:
-                raise ValueError("Point sets and boxes must have matching prompt counts")
-        if input_masks is not None:
-            if input_masks.shape != (b, 1, self.size // 4, self.size // 4):
-                raise ValueError("Supply one stride-4 mask per image")
-            input_masks = input_masks.to(image_embeddings.dtype)
+        input_masks = validate_prompts(
+            b, self.size, image_embeddings.dtype, input_points, input_labels, input_boxes, input_masks
+        )
         sparse, dense = self.prompt_encoder(self._encode, input_points, input_labels, input_boxes, input_masks)
         return self.mask_decoder(image_embeddings + dense, pos, sparse, multimask_output)
+
+
+def validate_prompts(b, size, dtype, input_points, input_labels, input_boxes, input_masks):
+    if input_points is not None and (
+        input_points.ndim != 4 or input_points.shape[0] != b or input_points.shape[-1] != 2
+    ):
+        raise ValueError("Expected points shaped [images, prompts, clicks, 2]")
+    if input_labels is not None and (input_points is None or input_labels.shape != input_points.shape[:-1]):
+        raise ValueError("Supply one label per point")
+    if input_boxes is not None:
+        if input_boxes.ndim != 3 or input_boxes.shape[0] != b or input_boxes.shape[-1] != 4:
+            raise ValueError("Expected boxes shaped [images, prompts, 4]")
+        if input_points is not None and input_points.shape[1] != input_boxes.shape[1]:
+            raise ValueError("Point sets and boxes must have matching prompt counts")
+    if input_masks is not None:
+        if input_masks.shape != (b, 1, size // 4, size // 4):
+            raise ValueError("Supply one stride-4 mask per image")
+        input_masks = input_masks.to(dtype)
+    return input_masks

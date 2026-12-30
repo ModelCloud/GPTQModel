@@ -97,6 +97,6 @@ class OlmoHybridForCausalLM(OlmoHybridModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = OlmoHybridModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()

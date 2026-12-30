@@ -28,7 +28,7 @@ from gptqmodel_torch.mllama_vision import (
 )
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
@@ -70,7 +70,7 @@ class MllamaModelBase(NativeModelBase):
 
 class MllamaVisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         return fn(self, q, k, v, mask, scaling=self.head_dim ** -0.5, **kwargs)
 
 
@@ -91,13 +91,13 @@ class MllamaTextSelfAttn(LlamaAttn):
         nn.Module.__init__(self)
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = config.hidden_size // config.attention_heads
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.head_dim = config.hidden_size // config.attn_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.dropout
         self.is_causal = True
         d = config.hidden_size
-        kv = self.head_dim * config.key_value_heads
+        kv = self.head_dim * config.kv_heads
         self.q = nn.Linear(d, d, bias=False)
         self.k = nn.Linear(d, kv, bias=False)
         self.v = nn.Linear(d, kv, bias=False)
@@ -113,7 +113,7 @@ class MllamaTextCrossAttn(MllamaTextSelfAttn):
 
     def forward(self, hidden_states, cross_attention_states=None, cache=None, attention_mask=None, **kwargs):
         q, k, v = cross_qkv(self, hidden_states, cross_attention_states, cache)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, w = fn(
             self,
             q,
@@ -254,8 +254,8 @@ class MllamaForCausalLM(LlamaForCausalLM):
     def __init__(self, config):
         NativeModelBase.__init__(self, config)
         self.model = MllamaTextModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     def forward(

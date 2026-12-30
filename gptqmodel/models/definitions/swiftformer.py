@@ -22,6 +22,13 @@ class SwiftFormerQModel(ViTQModel):
         "layers",
         "#",
         {
+            # Only the additive-attention Linears are quantized; the conv
+            # encoders, local representation, stage downsampling and the 1x1
+            # conv MLP stay in the source dtype.
+            "downsample:!": (),
+            "blocks:!": (),
+            "local_representation:!": (),
             "self_attn": ("q:0", "k:0", "proj:1", "out:2"),
+            "mlp:!": (),
         },
     ]

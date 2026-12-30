@@ -15,7 +15,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -43,13 +43,13 @@ class Phi3Attn(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        q_width = self.head_dim * config.attention_heads
-        kv_width = self.head_dim * config.key_value_heads
-        self.num_key_value_heads = config.key_value_heads
+        q_width = self.head_dim * config.attn_heads
+        kv_width = self.head_dim * config.kv_heads
+        self.kv_heads = config.kv_heads
         self.out = nn.Linear(q_width, width, bias=False)
         self.fused_qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
@@ -58,12 +58,12 @@ class Phi3Attn(nn.Module):
         batch, length = hidden_states.shape[:2]
         qkv = self.fused_qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
         query, key, value = qkv.split(
-            [self.config.attention_heads, self.num_key_value_heads, self.num_key_value_heads], dim=1
+            [self.config.attn_heads, self.kv_heads, self.kv_heads], dim=1
         )
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,
@@ -144,9 +144,9 @@ class Phi3ModelBase(NativeModelBase):
 class Phi3Model(Phi3ModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.padding_idx = config.pad_token_id
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Phi3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.rotary_emb = Phi3RotaryEmbedding(config)
@@ -200,7 +200,7 @@ class Phi3ForCausalLM(SlicedCausalLMForward, Phi3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Phi3Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

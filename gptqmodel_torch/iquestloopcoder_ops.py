@@ -17,7 +17,7 @@ class IQuestLoopGeometry:
     layers: int
     passes: int
     window: int
-    heads: int
+    attn_heads: int
     kv_heads: int
     head_dim: int
 
@@ -82,7 +82,7 @@ class IQuestLoopState:
         self.layer_count = geometry.layers
         self.passes = geometry.passes
         self.window = geometry.window
-        self.heads = geometry.heads
+        self.attn_heads = geometry.attn_heads
         self.kv_heads = geometry.kv_heads
         self.head_dim = geometry.head_dim
         self.expose_empty_local = expose_empty_local
@@ -685,7 +685,7 @@ class LoopCache:
             layers=self._state.layer_count,
             passes=self._state.passes,
             window=self._state.window,
-            heads=self._state.heads,
+            attn_heads=self._state.attn_heads,
             kv_heads=self._state.kv_heads,
             head_dim=self._state.head_dim,
         )

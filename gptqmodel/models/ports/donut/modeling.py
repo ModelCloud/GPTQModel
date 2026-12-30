@@ -14,7 +14,7 @@ from ..mbart.configuration import MBartStackConfig
 from ..mbart.modeling import MBartDecoder
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -71,9 +71,9 @@ class WindowAttn(nn.Module):
         super().__init__()
         self.config = config
         self.window_size = config.window_size if window_size is None else window_size
-        self.heads = heads
+        self.attn_heads = heads
         self.head_dim = width // heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = False
         self.scaling = self.head_dim ** -0.5
         self.q = nn.Linear(width, width, bias=config.qkv_bias)
@@ -89,7 +89,7 @@ class WindowAttn(nn.Module):
         return (rows[:, None] - rows[None, :] + size - 1) * (2 * size - 1) + cols[:, None] - cols[None, :] + size - 1
 
     def _project(self, layer, windows):
-        return layer(windows).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        return layer(windows).unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
 
 class DonutWindowAttn(WindowAttn):
@@ -107,7 +107,7 @@ class DonutWindowAttn(WindowAttn):
         if region_mask is not None:
             batch = windows.size(0) // region_mask.size(0)
             mask = (mask + region_mask[:, None]).repeat(batch, 1, 1, 1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         hidden, weights = attend(self, query, key, value, mask, scaling=self.scaling,
                                  dropout=self.dropout.p if self.training else 0.0)
         return self.dropout(self.out(hidden.flatten(-2))), weights

@@ -13,9 +13,9 @@ class _AttnProjections(nn.Module):
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
-        if width % self.heads:
-            raise ValueError("Attention hidden_size must be divisible by attention_heads")
+        self.attn_heads = config["attn_heads"]
+        if width % self.attn_heads:
+            raise ValueError("Attention hidden_size must be divisible by attn_heads")
         self.fused_qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
         if self.fused_qkv is None:
             self.k = nn.Linear(width, width, bias=qkv_bias)
@@ -83,20 +83,20 @@ def expand_single_head_kv(hidden_states, n_rep):
 
 
 def qwen_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = expand_single_head_kv(key, module.num_key_value_groups)
-    value = expand_single_head_kv(value, module.num_key_value_groups)
+    key = expand_single_head_kv(key, module.kv_groups)
+    value = expand_single_head_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def eager_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def expanded_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = expand_grouped_kv(key, module.num_key_value_groups)
-    value = expand_grouped_kv(value, module.num_key_value_groups)
+    key = expand_grouped_kv(key, module.kv_groups)
+    value = expand_grouped_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
@@ -130,7 +130,7 @@ def encoder_eager_attn(
 
 
 def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
+    keys = repeat_kv(key, module.kv_groups)
     if scaling is None:
         scaling = query.shape[-1] ** -0.5
     scores = (query @ keys.transpose(-1, -2)) * scaling
@@ -140,7 +140,7 @@ def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0
         scores = scores + attention_mask
     weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
+    context = weights @ repeat_kv(value, module.kv_groups)
     return context.transpose(1, 2).contiguous(), weights
 
 
@@ -236,10 +236,10 @@ def eager_gqa(
 
 
 def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+    return eager_gqa(query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training)
 
 
-_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
+_ATTN_SCORE_ELEMENTS = 4 * 1024**2
 
 
 def _tile_mask(mask, start, stop, queries):
@@ -273,7 +273,7 @@ def tiled_eager_gqa(
         weights = query.new_empty((batch, heads, 0, keys)) if output_attentions else None
         return context.transpose(1, 2).contiguous(), weights
 
-    rows = max(1, _ATTENTION_SCORE_ELEMENTS // max(1, batch * heads * keys))
+    rows = max(1, _ATTN_SCORE_ELEMENTS // max(1, batch * heads * keys))
     if dropout > 0.0 and training:
         # Preserve the reference's single dropout draw over the full tensor.
         rows = max(rows, queries)
@@ -335,7 +335,7 @@ def tiled_eager_grouped_attn(module, query, key, value, attention_mask, scaling,
         value,
         attention_mask,
         scaling,
-        module.num_key_value_groups,
+        module.kv_groups,
         dropout,
         module.training,
         output_attentions=kwargs.get("output_attentions", False),
@@ -346,14 +346,14 @@ def tiled_eager_grouped_attn(module, query, key, value, attention_mask, scaling,
 def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     batch, heads, queries, _ = q.shape
     kv_heads, keys = k.shape[1:3]
-    repeats = heads // kv_heads
+    kv_groups = heads // kv_heads
     # FP32 contractions can also change rounded results across CUDA prefill
     # and append shapes. Use FP64 there and keep the score budget in bytes.
     wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
-    score_elements = _ATTENTION_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
+    score_elements = _ATTN_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
     columns = keys + (sinks is not None)
-    group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * columns)))
-    query_stride = max(1, score_elements // (batch * group_stride * repeats * columns))
+    group_stride = max(1, min(kv_heads, score_elements // (batch * kv_groups * columns)))
+    query_stride = max(1, score_elements // (batch * group_stride * kv_groups * columns))
     result = torch.empty_like(q) if q.size(-1) == v.size(-1) else q.new_empty((*q.shape[:-1], v.size(-1)))
     key_positions = torch.arange(keys, device=q.device) if mask is None and queries > 1 else None
     # Bound the math operator's scores by tiling queries and KV-head groups,
@@ -361,7 +361,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     for group_start in range(0, kv_heads, group_stride):
         group_stop = min(group_start + group_stride, kv_heads)
         groups = slice(group_start, group_stop)
-        head_slice = slice(group_start * repeats, group_stop * repeats)
+        head_slice = slice(group_start * kv_groups, group_stop * kv_groups)
         key, value = k[:, groups].to(wide_dtype), v[:, groups].to(wide_dtype)
         if sinks is not None:
             # The sink contributes its own logit and a zero value vector.
@@ -387,7 +387,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
                 query_mask, _ = torch.broadcast_tensors(query_mask, sink)
                 query_mask = torch.cat((query_mask, sink.expand(*query_mask.shape[:-1], 1)), dim=-1)
             result[:, head_slice, start:stop] = torch._scaled_dot_product_attention_math(
-                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=repeats != 1,
+                q[:, head_slice, start:stop].to(wide_dtype), key, value, query_mask, scale=scale, enable_gqa=kv_groups != 1,
             )[0]
     return result
 
@@ -401,7 +401,7 @@ class BoundedMathAttn:
 
 
 def eager_masked_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+    return eager_gqa(query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training)
 
 
 

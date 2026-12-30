@@ -418,11 +418,11 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
     saved = tmp_path / "restored"
     from gptqmodel.weight_loader import align_module_device
 
-    attention = restored.get_submodule(prefix)
-    with align_module_device(attention, torch.device("cpu")):
-        assert all(param.device.type == "cpu" for param in attention.parameters())
+    attn = restored.get_submodule(prefix)
+    with align_module_device(attn, torch.device("cpu")):
+        assert all(param.device.type == "cpu" for param in attn.parameters())
         restored.save(saved)
-    assert all(param.device.type == "meta" for param in attention.parameters())
+    assert all(param.device.type == "meta" for param in attn.parameters())
     reloaded = loader.load(saved, local_files_only=True)
     torch.testing.assert_close(reloaded.state_dict()[key], expected, rtol=0, atol=0)
     with torch.no_grad():
@@ -563,8 +563,8 @@ def test_multimodal_bad_cached_mask_is_transactional_and_retry_matches_full(mask
         raw = F.pad(mask, (0, 2), value=1)
         expanded = F.pad(before.multimodal_attention_mask, (0, 2), value=1)
         full = model(torch.cat((ids, tokens), -1), attention_mask=raw, **media, use_cache=False).logits
-        attention = {"raw": raw, "expanded": expanded, "none": None}[mask_kind]
-        result = model(tokens, cache=cache, attention_mask=attention).logits
+        attn = {"raw": raw, "expanded": expanded, "none": None}[mask_kind]
+        result = model(tokens, cache=cache, attention_mask=attn).logits
         torch.testing.assert_close(result, full[:, -2:], atol=2e-6, rtol=2e-6)
         assert cache.get_seq_length() == 9
         torch.testing.assert_close(cache.multimodal_attention_mask, expanded)
@@ -1307,19 +1307,19 @@ def test_delta_settings_preserve_checkpoint_keys_and_live_edits(tmp_path):
     cfg = tiny_config()
     wire = dict(cfg.linear_attn_config, vendor_extension={"revision": 3})
     heads = wire.pop("num_heads")
-    cfg.linear_attn_config = dict(wire, attention_heads=heads)
+    cfg.linear_attn_config = dict(wire, attn_heads=heads)
     assert isinstance(cfg.linear_attn_config, KimiDeltaConfig)
-    assert cfg.linear_attn_config.attention_heads == cfg.linear_attn_config.key_value_heads == heads
+    assert cfg.linear_attn_config.attn_heads == cfg.linear_attn_config.kv_heads == heads
     assert cfg.linear_attn_config.full_gate and cfg.linear_attn_config.gate_lower_bound == -5
     cfg.linear_attn_config["num_heads"] = 4
-    assert cfg.linear_attention_heads == 4
+    assert cfg.linear_attn_heads == 4
     cfg.save(tmp_path)
     restored = KimiLinearConfig.load(tmp_path)
     assert restored.to_dict()["linear_attn_config"] == dict(wire, num_heads=4)
     assert restored.linear_attn_config.conv_kernel == 3
     with pytest.raises(ValueError, match="Conflicting"):
-        cfg.linear_attn_config = {"num_heads": 4, "attention_heads": 2}
-    assert cfg.linear_attention_heads == 4
+        cfg.linear_attn_config = {"num_heads": 4, "attn_heads": 2}
+    assert cfg.linear_attn_heads == 4
 
 
 @pytest.mark.parametrize("side", ["left", "right"])

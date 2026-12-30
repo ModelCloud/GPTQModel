@@ -56,12 +56,12 @@ class VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         d = config.hidden_size
-        self.heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.fused_qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
 
     def forward(self, x):
-        packed = self.fused_qkv(x).view(*x.shape[:2], 3, self.heads, -1)
+        packed = self.fused_qkv(x).view(*x.shape[:2], 3, self.attn_heads, -1)
         q, k, v = packed.permute(2, 0, 3, 1, 4).unbind()
         context = F.scaled_dot_product_attention(q, k, v)
         return self.out(context.transpose(1, 2).reshape_as(x))

@@ -93,7 +93,7 @@ def test_max_seqlen_matches_the_framework():
 
 def test_attention_seqlens_match():
     expected = framework.get_vision_attention_seqlens(GRIDS, _SdpaConfig())
-    actual = vision.get_vision_attention_seqlens(GRIDS, _SdpaConfig())
+    actual = vision.get_vision_attn_seqlens(GRIDS, _SdpaConfig())
     assert torch.equal(actual[0], expected[0])
     assert actual[1] == expected[1]
 

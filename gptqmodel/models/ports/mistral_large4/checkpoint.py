@@ -357,7 +357,7 @@ def _external_to_runtime(name: str, *, defused_experts: bool) -> str:
     if name.endswith(".qscale_weight"):
         name = name[: -len(".qscale_weight")] + ".weight_scale_inv"
     if name.startswith(("model.", "lm_head.")):
-        return name
+        return name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
     result = name
     top_rules = (
         ("output.", "lm_head."),
@@ -561,6 +561,8 @@ def from_external_state_dict(
             if expert.isdigit() and leaf in ("w1.weight", "w3.weight", "w2.weight"):
                 expert_parts.setdefault(prefix, {}).setdefault(leaf, {})[int(expert)] = tensor
                 continue
+        if runtime in result:
+            raise ValueError(f"Duplicate checkpoint key after normalization: {runtime}")
         result[runtime] = tensor
     for prefix, parts in expert_parts.items():
         gates = parts.get("w1.weight")

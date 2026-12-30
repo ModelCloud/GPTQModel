@@ -51,10 +51,33 @@ block-Hadamard. The W4A4 Triton GEMM reads packed tiles directly. The Torch
 fallback and W4A16 path reconstruct a temporary dense weight for the current
 forward and release it afterward; no dense weight cache is retained.
 
-The W4A16 Triton decoder writes that temporary weight directly in the
-consuming dtype. Ordinary FP16 calls store FP16; the range-protected reduction
-stores FP32. Both paths retain the wide reduction and canonical bias and
-release the decoded weight after use.
+On NVIDIA GPUs, eager W4A16 decoding uses a native CUDA kernel that writes
+FP16, BF16 or FP32 directly into the temporary weight. Aligned threads decode
+two packed bytes at once. An odd byte offset selects single-byte loads.
+The kernel constructs E8M0 scales from their FP32 bits, including the
+subnormal floor and the NaN sentinel. The range-protected reduction uses
+FP32 weights. Both paths release the decoded weight after use.
+ROCm retains its dedicated Triton decoder. Compiled Torch graphs and systems
+without CUDA bindings keep the portable decode.
+
+On NVIDIA GB10, the native decoder matched all 15 ordinary-input comparisons
+against Triton and had lower median latency across FP16, BF16 and FP32.
+CUDA events measured 30 calls per implementation after 10 warmups in
+alternating order. Decoding a 4096 × 4096 BF16 weight took 207.31 µs versus
+232.30 µs with Triton. At 11008 × 4096, FP32 took 945.23 µs versus 979.73 µs.
+These timings exclude GEMM.
+
+On NVIDIA SM80+ with NVRTC, W4A4 packs activations directly in CUDA.
+For a 32-wide rotation it uses BF16 tensor cores to fuse pre-scaling,
+rotation and packing. When Triton is available, rotated inputs above
+524,288 FP32 elements or 8,388,608 FP16/BF16 elements retain the Triton
+packer because CUDA did not consistently improve large prefills.
+ROCm retains its Triton packers.
+
+With the same GB10 timing protocol, packing 2048 × 4096 BF16 activations
+took 58.18 µs versus 89.66 µs with Triton. Including pre-scaling and
+rotation took 106.85 µs versus 125.23 µs. Both packed bytes and scale
+bytes matched in these comparisons.
 
 The W4A4 Triton path also ports Huawei's fused activation transform, native
 `tl.dot_scaled` GEMM, decode-aware launch tiles, and fused bias/output cast.
@@ -217,7 +240,7 @@ solver scratch](kernel-scratch-lifecycle.md#residual-quantizer-encode-and-solver
 | Dispatch | Decode and prefill both use groups of 32 contiguous columns. The Triton runtime accepts FP16, BF16 and FP32 inputs on its supported NVIDIA and ROCm devices. It uses the direct packer for plain inputs, the fused packer for a 32-wide rotation, and the direct packer after a Torch transform for wider rotations. The portable Torch kernel is also selectable. |
 | Layout and lifetime | Activations use low nibble first with one scale byte per group. The packed activations are per-forward scratch. The stored weight layout and transform tensors are shared by both rounding modes. |
 | Numerics | Both modes normalize by multiplying by the exact FP32 inverse power of two, including `2**127` for scale byte 0. RNE extracts the exact peak exponent and uses nearest-even midpoint comparisons. Reference mode uses the floored log2 of the peak and rounds midpoint magnitudes up. Exact-zero groups use scale byte 85 for RNE and 58 for reference. Non-finite groups use byte 255. |
-| Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the Triton packers. Warmed kernels support graph capture. |
+| Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the CUDA and Triton packers. Warmed kernels support graph capture. |
 
 ### Activation quantization scratch
 
@@ -240,8 +263,9 @@ for the flow diagram and measurements.
 ### Activation row offsets are 64-bit
 
 `_quant_mxfp4_kernel`, `_rot_scale_quant_kernel`, and
-`_dequant_w4_to_bf16_kernel` compute the row offset in int64
-(`row = tl.program_id(0).to(tl.int64)`). One large prefill can exceed
+`_rocm_dequant_w4_kernel` compute the row offset in int64
+(`row = tl.program_id(0).to(tl.int64)`). The native CUDA decoder and packers widen
+the block index before computing their flat offsets. One large prefill can exceed
 `2**31` elements for a wide projection: with `K=18944` the boundary is
 113,359 tokens. The previous int32 offset wrapped, silently reading a
 different row on CUDA and faulting the HIP context on ROCm. The dense GEMM
@@ -802,8 +826,9 @@ that path needs:
 - the Torch quantizer (D1, block-Hadamard, MXFP4 RTN, exponent screen, flip
   refinement) in `gptqmodel/quantization/macaq.py`
 - the Triton activation quantizer, fused rotate+quantize kernel, native
-  `tl.dot_scaled` W4A4 GEMM, and W4A16 dequant GEMM in
+  `tl.dot_scaled` W4A4 GEMM, and ROCm W4A16 decode in
   `gptqmodel/utils/macaq_triton.py`
+- the native W4A16 decoder in `gptqmodel_ext/macaq/dequant.cu`
 - the portable Torch and CUDA/ROCm module paths in
   `gptqmodel/nn_modules/qlinear/macaq.py`
 
@@ -831,10 +856,10 @@ headers for the per-file attribution.
 }
 ```
 
-### W4A16 Triton decode range
+### W4A16 decode range
 
 The packed scale check runs before selecting the reduction dtype. The
-Triton decoder reconstructs MXFP4 into BF16 in either case. A decoded
+decoder reconstructs MXFP4 directly in the selected dtype. A decoded
 weight outside the activation range goes to the shared wide reduction,
 which adds bias before rounding the output. The decoded weight lives
 only through the forward.

@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
+from ...utils.model import MODALITY
 from ..local import LocalModelLoader
 from ..ports.hiera.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -21,4 +24,16 @@ class HieraQModel(ViTQModel):
         "self_attn": ("fused_qkv:0", "out:1"),
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
+        # The stage-transition residual projection stays in the source dtype.
+        "residual_projection:!": (),
     }]
+
+
+class HieraMaskedQModel(HieraQModel):
+    loader = replace(HieraQModel.loader, model_class="gptqmodel.models.ports.hiera.modeling.HieraForPreTraining")
+    modality = [MODALITY.MASKED_IMAGE_MODELING]
+    lm_head = "decoder.decoder_pred"
+
+
+def hiera_definition(architectures):
+    return HieraMaskedQModel if architectures and list(architectures) == ["HieraForPreTraining"] else HieraQModel

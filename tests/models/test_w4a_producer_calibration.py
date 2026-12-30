@@ -15,9 +15,10 @@ from gptqmodel.quantization.activation_calibration import (
     measure_nvfp4_producers,
 )
 from gptqmodel.quantization.config import QuantizeConfig
+from gptqmodel_torch.attention_keys import resolve_post_attn_layernorm
 from tests.accelerator_gates import requires_nvidia_cuda
 from tests.kernels.test_w4a_stream import _independent_nvfp4_qdq
-from tests.w4a_hardware_marks import GLUON_FP8, NVFP4_HARDWARE
+from tests.w4a_hardware_marks import CUDA_FP8, NVFP4_HARDWARE
 
 
 # Cases that build W4ANVFP4Linear are gated to GB10 / SM 12.1 by the module's
@@ -131,7 +132,7 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
     assert not quantizer.state_dict()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("rows,width", [(1, 128), (33, 256), (129, 128)])
 def test_fixed_producer_scale_matches_independent_oracle(rows, width):
@@ -197,7 +198,7 @@ def _tiny_stream(scales=None, dtype=torch.bfloat16, *, fused_norms=False):
 
 # The packed fixture below constructs NVFP4 modules, so the SM 12.1
 # tensor-core floor applies to the whole case.
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 def test_fused_norm_stream_requires_unit_norm_weights():
     """NVFP4 code reuse must reject a non-unit norm instead of silently repacking."""
@@ -207,7 +208,7 @@ def test_fused_norm_stream_requires_unit_norm_weights():
         install_w4a_llama_stream(core, "w4a_nvfp4", "least_squares", fused_norms=True)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_headroom_norm_scale_follows_attention_and_mlp_policies(dtype):
@@ -227,14 +228,14 @@ def test_headroom_norm_scale_follows_attention_and_mlp_policies(dtype):
     assert getattr(layer0.input_layernorm, norm_scale, None) is not None
     assert getattr(layer1.input_layernorm, norm_scale, None) is not None
     # Layer 0's MLP is FP8, so its post-attention norm owns no NVFP4 scale.
-    assert not hasattr(layer0.post_attn_layernorm, norm_scale)
-    assert getattr(layer1.post_attn_layernorm, norm_scale, None) is not None
+    assert not hasattr(resolve_post_attn_layernorm(layer0), norm_scale)
+    assert getattr(resolve_post_attn_layernorm(layer1), norm_scale, None) is not None
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_fp8_attention_does_not_demand_qkv_headroom_scales(dtype):
@@ -251,13 +252,13 @@ def test_fp8_attention_does_not_demand_qkv_headroom_scales(dtype):
         mlp_fp8_layers=(),
     )
     assert not hasattr(layer0.input_layernorm, norm_scale)
-    assert getattr(layer0.post_attn_layernorm, norm_scale, None) is not None
+    assert getattr(resolve_post_attn_layernorm(layer0), norm_scale, None) is not None
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_attention_headroom_with_dynamic_mlp_keeps_input_norm_scale(dtype):
@@ -270,13 +271,13 @@ def test_attention_headroom_with_dynamic_mlp_keeps_input_norm_scale(dtype):
     )
     layer0 = packed.model.layers[0]
     assert getattr(layer0.input_layernorm, norm_scale, None) is not None
-    assert not hasattr(layer0.post_attn_layernorm, norm_scale)
+    assert not hasattr(resolve_post_attn_layernorm(layer0), norm_scale)
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("recipe", ["nvidia_headroom", "least_squares_headroom"])
@@ -321,7 +322,7 @@ def test_headroom_norm_uses_live_consumer_scale_after_buffer_replacement(dtype, 
     with torch.inference_mode():
         for layer in packed.model.layers:
             for norm, consumer in ((layer.input_layernorm, layer.self_attn.q_proj),
-                                   (layer.post_attn_layernorm, layer.mlp.gate_proj)):
+                                   (resolve_post_attn_layernorm(layer), layer.mlp.gate_proj)):
                 encoded = norm(carrier)
                 assert encoded.global_scale.device == consumer.activation_global_scale.device
                 assert encoded.global_scale.data_ptr() == consumer.activation_global_scale.data_ptr()
@@ -352,7 +353,7 @@ def test_headroom_norm_uses_live_consumer_scale_after_buffer_replacement(dtype, 
     install_w4a_llama_stream(packed, "w4a_nvfp4", recipe)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("recipe", ["nvidia_headroom", "least_squares_headroom"])
 @pytest.mark.parametrize("installed", [False, True])
@@ -378,7 +379,7 @@ def test_headroom_scale_mismatch_leaves_model_untouched(recipe, installed, group
 
 # The packed fixture constructs NVFP4 modules even for the FP8 attention
 # parameter, so the SM 12.1 tensor-core floor applies.
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("attention_mode,mlp_fp8_layers", [("w4afp8", ()), ("w4a_nvfp4", (0,))])
 def test_runtime_rejects_scales_for_fp8_producers_before_install(attention_mode, mlp_fp8_layers):
@@ -394,7 +395,7 @@ def test_runtime_rejects_scales_for_fp8_producers_before_install(attention_mode,
     assert not any(getattr(module, "_require_activation_stream", False) for module in packed.modules())
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("fused_norms", [False, True])
@@ -425,8 +426,10 @@ def test_headroom_probe_capture_and_native_norm_share_operands(monkeypatch, dtyp
     replay.install_w4a_llama_replay(model, processor.qcfg)
     layer = model.model.layers[0]
     leaves = ("q_proj", "k_proj", "v_proj") if group == "self_attn" else ("gate_proj", "up_proj")
-    norm_name = "input_layernorm" if group == "self_attn" else "post_attn_layernorm"
-    norm = getattr(layer, norm_name)
+    def producer_norm(block):
+        return block.input_layernorm if group == "self_attn" else resolve_post_attn_layernorm(block)
+
+    norm = producer_norm(layer)
     subset, captured, pristine = {}, {}, {}
     for leaf in leaves:
         parent = getattr(layer, group)
@@ -488,13 +491,13 @@ def test_headroom_probe_capture_and_native_norm_share_operands(monkeypatch, dtyp
         qcfg = processor.qcfg
         install_w4a_llama_stream(
             runtime, qcfg.activation_mode, qcfg.activation_recipe, fused_norms=fused_norms,
-            attention_mode=qcfg.activation_attention_mode, attention_recipe=qcfg.activation_attention_recipe,
+            attention_mode=qcfg.activation_attn_mode, attention_recipe=qcfg.activation_attn_recipe,
             mlp_fp8_layers=qcfg.activation_mlp_fp8_layers,
         )
         boundary = "input" if group == "self_attn" else "attention_residual"
         carrier = pack_boundary(runtime_layer, boundary, source, "w4a_nvfp4", recipe=recipe,
                                 model_dtype=dtype, reference=source)
-        encoded = getattr(runtime_layer, norm_name)(carrier)
+        encoded = producer_norm(runtime_layer)(carrier)
         torch.cuda.synchronize()
         assert encoded.model_dtype == dtype
         assert encoded.global_scale.item() == scale
@@ -503,7 +506,7 @@ def test_headroom_probe_capture_and_native_norm_share_operands(monkeypatch, dtyp
                                    rtol=1e-6, atol=1e-6)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_replay_norm_operand_matches_actual_encoded_runtime_and_independent_oracle(dtype):
@@ -552,7 +555,7 @@ def test_replay_norm_operand_matches_actual_encoded_runtime_and_independent_orac
     torch.testing.assert_close(captured[0], captured[1], rtol=1e-6, atol=1e-6)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("fixed_scales", [False, True])
@@ -631,8 +634,8 @@ def _mixed_replay(dtype, attention_mode, mlp_fp8_layers, scales, packed):
         model.model.layers, [True, True], attention_mode=attention_mode or "w4a_nvfp4",
         mode="w4a_nvfp4", recipe="least_squares", mlp_fp8_layers=tuple(mlp_fp8_layers))}
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None,
         activation_mlp_fp8_layers=tuple(mlp_fp8_layers) or None,
         dynamic_get=lambda **_kwargs: None,
     )
@@ -687,7 +690,7 @@ def test_mixed_replay_applies_attention_and_mlp_policies(dtype):
     assert not torch.equal(uniform_gate, promoted_gate)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_mixed_replay_matches_runtime_operands(dtype):
@@ -724,8 +727,8 @@ def test_mixed_replay_matches_runtime_operands(dtype):
             weight_scales[name] = module.scales.float().clone()
     _install_trainable_gptq_codes(replay, codes, weight_scales)
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
         dynamic_get=lambda **_kwargs: None,
     )
     install_w4a_llama_replay(replay, qcfg)
@@ -745,7 +748,7 @@ def test_mixed_replay_matches_runtime_operands(dtype):
     assert isinstance(runtime_gate, W4AActivation) and runtime_gate.mode == "w4afp8"
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_fp8_boundary_operands_keep_fp32(dtype):
@@ -782,8 +785,8 @@ def test_fp8_boundary_operands_keep_fp32(dtype):
     layer.mlp.up_proj.register_forward_hook(
         lambda _module, _args, out: up_out.append(out.detach().clone()))
     qcfg = SimpleNamespace(
-        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attention_mode=attention_mode,
-        activation_attention_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
+        activation_mode="w4a_nvfp4", activation_recipe="least_squares", activation_global_scales=subset, activation_attn_mode=attention_mode,
+        activation_attn_recipe=None, activation_mlp_fp8_layers=mlp_fp8_layers,
         dynamic_get=lambda **_kwargs: None,
     )
     install_w4a_llama_replay(model, qcfg)
@@ -870,7 +873,7 @@ def test_token_global_diagnostic_keeps_encoded_handoffs_and_native_weights():
             handle.remove()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 def test_calibrates_in_order_propagates_carriers_and_preserves_weights():
     core = _tiny_stream()
@@ -907,7 +910,7 @@ def test_calibrates_in_order_propagates_carriers_and_preserves_weights():
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 def test_calibration_failure_rolls_back_scales_and_observers():
     core = _tiny_stream()
@@ -929,7 +932,7 @@ def test_missing_producer_scales_rejected():
         _tiny_stream({"model.layers.0.input": 1.0})
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 def test_producer_calibration_supports_mixed_policy_stream():
     """Calibration must target only the boundaries the installed policy keeps NVFP4."""
@@ -952,7 +955,7 @@ def test_producer_calibration_supports_mixed_policy_stream():
     assert set(statistics) == expected
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("recipe,attention_recipe", [("nvidia", "least_squares"), ("least_squares", "nvidia")])
@@ -982,8 +985,8 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
     restored = _tiny_packed_nvfp4(dtype=dtype)
     install_w4a_llama_stream(
         restored, restored_config.activation_mode, restored_config.activation_recipe,
-        attention_mode=restored_config.activation_attention_mode,
-        attention_recipe=restored_config.activation_attention_recipe,
+        attention_mode=restored_config.activation_attn_mode,
+        attention_recipe=restored_config.activation_attn_recipe,
         global_scales=restored_config.activation_global_scales,
     )
     with torch.inference_mode():
@@ -1048,7 +1051,7 @@ def test_token_energy_experiment_preserves_native_state_and_encoded_handoffs():
             handle.remove()
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("rows", [1, 33])
 def test_energy_corrected_carrier_gemm_matches_independent_native_int4_oracle(monkeypatch, rows):
@@ -1101,7 +1104,7 @@ def test_energy_corrected_carrier_gemm_matches_independent_native_int4_oracle(mo
         torch.testing.assert_close(value, native[name], rtol=0, atol=0)
 
 
-@GLUON_FP8
+@CUDA_FP8
 @NVFP4_HARDWARE
 @pytest.mark.parametrize("abort", [False, True])
 def test_producer_reconstruction_propagates_carriers_preserves_weights_and_rolls_back(abort):

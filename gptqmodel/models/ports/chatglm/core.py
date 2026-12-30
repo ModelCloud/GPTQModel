@@ -32,7 +32,7 @@ class PrefixEncoder(torch.nn.Module):
         self.prefix_projection = config.prefix_projection
         if self.prefix_projection:
             # Use a two-layer MLP to encode the prefix
-            kv_size = config.layers_hidden * config.kv_channels * config.key_value_heads * 2
+            kv_size = config.layers_hidden * config.kv_channels * config.kv_heads * 2
             self.embedding = torch.nn.Embedding(config.pre_seq_len, kv_size)
             self.trans = torch.nn.Sequential(
                 torch.nn.Linear(kv_size, config.hidden_size),
@@ -41,7 +41,7 @@ class PrefixEncoder(torch.nn.Module):
             )
         else:
             self.embedding = torch.nn.Embedding(config.pre_seq_len,
-                                                config.layers_hidden * config.kv_channels * config.key_value_heads * 2)
+                                                config.layers_hidden * config.kv_channels * config.kv_heads * 2)
 
     def forward(self, prefix: torch.Tensor):
         if self.prefix_projection:
@@ -150,20 +150,20 @@ class CoreAttn(torch.nn.Module):
         super(CoreAttn, self).__init__()
 
         self.apply_query_key_layer_scaling = config.apply_query_key_layer_scaling
-        self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
+        self.attn_softmax_in_fp32 = config.attention_softmax_in_fp32
         if self.apply_query_key_layer_scaling:
-            self.attention_softmax_in_fp32 = True
+            self.attn_softmax_in_fp32 = True
         self.layer_number = max(1, layer_number)
 
-        projection_size = config.kv_channels * config.attention_heads
+        projection_size = config.kv_channels * config.attn_heads
 
         # Per attention head and per partition values.
         self.hidden_size_per_partition = projection_size
-        self.hidden_size_per_attention_head = projection_size // config.attention_heads
-        self.num_attention_heads_per_partition = config.attention_heads
+        self.head_dim = projection_size // config.attn_heads
+        self.attn_heads = config.attn_heads
 
         coeff = None
-        self.norm_factor = math.sqrt(self.hidden_size_per_attention_head)
+        self.norm_factor = math.sqrt(self.head_dim)
         if self.apply_query_key_layer_scaling:
             coeff = self.layer_number
             self.norm_factor *= coeff
@@ -197,18 +197,18 @@ class SelfAttn(torch.nn.Module):
         self.layer_number = max(1, layer_number)
         self.layer_idx = self.layer_number - 1
 
-        self.projection_size = config.kv_channels * config.attention_heads
+        self.projection_size = config.kv_channels * config.attn_heads
 
         # Per attention head and per partition values.
-        self.hidden_size_per_attention_head = self.projection_size // config.attention_heads
-        self.num_attention_heads_per_partition = config.attention_heads
+        self.head_dim = self.projection_size // config.attn_heads
+        self.attn_heads = config.attn_heads
 
-        self.multi_query_attention = config.multi_query_attention
+        self.multi_query_attn = config.multi_query_attention
         self.qkv_hidden_size = 3 * self.projection_size
-        if self.multi_query_attention:
-            self.num_multi_query_groups_per_partition = config.multi_query_group_num
+        if self.multi_query_attn:
+            self.kv_heads = config.multi_query_group_num
             self.qkv_hidden_size = (
-                    self.projection_size + 2 * self.hidden_size_per_attention_head * config.multi_query_group_num
+                    self.projection_size + 2 * self.head_dim * config.multi_query_group_num
             )
         self.fused_qkv = nn.Linear(config.hidden_size, self.qkv_hidden_size,
                                          bias=config.add_bias_linear or config.add_qkv_bias,
@@ -237,29 +237,29 @@ class SelfAttn(torch.nn.Module):
         # Attention heads [sq, b, h] --> [sq, b, (np * 3 * hn)]
         mixed_x_layer = self.fused_qkv(hidden_states)
 
-        if self.multi_query_attention:
+        if self.multi_query_attn:
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(
                 [
-                    self.num_attention_heads_per_partition * self.hidden_size_per_attention_head,
-                    self.num_multi_query_groups_per_partition * self.hidden_size_per_attention_head,
-                    self.num_multi_query_groups_per_partition * self.hidden_size_per_attention_head,
+                    self.attn_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
                 ],
                 dim=-1,
             )
             query_layer = query_layer.view(
-                query_layer.size()[:-1] + (self.num_attention_heads_per_partition, self.hidden_size_per_attention_head)
+                query_layer.size()[:-1] + (self.attn_heads, self.head_dim)
             )
             key_layer = key_layer.view(
-                key_layer.size()[:-1] + (self.num_multi_query_groups_per_partition, self.hidden_size_per_attention_head)
+                key_layer.size()[:-1] + (self.kv_heads, self.head_dim)
             )
             value_layer = value_layer.view(
                 value_layer.size()[:-1]
-                + (self.num_multi_query_groups_per_partition, self.hidden_size_per_attention_head)
+                + (self.kv_heads, self.head_dim)
             )
         else:
             new_tensor_shape = mixed_x_layer.size()[:-1] + \
-                               (self.num_attention_heads_per_partition,
-                                3 * self.hidden_size_per_attention_head)
+                               (self.attn_heads,
+                                3 * self.head_dim)
             mixed_x_layer = mixed_x_layer.view(*new_tensor_shape)
 
             # [sq, b, np, 3 * hn] --> 3 [sq, b, np, hn]
@@ -277,20 +277,20 @@ class SelfAttn(torch.nn.Module):
             )
             key_layer, value_layer = key_layer.permute(2, 0, 1, 3), value_layer.permute(2, 0, 1, 3)
 
-        if self.multi_query_attention:
+        if self.multi_query_attn:
             key_layer = key_layer.unsqueeze(-2)
             key_layer = key_layer.expand(
-                -1, -1, -1, self.num_attention_heads_per_partition // self.num_multi_query_groups_per_partition, -1
+                -1, -1, -1, self.attn_heads // self.kv_heads, -1
             )
             key_layer = key_layer.contiguous().view(
-                key_layer.size()[:2] + (self.num_attention_heads_per_partition, self.hidden_size_per_attention_head)
+                key_layer.size()[:2] + (self.attn_heads, self.head_dim)
             )
             value_layer = value_layer.unsqueeze(-2)
             value_layer = value_layer.expand(
-                -1, -1, -1, self.num_attention_heads_per_partition // self.num_multi_query_groups_per_partition, -1
+                -1, -1, -1, self.attn_heads // self.kv_heads, -1
             )
             value_layer = value_layer.contiguous().view(
-                value_layer.size()[:2] + (self.num_attention_heads_per_partition, self.hidden_size_per_attention_head)
+                value_layer.size()[:2] + (self.attn_heads, self.head_dim)
             )
 
         # ==================================
@@ -458,13 +458,13 @@ class GLMTransformer(torch.nn.Module):
         self.post_layer_norm = config.post_layer_norm
 
         # Number of layers.
-        self.num_layers = config.layers_hidden
+        self.layers_hidden = config.layers_hidden
 
         # Transformer layers.
         def build_layer(layer_number):
             return self.block_class(config, layer_number, device=device)
 
-        self.layers = torch.nn.ModuleList([build_layer(i + 1) for i in range(self.num_layers)])
+        self.layers = torch.nn.ModuleList([build_layer(i + 1) for i in range(self.layers_hidden)])
 
         if self.post_layer_norm:
             LayerNormFunc = RMSNorm if config.rmsnorm else LayerNorm
@@ -479,7 +479,7 @@ class GLMTransformer(torch.nn.Module):
             self, hidden_states, attention_mask, rotary_pos_emb, cache: Optional[Cache] = None,
             use_cache: Optional[bool] = True, **kwargs,
     ):
-        for index in range(self.num_layers):
+        for index in range(self.layers_hidden):
             hidden_states = self._get_layer(index)(
                 hidden_states,
                 attention_mask=attention_mask,

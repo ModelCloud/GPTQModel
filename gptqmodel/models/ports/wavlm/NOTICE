@@ -1,12 +1,16 @@
-WavLM CTC
+WavLM CTC, XVector speaker verification and frame classification
 Independent implementation using the published checkpoint inventories and
 observed behavior. Uses GPT-QModel's native acoustic encoder components and
-the Tokenicer character CTC tokenizer provider.
+the Tokenicer character tokenizer for CTC. XVector and frame classification take waveforms directly.
+The shared XVector head was derived from checkpoint shapes and independent
+padded waveform output observations.
 
 Architecture
 https://arxiv.org/abs/2110.13900
 
 Published checkpoints
+https://huggingface.co/microsoft/wavlm-base-plus-sd/tree/5bd86f0662bd55704109a794c6a1b1790ea0f91a
+https://huggingface.co/microsoft/wavlm-base-plus-sv/tree/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e
 https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base/tree/4b5f3af55ea5c6fd93efb929912f3ea6da950474
 https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base-plus/tree/02c289c4471cd1ba4b0ff3e7c304afe395c5026a
 

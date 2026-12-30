@@ -33,17 +33,17 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
         head_dim=16,
     )
     config._attn_implementation = "sdpa"
-    attention = LlamaAttn(config, layer_idx=3)
+    attn = LlamaAttn(config, layer_idx=3)
 
     captured = {}
 
-    def fake_attention(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
+    def fake_attn(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
         captured["kwargs"] = dict(kwargs)
         batch, _, length, _ = query.shape
         context = torch.zeros(
             batch,
             length,
-            module.config.attention_heads,
+            module.config.attn_heads,
             module.head_dim,
             dtype=query.dtype,
             device=query.device,
@@ -51,9 +51,9 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
         return context, None
 
     monkeypatch.setattr(
-        modeling_llama.ALL_ATTENTION_FUNCTIONS,
+        modeling_llama.ALL_ATTN_FUNCTIONS,
         "get_interface",
-        lambda *args, **kwargs: fake_attention,
+        lambda *args, **kwargs: fake_attn,
     )
 
     cache = _PagedCacheDouble()
@@ -61,7 +61,7 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
     cos = torch.ones(1, 4, config.head_dim)
     sin = torch.zeros(1, 4, config.head_dim)
 
-    output, weights = attention(
+    output, weights = attn(
         hidden_states,
         position_embeddings=(cos, sin),
         attention_mask=None,

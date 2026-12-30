@@ -16,7 +16,7 @@ from .nn import rms_norm
 def _settings(config):
     config = {
         "vocab": 151808, "hidden_size": 1536, "intermediate_size": 4096,
-        "layers_hidden": 16, "attention_heads": 12, "head_dim": 128,
+        "layers_hidden": 16, "attn_heads": 12, "head_dim": 128,
         "H_cycles": 2, "L_cycles": 3, "initializer_range": 0.02, "prefix_lm": True,
         **config,
     }
@@ -29,7 +29,7 @@ def _settings(config):
         raise ValueError("HRM-Text depth disagrees with layers_per_stack and the recurrence")
     if type(config["prefix_lm"]) is not bool or config.get("sliding_window") is not None:
         raise ValueError("HRM-Text requires full attention and a boolean prefix_lm")
-    if config.get("key_value_heads") not in (None, config["attention_heads"]):
+    if config.get("kv_heads") not in (None, config["attn_heads"]):
         raise ValueError("HRM-Text uses one key and value head per query head")
     scale = config.get("embedding_scale")
     if scale is None:
@@ -118,7 +118,7 @@ class StandaloneHrmText(_UnpaddedCausalMask, _StandaloneDecoder):
         index = rename_checkpoint_keys(index, lambda key: key.replace(".attn.out.", ".self_attn.out."), self.family)
         refs = dict(index.refs)
         width = self.config["hidden_size"]
-        attn = self.config["attention_heads"] * self.head_dim
+        attn = self.config["attn_heads"] * self.head_dim
         inner = self.config["intermediate_size"]
         for stack in ("L_module", "H_module"):
             for layer in range(self.config["layers_per_stack"]):

@@ -24,7 +24,7 @@ class Wav2Vec2ConformerConfig(Wav2Vec2Config):
 
     @property
     def head_dim(self):
-        return self.hidden_size // self.attention_heads
+        return self.hidden_size // self.attn_heads
 
     def __post_init__(self, **kwargs):
         if self.rope_parameters is None:
@@ -32,7 +32,7 @@ class Wav2Vec2ConformerConfig(Wav2Vec2Config):
         super().__post_init__(**kwargs)
         if self.position_mode not in {"relative", "rotary"}:
             raise ValueError("Wav2Vec2-Conformer CTC requires relative or rotary positions")
-        if self.hidden_size <= 0 or self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
+        if self.hidden_size <= 0 or self.attn_heads <= 0 or self.hidden_size % self.attn_heads:
             raise ValueError("Wav2Vec2-Conformer attention heads must divide the hidden size")
         if self.hidden_size % 2 or (self.position_mode == "rotary" and self.head_dim % 2):
             raise ValueError("Wav2Vec2-Conformer position encoding requires paired channels")

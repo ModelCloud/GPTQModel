@@ -22,7 +22,7 @@ from ..native.llama.modeling_llama import (
     apply_rotary_pos_emb,
     eager_attn_forward,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class DiffLlamaConfig(LlamaConfig):
@@ -81,7 +81,7 @@ class DifferentialAttn(DifferentialMaps, LlamaAttn):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         context, probs = self.differential_context(
-            q, k, v, attention_mask, groups=self.num_key_value_groups, eps=self.config.rms_norm_eps,
+            q, k, v, attention_mask, groups=self.kv_groups, eps=self.config.rms_norm_eps,
             implementation=self.config._attn_implementation,
         )
         return self.out(context.transpose(1, 2).reshape(batch, length, -1)), probs
@@ -115,7 +115,7 @@ class BitNetAttn(LlamaAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         x = bitnet_input(self.attn_sub_norm(context.reshape(batch, length, -1)), self.online)
@@ -172,7 +172,7 @@ class DiffLlamaForCausalLM(LlamaModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.backbone(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

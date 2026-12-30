@@ -178,7 +178,7 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
     def __init__(self, config):
         DeepseekV2ModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(DeepseekV2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -204,7 +204,7 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
     def __init__(self, config):
         DeepseekV2ModelBase.__init__(self, config)
         self.model = DeepseekV2Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

@@ -654,7 +654,7 @@ class LoopProcessor:
             calibration = CalibrationConfig()
         elif not isinstance(calibration, CalibrationConfig):
             raise TypeError("calibration must be a CalibrationConfig")
-        if calibration.has_attention_sink_weight and not self.supports_attn_sink_weight:
+        if calibration.has_attn_sink_weight and not self.supports_attn_sink_weight:
             raise ValueError(
                 f"{type(self).__name__} does not support weighted SinkTokenPolicy; "
                 "it applies to the plain GPTQ Hessian only."

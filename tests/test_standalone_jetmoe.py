@@ -151,7 +151,7 @@ def test_released_jetmoe_graph(chat):
             released[key] = shape
     assert len(released) == 266
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "bb3656faba721d39b1e98fcd13f74c2423b686705916c12a2df76d881a05e4c5"
+    assert digest == "cc14e4d12c0d118029c63ed1c5cd438d095cb79485ed96e073abd8e681e58caf"
 
 
 @pytest.mark.parametrize("device", [

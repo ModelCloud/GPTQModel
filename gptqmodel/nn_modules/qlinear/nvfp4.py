@@ -28,6 +28,7 @@ from ...quantization.nvfp4 import (
     dequantize_nvfp4,
 )
 from ...utils.backend import BACKEND
+from ...utils.nvfp4_cuda import supported as nvfp4_wide_available
 from ...utils.nvfp4_triton import nvfp4_repair_portable_range, nvfp4_w4a16_available, nvfp4_w4a16_linear
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
@@ -375,7 +376,10 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             # Re-decode in FP64 too: a block scale can itself overflow FP32.
             if compute_dtype == torch.float32:
                 if (
-                    x.device.type == "cuda" and nvfp4_w4a16_available(x.device)
+                    x.device.type == "cuda"
+                    and (nvfp4_w4a16_available(x.device)
+                         or (not torch.compiler.is_compiling() and nvfp4_wide_available(x.device)))
+                    and x.device == self.weight.device == self.weight_scale.device == self.weight_scale_2.device
                     and self.weight.is_contiguous() and self.weight_scale.is_contiguous()
                     and (bias is None or bias.device == x.device)
                     and not self._needs_differentiable_forward(x)
@@ -406,14 +410,17 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         The kernel decodes each weight tile into the activation dtype inside
         the K loop, so it is restricted to the two accelerator dtypes that have
         a native dot. FP32 keeps the exact Torch reduction, and CPU or a
-        runtime without Triton keeps the portable tile decoder.
+        runtime without a supported kernel keeps the portable tile decoder.
         """
 
         if x.dtype not in (torch.float16, torch.bfloat16) or x.numel() == 0:
             return False
         if self._needs_differentiable_forward(x):
             return False
-        if not nvfp4_w4a16_available(x.device):
+        if not nvfp4_w4a16_available(x.device) and not (
+            self.bias is not None and self.bias.dtype == torch.float64
+            and not torch.compiler.is_compiling() and nvfp4_wide_available(x.device)
+        ):
             return False
         if self.weight.device != x.device or self.weight_scale.device != x.device:
             return False
@@ -468,8 +475,8 @@ class NVFP4Linear(WeightOnlyQuantLinear):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run one NVFP4 projection.
 
-        Accelerator FP16/BF16 calls decode the weight tile inside the fused
-        Triton GEMM. The portable path has no narrowed fast path: an FP32
+        Accelerator FP16/BF16 calls decode the packed weights in the fused
+        kernel. The portable path has no narrowed fast path: an FP32
         product of exact E2M1 codes and an FP32 effective scale is the value
         the checkpoint stores, and rounding it to the activation dtype before
         the reduction is what the wide epilogue exists to avoid.

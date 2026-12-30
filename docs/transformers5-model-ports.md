@@ -1059,3 +1059,22 @@ flowchart TD
 
 An explicit child schedule remains part of the checkpoint metadata. A geometry
 override must supply a matching schedule when the saved one no longer fits.
+
+## Jet-Nemotron chunk-state products
+
+The checkpoint loader translates each released `post_attention_layernorm.weight`
+to the runtime `post_attn_layernorm.weight`. The 482-entry inventory and strict
+fixture load in [the port tests](../tests/test_jet_nemotron_local_port.py)
+cover this mapping.
+
+The two chunk-state products previously used a private Triton kernel.
+During inference on NVIDIA SM80 or later, the port broadcasts the leading
+dimensions, reshapes to a batch of matrices, rounds both operands to BF16
+and calls `torch.bmm` with FP32 output. Gradients, empty tensors and other
+devices keep the Torch matmul over BF16-rounded FP32 operands.
+
+On GB10, the batched product matched the former kernel in 12 cases with
+1, 8 or 32 heads, a 16-token chunk and widths 24, 64, 128 and 256. At
+8 heads and width 128, median latency decreased from 127.34 to 89.76 µs.
+CUDA events measured 30 calls after ten warmups with alternating order.
+These timings exclude the rest of the recurrent update.

@@ -86,15 +86,15 @@ class StandaloneXing4(StandaloneDeepseekV3):
     def __init__(self, config):
         settings = {
             "vocab": 131072, "hidden_size": 3584, "intermediate_size": 9216, "layers_hidden": 40,
-            "attention_heads": 32, "q_lora_rank": 1536, "moe_intermediate_size": 1024,
+            "attn_heads": 32, "q_lora_rank": 1536, "moe_intermediate_size": 1024,
             "n_routed_experts": 64, "n_group": 8, "topk_group": 4, "experts_per_token": 4,
             "first_k_dense_replace": 2, "routed_scaling_factor": 2.0,
             "hc_mult": 4, "hc_sinkhorn_iters": 20, "hc_eps": 1e-6,
             "mhc_h_res_clamp_min": -30, "mhc_h_res_clamp_max": 30,
             **config,
         }
-        heads = _positive_int(settings["attention_heads"], "attention_heads")
-        kv_heads = settings.get("key_value_heads")
+        heads = _positive_int(settings["attn_heads"], "attn_heads")
+        kv_heads = settings.get("kv_heads")
         if kv_heads is not None and kv_heads != heads:
             raise ValueError("Xing4.0 requires one expanded KV head per query head")
         _positive_int(settings["hc_mult"], "hc_mult")

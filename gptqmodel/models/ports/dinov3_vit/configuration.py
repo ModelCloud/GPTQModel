@@ -26,5 +26,5 @@ class DINOv3ViTConfig(ViTConfig):
             raise ValueError("DINOv3 ViT requires the standalone image feature model")
         if self.use_gated_mlp or not self.mlp_bias or not self.proj_bias or not self.query_bias or not self.value_bias or not self.qkv_bias:
             raise ValueError("DINOv3 ViT requires an ungated MLP and biased query, value, output and MLP projections")
-        if self.hidden_size % (4 * self.attention_heads) or self.rope_theta <= 0 or self.num_register_tokens < 0:
+        if self.hidden_size % (4 * self.attn_heads) or self.rope_theta <= 0 or self.num_register_tokens < 0:
             raise ValueError("DINOv3 ViT requires four rotary lanes per frequency and nonnegative register count")

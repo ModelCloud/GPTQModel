@@ -9,7 +9,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     GenerationMixin,
@@ -90,9 +90,9 @@ class InternVLVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         d = config.hidden_size
-        self.head_dim = d // config.attention_heads
+        self.head_dim = d // config.attn_heads
         self.is_causal = False
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.q = nn.Linear(d, d, bias=config.attention_bias)
         self.k = nn.Linear(d, d, bias=config.attention_bias)
         self.v = nn.Linear(d, d, bias=config.attention_bias)
@@ -108,7 +108,7 @@ class InternVLVisionAttn(nn.Module):
         q = heads(self.q_norm(self.q(hidden_states)))
         k = heads(self.k_norm(self.k(hidden_states)))
         v = heads(self.v(hidden_states))
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = fn(
             self,
             q,

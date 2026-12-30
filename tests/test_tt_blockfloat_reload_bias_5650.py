@@ -34,7 +34,7 @@ INPUT = 256.0
 EXPECTED = -1.0
 
 
-def _packed_attention():
+def _packed_attn():
     config = LlamaConfig(
         vocab_size=32,
         hidden_size=16,
@@ -84,7 +84,7 @@ def _assert_saved_bias(directory, path):
 
 
 def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
-    model, x = _packed_attention()
+    model, x = _packed_attn()
     # Control: the direct pack already preserves the source dtype (the case
     # #3821 fixed), so only the reload is under test.
     _assert_bias_and_projection(model, x, RELEASED_PROJ)
@@ -108,7 +108,7 @@ def test_save_load_resave_keeps_fp32_bias_and_projection(tmp_path):
 def test_reload_does_not_allocate_dense_weights_for_packed_owners(tmp_path, monkeypatch):
     from gptqmodel.nn_modules.qlinear import tt_blockfloat
 
-    model, x = _packed_attention()
+    model, x = _packed_attn()
     save_blockfloat_model(model, str(tmp_path))
     swap = tt_blockfloat.swap_blockfloat_modules
     dense_bytes = []

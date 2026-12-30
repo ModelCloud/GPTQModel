@@ -99,8 +99,8 @@ class MoonViTBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.norm0 = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.wqkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
@@ -109,7 +109,7 @@ class MoonViTBlock(nn.Module):
 
     def attend(self, x: torch.Tensor, rotations: torch.Tensor, visible: torch.Tensor) -> torch.Tensor:
         n = x.shape[0]
-        qkv = self.wqkv(x).reshape(n, 3, self.num_heads, self.head_dim)
+        qkv = self.wqkv(x).reshape(n, 3, self.attn_heads, self.head_dim)
         q = apply_rope_2d(qkv[:, 0], rotations).transpose(0, 1)
         k = apply_rope_2d(qkv[:, 1], rotations).transpose(0, 1)
         v = qkv[:, 2].transpose(0, 1)
@@ -130,7 +130,7 @@ class MoonViTBlock(nn.Module):
 class MoonViTEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.blocks = nn.ModuleList([MoonViTBlock(config) for _ in range(config.layers_hidden)])
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
 

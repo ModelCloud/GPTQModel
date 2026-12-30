@@ -42,20 +42,20 @@ class SpeechAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         width = cfg.hidden_size
-        self.heads = cfg.num_attention_heads
+        self.attn_heads = cfg.num_attention_heads
         self.q = nn.Linear(width, width, bias=cfg.attention_bias)
         self.k = nn.Linear(width, width, bias=cfg.attention_bias)
         self.v = nn.Linear(width, width, bias=cfg.attention_bias)
         self.out = nn.Linear(width, width, bias=cfg.attention_output_bias)
-        self.q_norm = nn.RMSNorm(width // self.heads, eps=cfg.rms_norm_eps)
-        self.k_norm = nn.RMSNorm(width // self.heads, eps=cfg.rms_norm_eps)
+        self.q_norm = nn.RMSNorm(width // self.attn_heads, eps=cfg.rms_norm_eps)
+        self.k_norm = nn.RMSNorm(width // self.attn_heads, eps=cfg.rms_norm_eps)
 
     def forward(self, x, mask, tables):
         batch, length, width = x.shape
-        dim = width // self.heads
+        dim = width // self.attn_heads
 
         def split(t):
-            return t.view(batch, length, self.heads, dim).transpose(1, 2)
+            return t.view(batch, length, self.attn_heads, dim).transpose(1, 2)
 
         q = self.q_norm(split(self.q(x)))
         k = self.k_norm(split(self.k(x)))

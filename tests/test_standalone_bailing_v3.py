@@ -82,26 +82,26 @@ def packed_v3(request, tmp_path_factory):
     return request.param, paths
 
 
-def _reference_kda(attention, hidden):
+def _reference_kda(attn, hidden):
     from gptqmodel.models.ports.kimi_k3.eager_kda import kda_forward
 
     def convolve(projection, conv):
         signal = projection(hidden).transpose(1, 2)
-        result = F.conv1d(signal, conv.weight, groups=signal.size(1), padding=attention.kernel - 1)
-        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attention.heads, attention.dim))
+        result = F.conv1d(signal, conv.weight, groups=signal.size(1), padding=attn.kernel - 1)
+        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attn.attn_heads, attn.head_dim))
 
-    q = convolve(attention.q, attention.q_conv1d)
-    k = convolve(attention.k, attention.k_conv1d)
-    v = convolve(attention.v, attention.v_conv1d)
-    forget = attention.f_proj(hidden).reshape_as(q)
-    beta = attention.b_proj(hidden)
+    q = convolve(attn.q, attn.q_conv1d)
+    k = convolve(attn.k, attn.k_conv1d)
+    v = convolve(attn.v, attn.v_conv1d)
+    forget = attn.f_proj(hidden).reshape_as(q)
+    beta = attn.b_proj(hidden)
     expected, state = kda_forward(
-        q, k, v, forget, beta, attention.A_log, attention.dt_bias, lower_bound=attention.lower_bound,
+        q, k, v, forget, beta, attn.A_log, attn.dt_bias, lower_bound=attn.lower_bound,
     )
     context = expected.float()
-    inv = (context.square().mean(-1, keepdim=True) + attention.o_norm.eps).rsqrt()
-    gate = attention.g_proj(hidden).reshape_as(context).float().sigmoid()
-    projected = attention.out((context * inv * attention.o_norm.weight * gate).flatten(2).to(hidden.dtype))
+    inv = (context.square().mean(-1, keepdim=True) + attn.o_norm.eps).rsqrt()
+    gate = attn.g_proj(hidden).reshape_as(context).float().sigmoid()
+    projected = attn.out((context * inv * attn.o_norm.weight * gate).flatten(2).to(hidden.dtype))
     return projected, state
 
 
@@ -132,7 +132,7 @@ def test_bailing_v3_packed_state_and_interleaved_tokens(packed_v3, format_, devi
     torch.testing.assert_close(cached.cache.layers[1][0], full.cache.layers[1][0], rtol=3e-3, atol=1e-3)
     layer = model.model.layers[1]
     mla = layer.self_attn
-    context = torch.randn((*h.shape[:2], mla.heads, mla.value_width), dtype=h.dtype, device=h.device)
+    context = torch.randn((*h.shape[:2], mla.attn_heads, mla.value_width), dtype=h.dtype, device=h.device)
     gate = mla.g_proj(h).float().sigmoid().to(context.dtype)[..., None]
     torch.testing.assert_close(mla.project_context(h, context), mla.out((context * gate).flatten(2)), rtol=0, atol=0)
     sparse = layer.mlp
@@ -205,7 +205,10 @@ def test_bailing_v3_released_inventory(profile, shape, count, projections, diges
     assert model.packed_config["bailing_v3_profile"] == profile
     actual, packed = _source_shapes(model)
     assert len(actual) == count and len(packed) == projections
-    # The pinned inventory predates the native MoE router rename.
-    inventory = {key.replace(".mlp.router.", ".mlp.gate."): shape for key, shape in actual.items()}
+    # Preserve the router and norm spellings of the pinned inventory.
+    inventory = {
+        key.replace(".mlp.router.", ".mlp.gate.").replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+        for key, shape in actual.items()
+    }
     assert len(inventory) == len(actual)
     assert hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

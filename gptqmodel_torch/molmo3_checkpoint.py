@@ -87,8 +87,8 @@ def normalize_molmo3_index(index, config):
     index = rename_checkpoint_keys(index, _canonical_key, "Molmo3")
     refs = dict(index.refs)
     width = config["hidden_size"]
-    kv = config["key_value_heads"] * config["head_dim"]
-    q = config["attention_heads"] * config["head_dim"]
+    kv = config["kv_heads"] * config["head_dim"]
+    q = config["attn_heads"] * config["head_dim"]
     channels = config["intermediate_size"]
     for i in range(config["layers_hidden"]):
         prefix = f"model.language_model.layers.{i}."

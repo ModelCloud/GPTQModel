@@ -132,6 +132,10 @@
       "definition": "ASTQModel",
       "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
     },
+    "swin2sr": {
+      "definition": "Swin2SRQModel",
+      "reason": "Swin2SR quantizes only the single MLP expansion per block. There are no sibling packed projections."
+    },
     "swinv2": {
       "definition": "Swinv2QModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
@@ -175,6 +179,10 @@
     "sam": {
       "definition": "SamQModel",
       "reason": "Sam uses relative position biases and native fused QKV. Fusion remains unqualified."
+    },
+    "sam2_video": {
+      "definition": "Sam2QModel",
+      "reason": "Sam2 uses hierarchical windows and native fused QKV. Fusion remains unqualified."
     },
     "vitmatte": {
       "definition": "VitMatteQModel",
@@ -235,6 +243,10 @@
     "vit_mae": {
       "definition": "ViTMAEQModel",
       "reason": "ViTMAE uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "clipseg": {
+      "definition": "CLIPSegQModel",
+      "reason": "CLIPSeg has no qualified fusion profile for the bidirectional vision encoder."
     },
     "vit": {
       "definition": "ViTQModel",
@@ -3713,9 +3725,25 @@
       "definition": "PPDocLayoutV2QModel",
       "reason": "PP-DocLayoutV2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
     },
+    "pp_doclayout_v3": {
+      "definition": "PPDocLayoutV3QModel",
+      "reason": "PP-DocLayoutV3 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "pp_doclayout_v4": {
+      "definition": "PPDocLayoutV4QModel",
+      "reason": "PP-DocLayoutV4 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
     "rt_detr_v2": {
       "definition": "RTDetrV2QModel",
       "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "owlvit": {
+      "definition": "OwlViTQModel",
+      "reason": "OWL-ViT vision encoder projection fusion awaits qualification."
+    },
+    "owlv2": {
+      "definition": "Owlv2QModel",
+      "reason": "OWLv2 vision encoder projection fusion awaits qualification."
     },
     "yolos": {
       "definition": "YolosQModel",

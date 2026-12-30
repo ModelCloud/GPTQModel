@@ -14,7 +14,7 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, postnorm_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     CausalLMOutputWithPast,
     GenerationMixin,
     GenericForSequenceClassification,
@@ -68,7 +68,7 @@ class Gemma2Attn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -125,9 +125,9 @@ class Gemma2Model(Gemma2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma2TextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma2DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -147,8 +147,8 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma2Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     @can_return_tuple
@@ -160,7 +160,7 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
         softcap = self.config.final_logit_softcapping
         if softcap is not None:
             logits = (logits / softcap).tanh() * softcap
-        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+        loss = None if labels is None else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=output.cache, hidden_states=output.hidden_states,
                                       attentions=output.attentions)
 

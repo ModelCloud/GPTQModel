@@ -57,7 +57,7 @@ class TestStageInputsCapture(unittest.TestCase):
         gptq_model.shell_direct_meta_materialize.return_value = None
         gptq_model._active_auto_module_decoder_config.return_value = None
         gptq_model.checkpoint_source = None
-        gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
+        gptq_model.ATTN_MASKS_REQUIRED_FOR_INPUT = False
         gptq_model.quant_region_timer = None
 
         looper = MagicMock()

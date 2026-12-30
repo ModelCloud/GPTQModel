@@ -62,7 +62,7 @@ class _GraniteSWAAttn(_Attn):
 
     def attend(self, query, key, value, mask):
         result, _ = eager_gqa(
-            query, key, value, mask, self.scale, self.repeats, 0.0, False, sinks=self.sinks, causal=True,
+            query, key, value, mask, self.scale, self.kv_groups, 0.0, False, sinks=self.sinks, causal=True,
             sink_lse_in_input_dtype=True,
         )
         return result.transpose(1, 2)

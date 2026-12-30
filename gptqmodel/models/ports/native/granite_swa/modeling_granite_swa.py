@@ -19,7 +19,7 @@ from .configuration_granite_swa import GraniteSWAConfig
 
 def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
-        query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
+        query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training,
         sinks=module.sinks, sink_lse_in_input_dtype=True,
     )
 
@@ -29,7 +29,7 @@ class GraniteSWAAttn(GraniteAttn):
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.sinks = nn.Parameter(torch.zeros(config.attention_heads))
+        self.sinks = nn.Parameter(torch.zeros(config.attn_heads))
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 

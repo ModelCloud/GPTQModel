@@ -113,10 +113,10 @@ def test_awq_replay_selects_mimo_rotary_variant_per_layer(packed_rows):
     # the same code path before/after the batch promotion.
     replay_x = x[0] if packed_rows else x
     for layer in model.model.layers:
-        attention = layer.self_attn
+        attn = layer.self_attn
         _, prepared = processor._prepare_module_forward(
             replay_x,
-            attention,
+            attn,
             {
                 "position_embeddings": full,
                 "position_ids": position_ids,

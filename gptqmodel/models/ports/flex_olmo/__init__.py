@@ -76,8 +76,8 @@ class FlexOlmoForCausalLM(OlmoeModelBase, GenerationMixin):
         super().__init__(config)
         self.model = FlexOlmoModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.experts
-        self.num_experts_per_tok = config.experts_per_token
+        self.routed_experts = config.experts
+        self.experts_per_token = config.experts_per_token
         self.post_init()

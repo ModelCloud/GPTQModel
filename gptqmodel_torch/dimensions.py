@@ -32,7 +32,7 @@ from .reformer_config import REFORMER_CONFIG_GROUPS
 from .ssd_config import BambaMixerConfig, Zamba2MixerConfig
 
 
-_SLIDING_ATTENTION = {
+_SLIDING_ATTN = {
     "mimo_v2": MiMoProjectionConfig,
     "mimo_v2_flash": MiMoProjectionConfig,
     "inkling_text": SlidingAttnConfig,
@@ -49,10 +49,10 @@ _DELTA_NET_FAMILIES = {
 # metadata use separate schemas and do not pass through this translation.
 _MODEL_COUNTS = {
     "num_" + name: name for name in (
-        "attention_heads", "attention_heads_per_layer", "buckets", "channels", "codebooks",
+        "buckets", "channels", "codebooks",
         "conv_pos_embedding_groups", "conv_pos_embeddings", "dense_blocks", "dense_layers", "expert_group",
-        "expert_groups", "experts", "filters", "global_key_value_heads", "global_layers", "hash_layers",
-        "hashes", "image_with_embedding", "key_value_heads", "key_value_heads_per_layer",
+        "expert_groups", "experts", "filters", "global_layers", "hash_layers",
+        "hashes", "image_with_embedding",
         "kv_heads_for_linear_attn", "kv_shared_layers", "layers_per_stack", "limited_groups",
         "ln_in_parallel_attn", "local_experts", "loops", "lstm_layers", "mamba", "mel_bins",
         "mem_blocks", "memory_tokens", "mtp_layers", "nextn_predict_layers", "passes", "patches",
@@ -61,8 +61,13 @@ _MODEL_COUNTS = {
     )
 }
 _MODEL_COUNTS.update({
-    "swa_num_attention_heads": "swa_attention_heads",
-    "swa_num_key_value_heads": "swa_key_value_heads",
+    "num_key_value_heads": "kv_heads",
+    "num_key_value_heads_per_layer": "kv_heads_per_layer",
+    "num_global_key_value_heads": "global_kv_heads",
+    "num_attention_heads": "attn_heads",
+    "num_attention_heads_per_layer": "attn_heads_per_layer",
+    "swa_num_attention_heads": "swa_attn_heads",
+    "swa_num_key_value_heads": "swa_kv_heads",
     "num_experts_per_tok": "experts_per_token",
 })
 
@@ -116,29 +121,29 @@ def _model_counts(result, family, section, parent, source, checkpoint):
     fields = _MODEL_COUNTS.copy()
     if family in ("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode",
                   "gptj", "moss", "openai-gpt", "telechat", "xlnet"):
-        fields["n_head"] = "attention_heads"
+        fields["n_head"] = "attn_heads"
     elif family in ("dbrx", "mpt", "xlm"):
-        fields["n_heads"] = "attention_heads"
+        fields["n_heads"] = "attn_heads"
     elif family == "xglm":
-        fields["attention_heads"] = "attention_heads"
+        fields["attention_heads"] = "attn_heads"
     if family in ("xlstm", "mamba2"):
         fields["num_heads"] = "heads"
     elif section in ("vision_config", "legacy_vision_config", "linear_attn_config") or family in ("gpt_neo", "gpt_pangu"):
-        fields["num_heads"] = "attention_heads"
+        fields["num_heads"] = "attn_heads"
         # Many vision families publish the standard num_attention_heads field;
         # only the windowed transformer towers use the shorter checkpoint name.
         if checkpoint and section == "vision_config" and parent not in _DEPTH_VISION:
             fields["num_attention_heads"] = fields.pop("num_heads")
             if source is not None and "num_heads" in source:
-                fields["num_heads"] = "attention_heads"
+                fields["num_heads"] = "attn_heads"
     if section == "vision_config" and parent in ("kimi_k25", "kimi_k3"):
-        fields["vt_num_attention_heads"] = "attention_heads"
+        fields["vt_num_attention_heads"] = "attn_heads"
     if section == "audio_config":
         fields["num_blocks"] = "blocks"
     if section == "linear_attn_config":
-        fields["num_kv_heads"] = "key_value_heads"
+        fields["num_kv_heads"] = "kv_heads"
     if family in ("falcon", "RefinedWeb", "RefinedWebModel", "refinedweb", "refinedwebmodel"):
-        fields["num_kv_heads"] = "configured_key_value_heads"
+        fields["num_kv_heads"] = "configured_kv_heads"
     if family in ("kimi_k3", "kimi_linear", "raon1_mini"):
         fields["num_experts_per_token"] = "experts_per_token"
     if family == "prophetnet":
@@ -172,6 +177,12 @@ def _puzzle_block_dimensions(config, checkpoint):
 
 
 def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, section_name=None, parent=None):
+    if not checkpoint:
+        # Derived sliding geometry reads the outer count before _model_counts runs.
+        config = config.copy()
+        _move(config, "attention_heads", "attn_heads")
+        _move(config, "attention_heads_per_layer", "attn_heads_per_layer")
+        _move(config, "swa_attention_heads", "swa_attn_heads")
     result = config.copy()
     family = family or config.get("model_type")
     if family in {"hunyuan_vl_vision", "hy_v4_vl_vision"} or (
@@ -215,13 +226,13 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             source = source.copy()
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
-    if family in _SLIDING_ATTENTION:
-        for wire, name in (("swa_num_attention_heads", "swa_attention_heads"), ("swa_num_key_value_heads", "swa_key_value_heads")):
+    if family in _SLIDING_ATTN:
+        for wire, name in (("swa_num_attention_heads", "swa_attn_heads"), ("swa_num_key_value_heads", "swa_kv_heads")):
             _move(result, name, wire)
             if source is not None and name in source:
                 source = source.copy()
                 _move(source, name, wire)
-        _SLIDING_ATTENTION[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
+        _SLIDING_ATTN[family].translate(result, "sliding_attention", checkpoint=checkpoint, source=source)
     if family in {"deepseek_v2", "deepseek_v3", "kimi_k2"}:
         selection = PackedV2ExpertSelectionConfig if family == "deepseek_v2" else ExpertSelectionConfig
         _move(result, "experts_per_token", "num_experts_per_tok")
@@ -319,6 +330,8 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
         declarations = {}
         for layer, overrides in result["per_layer_config"].items():
             values = overrides.copy()
+            if not checkpoint:
+                _move(values, "attention_heads", "attn_heads")
             _model_counts(values, family, section_name, parent, None, checkpoint)
             declarations[layer] = values
         result["per_layer_config"] = declarations
