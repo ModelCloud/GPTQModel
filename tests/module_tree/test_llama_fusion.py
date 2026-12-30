@@ -1162,3 +1162,50 @@ def test_routed_static_lora_fuses_only_with_expert_override(dtype, device, famil
     assert group.packed is None
     wrapper.fuse(False)
     assert not wrapper.fuse(overrides={"model.layers.0.mlp.experts.0": True}).groups
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+@torch.no_grad()
+def test_routed_scoped_lora_keeps_packed_base_across_selections(device):
+    from gptqmodel.adapter.adapter import Lora
+
+    dtype = torch.float16
+    source, _ = _wrapper(dtype=dtype, device=device)
+    definition, model = _routed_model("klear")
+    model.eval().to(device=device, dtype=dtype)
+    expert = model.model.layers[0].mlp.experts[0]
+    expert.gate = source.model.model.layers[0].mlp.gate
+    expert.up = source.model.model.layers[0].mlp.up
+    wrapper = definition(model, quantized=True, quantize_config=QuantizeConfig(bits=4, group_size=16))
+    manager = wrapper.adapters
+    for index, name in enumerate(("red", "blue", "partial")):
+        rank = index + 1
+        manager.register(name, {
+            f"model.layers.0.mlp.experts.0.{projection}": Lora(
+                rank=rank, lora_A=torch.randn(64, rank) / 8, lora_B=torch.randn(rank, 128) / 8,
+            )
+            for projection in (("gate",) if name == "partial" else ("gate", "up"))
+        }, dtype=dtype)
+
+    ids = torch.tensor([[1, 2, 3, 4]], device=device)
+    selections = ("red", "blue", None, "partial", {"blue": 0.5, "red": 0.5})
+    expected = []
+    for selection in selections:
+        with manager.use(selection):
+            expected.append(model(ids).logits)
+    assert not torch.equal(expected[0], expected[1])
+    plan = wrapper.fuse(overrides={"expert_gate_up": True})
+    assert len(plan.groups) == 1, plan.render()
+    group = plan.groups[0]
+    with manager.use("red"):
+        torch.testing.assert_close(model(ids).logits, expected[0])
+        packed = group.packed
+        assert packed is not None and group.calls == 1
+        for selection, logits in zip(selections[1:], expected[1:], strict=True):
+            with manager.use(selection):
+                torch.testing.assert_close(model(ids).logits, logits)
+                assert group.packed is packed and group.calls == 2
+        manager.unload("red")
+        torch.testing.assert_close(model(ids).logits, expected[0])
+        # Native CUDA calls may refresh operand metadata and require a rebuild.
+        assert group.calls == 3

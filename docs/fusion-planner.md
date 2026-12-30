@@ -199,13 +199,22 @@ disable fusion.
 Torch GPTQ projections can share a base multiplication when every sibling
 has a frozen, materialized LoRA adapter. The executor splits the wide base
 result at the original output widths, applies each adapter to its own slice
-and restores the input dtype. Ranks and scales may differ. Partial coverage,
-request-scoped bindings and trainable adapters retain independent execution.
+and restores the input dtype. Ranks and scales may differ. Partial coverage
+and trainable adapters retain independent execution. Dense groups also retain
+independent execution for request-scoped bindings.
 
-For a supported quantized model with static LoRA on routed expert gate and up
+For a supported quantized model with static or named LoRA on routed expert gate and up
 projections, opt in after binding the adapters with
 `plan = model.fuse(overrides={"expert_gate_up": True})`. Inspect each
 decision with `plan.print()` before generating tokens.
+
+For named adapters, register both projections with the same adapter manager
+before planning. Enable fusion once outside the request scope. Each call
+within `with model.adapters.use("name"):` resolves the current gate and up
+adapters without storing them in the packed executor. The group runs fused
+only when both resolve to individual frozen LoRA adapters. Base requests,
+partial selections, weighted mixtures and segmented adapters use the native
+expert projections. An installed group can therefore have zero fused calls.
 
 The planner expands the declared expert index over each live module list.
 Set an exact override such as `"model.layers.0.mlp.experts.1": False` to

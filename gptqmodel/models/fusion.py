@@ -262,8 +262,11 @@ def _mutation_guard(parent, modules, names, packed=None, *, fields=_FIELDS, tens
     checks.append(f"{parent_state}.get('_hf_hook') is None")
     for name, module in zip(names, modules):
         state = bind(vars(module))
-        checks.append(f"'_adapter_binding' not in {state}")
-        if module.adapter is not None:
+        if "_adapter_binding" in vars(module):
+            checks.append(f"{state}.get('_adapter_binding') is {bind(module._adapter_binding)}")
+        else:
+            checks.append(f"'_adapter_binding' not in {state}")
+        if "_adapter_binding" not in vars(module) and module.adapter is not None:
             # LoRA can align A/B on first use. Check their current eligibility
             # without retaining the pre-alignment tensors.
             adapter_ref = bind(module.adapter)
@@ -381,7 +384,29 @@ class _ProjectionLora:
         ], dim=-1)
 
 
-def _incompatible(modules):
+class _ScopedProjectionLora(_ProjectionLora):
+    """Resolve the executing context on every call, never cache a selection."""
+
+    def __init__(self, modules):
+        self.modules = tuple(modules)
+        self.widths = tuple(module.out_features for module in modules)
+
+    @property
+    def adapters(self):
+        return tuple(module.adapter for module in self.modules)
+
+
+def _eligible_selection(modules):
+    from ..adapter.adapter import Lora
+
+    for module in modules:
+        adapter = module.adapter
+        if type(adapter) is not Lora or not _frozen_lora(adapter):
+            return False
+    return True
+
+
+def _incompatible(modules, family=None):
     from ..adapter.adapter import Lora
     from ..nn_modules.qlinear.marlin import MarlinLinear
     from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
@@ -392,6 +417,9 @@ def _incompatible(modules):
     spec = kernel_spec(first)
     if spec is None or any(type(m) is not type(first) for m in modules):
         return "executor requires identical kernels with an explicit native fusion layout"
+    binding = vars(first).get("_adapter_binding")
+    if family == "expert_gate_up" and binding is None and first.adapter is None:
+        return "expert gate/up fusion requires frozen Torch GPTQ LoRA"
     if spec.layout == "gptq_fp8" and any(getattr(m, "_require_activation_stream", False) for m in modules):
         return "encoded W4A activation streams require a separate parent executor"
     marlin = type(first) in (MarlinLinear, AwqMarlinLinear)
@@ -415,11 +443,13 @@ def _incompatible(modules):
             return "projection forward is outside the validated kernel executor"
         if module.online_full_had or module.online_partial_had:
             return "online rotation is not supported by this executor"
-        if "_adapter_binding" in vars(module):
-            return "request-scoped adapters require independent projections"
-        if (module.adapter is None) != (first.adapter is None):
+        if binding is not None or "_adapter_binding" in vars(module):
+            if (family != "expert_gate_up" or type(module) is not TorchLinear or binding is None
+                    or vars(module).get("_adapter_binding") is not binding or "adapter" in vars(module)):
+                return "request-scoped adapters require matching routed expert bindings"
+        elif (module.adapter is None) != (first.adapter is None):
             return "partial adapter coverage requires independent projections"
-        if module.adapter is not None:
+        elif module.adapter is not None:
             adapter = module.adapter
             if type(module) is not TorchLinear or type(adapter) is not Lora:
                 return "only static Torch GPTQ LoRA projections can share an executor"
@@ -586,7 +616,7 @@ class _FusionGroup:
         return (id(getattr(self.parent, "_hf_hook", None)), tuple(
             (tuple(copy.deepcopy(value) if isinstance(value, (dict, list)) else value
                    for value in (getattr(m, field, None) for field in self.fields)), m.training, m.out_features,
-             id(m.adapter), m.online_full_had, m.online_partial_had,
+             id(vars(m).get("_adapter_binding", vars(m).get("adapter"))), m.online_full_had, m.online_partial_had,
              tuple(m._forward_hooks), tuple(m._forward_pre_hooks), id(getattr(m, "_hf_hook", None)),
              tuple(tensor_cache_key(getattr(m, name, None)) for name in self.tensors))
             for m in self.modules
@@ -703,7 +733,9 @@ class _FusionGroup:
             # Constructors without registered operands initially create their
             # unpacking shifts on CPU. Large-M fallback decoding uses them too.
             fused.to(device=first.qweight.device)
-            if first.adapter is not None:
+            if "_adapter_binding" in vars(first):
+                fused.adapter = _ScopedProjectionLora(self.modules)
+            elif first.adapter is not None:
                 fused.adapter = _ProjectionLora(self.modules)
         fused.training = False
         self._share_operands(fused)
@@ -786,7 +818,8 @@ class _FusionGroup:
                 if module.training:
                     return "projection is training"
                 if "_adapter_binding" in vars(module):
-                    return "projection has a scoped adapter binding"
+                    if self.decision.family != "expert_gate_up" or not _eligible_selection(self.modules):
+                        return "projection has a scoped adapter binding without a supported selection"
                 if module._forward_hooks or module._forward_pre_hooks or hasattr(module, "_hf_hook"):
                     return "projection has runtime hooks"
             return None
@@ -799,8 +832,7 @@ class _FusionGroup:
                 return False
             if (any(self.parent._modules.get(name) is not module for name, module in zip(self.names, self.modules))
                     or any(module.training for module in self.modules) or hasattr(self.parent, "_hf_hook")
-                    or _incompatible(self.modules)
-                    or (self.decision.family == "expert_gate_up" and self.modules[0].adapter is None)):
+                    or _incompatible(self.modules, self.decision.family)):
                 self._invalidate_locked()
                 return False
             activation_dtype = activation_dtype or self.activation_dtype
@@ -812,7 +844,7 @@ class _FusionGroup:
                     and state.guard is not None and state.guard()):
                 return True
             self.kernel.prepare(self.modules, activation_dtype)
-            if _incompatible(self.modules):
+            if _incompatible(self.modules, self.decision.family):
                 self._invalidate_locked()
                 return False
             if self.kernel.combined_shape_error(self.modules, activation_dtype):
@@ -846,6 +878,11 @@ class _FusionGroup:
                 or self.parent_forward is not self.native_forward
                 or torch.nn.modules.module._global_forward_pre_hooks
                 or torch.nn.modules.module._global_forward_hooks):
+            return None
+        # Base, partial and mixture requests take the native path. Never
+        # publish request-local adapters in the shared executor.
+        if (self.decision.family == "expert_gate_up" and "_adapter_binding" in vars(self.modules[0])
+                and not _eligible_selection(self.modules)):
             return None
         # The fused executor stands in for the source projections, so it
         # carries their forward dtype lock (contracts/kernel/forward-dtype.md).
@@ -1087,9 +1124,7 @@ class FusionPlanner:
                         elif hasattr(owner, "_hf_hook"):
                             reason = "parent has offload hooks"
                         else:
-                            reason = _incompatible(modules)
-                            if not reason and family == "expert_gate_up" and modules[0].adapter is None:
-                                reason = "expert gate/up fusion requires frozen static Torch GPTQ LoRA"
+                            reason = _incompatible(modules, family)
                             if not reason:
                                 reason = kernel_spec(modules[0]).combined_shape_error(
                                     modules, getattr(model.model, "dtype", None))
