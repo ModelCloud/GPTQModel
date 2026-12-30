@@ -479,6 +479,7 @@ class FITQLinear(WeightOnlyQuantLinear):
         return output
 
     # ------------------------------------------------------------------ forward
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
@@ -747,6 +748,7 @@ class FITQCudaLinear(FITQLinear):
             cache[rows] = splits
         return splits
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)

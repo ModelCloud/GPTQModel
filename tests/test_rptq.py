@@ -383,6 +383,37 @@ def test_module_forward_matches_independent_oracle(
     )
 
 
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    linear, inputs, result, module = _make_fixture(
+        activation_bits=4,
+        activation_dynamic=True,
+        bits=4,
+        clusters=4,
+        rows=5,
+        columns=16,
+    )
+    module = module.eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_VALUES = tile_rows * module.in_features
+    x = inputs[:2].requires_grad_()
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    assert not saved_shapes
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_module_uses_non_self_inverse_permutation():
     perm = torch.tensor([1, 2, 0, 3], dtype=torch.int32)
     bounds = torch.tensor([0, 2, 4], dtype=torch.int32)
