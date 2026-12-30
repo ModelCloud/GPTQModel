@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 ModelCloud.ai
 // SPDX-License-Identifier: Apache-2.0
+// Contract: docs/tetra.md#fused-cuda-decoder (modes: 0 contiguous, 1 row-strided, 2 leading strides)
 
 #if TYPE == 0
 using Scalar = float;
@@ -39,16 +40,55 @@ extern "C" __global__ void cutlass_tetra_forward(
     const float* gains, const float* tail, const float* signs, const float* small,
     const int* prefixes, const int* suffixes, const int* branches, const int* ranks,
     const float* values, const int* order, const float* bias, Scalar* out,
-    long long rows, long long cols, long long bias_stride) {
+    long long rows, long long cols, long long bias_stride,
+    long long x_stride_row, long long x_stride_col,
+    long long ld0, long long ld1, long long ld2, long long ld3,
+    long long ls0, long long ls1, long long ls2, long long ls3) {
     __shared__ float rotated[BM * K];
     __shared__ float partial[BM * THREADS];
     int tid = threadIdx.x;
     int tiles = (cols + TILE - 1) / TILE;
     long long row = (blockIdx.x / tiles) * (long long)BM;
     long long col = (blockIdx.x % tiles) * (long long)TILE + tid % TILE;
+#if MODE == 2
+    // Non-viewable leading dimensions: resolve each row's storage offset once
+    // from the leading shape and stride scalars, then rotate the row.
+    for (int m = 0; m < BM; ++m) {
+        long long r = row + m;
+        long long base = 0;
+        if (r < rows) {
+            long long rem = r;
+            base += (rem % ld0) * ls0;
+            rem /= ld0;
+            base += (rem % ld1) * ls1;
+            rem /= ld1;
+            base += (rem % ld2) * ls2;
+            rem /= ld2;
+            base += (rem % ld3) * ls3;
+        }
+        for (int column = tid; column < K; column += THREADS) {
+            int i = m * K + column;
+            float v = r < rows ? load(x[base + column * x_stride_col]) * signs[column] : 0.f;
+            #pragma unroll
+            for (int bit = 1; bit < CHUNK && bit < 32; bit *= 2) {
+                float other = __shfl_xor_sync(__activemask(), v, bit);
+                v = (column & bit) ? other - v : v + other;
+            }
+            rotated[i] = v;
+        }
+    }
+#else
     // Within each power-of-two chunk, warp shuffles cover the low five bits.
     for (int i = tid; i < BM * K; i += THREADS) {
+#if MODE == 0
         float v = row + i / K < rows ? load(x[row * K + i]) * signs[i % K] : 0.f;
+#else
+        int local_row = i / K;
+        int column = i - local_row * K;
+        float v = row + local_row < rows
+            ? load(x[(row + local_row) * x_stride_row + column * x_stride_col]) * signs[column]
+            : 0.f;
+#endif
         #pragma unroll
         for (int bit = 1; bit < CHUNK && bit < 32; bit *= 2) {
             float other = __shfl_xor_sync(__activemask(), v, bit);
@@ -56,6 +96,7 @@ extern "C" __global__ void cutlass_tetra_forward(
         }
         rotated[i] = v;
     }
+#endif
     __syncthreads();
     for (int bit = 32; bit < CHUNK; bit *= 2) {
         for (int i = tid; i < BM * K / 2; i += THREADS) {
