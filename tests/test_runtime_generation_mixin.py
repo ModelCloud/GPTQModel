@@ -148,6 +148,7 @@ def paired_models():
     framework_model = FrameworkLlamaForCausalLM(FrameworkLlamaConfig(**kwargs)).eval()
 
     renames = (
+        (".post_attn_layernorm.", ".post_attention_layernorm."),
         ("model.token_embedding.", "model.embed_tokens."),
         (".self_attn.q.", ".self_attn.q_proj."),
         (".self_attn.k.", ".self_attn.k_proj."),
