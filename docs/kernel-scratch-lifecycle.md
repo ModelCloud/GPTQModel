@@ -5000,16 +5000,25 @@ workspace and wrote both triangles of the output.
 
 For FP32 and FP64 orders of 2048 and above, the output buffer now doubles as
 the inverse workspace when it does not alias the factor, or when an aliased
-factor already occupies the row-major lower-triangle layout the kernels read
-and write.  The merge levels stay in place; the final Gram launch writes its
-results into the still-free upper triangle and stores the diagonal in an
-`n`-element vector, so it never overwrites the lower-triangular inverse it is
-still reading.  A second launch, `cutlass_mirror_gram`, mirrors 32×32 upper
-tiles into the lower triangle through shared memory and fills the diagonal.
-Orders below 2048 keep the separate workspace so the extra mirror launch does
-not dominate their short critical path.  An aliased factor with a physical
-upper-triangle layout (for example a contiguous row-major upper factor) keeps
-the separate workspace and the direct two-sided Gram write.
+factor is a lower-triangular factor in either row-major or column-major layout.
+The merge levels stay in place; the final Gram launch writes its results into
+the still-free upper triangle and stores the diagonal in an `n`-element vector,
+so it never overwrites the lower-triangular inverse it is still reading.  A
+second launch, `cutlass_mirror_gram`, mirrors 32×32 upper tiles into the lower
+triangle through shared memory and fills the diagonal.  Orders below 2048 keep
+the separate workspace so the extra mirror launch does not dominate their
+short critical path.  An aliased upper factor keeps the separate workspace and
+the direct two-sided Gram write.
+
+A column-major lower factor (the layout returned by Torch's Cholesky) is moved
+into row-major storage in place by `cutlass_transpose_lower_inplace` before the
+merge levels run.  The factor's lower triangle occupies the upper half of the
+row-major address space, so each thread copies one element into the free lower
+half; reads and writes are disjoint.  The kernel then updates its strides to
+the row-major lower layout and follows the same in-place path as a row-major
+factor.  The returned tensor keeps the caller's strides and symmetric data, so
+its logical inverse is unchanged and bitwise equal to the separate-workspace
+result.
 
 ```mermaid
 flowchart LR
@@ -5023,9 +5032,11 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph NEW["After: output buffer is the inverse workspace"]
-        N1["invert_blocked_factor<br/>order at least 2048"] --> N2{"Output aliases factor with<br/>upper physical layout?"}
-        N2 -- yes --> F1["Allocate n x n workspace<br/>direct two-sided Gram"]
-        N2 -- no --> N3["Use output as inverse workspace"]
+    N1["invert_blocked_factor<br/>order at least 2048"] --> N2{"Output aliases factor?"}
+    N2 -- upper factor --> F1["Allocate n x n workspace<br/>direct two-sided Gram"]
+    N2 -- no or lower row-major --> N3["Use output as inverse workspace"]
+    N2 -- lower column-major --> T1["cutlass_transpose_lower_inplace<br/>move lower triangle in place"]
+    T1 --> N3
         N3 --> N4["Merge levels stage right product<br/>in upper triangle"]
         N4 --> N5["Gram writes upper triangle<br/>and n-element diagonal vector"]
         N5 --> N6["cutlass_mirror_gram fills lower triangle<br/>and diagonal"]
@@ -5040,7 +5051,8 @@ flowchart LR
 | --- | --- | --- |
 | Blocked inverse workspace, orders 2048 and above | `at::empty({n, n})`, one full `n²` matrix alongside the output | Output buffer holds the inverse; only an `n`-element diagonal vector remains |
 | Gram result staging | Gram wrote both output triangles directly | Gram writes the upper triangle and diagonal vector; `cutlass_mirror_gram` fills the lower triangle and diagonal |
-| Orders below 2048 and aliased physical-upper factors | `n²` workspace | Unchanged |
+| Aliased column-major lower factor, orders 2048 and above | `n²` workspace beside the caller's factor | Lower triangle moved into row-major storage in place, then reused as the inverse workspace |
+| Orders below 2048 and aliased upper factors | `n²` workspace | Unchanged |
 
 Measured on RTX 4090 and RTX 5090 (torch 2.15.0+cu132) with
 `scripts/bench_gpu_linalg_memory.py` (`torch.cuda.max_memory_allocated`
@@ -5070,6 +5082,14 @@ at order 8192 the call goes from a 256 MiB workspace to the 0.03 MiB diagonal
 vector.  The in-place path is bitwise identical to the fallback path, and the
 base kernel and this revision produced bitwise-identical outputs for orders
 144, 176, 256, 1024, and 2048 in the A/B run.
+
+For a column-major lower factor aliased with its output, orders 2048, 4096 and
+8192 previously allocated a 16, 64 or 256 MiB workspace in FP32 (32 MiB at
+order 2048 for FP64).  After the in-place transpose, the peak temporary is the
+same small diagonal vector (under 0.04 MiB), and the inverse is bitwise equal
+to the separate-workspace result at every measured order.  The pre-step runs
+only when the output aliases a lower factor, so allocated outputs keep their
+existing path.
 
 Regression tests in `tests/test_gpu_cholesky_inverse.py` assert the bounded
 peak for allocated, preallocated and aliased outputs, and that the in-place
@@ -6614,9 +6634,10 @@ every arm was repeated on the same commit pair.
 | 8192 x 2048, fused, `mse=0` | 149.19 MiB | **96.01 MiB** | -53.18 MiB (-35.6%) | 19.4 ms | 17.5 ms | -9.8% |
 | 4096 x 4096, fused, `mse=0` | 192.02 MiB | 192.02 MiB | 0 | 29.8 ms | 31.3 ms | +5.0% |
 
-The square `4096 x 4096` case is unchanged because its peak is set by the
-FP32 Hessian inverse, not the block scratch; the small timing difference is
-within the observed host noise. For the wide output projection, the quantized
+The square `4096 x 4096` case was unchanged by the block-scratch change
+because its peak was set by the FP32 Hessian inverse, not the block scratch;
+the Hessian solve change below lowers it to 128.10 MiB. The small timing
+difference is within the observed host noise. For the wide output projection, the quantized
 output checksum, scale sum, zero sum and reported loss were bitwise identical
 between the two commits in every row. The measured quantized outputs were
 unchanged on `8192 x 2048` as well.
@@ -6761,6 +6782,144 @@ On unmodified base `d80f3ba6c`, the allocation and bounded-reduction cases fail
 at their intended assertions (the full planes are observed, and the CUDA peaks
 are 328.20 MiB against the 204.80 MiB fallback budget and 290.25 MiB against
 the 140.80 MiB embedding budget).
+
+## GPTQ Hessian solve and finalization scratch
+
+`recover_damped_hessian_factor` solves the GPTQ Hessian in three stages:
+`cholesky_ex` produces a lower factor, `cholesky_inverse` produces the inverse,
+and `cholesky_upper` returns the upper factor of that inverse.  The Torch
+Cholesky factor is column-major.  The native `cholesky_inverse` kernel could
+reuse its output buffer only for row-major lower factors, so a column-major
+factor kept a separate `n × n` inverse workspace.  The following
+`cholesky_upper` call also allocated a fresh `n × n` factor in Torch.  At order
+4096 FP32, the two extra matrices held the Hessian solve at 128 MiB of
+transient scratch above the input.
+
+Three changes remove those extra planes:
+
+- `cholesky_inverse.cu` moves a column-major lower factor into row-major
+  storage in place (`cutlass_transpose_lower_inplace`), then reuses the factor
+  buffer as the inverse workspace.  The result is bitwise equal to the
+  separate-workspace path.
+- `cholesky_upper` runs in place through `out=factor` when Torch owns the
+  path.  For a row-major symmetric inverse written by the native kernel, the
+  transpose view has the same values and column-major strides, which keeps the
+  Torch upper factorization from allocating a full matrix-sized temporary.
+  Native upper Cholesky orders (up to 2048) keep their fresh output.
+- `materialize_global_hessian` reuses the single on-device FP32 partial as the
+  normalized Hessian (`mul_(2 / total_samples)`) instead of allocating a
+  separate zero matrix while the partial stays live.  Other devices, dtypes
+  and multi-device reductions keep the staging path.
+
+The column permutation path was also tightened.  `_PERMUTE_CHUNK_VALUES`
+dropped from 8M to 2M elements, bounding both the symmetric Hessian gather
+and the weight gather to 8 MiB of FP32 scratch instead of 32 MiB.  In
+`desc_act` and `act_group_aware` orderings, the natural-order Hessian is now
+released (`self.H = H_permuted`) before the weight-permutation scratch is
+allocated; previously both the old and permuted Hessians were live while the
+weight scratch was allocated.  A failure allocating that weight scratch still
+falls back to CPU with the already-permuted Hessian and weight.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: extra matrices through solve and finalization"]
+        direction TB
+        H0["resident H"] --> C0["cholesky_ex"]
+        C0 --> L0["column-major factor"]
+        L0 --> W0["native inverse workspace<br/>n x n"]
+        W0 --> I0["inverse buffer"]
+        I0 --> U0["Torch upper factor<br/>n x n"]
+        P0["device partial"] --> Z0["zero accumulator<br/>n x n"]
+        Z0 --> R0["normalized H"]
+        H1["natural-order H"] --> HP0["permuted H<br/>plus 32 MiB gather scratch"]
+        HP0 --> W1["32 MiB weight scratch<br/>while old H is still live"]
+    end
+    style W0 fill:#ffccc7,stroke:#cf1322
+    style U0 fill:#ffccc7,stroke:#cf1322
+    style Z0 fill:#ffccc7,stroke:#cf1322
+    style W1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: each solve stage reuses one matrix"]
+        direction TB
+        H1["resident H"] --> C1["cholesky_ex"]
+        C1 --> L1["column-major factor"]
+        L1 --> T1["cutlass_transpose_lower_inplace<br/>move lower triangle in place"]
+        T1 --> I1["native inverse reuses factor buffer"]
+        I1 --> U1["Torch upper Cholesky in place"]
+        P1["device partial"] --> R1["mul_(2 / total_samples)<br/>becomes the Hessian"]
+        H2["natural-order H"] --> HP1["permuted H plus 8 MiB gather scratch"]
+        HP1 --> REL["self.H = H_permuted<br/>release old H"]
+        REL --> W2["8 MiB weight scratch"]
+    end
+    style T1 fill:#d9f7be,stroke:#237804
+    style I1 fill:#d9f7be,stroke:#237804
+    style U1 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+    style W2 fill:#d9f7be,stroke:#237804
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Native Cholesky inverse, column-major aliased factor | `n × n` inverse workspace beside the factor | Lower triangle moved in place; factor buffer reused |
+| Torch upper Cholesky of the inverse | Fresh `n × n` output | In-place `out=factor`; row-major native output uses its symmetric transpose view |
+| Single-device FP32 partial finalization | Zero `n × n` accumulator plus live partial | First ordered partial normalized in place |
+| Hessian / weight permutation scratch | 8M elements (32 MiB FP32) | 2M elements (8 MiB FP32) |
+| `desc_act` / `act_group_aware` order | Natural-order H live during weight scratch | Natural-order H released before weight scratch |
+
+Measured on an idle RTX 4090 (GPU 3, SM89, CUDA 13.2, Torch
+2.15.0+cu132, shared host) with `PYTHONPATH` pointed at the base `086b219a6`
+tree and the candidate tree.  Peaks are synchronized
+`max_memory_allocated - baseline` deltas around one call after a warmup;
+latencies are medians of three warmed runs (solve: seven).  Quantized
+payload hashes and the reported loss were bitwise identical in every row.
+
+| Case | Before peak (MiB) | After peak (MiB) | Saved (MiB) | Before median (ms) | After median (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `recover_damped_hessian_factor`, 4096 × 4096 FP32 | 128.02 | **64.08** | 64.0 | 8.15 | 8.14 |
+| GPTQ quantize 4096 × 4096, natural order | 192.04 | **128.10** | 64.0 | 24.69 | 23.05 |
+| GPTQ quantize 4096 × 4096, `desc_act` | 192.10 | **136.05** | 56.0 | 24.53 | 24.21 |
+| GPTQ quantize 4096 × 4096, `act_group_aware` | 192.12 | **136.10** | 56.0 | 24.30 | 23.71 |
+| GPTQ quantize 11008 × 4096, natural order | 300.04 | **236.10** | 64.0 | 39.63 | 39.29 |
+| GPTQ quantize 11008 × 4096, `desc_act` | 300.10 | **244.05** | 56.0 | 41.39 | 40.41 |
+| GPTQ quantize 11008 × 4096, `act_group_aware` | 300.12 | **244.10** | 56.0 | 41.51 | 41.20 |
+
+At 4096 × 4096 the natural-order peak still includes the 64 MiB working FP32
+weight clone; the saved 64 MiB is Hessian solve scratch.  The ordering modes
+retain the 8 MiB gather scratch, so their saving is 56 MiB.  The permutation
+budget cut alone measures 1.03-1.34 ms for a 11008 × 4096 FP32 weight at 2M
+versus 1.03-1.33 ms at 8M, and 0.25 ms versus 0.28 ms for a 4096 × 4096
+Hessian gather, so the memory reduction stays inside shared-host noise.  The
+inference path is untouched: `scripts/bench_torch_helpers_scratch.py` reports
+identical live and CUDA peaks for one-row decode and 2048-row prefill
+(`8.093 / 10.438 MiB` and `72.031 / 75.407 MiB`), with median times of
+4.353 vs 4.804 ms and 5.423 vs 5.429 ms (minimum 4.334 vs 4.368 ms and
+5.351 vs 5.423 ms) on the shared host.
+
+Regression coverage is in
+[tests/test_gpu_cholesky_inverse.py](../tests/test_gpu_cholesky_inverse.py)
+(`test_column_major_alias_uses_no_inverse_workspace`),
+[tests/test_gptq_hessian_memory.py](../tests/test_gptq_hessian_memory.py)
+(`test_hessian_solve_keeps_only_one_factor_buffer`,
+`test_single_device_partial_becomes_hessian_without_copy`,
+`test_weight_permutation_scratch_runs_after_natural_hessian_release`), and
+[tests/test_gptq_cuda.py](../tests/test_gptq_cuda.py)
+(`test_weight_scratch_oom_falls_back_after_hessian_permutation`).  On the
+unmodified base tree, six parameterized cases of the first four new test
+functions fail at their memory or lifetime assertions: the column-major alias
+retains 16/64 MiB, the 4096 solve retains 128.02 MiB, the partial finalization
+allocates a second 16 MiB matrix, and the natural-order Hessian is still live
+when the weight scratch is allocated.
+
+Limitations: the native inverse is selected for aligned orders up to 8192, so
+larger Hessians keep the Torch inverse path and its workspace.  At order 2048
+the native upper Cholesky still returns a fresh output matrix, leaving the
+peak at two matrices there; the in-place Torch upper path applies to orders
+above the native upper band.  The column-major alias and its transpose kernel
+were measured on NVIDIA SM89; ROCm shares the source but was not timed here.
+No inference kernel or `gptq_cuda.py` scratch changed.
 
 ## Looper native-capture handoff scratch
 
@@ -14368,6 +14527,15 @@ cached between calls.
   diagnostic differences, embedding permutations and column-error squares are
   bounded row chunks, and the embedding replay copy is the only extra full
   plane.
+- The GPTQ Hessian solve reuses a column-major factor as the native inverse
+  workspace, runs the Torch upper factorization in place, and normalizes the
+  single on-device partial into the Hessian without a second `n²` matrix;
+  column ordering releases the natural-order Hessian before allocating the
+  2M-element bounded permutation scratch.
+- A column-major lower Cholesky factor aliased with its inverse output moves
+  its lower triangle into row-major storage in place before the existing
+  workspace-reuse path; the result is bitwise equal to the separate-workspace
+  result, while aliased upper factors and orders below 2048 keep the old path.
 - ADMM-Q PairSwap builds its initial residual in `_WORK_CHUNK_BYTES` row
   chunks into the preallocated gradient; no full residual plane survives.
 - A ResComp original-weight snapshot uses the module dtype for FP16/BF16

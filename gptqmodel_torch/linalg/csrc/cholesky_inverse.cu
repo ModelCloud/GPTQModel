@@ -22,6 +22,19 @@ __device__ T multiply_add(T x, T y, T value) {
     return fma(x, y, value);
 }
 
+// Move a column-major lower-triangular factor into row-major storage in place.
+// The factor occupies the upper half of the row-major address space while the
+// destination lower half is free, so every thread reads and writes disjoint
+// addresses.
+template <typename T>
+__global__ void cutlass_transpose_lower_inplace(T* data, int n) {
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    const int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < n && col < row) {
+        data[row * n + col] = data[col * n + row];
+    }
+}
+
 template <bool write_product, bool compact_status = false, typename T = float, bool batched = false>
 __global__ void cutlass_invert_diagonal_tiles(
     const T* factor, T* output, int* info, int n, int row_stride, int col_stride,
@@ -703,7 +716,7 @@ MultiplyTilesFn<T> select_gram(bool compact, bool narrow_tiles, bool deeper_gram
 template <typename T>
 std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
     const at::Tensor& factor, const at::Tensor& product, int n,
-    int row_stride, int col_stride, cudaStream_t stream) {
+    int row_stride, int col_stride, cudaStream_t stream, bool upper) {
     const auto options = factor.options();
     auto* product_data = product.mutable_data_ptr<T>();
     const auto* source = factor.const_data_ptr<T>();
@@ -711,12 +724,25 @@ std::tuple<at::Tensor, at::Tensor> invert_blocked_factor(
         static_cast<const void*>(product_data) == static_cast<const void*>(source);
     // The output buffer can also hold the evolving inverse when it is not
     // aliasing the factor, or when the factor already occupies the same
-    // row-major lower-triangle layout the kernels read and write.  Small
-    // orders keep the separate workspace so the extra Gram mirror pass does
-    // not dominate their short critical path.
+    // row-major lower-triangle layout the kernels read and write.  A
+    // column-major lower factor is moved into that layout in place first; its
+    // upper-triangle source addresses are disjoint from the row-major lower
+    // destination addresses.  Small orders keep the separate workspace so the
+    // extra Gram mirror pass does not dominate their short critical path.
     constexpr int min_inplace_order = 2048;
+    const bool row_major_lower = !upper && row_stride == n && col_stride == 1;
+    const bool column_major_lower = !upper && row_stride == 1 && col_stride == n;
     const bool reuse_output = n >= min_inplace_order &&
-        (!aliases_factor || (row_stride == n && col_stride == 1));
+        (!aliases_factor || row_major_lower || column_major_lower);
+    if (aliases_factor && reuse_output && column_major_lower) {
+        const dim3 block(32, 32);
+        const dim3 grid((n + block.x - 1) / block.x, (n + block.y - 1) / block.y);
+        cutlass_transpose_lower_inplace<T><<<grid, block, 0, stream>>>(
+            product_data, n);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        row_stride = n;
+        col_stride = 1;
+    }
 
     const int tile_count = (n + diagonal_tile - 1) / diagonal_tile;
     bool compact = n <= 1024;
@@ -985,7 +1011,7 @@ std::tuple<at::Tensor, int> cholesky_inverse(
     }
     return AT_DISPATCH_FLOATING_TYPES(factor.scalar_type(), "cholesky_inverse_blocked", [&] {
         auto [result, info] = invert_blocked_factor<scalar_t>(
-            factor, product, n, row_stride, col_stride, stream);
+            factor, product, n, row_stride, col_stride, stream, upper);
         return std::make_tuple(result, copy_status(info, stream));
     });
 }

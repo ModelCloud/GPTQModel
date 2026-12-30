@@ -1,11 +1,13 @@
 """Numerical checks for Hessian inversion buffer reuse."""
 
+import weakref
+
 import pytest
 import torch
 
 from gptqmodel.quantization import gptq as gptq_module
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.quantization.gptq import GPTQ
+from gptqmodel.quantization.gptq import GPTQ, recover_damped_hessian_factor
 from gptqmodel.utils.torch_linalg import cholesky_upper
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
@@ -63,6 +65,114 @@ def test_hessian_inverse_reuses_buffer_with_exact_factor(device_type, size):
     assert used_damp == config.damp_percent
     torch.testing.assert_close(factor, reference, rtol=0, atol=0)
     torch.testing.assert_close(hessian, original, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_single_device_partial_becomes_hessian_without_copy():
+    device = torch.device("cuda:0")
+    columns = 2048
+    layer = torch.nn.Linear(columns, 1, bias=False, device=device)
+    task = GPTQ(layer, qcfg=QuantizeConfig(bits=4, group_size=128))
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(torch.randn(1, 16, columns, device=device), None)
+
+    partial_device = next(iter(task._device_hessian_partials))
+    partial = task._device_hessian_partials[partial_device]
+    total_samples = sum(task._device_sample_counts.values())
+    expected = partial.clone().mul_(2.0 / float(total_samples))
+
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    hessian = task.finalize_hessian(device)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    assert hessian.data_ptr() == partial.data_ptr()
+    assert torch.equal(hessian, expected)
+    assert peak <= 1024 * 1024, f"single-device finalization retained {peak / 1024 / 1024:.2f} MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("order", [4096])
+def test_hessian_solve_keeps_only_one_factor_buffer(order):
+    """The inverse and upper Cholesky must not allocate another full matrix."""
+
+    device = torch.device("cuda")
+    torch.manual_seed(902)
+    samples = torch.randn(512, order, device=device)
+    hessian = samples.T @ samples + 0.25 * order * torch.eye(order, device=device)
+    original = hessian.clone()
+    matrix_bytes = order * order * 4
+
+    # Build the native kernels before measuring the solve's own scratch.
+    warm = original.clone()
+    recover_damped_hessian_factor(warm, damp_percent=0.01, damp_auto_increment=0.0, name="warm")
+    del warm
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+
+    factor, damp = recover_damped_hessian_factor(hessian, damp_percent=0.01, damp_auto_increment=0.0, name="measure")
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    assert peak <= matrix_bytes + 1024 * 1024, (
+        f"recover_damped_hessian_factor retained {peak / 1024 / 1024:.2f} MiB "
+        f"for a {matrix_bytes / 1024 / 1024:.2f} MiB matrix"
+    )
+
+    reference_hessian = original.clone()
+    reference_hessian.diagonal().add_(damp * original.diagonal().mean())
+    reference_factor, info = linalg_dispatch("cholesky_ex", reference_hessian, check_errors=False)
+    assert int(info.item()) == 0
+    reference_inverse = linalg_dispatch("cholesky_inverse", reference_factor)
+    reference = cholesky_upper(reference_inverse)
+    assert torch.equal(factor, reference)
+    torch.testing.assert_close(hessian, original, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("ordering", ["desc_act", "act_group_aware"])
+def test_weight_permutation_scratch_runs_after_natural_hessian_release(
+    monkeypatch,
+    ordering,
+):
+    """The natural-order H must be dead before the weight scratch is allocated."""
+
+    columns, rows = 16, 4
+    torch.manual_seed(20261230)
+    layer = torch.nn.Linear(columns, rows, bias=False)
+    config = QuantizeConfig(
+        bits=4,
+        group_size=4,
+        desc_act=ordering == "desc_act",
+        act_group_aware=ordering == "act_group_aware",
+    )
+    task = GPTQ(layer, qcfg=config)
+    task.quantizer.configure(perchannel=True)
+    task.add_batch(torch.randn(1, 32, columns), None)
+    task.finalize_hessian(torch.device("cpu"))
+    natural_hessian = weakref.ref(task.H)
+
+    observed = []
+    original_scratch = gptq_module._permutation_scratch
+
+    def probe(tensor):
+        if tensor.shape == (columns, columns):
+            observed.append(("hessian", natural_hessian() is not None))
+        else:
+            observed.append(("weight", natural_hessian() is not None))
+        return original_scratch(tensor)
+
+    monkeypatch.setattr(gptq_module, "_permutation_scratch", probe)
+    task.quantize(blocksize=4)
+
+    assert observed[0][0] == "hessian" and observed[0][1] is True
+    weight_calls = [alive for kind, alive in observed if kind == "weight"]
+    assert weight_calls
+    assert weight_calls[0] is False, "the natural-order Hessian was still live when the weight scratch was allocated"
 
 
 @pytest.mark.parametrize("device_type", ["cpu", "cuda"])

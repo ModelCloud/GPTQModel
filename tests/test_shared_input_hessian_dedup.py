@@ -730,7 +730,9 @@ class TestProcessorCaptureAndAdopt:
         # of the follower's source reference.
         assert leader._deferred_hessian_sources == []
         assert follower._deferred_hessian_sources == []
-        assert partial_ref() is None
+        # A single-device partial can be normalized in place as leader.H; it
+        # must not remain as a second live tensor beside that Hessian.
+        assert partial_ref() is None or partial_ref() is leader.H
         assert follower_source_ref() is None
 
         wq_leader, *_ = leader.quantize()
