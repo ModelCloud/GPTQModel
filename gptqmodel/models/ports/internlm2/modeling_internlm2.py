@@ -120,13 +120,13 @@ class InternLM2Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
         self.fused_qkv = nn.Linear(
-            config.hidden_size, (self.attn_heads + 2 * self.key_value_heads) * self.head_dim, bias=config.bias,
+            config.hidden_size, (self.attn_heads + 2 * self.kv_heads) * self.head_dim, bias=config.bias,
         )
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.bias)
 
@@ -136,12 +136,12 @@ class InternLM2Attn(nn.Module):
         # Upstream eager tensor-parallel simulation omits QKV/output biases.
         tp_eager = tp > 1 and self.config._attn_implementation == "eager"
         if tp_eager:
-            width = self.key_value_heads * self.head_dim // tp
+            width = self.kv_heads * self.head_dim // tp
             qkv = torch.cat([F.linear(hidden_states, w) for w in self.fused_qkv.weight.split(width, dim=0)], dim=-1)
         else:
             qkv = self.fused_qkv(hidden_states)
-        qkv = qkv.reshape(batch, length, self.key_value_heads, self.num_key_value_groups + 2, self.head_dim)
-        query = qkv[..., :self.num_key_value_groups, :].reshape(batch, length, self.attn_heads, self.head_dim)
+        qkv = qkv.reshape(batch, length, self.kv_heads, self.kv_groups + 2, self.head_dim)
+        query = qkv[..., :self.kv_groups, :].reshape(batch, length, self.attn_heads, self.head_dim)
         query = query.transpose(1, 2)
         key, value = qkv[..., -2, :].transpose(1, 2), qkv[..., -1, :].transpose(1, 2)
         cos, sin = position_embeddings

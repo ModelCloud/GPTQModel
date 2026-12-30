@@ -66,7 +66,7 @@ class V41Backbone:
             raise ValueError("DeepSeek V4.1 Flash requires text_config")
         dtype = dtype or config.dtype or torch.bfloat16
         if (
-            text.key_value_heads != 1
+            text.kv_heads != 1
             or text.sliding_window <= 0
             or not 0 < text.qk_rope_head_dim <= min(text.head_dim, text.index_head_dim)
             or text.qk_rope_head_dim % 2

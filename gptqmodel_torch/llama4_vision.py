@@ -70,7 +70,7 @@ class Llama4VisionAttn(nn.Module):
         self.embed_dim = config.hidden_size
         self.attn_heads = config.attn_heads
         self.head_dim = self.embed_dim // self.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.is_causal = False

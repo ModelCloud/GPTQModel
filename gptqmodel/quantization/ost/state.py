@@ -130,9 +130,9 @@ class OstLayer:
     w_post: torch.Tensor
     hidden_size: int
     intermediate_size: int
-    num_heads: int
-    num_kv_heads: int
-    num_kv_groups: int
+    attn_heads: int
+    kv_heads: int
+    kv_groups: int
     head_dim: int
     r_ov: torch.nn.Parameter
     s_norm_qkv: torch.nn.Parameter
@@ -179,9 +179,9 @@ class OstState:
     r_res: torch.nn.Parameter
     hidden_size: int
     intermediate_size: int
-    num_heads: int
-    num_kv_heads: int
-    num_kv_groups: int
+    attn_heads: int
+    kv_heads: int
+    kv_groups: int
     head_dim: int
     embedding_name: str
     head_name: str
@@ -311,18 +311,18 @@ def build_ost_state(
     head_dim = resolve_head_dim(config)
     if head_dim is None or head_dim <= 0 or head_dim % 2:
         raise ValueError("OSTQuant: expected a positive even rotary head width.")
-    num_heads = int(getattr(config, "num_attention_heads", 0) or 0)
-    num_kv_heads = int(getattr(config, "num_key_value_heads", num_heads) or num_heads)
-    if num_heads <= 0 or num_kv_heads <= 0 or num_heads % num_kv_heads != 0:
+    attn_heads = int(getattr(config, "num_attention_heads", 0) or 0)
+    kv_heads = int(getattr(config, "num_key_value_heads", attn_heads) or attn_heads)
+    if attn_heads <= 0 or kv_heads <= 0 or attn_heads % kv_heads != 0:
         raise ValueError(
             "OSTQuant: invalid attention head counts "
-            f"(num_attention_heads={num_heads}, num_key_value_heads={num_kv_heads})."
+            f"(num_attention_heads={attn_heads}, num_key_value_heads={kv_heads})."
         )
-    num_kv_groups = num_heads // num_kv_heads
-    if num_heads * head_dim != hidden_size:
+    kv_groups = attn_heads // kv_heads
+    if attn_heads * head_dim != hidden_size:
         raise ValueError(
             "OSTQuant: attention width does not match the embedding width "
-            f"({num_heads} x {head_dim} != {hidden_size})."
+            f"({attn_heads} x {head_dim} != {hidden_size})."
         )
 
     generator = torch.Generator(device="cpu")
@@ -332,9 +332,9 @@ def build_ost_state(
         owner=owner,
         layer_path=layer_path,
         hidden_size=hidden_size,
-        num_heads=num_heads,
-        num_kv_heads=num_kv_heads,
-        num_kv_groups=num_kv_groups,
+        attn_heads=attn_heads,
+        kv_heads=kv_heads,
+        kv_groups=kv_groups,
         head_dim=head_dim,
         device=device,
         dtype=dtype,
@@ -390,9 +390,9 @@ def build_ost_state(
         r_res=r_res,
         hidden_size=hidden_size,
         intermediate_size=intermediate_size,
-        num_heads=num_heads,
-        num_kv_heads=num_kv_heads,
-        num_kv_groups=num_kv_groups,
+        attn_heads=attn_heads,
+        kv_heads=kv_heads,
+        kv_groups=kv_groups,
         head_dim=head_dim,
         embedding_name=embedding_name,
         head_name=head_name,
@@ -421,9 +421,9 @@ class _LayerBuilder:
         owner,
         layer_path: str,
         hidden_size: int,
-        num_heads: int,
-        num_kv_heads: int,
-        num_kv_groups: int,
+        attn_heads: int,
+        kv_heads: int,
+        kv_groups: int,
         head_dim: int,
         device: torch.device,
         dtype: torch.dtype,
@@ -433,9 +433,9 @@ class _LayerBuilder:
         self.owner = owner
         self.layer_path = layer_path
         self.hidden_size = hidden_size
-        self.num_heads = num_heads
-        self.num_kv_heads = num_kv_heads
-        self.num_kv_groups = num_kv_groups
+        self.attn_heads = attn_heads
+        self.kv_heads = kv_heads
+        self.kv_groups = kv_groups
         self.head_dim = head_dim
         self.device = device
         self.dtype = dtype
@@ -466,13 +466,13 @@ class _LayerBuilder:
 
         if q_proj.in_features != self.hidden_size:
             raise ValueError(f"OSTQuant: `{path}` q_proj input width is not hidden_size.")
-        if q_proj.out_features != self.num_heads * self.head_dim:
-            raise ValueError(f"OSTQuant: `{path}` q_proj output width is not num_heads * head_dim.")
+        if q_proj.out_features != self.attn_heads * self.head_dim:
+            raise ValueError(f"OSTQuant: `{path}` q_proj output width is not attn_heads * head_dim.")
         for name, projection in (("k_proj", k_proj), ("v_proj", v_proj)):
-            if projection.out_features != self.num_kv_heads * self.head_dim:
+            if projection.out_features != self.kv_heads * self.head_dim:
                 raise ValueError(f"OSTQuant: `{path}` {name} output width is not kv_heads * head_dim.")
-        if o_proj.in_features != self.num_heads * self.head_dim:
-            raise ValueError(f"OSTQuant: `{path}` o_proj input width is not num_heads * head_dim.")
+        if o_proj.in_features != self.attn_heads * self.head_dim:
+            raise ValueError(f"OSTQuant: `{path}` o_proj input width is not attn_heads * head_dim.")
         if up_proj.out_features != gate_proj.out_features:
             raise ValueError(f"OSTQuant: `{path}` gate/up widths disagree.")
         if down_proj.in_features != up_proj.out_features:
@@ -505,15 +505,15 @@ class _LayerBuilder:
             w_post=w_post,
             hidden_size=self.hidden_size,
             intermediate_size=intermediate_size,
-            num_heads=self.num_heads,
-            num_kv_heads=self.num_kv_heads,
-            num_kv_groups=self.num_kv_groups,
+            attn_heads=self.attn_heads,
+            kv_heads=self.kv_heads,
+            kv_groups=self.kv_groups,
             head_dim=self.head_dim,
             r_ov=torch.nn.Parameter(r_ov, requires_grad=True),
             s_norm_qkv=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
             s_norm_upgate=torch.nn.Parameter(ones(self.hidden_size), requires_grad=True),
-            s_qk=torch.nn.Parameter(ones(self.num_kv_heads * (self.head_dim // 2)), requires_grad=True),
-            s_ov=torch.nn.Parameter(ones(self.num_kv_heads * self.head_dim), requires_grad=True),
+            s_qk=torch.nn.Parameter(ones(self.kv_heads * (self.head_dim // 2)), requires_grad=True),
+            s_ov=torch.nn.Parameter(ones(self.kv_heads * self.head_dim), requires_grad=True),
             s_up_down=torch.nn.Parameter(ones(intermediate_size), requires_grad=True),
         )
         return layer
@@ -521,15 +521,15 @@ class _LayerBuilder:
     def _init_r_ov(self, o_proj: nn.Linear) -> torch.Tensor:
         if self.womi:
             # `R_ov` lives in the value/o_proj *input* space, whose width is
-            # `num_heads * head_dim` and is grouped as
+            # `attn_heads * head_dim` and is grouped as
             # [kv_head, query_group, head_dim]. Reshape the input dimension;
             # the output dimension is the residual width and has no head
             # structure.
             columns = o_proj.weight.detach().reshape(
-                self.hidden_size, self.num_kv_heads, self.num_kv_groups, self.head_dim
+                self.hidden_size, self.kv_heads, self.kv_groups, self.head_dim
             )
             matrices = []
-            for kv_head in range(self.num_kv_heads):
+            for kv_head in range(self.kv_heads):
                 rows = columns[:, kv_head, :, :].reshape(-1, self.head_dim)
                 matrices.append(
                     _womi_matrix(
@@ -544,7 +544,7 @@ class _LayerBuilder:
         return torch.stack(
             [
                 _random_orthogonal(self.head_dim, self.generator, self.device, torch.float32)
-                for _ in range(self.num_kv_heads)
+                for _ in range(self.kv_heads)
             ],
             dim=0,
         )
@@ -553,7 +553,7 @@ class _LayerBuilder:
 def _expand_rotary_pair_scales(layer: OstLayer, scale: torch.Tensor) -> torch.Tensor:
     """Share one scale across the two channels mixed by Llama/Qwen2 RoPE."""
 
-    half = scale.reshape(layer.num_kv_heads, layer.head_dim // 2)
+    half = scale.reshape(layer.kv_heads, layer.head_dim // 2)
     return torch.cat((half, half), dim=-1).reshape(-1)
 
 
@@ -595,10 +595,10 @@ def _layer_weight_tensors(
     r_ov = r_ov.to(dtype)
 
     s_qk_expanded = _expand_kv_vector(
-        s_qk, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+        s_qk, layer.kv_heads, layer.kv_groups, layer.head_dim
     )
     s_ov_expanded = _expand_kv_vector(
-        s_ov, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+        s_ov, layer.kv_heads, layer.kv_groups, layer.head_dim
     )
 
     def finish(weight: torch.Tensor) -> torch.Tensor:
@@ -640,7 +640,7 @@ def _layer_weight_tensors(
     weight.div_(s_ov.view(-1, 1))
     weight = weight @ r
     weight.mul_(s_norm_qkv)
-    weight = weight.reshape(layer.num_kv_heads, layer.head_dim, layer.hidden_size)
+    weight = weight.reshape(layer.kv_heads, layer.head_dim, layer.hidden_size)
     weight = torch.matmul(r_ov.transpose(-1, -2), weight).reshape(-1, layer.hidden_size)
     weight = weight.to(storage_dtype)
     weights.append(finish(weight))
@@ -649,7 +649,7 @@ def _layer_weight_tensors(
     weight = layer.o_proj.weight.to(dtype=dtype, copy=True)
     weight.mul_(s_ov_expanded.view(1, -1))
     weight = weight.reshape(
-        layer.hidden_size, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+        layer.hidden_size, layer.kv_heads, layer.kv_groups, layer.head_dim
     )
     # Contract the head dimension in a batch over KV heads. Broadcasting a
     # separate matmul over output rows copies the rotations once per row.
@@ -700,7 +700,7 @@ def _layer_bias_tensors(
     s_up_down = layer.s_up_down.to(dtype)
     r_ov = layer.r_ov.to(dtype)
     s_qk_expanded = _expand_kv_vector(
-        s_qk, layer.num_kv_heads, layer.num_kv_groups, layer.head_dim
+        s_qk, layer.kv_heads, layer.kv_groups, layer.head_dim
     )
 
     q_bias = _scale_rows(layer.q_proj.bias, 1.0 / s_qk_expanded, dtype)
@@ -708,7 +708,7 @@ def _layer_bias_tensors(
     v_bias = _scale_rows(layer.v_proj.bias, 1.0 / s_ov, dtype)
     if v_bias is not None:
         v_bias = torch.matmul(
-            v_bias.to(dtype).reshape(layer.num_kv_heads, 1, layer.head_dim), r_ov
+            v_bias.to(dtype).reshape(layer.kv_heads, 1, layer.head_dim), r_ov
         ).reshape(-1)
     o_bias = (
         None

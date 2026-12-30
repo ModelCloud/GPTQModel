@@ -46,8 +46,8 @@ class DogeAttn(Qwen3MoeAttn):
     def __init__(self, config, idx):
         super().__init__(config, idx)
         self.keep_window_size = config.keep_window_size
-        self.A = nn.Parameter(torch.zeros(config.key_value_heads))
-        self.dt_proj = nn.Linear(self.v.out_features, config.key_value_heads, bias=config.attention_bias)
+        self.A = nn.Parameter(torch.zeros(config.kv_heads))
+        self.dt_proj = nn.Linear(self.v.out_features, config.kv_heads, bias=config.attention_bias)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         b, t, _ = hidden_states.shape
@@ -58,7 +58,7 @@ class DogeAttn(Qwen3MoeAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        bias = doge_attn_bias(v, attention_mask, t, self.num_key_value_groups, self.A, self.dt_proj,
+        bias = doge_attn_bias(v, attention_mask, t, self.kv_groups, self.A, self.dt_proj,
                                    self.keep_window_size)
         interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         output, weights = interface(self, q, k, v, bias, scaling=self.scaling,

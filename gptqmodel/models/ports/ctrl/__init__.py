@@ -34,7 +34,7 @@ class CTRLAttn(nn.Module):
         super().__init__()
         self.config = config
         self.head_dim = config.n_embd // config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.is_causal = True
         self.index = index
         self.q = nn.Linear(config.n_embd, config.n_embd)

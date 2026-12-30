@@ -8,7 +8,7 @@ class KimiDeltaConfig(dict):
 
     def __init__(self, values=(), **kwargs):
         fields = dict(values, **kwargs)
-        for name, wire in (("attn_heads", "num_heads"), ("key_value_heads", "num_kv_heads")):
+        for name, wire in (("attn_heads", "num_heads"), ("kv_heads", "num_kv_heads")):
             if name in fields:
                 value = fields.pop(name)
                 if fields.setdefault(wire, value) != value:
@@ -20,7 +20,7 @@ class KimiDeltaConfig(dict):
         return self["num_heads"]
 
     @property
-    def key_value_heads(self) -> int:
+    def kv_heads(self) -> int:
         return self.get("num_kv_heads") or self.attn_heads
 
     @property

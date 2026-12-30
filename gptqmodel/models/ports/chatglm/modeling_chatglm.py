@@ -108,7 +108,7 @@ class ChatGLMModel(ChatGLMModelBase):
         tokens = torch.arange(self.pre_seq_len, device=device).unsqueeze(0).expand(batch_size, -1)
         prefix = self.dropout(self.prefix_encoder(tokens).to(dtype)).view(
             batch_size, self.pre_seq_len, self.layers_hidden * 2,
-            self.config.key_value_heads, self.config.kv_channels,
+            self.config.kv_heads, self.config.kv_channels,
         ).permute(2, 0, 3, 1, 4)
         if cache is None:
             cache = DynamicCache(config=self.config)

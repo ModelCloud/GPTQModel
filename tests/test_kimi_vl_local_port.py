@@ -201,7 +201,7 @@ def test_config_defaults_and_fixture_ingress():
     assert config.text_config.vocab == 163840
     assert config.text_config.layers_hidden == 27
     assert config.text_config.attn_heads == 16
-    assert config.text_config.key_value_heads == 16
+    assert config.text_config.kv_heads == 16
     assert config.text_config.experts == 64
     assert config.text_config.shared_experts == 2
     assert config.text_config.experts_per_token == 6

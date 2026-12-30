@@ -1309,7 +1309,7 @@ def test_delta_settings_preserve_checkpoint_keys_and_live_edits(tmp_path):
     heads = wire.pop("num_heads")
     cfg.linear_attn_config = dict(wire, attn_heads=heads)
     assert isinstance(cfg.linear_attn_config, KimiDeltaConfig)
-    assert cfg.linear_attn_config.attn_heads == cfg.linear_attn_config.key_value_heads == heads
+    assert cfg.linear_attn_config.attn_heads == cfg.linear_attn_config.kv_heads == heads
     assert cfg.linear_attn_config.full_gate and cfg.linear_attn_config.gate_lower_bound == -5
     cfg.linear_attn_config["num_heads"] = 4
     assert cfg.linear_attn_heads == 4

@@ -112,7 +112,7 @@ class QueryAttn(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = c.attention_dropout
         self.is_causal = False
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         self.fused_qkv = nn.Linear(d, 3 * d, bias=c.attention_bias)
         self.out = nn.Linear(d, d, bias=c.attention_bias)
 

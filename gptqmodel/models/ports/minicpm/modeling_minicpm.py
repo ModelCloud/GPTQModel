@@ -55,12 +55,12 @@ class MiniCPMAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        for name, heads in (("q", config.attn_heads), ("k", config.key_value_heads),
-                            ("v", config.key_value_heads)):
+        for name, heads in (("q", config.attn_heads), ("k", config.kv_heads),
+                            ("v", config.kv_heads)):
             setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
@@ -70,8 +70,8 @@ class MiniCPMAttn(nn.Module):
         # The source pretraining_tp simulation only exists on its eager path.
         tp = c.pretraining_tp if c._attn_implementation == "eager" else 1
         projections = []
-        for module, heads in ((self.q, c.attn_heads), (self.k, c.key_value_heads),
-                              (self.v, c.key_value_heads)):
+        for module, heads in ((self.q, c.attn_heads), (self.k, c.kv_heads),
+                              (self.v, c.kv_heads)):
             value = _column_parallel(module, hidden_states, tp) if tp > 1 else module(hidden_states)
             projections.append(value.view(batch, length, heads, c.head_dim).transpose(1, 2))
         q, k, v = projections

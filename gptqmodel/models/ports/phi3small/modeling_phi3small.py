@@ -97,9 +97,9 @@ class Phi3SmallAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
-        self.qkv_width = (self.attn_heads + 2 * self.key_value_heads) * self.head_dim
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
+        self.qkv_width = (self.attn_heads + 2 * self.kv_heads) * self.head_dim
         self.is_dense = (
             config.dense_attention_every_n_layers is not None
             and (layer_idx + 1) % config.dense_attention_every_n_layers == 0
@@ -120,15 +120,15 @@ class Phi3SmallAttn(nn.Module):
         groups = projected.reshape(
             batch,
             length,
-            self.key_value_heads,
-            self.num_key_value_groups + 2,
+            self.kv_heads,
+            self.kv_groups + 2,
             self.head_dim,
         )
-        q = groups[..., : self.num_key_value_groups, :].reshape(
+        q = groups[..., : self.kv_groups, :].reshape(
             batch, length, self.attn_heads, self.head_dim
         )
-        k = groups[..., self.num_key_value_groups, :]
-        v = groups[..., self.num_key_value_groups + 1, :]
+        k = groups[..., self.kv_groups, :]
+        v = groups[..., self.kv_groups + 1, :]
         return q, k, v
 
     def _apply_rotary(self, q, k, position_embeddings):
@@ -151,8 +151,8 @@ class Phi3SmallAttn(nn.Module):
         return None
 
     def _dense_attn(self, query, key, value, attention_mask):
-        key = repeat_kv(key, self.num_key_value_groups)
-        value = repeat_kv(value, self.num_key_value_groups)
+        key = repeat_kv(key, self.kv_groups)
+        value = repeat_kv(value, self.kv_groups)
         scores = torch.matmul(query, key.transpose(-1, -2)) * self.scaling
         if attention_mask is not None:
             mask = attention_mask
@@ -182,8 +182,8 @@ class Phi3SmallAttn(nn.Module):
         return context, weights
 
     def _dense_attn_sdpa(self, query, key, value, attention_mask):
-        key = repeat_kv(key, self.num_key_value_groups)
-        value = repeat_kv(value, self.num_key_value_groups)
+        key = repeat_kv(key, self.kv_groups)
+        value = repeat_kv(value, self.kv_groups)
         mask = attention_mask
         fully_masked = None
         if mask is not None:
@@ -331,7 +331,7 @@ class Phi3SmallAttn(nn.Module):
                 attention_mask.to(device=device), batch, heads, query_length, key_length
             )
             return self._sparse_grid_attn(
-                q, repeat_kv(k, self.num_key_value_groups), repeat_kv(v, self.num_key_value_groups), grid
+                q, repeat_kv(k, self.kv_groups), repeat_kv(v, self.kv_groups), grid
             )
         if attention_mask is None:
             key_valid = torch.ones((1, key_length), dtype=torch.bool, device=device)
@@ -350,7 +350,7 @@ class Phi3SmallAttn(nn.Module):
         head_patterns = []
         for start in range(min(heads, period)):
             q_heads = torch.arange(start, heads, period, device=device).unsqueeze(1)
-            k_heads = q_heads // self.num_key_value_groups
+            k_heads = q_heads // self.kv_groups
             head_patterns.append((q_heads, k_heads, (-start * head_step) % stride))
 
         context = torch.zeros_like(q)

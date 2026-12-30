@@ -273,7 +273,7 @@ class Step3p7TextBaseConfig(ModelingConfig):
 
     model_type = "step3p5"
     architectures = ["Step3p5ForCausalLM"]
-    _count_names = {**ModelingConfig._count_names, "num_attention_groups": "key_value_heads"}
+    _count_names = {**ModelingConfig._count_names, "num_attention_groups": "kv_heads"}
     attribute_map = {"share_expert_dims": "share_expert_dim"}
 
     vocab_size: int = 128815
@@ -575,10 +575,10 @@ class Step3p7TextBaseConfig(ModelingConfig):
         return int(self.attention_other_setting.get("num_attention_heads", self.attn_heads))
 
     @property
-    def sliding_attn_key_value_heads(self) -> int:
+    def sliding_attn_kv_heads(self) -> int:
         if self.attention_other_setting is None:
-            return self.key_value_heads
-        return int(self.attention_other_setting.get("num_attention_groups", self.key_value_heads))
+            return self.kv_heads
+        return int(self.attention_other_setting.get("num_attention_groups", self.kv_heads))
 
     @property
     def sliding_attn_head_dim(self) -> int:

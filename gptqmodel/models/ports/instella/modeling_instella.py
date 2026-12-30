@@ -95,8 +95,8 @@ def eager_attn_forward(
     dropout: float = 0.0,
     **kwargs: Unpack[TransformersKwargs],
 ):
-    key_states = repeat_kv(key, module.num_key_value_groups)
-    value_states = repeat_kv(value, module.num_key_value_groups)
+    key_states = repeat_kv(key, module.kv_groups)
+    value_states = repeat_kv(value, module.kv_groups)
 
     # Instella divides by sqrt(D) rather than multiplying by `scaling`; the two differ in the last bit.
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) / math.sqrt(module.head_dim)
@@ -116,12 +116,12 @@ class InstellaAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.hidden_size // config.attn_heads
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
-        kv_width = config.key_value_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         bias = config.attention_bias
         self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=bias)

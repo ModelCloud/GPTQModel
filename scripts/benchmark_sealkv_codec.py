@@ -59,7 +59,7 @@ def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_te
         k = module.k_norm(module.k(hidden).view(shape)).transpose(1, 2)
         v = module.v(hidden).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *kwargs["position_embeddings"])
-        group = module.num_key_value_groups
+        group = module.kv_groups
         for index in range(k.shape[1]) if head is None else (head,):
             key = (module.layer_idx, index) if head is None else module.layer_idx
             captured[key] = tuple(

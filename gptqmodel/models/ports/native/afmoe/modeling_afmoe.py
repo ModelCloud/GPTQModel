@@ -46,13 +46,13 @@ class AfmoeAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = config.attention_dropout
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
         query_width = config.attn_heads * self.head_dim
-        kv_width = config.key_value_heads * self.head_dim
+        kv_width = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)

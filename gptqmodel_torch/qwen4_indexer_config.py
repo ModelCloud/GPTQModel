@@ -10,14 +10,14 @@ from .config_group import FlatConfigGroup
 @dataclass(frozen=True)
 class Qwen4IndexerConfig(FlatConfigGroup):
     heads: int | None = 16
-    key_value_heads: int | None = 1
+    kv_heads: int | None = 1
     head_dim: int | None = 256
     budget: int | None = 2048
     compress_ratio: int | None = 4
 
     wire_fields = {
         "indexer_n_heads": "heads",
-        "indexer_kv_heads": "key_value_heads",
+        "indexer_kv_heads": "kv_heads",
         "indexer_head_dim": "head_dim",
         "indexer_budget": "budget",
         "indexer_compress_ratio": "compress_ratio",
@@ -30,7 +30,7 @@ class Qwen4IndexerConfig(FlatConfigGroup):
         for member, value in vars(self).items():
             if type(value) is not int or value <= 0:
                 raise ValueError(f"indexer.{member} must be a positive integer")
-        if self.key_value_heads != 1:
+        if self.kv_heads != 1:
             raise ValueError("Qwen4 indexer requires one key/value head")
         if self.budget % self.compress_ratio:
             raise ValueError("Qwen4 indexer budget must contain whole compression groups")

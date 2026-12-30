@@ -100,7 +100,7 @@ class StandaloneQwen(_StandaloneDecoder):
         width = _positive_int(config.get("hidden_size"), "hidden_size")
         heads = _positive_int(config.get("attn_heads"), "attn_heads")
         head_dim = _positive_int(config.setdefault("kv_channels", 128), "kv_channels")
-        if heads * head_dim != width or config.get("key_value_heads", heads) != heads:
+        if heads * head_dim != width or config.get("kv_heads", heads) != heads:
             raise ValueError("Qwen requires equal-width fused Q, K and V heads")
         if _positive_int(config.get("intermediate_size"), "intermediate_size") % 2:
             raise ValueError("Original Qwen uses half of intermediate_size for each MLP branch")

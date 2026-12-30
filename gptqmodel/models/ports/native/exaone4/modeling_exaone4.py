@@ -41,9 +41,9 @@ class Exaone4Attn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.hidden_size = config.hidden_size
         self.sliding_window = config.sliding_window
         self.sliding_window_pattern = config.sliding_window_pattern
@@ -51,7 +51,7 @@ class Exaone4Attn(nn.Module):
         self.is_causal = True
         self.attention_dropout = config.attention_dropout
         query_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
         self.v = nn.Linear(config.hidden_size, kv_width, bias=False)

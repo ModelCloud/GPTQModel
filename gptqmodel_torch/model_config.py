@@ -62,7 +62,7 @@ def telechat_config(config):
         **config,
         "layers_hidden": config.get("layers_hidden"),
         "attn_heads": heads,
-        "key_value_heads": config.get("key_value_heads") or heads,
+        "kv_heads": config.get("kv_heads") or heads,
         "hidden_size": config.get("n_embed", config.get("hidden_size")),
         "telechat_rope_policy": policy,
         "telechat_rope_precision": precision,
@@ -71,7 +71,7 @@ def telechat_config(config):
     heads = _positive_int(cfg["attn_heads"], "n_head")
     width = _positive_int(cfg["hidden_size"], "hidden_size")
     _positive_int(cfg.get("vocab"), "vocab")
-    kv_heads = _positive_int(cfg["key_value_heads"], "key_value_heads")
+    kv_heads = _positive_int(cfg["kv_heads"], "kv_heads")
     head_dim = width // heads
     if heads % kv_heads or width % heads or head_dim <= 2 or head_dim % 2:
         raise ValueError("Invalid TeleChat grouped attention geometry")
@@ -445,8 +445,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
             raise ValueError(f"{name} must be a boolean")
     hidden, heads = config["hidden_size"], config["attn_heads"]
     default_kv = {"mimo": 32, "mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads)
-    configured_kv = config.get("key_value_heads", default_kv)
-    kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "key_value_heads")
+    configured_kv = config.get("kv_heads", default_kv)
+    kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "kv_heads")
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
     head_dim = config.get("head_dim", 128 if family == "qwen3" else None)

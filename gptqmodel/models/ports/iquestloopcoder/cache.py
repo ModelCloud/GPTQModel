@@ -15,7 +15,7 @@ def loop_geometry_from_config(config):
         passes=config.loop_num,
         window=config.loop_window_size,
         attn_heads=config.attn_heads,
-        key_value_heads=config.key_value_heads,
+        kv_heads=config.kv_heads,
         head_dim=config.head_dim,
     )
 

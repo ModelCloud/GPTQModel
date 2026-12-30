@@ -67,7 +67,7 @@ class DiffusionGemmaAttn(nn.Module):
         self.sliding_window = config.sliding_window if self.is_sliding else None
         self.is_causal = not decoder
         self.head_dim = layer.head_dim
-        self.num_key_value_groups = layer.num_attention_heads // layer.num_key_value_heads
+        self.kv_groups = layer.num_attention_heads // layer.num_key_value_heads
         self.attention_dropout = config.attention_dropout
         size = config.hidden_size
         width = layer.num_attention_heads * self.head_dim

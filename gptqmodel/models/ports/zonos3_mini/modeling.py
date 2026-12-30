@@ -64,13 +64,13 @@ class GatedAttn(nn.Module):
         super().__init__()
         self.index = index
         self.dim = cfg.head_dim
-        self.groups = cfg.attn_heads // cfg.key_value_heads
+        self.groups = cfg.attn_heads // cfg.kv_heads
         self.eps = cfg.qk_norm_eps
         self.theta = cfg.rope_parameters["rope_theta"]
         width = cfg.hidden_size
         self.q = nn.Linear(width, cfg.attn_heads * self.dim, bias=False)
-        self.k = nn.Linear(width, cfg.key_value_heads * self.dim, bias=False)
-        self.v = nn.Linear(width, cfg.key_value_heads * self.dim, bias=False)
+        self.k = nn.Linear(width, cfg.kv_heads * self.dim, bias=False)
+        self.v = nn.Linear(width, cfg.kv_heads * self.dim, bias=False)
         self.gate = nn.Linear(width, cfg.attn_heads, bias=False)
         self.out = nn.Linear(cfg.attn_heads * self.dim, width, bias=False)
         self.temperature = nn.Parameter(torch.ones(cfg.attn_heads))

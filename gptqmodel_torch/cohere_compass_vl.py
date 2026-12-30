@@ -25,6 +25,6 @@ class StandaloneCohereCompass(StandaloneQwen3VL):
         "intermediate_size": 22528,
         "layers_hidden": 40,
         "attn_heads": 64,
-        "key_value_heads": None,
+        "kv_heads": None,
         "head_dim": None,
     }

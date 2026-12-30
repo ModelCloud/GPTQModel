@@ -57,13 +57,13 @@ class InklingRMSNorm(LlamaRMSNorm):
 def eager_attn_forward(
     module, query, key, value, attention_mask, scaling, dropout=0.0, position_bias=None, **kwargs
 ):
-    scores = (query @ repeat_kv(key, module.num_key_value_groups).transpose(-1, -2)) * scaling
+    scores = (query @ repeat_kv(key, module.kv_groups).transpose(-1, -2)) * scaling
     if position_bias is not None:
         scores = scores + position_bias
     if attention_mask is not None:
         scores = scores + attention_mask
     probs = F.dropout(scores.softmax(-1, dtype=torch.float32).to(query.dtype), dropout, module.training)
-    return (probs @ repeat_kv(value, module.num_key_value_groups)).transpose(1, 2).contiguous(), probs
+    return (probs @ repeat_kv(value, module.kv_groups)).transpose(1, 2).contiguous(), probs
 
 
 class InklingShortConvolution(InklingShortResidual):
@@ -82,15 +82,15 @@ class InklingAttn(nn.Module):
         self.is_sliding = config.layer_types[layer_idx] == "hybrid_sliding"
         self.head_dim = config.sliding_attention.head_dim if self.is_sliding else config.head_dim
         self.attn_heads = config.sliding_attention.attn_heads if self.is_sliding else config.attn_heads
-        self.key_value_heads = config.sliding_attention.key_value_heads if self.is_sliding else config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.sliding_attention.kv_heads if self.is_sliding else config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.sliding_window = config.sliding_window_size if self.is_sliding else None
         self.rel_extent = min(config.rel_extent, self.sliding_window) if self.is_sliding else config.rel_extent
         self.scaling = 1 / self.head_dim
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         q = self.attn_heads * self.head_dim
-        kv = self.key_value_heads * self.head_dim
+        kv = self.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q, bias=False)
         self.k = nn.Linear(config.hidden_size, kv, bias=False)
         self.v = nn.Linear(config.hidden_size, kv, bias=False)

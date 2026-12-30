@@ -87,7 +87,7 @@ class InternS2PreviewTimeSeriesAttn(nn.Module):
         dropout: float = 0.0,
         bias: bool = True,
         config: InternS2PreviewTimeSeriesConfig | None = None,
-        num_key_value_groups: int = 1,
+        kv_groups: int = 1,
     ):
         super().__init__()
         self.embed_dim = embed_dim
@@ -109,7 +109,7 @@ class InternS2PreviewTimeSeriesAttn(nn.Module):
         self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
-        self.num_key_value_groups = num_key_value_groups
+        self.kv_groups = kv_groups
 
     def forward(
         self,

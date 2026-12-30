@@ -294,7 +294,7 @@ def _process_gguf_tensor(
         if num_heads is None:
             num_heads = getattr(config, "attn_heads", None)
         if num_kv_heads is None:
-            num_kv_heads = getattr(config, "key_value_heads", None)
+            num_kv_heads = getattr(config, "kv_heads", None)
         if architecture == "deci" and ".attn_k." in name:
             per_layer = getattr(config, "num_key_value_heads_per_layer", None)
             if isinstance(per_layer, (list, tuple)):

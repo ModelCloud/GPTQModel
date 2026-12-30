@@ -47,7 +47,7 @@ def _settings(source, *, looped):
     config = {
         "hidden_size": 2304 if looped else 4608,
         "layers_hidden": 24 if looped else 48, "attn_heads": 24 if looped else 48,
-        "key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
+        "kv_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": 8192 if looped else 128000,
         "log_scaling_alpha": 0.1, "rms_norm_eps": 1e-6, "eos_token_id": 200006,
         "qk_l2_clip_threshold": 22.627416997969522, "rel_l2_clip_threshold": 8.0,

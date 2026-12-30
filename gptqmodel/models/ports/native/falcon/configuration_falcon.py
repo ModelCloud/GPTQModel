@@ -65,7 +65,7 @@ class FalconConfig(TokenClassificationConfig):
 
     model_type = "falcon"
     # Multi-query checkpoints may specify more projection heads than the effective KV count.
-    _count_names = {**TokenClassificationConfig._count_names, "num_kv_heads": "configured_key_value_heads"}
+    _count_names = {**TokenClassificationConfig._count_names, "num_kv_heads": "configured_kv_heads"}
 
     vocab_size: int = 65024
     hidden_size: int = 4544

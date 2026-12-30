@@ -270,8 +270,8 @@ class KimiMLAAttn(nn.Module):
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = self.attn_heads // self.kv_heads
 
         self.attention_dropout = config.attention_dropout
 

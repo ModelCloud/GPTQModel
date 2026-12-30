@@ -51,8 +51,8 @@ _MODEL_COUNTS = {
     "num_" + name: name for name in (
         "buckets", "channels", "codebooks",
         "conv_pos_embedding_groups", "conv_pos_embeddings", "dense_blocks", "dense_layers", "expert_group",
-        "expert_groups", "experts", "filters", "global_key_value_heads", "global_layers", "hash_layers",
-        "hashes", "image_with_embedding", "key_value_heads", "key_value_heads_per_layer",
+        "expert_groups", "experts", "filters", "global_layers", "hash_layers",
+        "hashes", "image_with_embedding",
         "kv_heads_for_linear_attn", "kv_shared_layers", "layers_per_stack", "limited_groups",
         "ln_in_parallel_attn", "local_experts", "loops", "lstm_layers", "mamba", "mel_bins",
         "mem_blocks", "memory_tokens", "mtp_layers", "nextn_predict_layers", "passes", "patches",
@@ -61,10 +61,13 @@ _MODEL_COUNTS = {
     )
 }
 _MODEL_COUNTS.update({
+    "num_key_value_heads": "kv_heads",
+    "num_key_value_heads_per_layer": "kv_heads_per_layer",
+    "num_global_key_value_heads": "global_kv_heads",
     "num_attention_heads": "attn_heads",
     "num_attention_heads_per_layer": "attn_heads_per_layer",
     "swa_num_attention_heads": "swa_attn_heads",
-    "swa_num_key_value_heads": "swa_key_value_heads",
+    "swa_num_key_value_heads": "swa_kv_heads",
     "num_experts_per_tok": "experts_per_token",
 })
 
@@ -138,9 +141,9 @@ def _model_counts(result, family, section, parent, source, checkpoint):
     if section == "audio_config":
         fields["num_blocks"] = "blocks"
     if section == "linear_attn_config":
-        fields["num_kv_heads"] = "key_value_heads"
+        fields["num_kv_heads"] = "kv_heads"
     if family in ("falcon", "RefinedWeb", "RefinedWebModel", "refinedweb", "refinedwebmodel"):
-        fields["num_kv_heads"] = "configured_key_value_heads"
+        fields["num_kv_heads"] = "configured_kv_heads"
     if family in ("kimi_k3", "kimi_linear", "raon1_mini"):
         fields["num_experts_per_token"] = "experts_per_token"
     if family == "prophetnet":
@@ -224,7 +227,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
             _move(source, "vocab", "vocab_size")
         INKLING_VOCABULARIES[family].translate(result, "vocabulary", checkpoint=checkpoint, source=source)
     if family in _SLIDING_ATTN:
-        for wire, name in (("swa_num_attention_heads", "swa_attn_heads"), ("swa_num_key_value_heads", "swa_key_value_heads")):
+        for wire, name in (("swa_num_attention_heads", "swa_attn_heads"), ("swa_num_key_value_heads", "swa_kv_heads")):
             _move(result, name, wire)
             if source is not None and name in source:
                 source = source.copy()

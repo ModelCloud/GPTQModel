@@ -21,7 +21,7 @@ class _GlmAsrLayer(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.self_attn = _GlmAsrAttn(
-            width, config["attn_heads"], kv_heads=config["key_value_heads"],
+            width, config["attn_heads"], kv_heads=config["kv_heads"],
         )
         self.input_layernorm = nn.LayerNorm(width)
         self.post_attn_layernorm = nn.LayerNorm(width)
@@ -80,16 +80,16 @@ class StandaloneGlmAsr(_AudioTokenDecoder):
             "mel_bins": 128, "hidden_act": "gelu", "partial_rotary_factor": 0.5,
             **(config.get("audio_config") or {}),
         }
-        if audio.get("key_value_heads") is None:
-            audio["key_value_heads"] = audio["attn_heads"]
+        if audio.get("kv_heads") is None:
+            audio["kv_heads"] = audio["attn_heads"]
         text = {
             "model_type": "llama", "vocab": 59264, "hidden_size": 2048, "intermediate_size": 6144,
-            "layers_hidden": 28, "attn_heads": 16, "key_value_heads": 4,
+            "layers_hidden": 28, "attn_heads": 16, "kv_heads": 4,
             "max_position_embeddings": 8192, "rms_norm_eps": 1e-5, **(config.get("text_config") or {}),
         }
         if audio["model_type"] != "glmasr_encoder" or text["model_type"] != "llama":
             raise ValueError("GLM-ASR requires its rotary audio encoder and a Llama text decoder")
-        for key in ("hidden_size", "intermediate_size", "attn_heads", "key_value_heads",
+        for key in ("hidden_size", "intermediate_size", "attn_heads", "kv_heads",
                     "layers_hidden", "mel_bins"):
             _positive_int(audio[key], "audio " + key)
         if audio["intermediate_size"] != 4 * audio["hidden_size"]:

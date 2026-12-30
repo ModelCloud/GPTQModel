@@ -83,20 +83,20 @@ def expand_single_head_kv(hidden_states, n_rep):
 
 
 def qwen_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = expand_single_head_kv(key, module.num_key_value_groups)
-    value = expand_single_head_kv(value, module.num_key_value_groups)
+    key = expand_single_head_kv(key, module.kv_groups)
+    value = expand_single_head_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def eager_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = repeat_kv(key, module.num_key_value_groups)
-    value = repeat_kv(value, module.num_key_value_groups)
+    key = repeat_kv(key, module.kv_groups)
+    value = repeat_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
 def expanded_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = expand_grouped_kv(key, module.num_key_value_groups)
-    value = expand_grouped_kv(value, module.num_key_value_groups)
+    key = expand_grouped_kv(key, module.kv_groups)
+    value = expand_grouped_kv(value, module.kv_groups)
     return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
@@ -130,7 +130,7 @@ def encoder_eager_attn(
 
 
 def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
-    keys = repeat_kv(key, module.num_key_value_groups)
+    keys = repeat_kv(key, module.kv_groups)
     if scaling is None:
         scaling = query.shape[-1] ** -0.5
     scores = (query @ keys.transpose(-1, -2)) * scaling
@@ -140,7 +140,7 @@ def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0
         scores = scores + attention_mask
     weights = scores.softmax(dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
-    context = weights @ repeat_kv(value, module.num_key_value_groups)
+    context = weights @ repeat_kv(value, module.kv_groups)
     return context.transpose(1, 2).contiguous(), weights
 
 
@@ -236,7 +236,7 @@ def eager_gqa(
 
 
 def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+    return eager_gqa(query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training)
 
 
 _ATTN_SCORE_ELEMENTS = 4 * 1024**2
@@ -335,7 +335,7 @@ def tiled_eager_grouped_attn(module, query, key, value, attention_mask, scaling,
         value,
         attention_mask,
         scaling,
-        module.num_key_value_groups,
+        module.kv_groups,
         dropout,
         module.training,
         output_attentions=kwargs.get("output_attentions", False),
@@ -401,7 +401,7 @@ class BoundedMathAttn:
 
 
 def eager_masked_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
+    return eager_gqa(query, key, value, attention_mask, scaling, module.kv_groups, dropout, module.training)
 
 
 

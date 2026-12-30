@@ -110,7 +110,7 @@ def _layer_indices(values, count, name):
 def _kolibri_settings(config, indexed):
     defaults = {
         "hidden_size": 2560, "vocab": 128000, "layers_hidden": 50, "attn_heads": 48,
-        "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 10000., "sliding_window": 513,
+        "kv_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "rope_theta": 10000., "sliding_window": 513,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "mlp_only_intermediate_size": 3584,
         "experts_per_token": 6, "index_num_heads": 12, "index_topk": 2048, "index_pool_size": 16384,
         "index_compression": 16, "index_num_sink_tokens": 8, "index_num_local_tokens": 128,
@@ -170,7 +170,7 @@ def _kolibri_settings(config, indexed):
             if type(options[name]) is not int or options[name] < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
         heads = _positive_int(options["attn_heads"], "attn_heads")
-        groups = _positive_int(options["key_value_heads"], "key_value_heads")
+        groups = _positive_int(options["kv_heads"], "kv_heads")
         head_dim = _positive_int(options["head_dim"], "head_dim")
         if (
             head_dim % 16 or options["index_num_heads"] > heads // groups

@@ -318,11 +318,11 @@ class Gemma4VisionAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.is_causal = False
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.attention_dropout = config.attention_dropout
         size = config.hidden_size
         query = config.attn_heads * config.head_dim
-        kv = config.key_value_heads * config.head_dim
+        kv = config.kv_heads * config.head_dim
         self.q = Gemma4ClippableLinear(config, size, query)
         self.k = Gemma4ClippableLinear(config, size, kv)
         self.v = Gemma4ClippableLinear(config, size, kv)

@@ -95,14 +95,14 @@ class ZambaAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.head_dim = config.attention_head_dim
         self.scaling = (self.head_dim / 2) ** -0.5
         self.is_causal = True
         size = config.attention_hidden_size
         self.q = nn.Linear(size, config.attn_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(size, config.key_value_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(size, config.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(size, config.kv_heads * self.head_dim, bias=False)
         self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, layer_idx, attention_mask=None, cache=None, position_embeddings=None, **kwargs):

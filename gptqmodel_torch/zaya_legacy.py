@@ -39,7 +39,7 @@ def normalize_zaya_legacy_config(config):
     if paired_types is None:
         count = _positive_int(config["layers_hidden"], "layers_hidden")
         ffn, experts = config["ffn_hidden_size"], config["experts"]
-        query_heads, kv_heads = config["attn_heads"], config["key_value_heads"]
+        query_heads, kv_heads = config["attn_heads"], config["kv_heads"]
     else:
         # The pretraining exports publish their physical layout in zaya_layers.
         count = len(paired_types)
@@ -77,7 +77,7 @@ def normalize_zaya_legacy_config(config):
         "experts": experts,
         "experts_per_token": config["moe_router_topk"],
         "attn_heads": query_heads,
-        "key_value_heads": kv_heads,
+        "kv_heads": kv_heads,
         "head_dim": config.get("head_dim", config.get("kv_channels", 128)),
         "moe_intermediate_size": ffn // 2,
         "rms_norm_eps": config["norm_epsilon"],

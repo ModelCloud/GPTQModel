@@ -43,13 +43,13 @@ class Phi3Attn(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         q_width = self.head_dim * config.attn_heads
-        kv_width = self.head_dim * config.key_value_heads
-        self.key_value_heads = config.key_value_heads
+        kv_width = self.head_dim * config.kv_heads
+        self.kv_heads = config.kv_heads
         self.out = nn.Linear(q_width, width, bias=False)
         self.fused_qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
@@ -58,7 +58,7 @@ class Phi3Attn(nn.Module):
         batch, length = hidden_states.shape[:2]
         qkv = self.fused_qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
         query, key, value = qkv.split(
-            [self.config.attn_heads, self.key_value_heads, self.key_value_heads], dim=1
+            [self.config.attn_heads, self.kv_heads, self.kv_heads], dim=1
         )
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:

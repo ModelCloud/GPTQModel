@@ -64,7 +64,7 @@ class DeepseekV3Attn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.attn_heads = config.attn_heads
-        self.num_key_value_groups = 1
+        self.kv_groups = 1
         projection = typed_projection(config)
         self.qk_nope_head_dim = projection.content_dim
         self.qk_rope_head_dim = projection.rotary_dim

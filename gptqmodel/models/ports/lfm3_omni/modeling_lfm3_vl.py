@@ -113,15 +113,15 @@ class Lfm3VlVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_heads = config.kv_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.head_dim = config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = 0.0
         self.is_causal = False
         self.q = nn.Linear(config.hidden_size, self.attn_heads * self.head_dim, bias=False)
-        self.k = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=False)
-        self.v = nn.Linear(config.hidden_size, self.key_value_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=False)
+        self.v = nn.Linear(config.hidden_size, self.kv_heads * self.head_dim, bias=False)
         self.out = nn.Linear(self.attn_heads * self.head_dim, config.hidden_size, bias=False)
         self.q_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
         self.k_norm = Lfm3VlRMSNorm(self.head_dim, eps=config.norm_eps)
@@ -138,9 +138,9 @@ class Lfm3VlVisionAttn(nn.Module):
         seq_length = hidden_states.shape[0]
         query_states = self.q_norm(self.q(hidden_states).view(seq_length, self.attn_heads, self.head_dim))
         key_states = self.k_norm(
-            self.k(hidden_states).view(seq_length, self.key_value_heads, self.head_dim)
+            self.k(hidden_states).view(seq_length, self.kv_heads, self.head_dim)
         )
-        value_states = self.v(hidden_states).view(seq_length, self.key_value_heads, self.head_dim)
+        value_states = self.v(hidden_states).view(seq_length, self.kv_heads, self.head_dim)
 
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb_vision(query_states, key_states, cos, sin)

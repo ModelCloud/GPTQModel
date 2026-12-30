@@ -106,17 +106,17 @@ def sdpa_attn_forward(
 
     sdpa_kwargs = {}
     q_length = query.shape[2]
-    if hasattr(module, "num_key_value_groups") and module.num_key_value_groups > 1:
+    if hasattr(module, "kv_groups") and module.kv_groups > 1:
         force_gqa = getattr(module, "_sdpa_force_gqa", None)
         if use_gqa_in_sdpa(attention_mask, key, value, force_gqa=force_gqa):
             sdpa_kwargs["enable_gqa"] = True
         elif q_length == 1 and not torch.compiler.is_compiling():
-            query = pack_gqa(query, module.num_key_value_groups)
-            attention_mask = pack_gqa(attention_mask, module.num_key_value_groups)
-            position_bias = pack_gqa(position_bias, module.num_key_value_groups)
+            query = pack_gqa(query, module.kv_groups)
+            attention_mask = pack_gqa(attention_mask, module.kv_groups)
+            position_bias = pack_gqa(position_bias, module.kv_groups)
         else:
-            key = repeat_kv(key, module.num_key_value_groups)
-            value = repeat_kv(value, module.num_key_value_groups)
+            key = repeat_kv(key, module.kv_groups)
+            value = repeat_kv(value, module.kv_groups)
 
     kv_length = key.shape[2]
     is_causal = is_causal if is_causal is not None else getattr(module, "is_causal", True)
@@ -153,9 +153,9 @@ def sdpa_attn_forward(
 
 def eager_paged_attn_forward(module, query, key, value, attention_mask, scaling, **kwargs):
     """Eager attention over a paged cache, including learned attention sinks."""
-    if hasattr(module, "num_key_value_groups"):
-        key = repeat_kv(key, module.num_key_value_groups)
-        value = repeat_kv(value, module.num_key_value_groups)
+    if hasattr(module, "kv_groups"):
+        key = repeat_kv(key, module.kv_groups)
+        value = repeat_kv(value, module.kv_groups)
 
     attn_weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:

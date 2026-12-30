@@ -96,7 +96,7 @@ class _NemotronAttn(LlamaAttn):
     def __init__(self, config, idx):
         super().__init__(config, idx)
         self.attn_heads = config.attn_heads
-        self.key_value_heads = config.key_value_heads
+        self.kv_heads = config.kv_heads
         self.hidden_size = self.attn_heads * self.head_dim
         self.rotary_ndims = int(self.head_dim * config.rope_parameters["partial_rotary_factor"])
         self.qk_layernorm = False

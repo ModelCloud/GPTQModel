@@ -14,7 +14,7 @@ def hunyuan_ocr_text_config(config):
         raise ValueError("Expected a HunyuanOCR text configuration")
     text = {
         "hidden_size": 1024, "intermediate_size": 3584, "layers_hidden": 24,
-        "attn_heads": 16, "key_value_heads": 8,
+        "attn_heads": 16, "kv_heads": 8,
         "rms_norm_eps": 1e-5, "hidden_act": "silu", "use_qk_norm": True, **source,
         "model_type": "hunyuan_v1_dense", "architectures": None,
         "quantization_config": config.get("quantization_config"),
@@ -80,7 +80,7 @@ def validate_patch_vision_config(vision, text_width, family):
         or vision["interpolate_mode"] not in ("bilinear", "bicubic")
         or vision.get("text_hidden_size", text_width) != text_width
         or vision.get("out_hidden_size", text_width) != text_width
-        or vision.get("key_value_heads", vision["attn_heads"]) != vision["attn_heads"]
+        or vision.get("kv_heads", vision["attn_heads"]) != vision["attn_heads"]
     ):
         raise ValueError(f"Unsupported {family} vision geometry")
     return vision

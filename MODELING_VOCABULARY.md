@@ -71,7 +71,7 @@ operation names.
   Runtime `q` therefore owns `q.weight`, not a second logical name such as
   `q_proj.weight`.
 - Counts use the plural noun being counted. Use `layers_hidden`, `vocab`,
-  `attn_heads`, `key_value_heads`, `experts`, and `experts_per_token`.
+  `attn_heads`, `kv_heads`, `experts`, and `experts_per_token`.
   Do not add `num_` to a count. Do not use `_size` for a cardinality.
   `hidden_size` and `intermediate_size` describe widths rather than counts.
 - Use one name for one semantic quantity. If two quantities differ by scope,
@@ -137,7 +137,7 @@ container is split or rebuilt.
 Normalize head counts before deriving head width, repeating keys and values or
 constructing a nested attention group. Duplicate spellings must agree. Save the
 family's wire field, including `attention_heads` for XGLM. The model and its
-attention modules read `attn_heads`. Keep `key_value_heads` independent even
+attention modules read `attn_heads`. Keep `kv_heads` independent even
 when both counts are equal. A router, MoE block or causal LM that stores
 a separate routed population count uses `routed_experts`. Expert banks retain `num_experts` where
 the defusion or distributed runtime reads that interface.
@@ -153,7 +153,7 @@ match.
 | `attn_heads` | `num_attention_heads`, `attention_heads`, `num_heads`, `n_head` and `n_heads` |
 | `attn_heads_per_layer` | `num_attention_heads_per_layer` or legacy `attention_heads_per_layer`. One query head count per physical layer. |
 | `sliding_attention.attn_heads` | `swa_num_attention_heads` for a grouped sliding-window configuration. |
-| `key_value_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
+| `kv_heads` | `num_key_value_heads`, `num_kv_heads`, and family-specific KV-head counts |
 | `experts` | `num_experts`, `n_routed_experts`, and `num_local_experts` when they identify the routed population |
 | `experts_per_token` | `num_experts_per_tok` and `num_experts_per_token` |
 | `shared_experts` | `num_shared_experts` and `n_shared_experts` |
@@ -571,7 +571,9 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `hidden_size` | Width of the residual stream. |
 | `intermediate_size` | Inner width of the feed-forward block. `ffn_width` is the resolved Liquid feed-forward width. |
 | `expert_width`, `shared_expert_width` | Inner widths of routed and shared expert feed-forward blocks. |
-| `attn_heads`, `key_value_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
+| `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
+| `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. |
+| `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
 | `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
@@ -591,8 +593,8 @@ that knows the family's external field names.
 | --- | --- |
 | `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
 | `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
-| `sliding_attention` | `attn_heads`, `key_value_heads`, `head_dim` |
-| `lightning` | MiniCPM-SALA Lightning attention's `attn_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
+| `sliding_attention` | `attn_heads`, `kv_heads`, `head_dim` |
+| `lightning` | MiniCPM-SALA Lightning attention's `attn_heads`, `kv_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
 | `sparse_config` | MiniCPM-SALA InfLLM-v2 selection geometry. `kernel_size` and `kernel_stride` count tokens per compression window and step. `block_size`, `window_size`, and `dense_len` count tokens per selected block, in the local window, and at the dense-to-sparse threshold. `topk` and `init_blocks` count additional selection slots and pinned initial blocks. |
 | `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
 | `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
@@ -602,7 +604,7 @@ that knows the family's external field names.
 | `ngram_embedding` | `order`, `splits`, `vocab_ratio`, `force_prime`, `embedding_dim`, `fusion`, `tensor_parallel`, `compressed_tokenizer`, `skip_input`, `layer_ids`, `all_layers`, `downproject_dim` |
 | `dspark` | `target_layer_ids`, `block_size`, `noise_token_id`, `markov_rank`, `routed_experts`, `experts_per_token` |
 | `candidate_selection` | `source_layer_id`, `topk_blocks`, `block_size` |
-| `indexer` | `heads`, `key_value_heads`, `head_dim`, `budget`, `compress_ratio` |
+| `indexer` | `heads`, `kv_heads`, `head_dim`, `budget`, `compress_ratio` |
 | `loop` | `start`, `end`, `passes` |
 | `altup` | `inputs`, `active_index`, `coefficient_clip`, `correct_scale` |
 | `conformer_attention` | `heads`, `chunk_size`, `context_left`, `context_right`, `logit_cap` |

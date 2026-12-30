@@ -50,10 +50,10 @@ class NemotronHAttn(JambaAttn):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim or config.hidden_size // config.attn_heads
         self.scaling = self.head_dim**-0.5
-        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.kv_groups = config.attn_heads // config.kv_heads
         self.is_causal = True
         q = config.attn_heads * self.head_dim
-        kv = config.key_value_heads * self.head_dim
+        kv = config.kv_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q, bias=config.use_bias)
         self.k = nn.Linear(config.hidden_size, kv, bias=config.use_bias)
         self.v = nn.Linear(config.hidden_size, kv, bias=config.use_bias)

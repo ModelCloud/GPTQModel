@@ -54,9 +54,9 @@ class GPTBigCodeAttn(nn.Module):
         self.scale_attn_weights = config.scale_attn_weights
         self.scaling = self.head_dim ** -0.5 if self.scale_attn_weights else 1.0
         self.multi_query = config.multi_query
-        self.key_value_heads = 1 if config.multi_query else self.attn_heads
-        self.kv_dim = self.key_value_heads * self.head_dim
-        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.kv_heads = 1 if config.multi_query else self.attn_heads
+        self.kv_dim = self.kv_heads * self.head_dim
+        self.kv_groups = self.attn_heads // self.kv_heads
         self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
         self.scale_attention_softmax_in_fp32 = config.scale_attention_softmax_in_fp32
         self.attn_pdrop = self.attn_dropout = config.attn_pdrop

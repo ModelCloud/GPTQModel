@@ -186,10 +186,10 @@ def test_config_defaults_and_runtime_properties():
     assert config.vocab == 128815
     assert config.layers_hidden == 45
     assert config.attn_heads == 64
-    assert config.key_value_heads == 8
+    assert config.kv_heads == 8
     assert config.moe_layers == list(range(3, 45))
     assert config.sliding_attn_heads == 64
-    assert config.sliding_attn_key_value_heads == 8
+    assert config.sliding_attn_kv_heads == 8
     assert config.sliding_attn_head_dim == 128
 
 
@@ -255,9 +255,9 @@ def test_config_released_layout_and_rope_normalization():
     assert config.num_nextn_predict_layers == 3
     assert config.max_position_embeddings == config.max_seq_len == 262144
     assert config.attn_heads == 64
-    assert config.key_value_heads == 8
+    assert config.kv_heads == 8
     assert config.sliding_attn_heads == 96
-    assert config.sliding_attn_key_value_heads == 8
+    assert config.sliding_attn_kv_heads == 8
     assert config.sliding_attn_head_dim == 128
     assert config.moe_router_scaling_factor == 3.0
     assert config.bos_token_id == 0

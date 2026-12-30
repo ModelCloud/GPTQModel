@@ -159,8 +159,8 @@ class SelfAttn(core.SelfAttn):
             (query_layer, key_layer, value_layer) = mixed_x_layer.split(
                 [
                     self.attn_heads * self.head_dim,
-                    self.key_value_heads * self.head_dim,
-                    self.key_value_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
+                    self.kv_heads * self.head_dim,
                 ],
                 dim=-1,
             )
@@ -168,11 +168,11 @@ class SelfAttn(core.SelfAttn):
                 query_layer.size()[:-1] + (self.attn_heads, self.head_dim)
             )
             key_layer = key_layer.view(
-                key_layer.size()[:-1] + (self.key_value_heads, self.head_dim)
+                key_layer.size()[:-1] + (self.kv_heads, self.head_dim)
             )
             value_layer = value_layer.view(
                 value_layer.size()[:-1]
-                + (self.key_value_heads, self.head_dim)
+                + (self.kv_heads, self.head_dim)
             )
         else:
             new_tensor_shape = mixed_x_layer.size()[:-1] + \
@@ -197,14 +197,14 @@ class SelfAttn(core.SelfAttn):
         if self.multi_query_attn:
             key_layer = key_layer.unsqueeze(2)
             key_layer = key_layer.expand(
-                -1, -1, self.attn_heads // self.key_value_heads, -1, -1
+                -1, -1, self.attn_heads // self.kv_heads, -1, -1
             )
             key_layer = key_layer.contiguous().view(
                 key_layer.size()[:1] + (self.attn_heads,) + key_layer.size()[3:]
             )
             value_layer = value_layer.unsqueeze(2)
             value_layer = value_layer.expand(
-                -1, -1, self.attn_heads // self.key_value_heads, -1, -1
+                -1, -1, self.attn_heads // self.kv_heads, -1, -1
             )
             value_layer = value_layer.contiguous().view(
                 value_layer.size()[:1] + (self.attn_heads,) + value_layer.size()[3:]

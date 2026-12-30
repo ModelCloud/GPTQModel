@@ -51,7 +51,7 @@ class _Attn(ops.V4AttnForward, nn.Module):
         self.layer_type = cfg.layer_types[index]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
         self.attn_heads, self.head_dim = cfg.attn_heads, cfg.head_dim
-        self.num_key_value_groups = cfg.attn_heads
+        self.kv_groups = cfg.attn_heads
         self.scaling = cfg.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.attn_heads))
         self.q_a_proj = packed(cfg.hidden_size, cfg.q_lora_rank, cfg.attention_bias)

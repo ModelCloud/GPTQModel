@@ -34,7 +34,7 @@ TINY_DEFAULTS = {
     "hidden_size": 64,
     "layers_hidden": 4,
     "attn_heads": 4,
-    "key_value_heads": 2,
+    "kv_heads": 2,
     "head_dim": 16,
     "moe_intermediate_size": 16,
     "shared_expert_intermediate_size": 16,

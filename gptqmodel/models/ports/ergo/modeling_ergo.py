@@ -47,8 +47,8 @@ class ErgoAttn(nn.Module):
         self.config = c
         self.layer_idx = layer_idx
         self.head_dim = c.hidden_size // c.attn_heads
-        self.num_key_value_groups = c.attn_heads // c.key_value_heads
-        self.kv_width = c.key_value_heads * self.head_dim
+        self.kv_groups = c.attn_heads // c.kv_heads
+        self.kv_width = c.kv_heads * self.head_dim
         self.fused_qkv = nn.Linear(c.hidden_size, c.hidden_size + 2 * self.kv_width, bias=False)
         self.out = nn.Linear(c.hidden_size, c.hidden_size, bias=False)
         self.q_norm = ErgoRMSNorm(self.head_dim, c.rms_norm_eps)

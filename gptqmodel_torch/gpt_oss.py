@@ -95,7 +95,7 @@ class StandaloneGptOss(_StandaloneDecoder):
 
     def __init__(self, config):
         config = {
-            "attention_bias": True, "head_dim": 64, "attn_heads": 64, "key_value_heads": 8,
+            "attention_bias": True, "head_dim": 64, "attn_heads": 64, "kv_heads": 8,
             "local_experts": 128, "rms_norm_eps": 1e-5, "rope_theta": 150000.0, "sliding_window": 128,
             "swiglu_alpha": 1.702, "swiglu_limit": 7.0, "tie_word_embeddings": False, **config,
         }
