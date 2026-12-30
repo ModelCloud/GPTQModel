@@ -390,3 +390,22 @@ def test_layout_v2_clamps_reading_order_boxes():
     actual = local(pixels)
     torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
     torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_layout_v2_bf16_reading_order_matches_reference():
+    reference, local = _layout_v2_reference_pair([0.0] * 25)
+    reference = reference.to(torch.bfloat16)
+    local = local.to(torch.bfloat16)
+    pixels = torch.rand(2, 3, 96, 128, dtype=torch.bfloat16, generator=torch.Generator().manual_seed(19))
+    expected = reference(pixels)
+    actual = local(pixels)
+    torch.testing.assert_close(actual.order_logits, expected.order_logits, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_layout_v2_fp16_reading_order_stays_finite():
+    _, local = _layout_v2_reference_pair([0.0] * 25)
+    local = local.to(torch.float16)
+    pixels = torch.rand(2, 3, 96, 128, dtype=torch.float16, generator=torch.Generator().manual_seed(19))
+    assert torch.isfinite(local(pixels).order_logits).all()
