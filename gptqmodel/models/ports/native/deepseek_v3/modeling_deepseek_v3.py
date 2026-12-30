@@ -71,7 +71,7 @@ class DeepseekV3Attn(nn.Module):
         self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
         self.kv_lora_rank = projection.key_value_rank
         self.q_lora_rank = projection.query_rank
-        self.v_head_dim = projection.value_dim
+        self.value_head_dim = projection.value_dim
         self.is_causal = True
         self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         query_width = self.attn_heads * self.qk_head_dim
@@ -86,9 +86,9 @@ class DeepseekV3Attn(nn.Module):
         )
         self.kv_a_layernorm = self.norm_class(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim), bias=False
+            self.kv_lora_rank, self.attn_heads * (self.qk_nope_head_dim + self.value_head_dim), bias=False
         )
-        self.out = nn.Linear(self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, config.hidden_size, bias=config.attention_bias)
 
     def rotate_queries_keys(self, query, key, position_embeddings):
         rotate = (
@@ -100,7 +100,7 @@ class DeepseekV3Attn(nn.Module):
 
     def expand_kv(self, kv_nope, k_rot):
         return expand_mla_key_value(
-            self.kv_b_proj(kv_nope), k_rot, self.attn_heads, self.qk_nope_head_dim, self.v_head_dim
+            self.kv_b_proj(kv_nope), k_rot, self.attn_heads, self.qk_nope_head_dim, self.value_head_dim
         )
 
     def _project_attn(self, hidden_states, position_embeddings, cache):

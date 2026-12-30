@@ -80,6 +80,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "rptq": "RPTQConfig",
     "gptvq": "GPTVQConfig",
     "spqr": "SpQRConfig",
+    "slim_llm": "SlimLLMConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",

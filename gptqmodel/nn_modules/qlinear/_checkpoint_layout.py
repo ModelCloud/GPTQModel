@@ -606,6 +606,37 @@ def spqr_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def slim_llm_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SliM-LLM mixed-width group module."""
+
+    from ...quantization.slim_llm_codec import (
+        group_byte_lengths,
+        slim_llm_group_lengths,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config.get("bits", 3))
+    group_size = int(module_config.get("group_size", 128))
+    lengths = slim_llm_group_lengths(in_features, group_size)
+    low_bytes = out_features * sum(
+        group_byte_lengths(lengths, [max(1, bits - 1)] * len(lengths))
+    )
+    high_bytes = out_features * sum(
+        group_byte_lengths(lengths, [bits + 1] * len(lengths))
+    )
+    rules = {
+        "slim_codes": TensorRule.bounded(
+            ((low_bytes, high_bytes),), (torch.uint8,)
+        ),
+        "slim_bits": TensorRule.fixed((len(lengths),), (torch.uint8,)),
+        "slim_scales": TensorRule.fixed((out_features, len(lengths)), (torch.float16,)),
+        "slim_zeros": TensorRule.fixed((out_features, len(lengths)), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -866,6 +897,7 @@ __all__ = [
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",
+    "slim_llm_tensor_rules",
     "spqr_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",

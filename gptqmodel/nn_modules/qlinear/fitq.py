@@ -36,6 +36,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import fitq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+from ._pack_validation import prepare_pack_bias, validate_pack_tensor
 from ._runtime_cache import tensor_cache_key
 
 
@@ -48,6 +49,110 @@ def _f32_bits(value: float) -> int:
 
 def _bits_f32(bits: int) -> float:
     return struct.unpack("<f", struct.pack("<i", int(bits)))[0]
+
+
+def _validate_fitq_row_scales(s_row: torch.Tensor, *, context: str) -> None:
+    valid = torch.isfinite(s_row) & (s_row >= 0)
+    if not bool(valid.all()):
+        index = int((~valid).nonzero()[0].item())
+        raise ValueError(
+            f"{context}: buffer `fitq_s_row` must contain "
+            f"finite non-negative fp16 row scales (first invalid at index {index})."
+        )
+
+
+def _validate_fitq_sign_padding(
+    sign_in: torch.Tensor,
+    sign_out: torch.Tensor,
+    *,
+    in_features: int,
+    out_features: int,
+    context: str,
+) -> None:
+    for name, bits, width in (
+        ("fitq_sign_in", sign_in, in_features),
+        ("fitq_sign_out", sign_out, out_features),
+    ):
+        if bits.device.type == "meta" or bits.numel() == 0:
+            continue
+        remainder = width % 32
+        if remainder == 0:
+            continue
+        mask = (0xFFFFFFFF << remainder) & 0xFFFFFFFF
+        last = int(bits[-1]) & 0xFFFFFFFF
+        if last & mask:
+            raise ValueError(
+                f"{context}: buffer `{name}` has nonzero padding bits."
+            )
+
+
+def _validate_fitq_streams_and_decode(
+    streams: torch.Tensor,
+    s_row: torch.Tensor,
+    *,
+    code,
+    unit: float,
+    out_features: int,
+    in_features: int,
+    context: str,
+) -> None:
+    if streams.device.type == "meta" or s_row.device.type == "meta":
+        return
+    if streams.numel() == 0 or s_row.numel() == 0:
+        return
+    pad_ok = codec.check_pad_bits(code, streams, codec.TILE_VALUES)
+    if not bool(pad_ok.all()):
+        raise ValueError(
+            f"{context}: buffer `fitq_streams` has nonzero pad bits."
+        )
+    q_max = int(code.q_max)
+    centre = float(code.centre)
+    max_step = max(abs(centre), abs(q_max - centre))
+    max_row_scale = float(s_row.to(torch.float32).amax().item())
+    safe_limit = float(torch.finfo(torch.float32).max) * (1.0 - 2.0**-20)
+    unit_bound = max_step * unit
+    bound = unit_bound * max_row_scale
+    # `ring_values` multiplies by `unit` before applying the row scale, so
+    # a large finite unit can overflow FP32 even when the row scale hides
+    # the product (for example, a zero row scale).
+    need_range = (
+        not math.isfinite(unit_bound)
+        or unit_bound > safe_limit
+        or not math.isfinite(bound)
+        or bound > safe_limit
+    )
+    check_reserved = bool(code.split)
+    if not need_range and not check_reserved:
+        return
+    tile_cols = in_features // codec.TILE
+    budget = max(
+        codec.TILE,
+        ((1 << 20) // max(1, in_features) // codec.TILE) * codec.TILE,
+    )
+    row_chunk = min(out_features, budget)
+    for start in range(0, out_features, row_chunk):
+        end = min(out_features, start + row_chunk)
+        first = (start // codec.TILE) * tile_cols
+        last = (end // codec.TILE) * tile_cols
+        q = codec.decode_packed_q(
+            streams[first:last], code, end - start, in_features
+        )
+        if check_reserved:
+            invalid = q > q_max
+            if bool(invalid.any()):
+                tile = int(invalid.nonzero()[0][0].item())
+                raise ValueError(
+                    f"{context}: buffer `fitq_streams` stores "
+                    f"reserved value above {q_max} (first at tile {tile})."
+                )
+        if need_range:
+            scales = s_row[start:end].to(device=q.device).reshape(-1, 1)
+            weights = codec.ring_values(q, code, unit, scales)
+            if not bool(torch.isfinite(weights).all()):
+                raise ValueError(
+                    f"{context}: packed weights decode to "
+                    "non-finite values."
+                )
 
 
 class FITQLinear(WeightOnlyQuantLinear):
@@ -207,39 +312,96 @@ class FITQLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"FITQLinear `{self.name}`: built for `{self.fitq_code}` but the result is `{fitq_result.code}`."
             )
+        context = f"{type(self).__name__} `{self.name}`"
+        tiles = (self.out_features // codec.TILE) * (self.in_features // codec.TILE)
+        validate_pack_tensor(
+            fitq_result.streams,
+            context=context,
+            field="fitq_streams",
+            shape=(tiles, self.code.W),
+            dtype=torch.int32,
+        )
+        validate_pack_tensor(
+            fitq_result.s_row,
+            context=context,
+            field="fitq_s_row",
+            shape=(self.out_features,),
+            dtype=torch.float16,
+        )
+        validate_pack_tensor(
+            fitq_result.sign_in,
+            context=context,
+            field="fitq_sign_in",
+            shape=(-(-self.in_features // 32),),
+            dtype=torch.int32,
+        )
+        validate_pack_tensor(
+            fitq_result.sign_out,
+            context=context,
+            field="fitq_sign_out",
+            shape=(-(-self.out_features // 32),),
+            dtype=torch.int32,
+        )
+        if isinstance(fitq_result.rot_in, bool) or not isinstance(fitq_result.rot_in, int):
+            raise ValueError(f"{context}: rot_in must be an integer.")
+        if isinstance(fitq_result.rot_out, bool) or not isinstance(fitq_result.rot_out, int):
+            raise ValueError(f"{context}: rot_out must be an integer.")
+        if isinstance(fitq_result.unit, bool) or not isinstance(
+            fitq_result.unit, (int, float)
+        ):
+            raise ValueError(f"{context}: unit must be a number.")
+        try:
+            unit_bits = _f32_bits(float(fitq_result.unit))
+        except (OverflowError, struct.error) as error:
+            raise ValueError(f"{context}: unit must be positive and finite in float32.") from error
+        unit = _bits_f32(unit_bits)
+        code_index = CODE_ORDER.index(self.fitq_code)
+        self._validate_meta_fields(code_index, fitq_result.rot_in, fitq_result.rot_out, unit)
+        _validate_fitq_row_scales(fitq_result.s_row, context=context)
+        _validate_fitq_sign_padding(
+            fitq_result.sign_in,
+            fitq_result.sign_out,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            context=context,
+        )
+        _validate_fitq_streams_and_decode(
+            fitq_result.streams,
+            fitq_result.s_row,
+            code=self.code,
+            unit=unit,
+            out_features=self.out_features,
+            in_features=self.in_features,
+            context=context,
+        )
+
         bias = None if linear is None else getattr(linear, "bias", None)
         stored_bias = None
         if bias is not None:
-            # Validate before allocating deferred buffers. The FP64 check runs on CPU.
-            source = bias.detach().to(device="cpu")
-            stored_bias = source.to(dtype=torch.float32)
-            if not torch.equal(stored_bias.to(torch.float64), source.to(torch.float64)):
-                raise ValueError(
-                    f"FITQLinear `{self.name}`: bias values cannot be stored exactly as float32."
-                )
-        if not hasattr(self, "fitq_streams"):
-            self._allocate_buffers(bias=bias is not None)
-        device = self.fitq_streams.device
-        if stored_bias is not None:
-            if getattr(self, "bias", None) is None:
-                raise ValueError(f"FITQLinear `{self.name}`: received a bias but was built without one.")
-            stored_bias = stored_bias.to(device=device)
-        self.fitq_streams.data.copy_(fitq_result.streams.to(device=device, dtype=torch.int32))
-        self.fitq_s_row.data.copy_(fitq_result.s_row.to(device=device, dtype=torch.float16).view(torch.int16))
-        self.fitq_sign_in.data.copy_(fitq_result.sign_in.to(device=device, dtype=torch.int32))
-        self.fitq_sign_out.data.copy_(fitq_result.sign_out.to(device=device, dtype=torch.int32))
-        self.fitq_meta.data.copy_(
-            torch.tensor(
-                [
-                    CODE_ORDER.index(self.fitq_code),
-                    int(fitq_result.rot_in),
-                    int(fitq_result.rot_out),
-                    _f32_bits(float(fitq_result.unit)),
-                ],
-                dtype=torch.int32,
-                device=device,
-            )
+            if hasattr(self, "fitq_streams") and getattr(self, "bias", None) is None:
+                raise ValueError(f"{context}: received a bias but was built without one.")
+            stored_bias = prepare_pack_bias(bias, context=context, out_features=self.out_features)
+
+        allocate = not hasattr(self, "fitq_streams")
+        device = torch.get_default_device() if allocate else self.fitq_streams.device
+        streams = fitq_result.streams.to(device=device)
+        s_row = fitq_result.s_row.to(device=device).view(torch.int16)
+        sign_in = fitq_result.sign_in.to(device=device)
+        sign_out = fitq_result.sign_out.to(device=device)
+        meta = torch.tensor(
+            [code_index, fitq_result.rot_in, fitq_result.rot_out, unit_bits],
+            dtype=torch.int32,
+            device=device,
         )
+        if stored_bias is not None:
+            stored_bias = stored_bias.to(device=device)
+        if allocate:
+            self._allocate_buffers(bias=bias is not None)
+        self.fitq_streams.data.copy_(streams)
+        self.fitq_s_row.data.copy_(s_row)
+        self.fitq_sign_in.data.copy_(sign_in)
+        self.fitq_sign_out.data.copy_(sign_out)
+        self.fitq_meta.data.copy_(meta)
         if stored_bias is not None:
             self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
@@ -249,6 +411,7 @@ class FITQLinear(WeightOnlyQuantLinear):
         self._host_meta()
 
     def _validate_loaded_state(self) -> None:
+        context = f"{type(self).__name__} `{self.name}`"
         tiles = (self.out_features // codec.TILE) * (self.in_features // codec.TILE)
         expected = {
             "fitq_streams": ((tiles, self.code.W), torch.int32),
@@ -260,106 +423,34 @@ class FITQLinear(WeightOnlyQuantLinear):
         for name, (shape, dtype) in expected.items():
             tensor = getattr(self, name, None)
             if not isinstance(tensor, torch.Tensor):
-                raise ValueError(f"{type(self).__name__} `{self.name}`: missing buffer `{name}`.")
+                raise ValueError(f"{context}: missing buffer `{name}`.")
             if tuple(tensor.shape) != shape or tensor.dtype != dtype:
                 raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"{context}: buffer `{name}` must be "
                     f"{dtype} {shape}, got {tensor.dtype} {tuple(tensor.shape)}."
                 )
         s_row = self.s_row_f16()
-        valid = torch.isfinite(s_row) & (s_row >= 0)
-        if not bool(valid.all()):
-            index = int((~valid).nonzero()[0].item())
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `fitq_s_row` must contain "
-                f"finite non-negative fp16 row scales (first invalid at index {index})."
-            )
+        _validate_fitq_row_scales(s_row, context=context)
         bias = getattr(self, "bias", None)
         if bias is not None and bias.device.type != "meta":
             if not bool(torch.isfinite(bias).all()):
-                raise ValueError(f"{type(self).__name__} `{self.name}`: bias must be finite.")
-        self._validate_sign_padding()
-        self._validate_streams_and_decode()
-
-    def _validate_sign_padding(self) -> None:
-        for name, width in (
-            ("fitq_sign_in", self.in_features),
-            ("fitq_sign_out", self.out_features),
-        ):
-            bits = getattr(self, name)
-            if bits.device.type == "meta" or bits.numel() == 0:
-                continue
-            remainder = width % 32
-            if remainder == 0:
-                continue
-            mask = (0xFFFFFFFF << remainder) & 0xFFFFFFFF
-            last = int(bits[-1]) & 0xFFFFFFFF
-            if last & mask:
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: buffer `{name}` has nonzero "
-                    "padding bits."
-                )
-
-    def _validate_streams_and_decode(self) -> None:
-        streams = self.fitq_streams
-        s_row = self.s_row_f16()
-        if streams.device.type == "meta" or s_row.device.type == "meta":
-            return
-        if streams.numel() == 0 or s_row.numel() == 0:
-            return
-        pad_ok = codec.check_pad_bits(self.code, streams, codec.TILE_VALUES)
-        if not bool(pad_ok.all()):
-            raise ValueError(
-                f"{type(self).__name__} `{self.name}`: buffer `fitq_streams` has nonzero "
-                "pad bits."
-            )
-        unit = self.unit
-        q_max = int(self.code.q_max)
-        centre = float(self.code.centre)
-        max_step = max(abs(centre), abs(q_max - centre))
-        max_row_scale = float(s_row.to(torch.float32).amax().item())
-        safe_limit = float(torch.finfo(torch.float32).max) * (1.0 - 2.0**-20)
-        unit_bound = max_step * unit
-        bound = unit_bound * max_row_scale
-        # `ring_values` multiplies by `unit` before applying the row scale, so
-        # a large finite unit can overflow FP32 even when the row scale hides
-        # the product (for example, a zero row scale).
-        need_range = (
-            not math.isfinite(unit_bound)
-            or unit_bound > safe_limit
-            or not math.isfinite(bound)
-            or bound > safe_limit
+                raise ValueError(f"{context}: bias must be finite.")
+        _validate_fitq_sign_padding(
+            self.fitq_sign_in,
+            self.fitq_sign_out,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            context=context,
         )
-        check_reserved = bool(self.code.split)
-        if not need_range and not check_reserved:
-            return
-        tile_cols = self.in_features // codec.TILE
-        budget = max(codec.TILE, ((1 << 20) // max(1, self.in_features) // codec.TILE) * codec.TILE)
-        row_chunk = min(self.out_features, budget)
-        for start in range(0, self.out_features, row_chunk):
-            end = min(self.out_features, start + row_chunk)
-            first = (start // codec.TILE) * tile_cols
-            last = (end // codec.TILE) * tile_cols
-            q = codec.decode_packed_q(
-                streams[first:last], self.code, end - start, self.in_features
-            )
-            if check_reserved:
-                invalid = q > q_max
-                if bool(invalid.any()):
-                    tile = int(invalid.nonzero()[0][0].item())
-                    raise ValueError(
-                        f"{type(self).__name__} `{self.name}`: buffer `fitq_streams` stores "
-                        f"reserved value above {q_max} (first at tile {tile})."
-                    )
-            if need_range:
-                weights = codec.ring_values(
-                    q, self.code, unit, s_row[start:end].reshape(-1, 1)
-                )
-                if not bool(torch.isfinite(weights).all()):
-                    raise ValueError(
-                        f"{type(self).__name__} `{self.name}`: packed weights decode to "
-                        "non-finite values."
-                    )
+        _validate_fitq_streams_and_decode(
+            self.fitq_streams,
+            s_row,
+            code=self.code,
+            unit=self.unit,
+            out_features=self.out_features,
+            in_features=self.in_features,
+            context=context,
+        )
 
     def post_init(self, **kwargs):
         self._validate_loaded_state()
@@ -452,14 +543,6 @@ class FITQLinear(WeightOnlyQuantLinear):
         tile_rows = (rows_per_tile // codec.TILE) * codec.TILE
         if self.out_features <= tile_rows:
             return torch.nn.functional.linear(xr, self._rotated_rows(0, self.out_features))
-        if torch.is_grad_enabled() and xr.requires_grad:
-            outputs = []
-            for start in range(0, self.out_features, tile_rows):
-                end = min(start + tile_rows, self.out_features)
-                weight = self._rotated_rows(start, end)
-                outputs.append(torch.nn.functional.linear(xr, weight))
-                del weight
-            return torch.cat(outputs, dim=-1)
 
         # Write each rounded tile straight into the visible output instead of
         # retaining every tile until ``torch.cat`` duplicates the full output.
@@ -479,6 +562,7 @@ class FITQLinear(WeightOnlyQuantLinear):
         return output
 
     # ------------------------------------------------------------------ forward
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
@@ -496,29 +580,15 @@ class FITQLinear(WeightOnlyQuantLinear):
                 # second full-size activation tensor.
                 xr = torch.empty(x.shape, dtype=torch.float32, device=x.device)
                 xr.copy_(x)
-                if torch.is_grad_enabled() and (
-                    x.requires_grad or (sign_in is not None and sign_in.requires_grad)
-                ):
-                    xr = codec.rotate(xr, sign_in, self.rot_in)
-                else:
-                    xr = codec._rotate_owned(xr, sign_in, self.rot_in)
+                xr = codec._rotate_owned(xr, sign_in, self.rot_in)
             del sign_in
             y = self._linear_rotated(xr)
             del xr
-            if self.rot_out == 1:
-                pass
-            elif torch.is_grad_enabled() and (
-                y.requires_grad or (sign_out is not None and sign_out.requires_grad)
-            ):
-                y = codec.unrotate(y, sign_out, self.rot_out)
-            else:
+            if self.rot_out != 1:
                 y = codec._unrotate_owned(y, sign_out, self.rot_out)
             del sign_out
             if self.bias is not None:
-                if torch.is_grad_enabled() and (y.requires_grad or self.bias.requires_grad):
-                    y = y + self.bias.float()
-                else:
-                    y.add_(self.bias.float())
+                y.add_(self.bias.float())
         if self.adapter is not None:
             y = self.adapter.apply(x=x, out=y)
         return y.to(dtype)
@@ -747,6 +817,7 @@ class FITQCudaLinear(FITQLinear):
             cache[rows] = splits
         return splits
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)

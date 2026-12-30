@@ -159,11 +159,12 @@ def test_biased_prefill_past_int32_workspace_boundary(dtype):
 
 @pytest.mark.cuda
 def test_biased_splitk_prefill_past_int32_workspace_boundary():
-    """A real K split must address its C_tmp buffer with 64-bit offsets.
+    """A huge biased prefill must not materialize a multi-GiB split-K buffer.
 
-    Padded M*N is just over 2^31 here and ``gridDim.z`` is 2, so the fused
-    C_tmp buffer is genuinely materialized. Every per-block C_tmp offset used
-    to be an ``int`` and wrapped past the boundary.
+    The tile grid already covers thousands of SM waves, so split-K is skipped
+    and the fused C_tmp workspace stays zero bytes. Before the grid-aware
+    selector, this shape allocated an 8 GiB C_tmp partial buffer just to
+    address it with 64-bit offsets.
     """
     if IS_ROCM or not _kernel_supported():
         pytest.skip("AllSpark CUDA (Ampere+) GPU required")
@@ -222,9 +223,9 @@ def test_biased_splitk_prefill_past_int32_workspace_boundary():
     peak = torch.cuda.max_memory_allocated() - base
     assert out.shape == (m, n)
     assert torch.isfinite(out).all()
-    # The split-K C_tmp is ~8.0 GiB and the output ~4.0 GiB; seeing that peak
-    # proves this call really took the fused split-K path.
-    assert peak > 10 * 1024**3, f"split-K workspace was not materialized: {peak / 2**30:.2f} GiB"
+    # The old split-K C_tmp was ~8.0 GiB plus a ~4.0 GiB output. With the
+    # grid-aware selector the output is the only large transient allocation.
+    assert peak < 6 * 1024**3, f"unexpected transient workspace: {peak / 2**30:.2f} GiB"
 
     dense = ((codes.double() - 128.0) * scales.double()).to(torch.float16).double()
     for row in (0, 1, m // 2, m - 1):

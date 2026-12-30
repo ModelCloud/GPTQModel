@@ -383,6 +383,34 @@ def test_cpu_linear_retains_no_dense_weight(monkeypatch):
             assert value.numel() * value.element_size() < dense_bytes, name
 
 
+@pytest.mark.parametrize("tile_rows", [None, 32])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    code = codec.get_code("t3")
+    module = FITQLinear(
+        bits=code.bits, in_features=128, out_features=48, bias=True
+    )
+    _fill_fitq(module, code)
+    module = module.eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_VALUES = tile_rows * module.in_features
+    x = torch.randn(2, 128, requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert not saved_shapes
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_cpu_backend_selection():
     importer.clear_validation_cache()
     kwargs = {

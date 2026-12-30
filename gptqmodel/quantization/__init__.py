@@ -40,6 +40,7 @@ from .config import (
                      AffineQuantConfig,
                      GPTVQConfig,
                      SpQRConfig,
+                     SlimLLMConfig,
                      EBSSConfig,
                      DRQConfig,
                      OSAQConfig,
@@ -171,3 +172,4 @@ from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM
 from .spqr import SpQR
+from .slim_llm import SlimLLM

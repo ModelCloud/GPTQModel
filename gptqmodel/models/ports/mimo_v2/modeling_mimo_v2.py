@@ -200,12 +200,12 @@ class MiMoV2Attn(nn.Module):
 
         if is_swa:
             self.head_dim = config.sliding_attention.head_dim
-            self.v_head_dim = config.sliding_attention.value_dim
+            self.value_head_dim = config.sliding_attention.value_dim
             self.attn_heads = config.sliding_attention.attn_heads
             self.kv_heads = config.sliding_attention.kv_heads
         else:
             self.head_dim = config.head_dim
-            self.v_head_dim = config.v_head_dim
+            self.value_head_dim = config.v_head_dim
             self.attn_heads = config.attn_heads
             self.kv_heads = config.kv_heads
 
@@ -221,8 +221,8 @@ class MiMoV2Attn(nn.Module):
         self.sliding_window = config.sliding_window if is_swa else None
         self.q_size = self.attn_heads * self.head_dim
         self.k_size = self.kv_heads * self.head_dim
-        self.v_size = self.kv_heads * self.v_head_dim
-        self.o_hidden_size = self.attn_heads * self.v_head_dim
+        self.v_size = self.kv_heads * self.value_head_dim
+        self.o_hidden_size = self.attn_heads * self.value_head_dim
         self.v_scale = config.attention_value_scale
         self.attn_sink_bias = (
             nn.Parameter(torch.zeros(self.attn_heads), requires_grad=False)
@@ -333,7 +333,7 @@ class MiMoV2Attn(nn.Module):
 
         query_states = query_states.view(*input_shape, self.attn_heads, self.head_dim).transpose(1, 2)
         key_states = key_states.view(*input_shape, self.kv_heads, self.head_dim).transpose(1, 2)
-        value_states = value_states.view(*input_shape, self.kv_heads, self.v_head_dim).transpose(1, 2)
+        value_states = value_states.view(*input_shape, self.kv_heads, self.value_head_dim).transpose(1, 2)
         return self._forward_attn(
             query_states,
             key_states,

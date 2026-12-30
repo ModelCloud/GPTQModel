@@ -247,6 +247,42 @@ def test_module_dequantize_and_state_has_no_dense_weight():
         assert tensor.shape != (6, 16), f"forward retained dense weight in {key}"
 
 
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    linear, _, _, result, _, _ = _linear_and_task(
+        bits=3, group_size=16, rows=7, columns=32
+    )
+    module = CDQuantLinear(
+        bits=3,
+        in_features=32,
+        out_features=7,
+        group_size=16,
+        bias=True,
+        format=FORMAT.CDQUANT,
+    )
+    module.pack(linear, cdquant_result=result)
+    module.post_init()
+    module = module.eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_VALUES = tile_rows * module.in_features
+    x = torch.randn(2, 32, requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    assert not saved_shapes
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_model_frame_weight_is_caller_owned_and_matches_decode():
     linear, _, _, result, _, _ = _linear_and_task(
         bits=2, group_size=8, rows=6, columns=16

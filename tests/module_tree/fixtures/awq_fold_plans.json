@@ -888,6 +888,16 @@
       }
     }
   },
+  "seggpt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/seggpt/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "vitmatte": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vitmatte/config.json"},
@@ -1038,11 +1048,61 @@
       }
     }
   },
+  "clip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "siglip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "chinese_clip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/chinese_clip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "groupvit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/groupvit/config.json"},
+      "layers": {
+        "vision_model.stages.0.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "clipseg": {
     "default": {
       "spec": {"fixture": "fixtures/ports/clipseg/config.json"},
       "layers": {
         "clip.vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "siglip2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/siglip2/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }

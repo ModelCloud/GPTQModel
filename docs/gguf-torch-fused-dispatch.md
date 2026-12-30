@@ -103,6 +103,23 @@ slightly faster for FP16 activations (0.9x). The shipped `max_rows = 32` /
 `8_388_608`-element floor keeps the fused path for the decode and short-prefill
 shapes it wins, and the large FP16 prefill shapes it loses.
 
+## Chunk scratch lifetime
+
+`_forward_fused_k` decodes one bounded K chunk at a time, so the chunk
+budget is also a transient-memory contract. The loop releases each decoded
+chunk before allocating the next one and before the bias epilogue or output
+cast. The low-precision branch writes `torch.addmm` into the owned FP32 output
+plane with `out=` instead of allocating a fresh output per chunk. Bias is added
+in place when autograd is not tracking it; the CPU dense bias branch delegates
+to the same `_forward_wide_dequant` epilogue.
+
+On a `14336 x 4096` Q4_K layer with eight BF16 rows, the fused peak fell from
+75.19 MiB to 43.19 MiB with latency 1.191 ms to 1.169 ms (RTX 4090, SM89).
+The old and new lifetimes are diagrammed in
+[GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch).
+`tests/kernels/test_gguf_remaining_scratch_memory.py` pins one chunk per
+forward and checks the multi-chunk result against a Torch FP64 oracle.
+
 ## Failure contract
 
 | Situation | Before | After |

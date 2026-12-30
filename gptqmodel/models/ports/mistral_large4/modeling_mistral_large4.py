@@ -921,7 +921,7 @@ class MistralLarge4Attn(nn.Module):
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.qk_head_dim = config.qk_head_dim
-        self.v_head_dim = config.v_head_dim
+        self.value_head_dim = config.v_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.index_n_heads = config.index_n_heads
         self.index_head_dim = config.index_head_dim
@@ -938,7 +938,7 @@ class MistralLarge4Attn(nn.Module):
             config.hidden_size, self.attn_heads * self.qk_head_dim, bias=config.attention_bias
         )
         self.out = nn.Linear(
-            self.attn_heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias
+            self.attn_heads * self.value_head_dim, config.hidden_size, bias=config.attention_bias
         )
         if self.is_owner:
             self.kv_a_proj_with_mqa = nn.Linear(
@@ -955,7 +955,7 @@ class MistralLarge4Attn(nn.Module):
         )
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.attn_heads * (key_content_width + self.v_head_dim),
+            self.attn_heads * (key_content_width + self.value_head_dim),
             bias=False,
         )
         self.softmax_scaling = MistralLarge4SoftmaxScaling(self.attn_heads)
@@ -1074,7 +1074,7 @@ class MistralLarge4Attn(nn.Module):
             batch,
             keys.shape[2],
             self.attn_heads,
-            key_content_width + self.v_head_dim,
+            key_content_width + self.value_head_dim,
         ).permute(0, 2, 1, 3)
         key_content = expanded[..., :key_content_width]
         values_heads = expanded[..., key_content_width:]

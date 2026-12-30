@@ -20,6 +20,7 @@
     "hiera": "HieraQModel",
     "sam": "SamQModel",
     "sam2_video": "Sam2QModel",
+    "seggpt": "SegGptQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -35,7 +36,12 @@
     "vivit": "VivitQModel",
     "timesformer": "TimesformerQModel",
     "vit_mae": "ViTMAEQModel",
+    "clip": "CLIPQModel",
+    "siglip": "SiglipQModel",
+    "chinese_clip": "ChineseCLIPQModel",
+    "groupvit": "GroupViTQModel",
     "clipseg": "CLIPSegQModel",
+    "siglip2": "Siglip2QModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
@@ -1667,6 +1673,17 @@
         ["mlp.down"]
       ]
     },
+    "SegGptQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "VitMatteQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
@@ -1919,8 +1936,63 @@
         ["mlp.down"]
       ]
     },
+    "CLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SiglipQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ChineseCLIPQModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GroupViTQModel/gptq": {
+      "layers": ["vision_model.stages.0.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "CLIPSegQModel/gptq": {
       "layers": ["clip.vision_model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Siglip2QModel/gptq": {
+      "layers": ["vision_model.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

@@ -304,6 +304,12 @@ the inverse output rotation and the bias. The integer GEMV/MMA paths keep
 `q - floor(c)` in the inner loop and remove the fractional centre in the
 epilogue, which is the integer form of `FORMAT.md` §9.3.
 
+The native workspace above 64 tokens is the decoded `N x K` weight operand for
+the vendor GEMM and one `[M, N]` FP32 partial. Both were audited: bounding them
+by output-column tiling or fewer split-K partials regressed decode and prefill
+latency on RTX 4090, so that path is unchanged. See
+[the native audit note](kernel-scratch-lifecycle.md#cptc-native-mma-split-k-partial).
+
 ### GB10 (SM 12.1)
 
 GB10 is consumer Blackwell: it has no `tcgen05`, so FITQ keeps the warp-level

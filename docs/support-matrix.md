@@ -38,6 +38,7 @@ reference inventories, not a promise that every combination works on every devic
 | [OWQ](owq.md)              | ✅          | x | x | x | x             |
 | [QUIK](quik.md)            | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
+| [SliM-LLM](slim-llm.md)    | ✅          | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | [AffineQuant](affinequant.md) | ✅       | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
@@ -64,7 +65,7 @@ reference inventories, not a promise that every combination works on every devic
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
 | MoEQuant (GPTQ/AWQ calibration) | ✅ | ✅ | ✅ | ✅ | x |
 
-`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, `SINQ`, and `SpQR` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
+`GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, `SINQ`, `SliM-LLM`, and `SpQR` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
 
 AQLM is loaded with `GPTQModel.load`. Official Hugging Face AQLM base-layout
 checkpoints are readable, while GPT-QModel-native AQLM checkpoints are not
@@ -207,6 +208,7 @@ which can mix precisions inside a merged module.
 | `METHOD.OWQ` (`owq`) | `FORMAT.OWQ` (`owq`) | `BACKEND.OWQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.QUIK` (`quik`) | `FORMAT.QUIK` (`quik`) | `BACKEND.QUIK_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.SLIM_LLM` (`slim_llm`) | `FORMAT.SLIM_LLM` (`slim_llm`) | `BACKEND.SLIM_LLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.AFFINEQUANT` (`affinequant`) | `FORMAT.AFFINEQUANT` (`affinequant`) | `BACKEND.AFFINEQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

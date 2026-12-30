@@ -142,82 +142,6 @@ def paro_gemm_launch_config(
 
 
 @triton_jit
-def paro_dequantize_kernel(
-    qweight_ptr,
-    scales_ptr,
-    zeros_ptr,
-    group_size,
-    result_ptr,
-    num_words,
-    word_start,
-    tile_words,
-    num_rows,
-    BLOCK_SIZE_X: tl.constexpr,
-    BLOCK_SIZE_Y: tl.constexpr,
-):
-    pid_x = tl.program_id(axis=0)
-    pid_y = tl.program_id(axis=1)
-
-    offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
-    word_x = word_start + pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
-    offsets = num_words * offsets_y[:, None] + word_x[None, :]
-
-    masks_y = offsets_y < num_rows
-    masks_x = word_x < num_words
-    masks = masks_y[:, None] & masks_x[None, :]
-
-    result_offsets_y = offsets_y
-    result_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
-    result_offsets = 8 * tile_words * result_offsets_y[:, None] + result_offsets_x[None, :]
-
-    result_masks_y = result_offsets_y < num_rows
-    result_masks_x = result_offsets_x < tile_words * 8
-    result_masks = result_masks_y[:, None] & result_masks_x[None, :]
-
-    iweights = tl.load(qweight_ptr + offsets, masks)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-    iweights = tl.interleave(iweights, iweights)
-
-    reverse_order_tensor = ((tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]).reshape(8)
-    shifts = reverse_order_tensor * 4
-    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_Y * BLOCK_SIZE_X, 8))
-    shifts = tl.reshape(shifts, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-    iweights = (iweights >> shifts) & 0xF
-
-    zero_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    zero_offsets = num_words * zero_offsets_y[:, None] + word_x[None, :]
-
-    zero_masks_y = zero_offsets_y < num_rows // group_size
-    zero_masks = zero_masks_y[:, None] & masks_x[None, :]
-
-    zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.interleave(zeros, zeros)
-    zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-    zeros = (zeros >> shifts) & 0xF
-
-    scale_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    scale_offsets_x = (
-        word_start * 8
-        + pid_x * BLOCK_SIZE_X * 8
-        + tl.arange(0, BLOCK_SIZE_X * 8)
-    )
-    scale_offsets = num_words * 8 * scale_offsets_y[:, None] + scale_offsets_x[None, :]
-    scale_masks_y = scale_offsets_y < num_rows // group_size
-    scale_masks_x = scale_offsets_x < num_words * 8
-    scale_masks = scale_masks_y[:, None] & scale_masks_x[None, :]
-
-    scales = tl.load(scales_ptr + scale_offsets, scale_masks)
-    scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
-
-    iweights = (iweights - zeros) * scales
-    iweights = iweights.to(result_ptr.type.element_ty)
-    tl.store(result_ptr + result_offsets, iweights, result_masks)
-
-
-@triton_jit
 def paro_gemm_kernel(
     a_ptr,
     b_ptr,
@@ -336,36 +260,6 @@ def _validate_shapes(
     assert group_size <= K
     assert group_size in SUPPORTED_GROUP_SIZES or group_size == K
     return M, N, K, group_size
-
-
-def _dequantize_fallback(
-    qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y,
-):
-    y = qweight.shape[0]
-    x = qweight.shape[1]
-
-    def grid(meta):
-        return (
-            triton.cdiv(tile_words, meta["BLOCK_SIZE_X"]),
-            triton.cdiv(y, meta["BLOCK_SIZE_Y"]),
-        )
-
-    with get_same_device_cm(qweight):
-        paro_dequantize_kernel[grid](
-            qweight,
-            scales,
-            qzeros,
-            group_size,
-            result,
-            x,
-            word_start,
-            tile_words,
-            y,
-            BLOCK_SIZE_X=block_size_x,
-            BLOCK_SIZE_Y=block_size_y,
-        )
-
-    return result
 
 
 def _paro_gemm_triton(

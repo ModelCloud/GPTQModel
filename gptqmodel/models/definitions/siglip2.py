@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""NaFlex calibration keeps the per-image patch mask and grid together."""
+
+from ..local import LocalModelLoader
+from .siglip import SiglipQModel, checkpoint_key
+
+
+class Siglip2QModel(SiglipQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.native.siglip2.configuration_siglip2.Siglip2Config",
+        model_class="gptqmodel.models.ports.native.siglip2.modeling_siglip2.Siglip2Model",
+        processor_class="gptqmodel.models.ports.native.siglip2.processing_siglip2.Siglip2Processor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        tokenicer_options=(("pad_tokens", (0,)),),
+        checkpoint_key_for_load=checkpoint_key,
+    )
+
+    def run_input_capture(self, example, use_cache, data_device):
+        return self.model.vision_model(
+            example["pixel_values"], example["pixel_attention_mask"], example["spatial_shapes"]
+        )

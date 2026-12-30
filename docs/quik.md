@@ -6,6 +6,16 @@ largest calibration activation magnitude in full precision and applies
 GPTQ-style error feedback only to the remaining columns. The full-precision
 columns absorb the residual error from the low-bit body.
 
+* [QUIK: Towards End-to-End 4-Bit Inference on Generative Large Language
+  Models](https://arxiv.org/abs/2310.09259v2) by Saleh Ashkboos, Ilia Markov,
+  Elias Frantar, Tingxuan Zhong, Xincheng Wang, Jie Ren, Torsten Hoefler,
+  and Dan Alistarh. [Citation and BibTeX](citations.md#citations)
+* Reference implementation [IST-DASLab/QUIK](https://github.com/IST-DASLab/QUIK)
+  ([commit 9558d71](https://github.com/IST-DASLab/QUIK/tree/9558d7121c698174fc93940e0b52c38c746c97ea), Apache-2.0).
+* GPT-QModel implements QUIK in `gptqmodel/quantization/quik.py`,
+  `gptqmodel/quantization/quik_codec.py`, `gptqmodel/nn_modules/qlinear/quik.py`,
+  and `gptqmodel/looper/quik_processor.py`.
+
 ## Quantization and load flow
 
 | Stage | QUIK path |

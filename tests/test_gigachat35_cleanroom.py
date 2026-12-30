@@ -12,6 +12,7 @@ from gptqmodel.models.ports.gigachat35 import (
     GigaChat35Config,
     GigaChat35ForCausalLM,
 )
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests/fixtures/cleanroom/gigachat35"
@@ -25,10 +26,14 @@ def _tiny_values():
     return _case_values("direct")
 
 
+def _fixture_weights(name):
+    state = load_file(str(FIXTURES / f"{name}.weights.safetensors"))
+    return {canonicalize_checkpoint_leaf(key): value for key, value in state.items()}
+
+
 def _load_case(name):
     model = GigaChat35ForCausalLM(GigaChat35Config(**_case_values(name))).eval()
-    state = load_file(str(FIXTURES / f"{name}.weights.safetensors"))
-    result = model.load_state_dict(state, strict=True)
+    result = model.load_state_dict(_fixture_weights(name), strict=True)
     assert not result.missing_keys
     assert not result.unexpected_keys
     return model
@@ -368,8 +373,7 @@ def test_layer_type_mask_mapping_and_attention_outputs(mask_format):
     values = _case_values("direct")
     values["attn_implementation"] = "eager"
     model = GigaChat35ForCausalLM(GigaChat35Config(**values)).eval()
-    state = load_file(str(FIXTURES / "direct.weights.safetensors"))
-    model.load_state_dict(state, strict=True)
+    model.load_state_dict(_fixture_weights("direct"), strict=True)
 
     ids = torch.tensor([[1, 5, 7, 8], [9, 10, 11, 12]])
     padding = torch.ones_like(ids)

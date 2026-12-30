@@ -29,14 +29,26 @@ def fixed_row_projection(x, project, rows):
     if not rows or x.device.type != "cuda" or x.dtype not in (torch.float16, torch.bfloat16) or not x.numel():
         return project(x)
     flat = x.reshape(-1, x.size(-1))
-    outputs = []
-    for block in flat.split(rows):
-        count = block.size(0)
+    total = flat.size(0)
+    first_rows = min(rows, total)
+    block = flat[:first_rows]
+    if first_rows < rows:
+        block = torch.nn.functional.pad(block, (0, 0, 0, rows - first_rows))
+    first = project(block)[:first_rows]
+    if total <= rows:
+        return first.reshape(*x.shape[:-1], first.size(-1))
+    result = first.new_empty((total, first.size(-1)))
+    result[:first_rows].copy_(first)
+    del first, block
+    for start in range(first_rows, total, rows):
+        count = min(rows, total - start)
+        block = flat[start : start + count]
         if count < rows:
             block = torch.nn.functional.pad(block, (0, 0, 0, rows - count))
-        outputs.append(project(block)[:count])
-    output = outputs[0] if len(outputs) == 1 else torch.cat(outputs, dim=0)
-    return output.reshape(*x.shape[:-1], output.size(-1))
+        chunk = project(block)[:count]
+        result[start : start + count].copy_(chunk)
+        del chunk, block
+    return result.reshape(*x.shape[:-1], result.size(-1))
 
 
 class FixedRowLinear(torch.nn.Linear):

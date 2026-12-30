@@ -481,3 +481,60 @@ def test_strided_forward_does_not_stage_full_activation(layout):
     # The pre-fix forward allocated a full activation copy beside the output
     # (2x output bytes here).  The direct kernel reads the strided layout.
     assert peak <= output_bytes + 512 * 1024, f"strided forward peak was {peak / 2**20:.1f} MiB"
+
+
+def _cuda_input_width(kind, in_features):
+    if kind == "minus_one":
+        return in_features - 1
+    if kind == "exact":
+        return in_features
+    if kind == "plus_one":
+        return in_features + 1
+    if kind == "double":
+        return 2 * in_features
+    raise AssertionError(kind)
+
+
+@requires_gpu
+@pytest.mark.parametrize("in_features", (120, 125, 192))
+@pytest.mark.parametrize("width_kind", ("minus_one", "exact", "plus_one", "double"))
+@pytest.mark.parametrize("rows", (0, 1, 5))
+def test_fused_forward_rejects_mismatched_input_width(in_features, width_kind, rows):
+    linear = nn.Linear(in_features, 8, bias=True)
+    reference, fused = _build_pair(linear, _synthetic_result(in_features, 8), torch.float32)
+    reference, fused = reference.cuda(), fused.cuda()
+    width = _cuda_input_width(width_kind, in_features)
+    x = torch.randn(rows, width, device="cuda", dtype=torch.float32)
+    if width_kind == "exact":
+        with torch.inference_mode():
+            expected = reference(x)
+            actual = fused(x)
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    else:
+        with pytest.raises(RuntimeError, match="expected input width"):
+            fused(x)
+
+
+@requires_gpu
+def test_fused_forward_rejects_scalar_input_before_launch():
+    linear = nn.Linear(192, 8, bias=False)
+    _, fused = _build_pair(linear, _synthetic_result(192, 8), torch.float32)
+    fused = fused.cuda()
+    with pytest.raises(ValueError, match="at least one dimension"):
+        fused(torch.tensor(1.0, device="cuda"))
+
+
+@requires_gpu
+def test_fused_forward_rejects_mismatched_width_before_launch(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import tetra_cuda as tetra_cuda_module
+
+    linear = nn.Linear(192, 8, bias=False)
+    _, fused = _build_pair(linear, _synthetic_result(192, 8), torch.float32)
+    fused = fused.cuda()
+
+    def fail(*args, **kwargs):
+        raise AssertionError("CUDA kernel launched for mismatched input width")
+
+    monkeypatch.setattr(tetra_cuda_module, "tetra_cuda_forward", fail)
+    with pytest.raises(RuntimeError, match="expected input width"):
+        fused(torch.randn(1, 384, device="cuda"))

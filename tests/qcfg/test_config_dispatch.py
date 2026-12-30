@@ -620,6 +620,7 @@ _DECLARED_CONTRACT = {
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
     "AAACConfig": (METHOD.AAAC, (FORMAT.AAAC,), False, False, False),
     "SpQRConfig": (METHOD.SPQR, (FORMAT.SPQR,), False, False, False),
+    "SlimLLMConfig": (METHOD.SLIM_LLM, (FORMAT.SLIM_LLM,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),

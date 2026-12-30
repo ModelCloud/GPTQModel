@@ -328,6 +328,58 @@ def test_linear_forward_matches_decoded_weight_on_device(device, mode):
     torch.testing.assert_close(module(sample), expected, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_with_input_grad_does_not_save_decoded_weight(tile_rows):
+    torch.manual_seed(11)
+    rows, columns, group_size, bits = 5, 16, 8, 2
+    linear = torch.nn.Linear(columns, rows, bias=True)
+    weight = linear.weight.detach().to(torch.float32)
+    h = torch.linspace(0.5, 2.0, columns, dtype=torch.float32)
+    grid = recast.initialize_recast_grid(
+        weight, h, bits=bits, group_size=group_size, mode="asymmetric"
+    )
+    result = recast.finalize_recast_quantization(
+        weight,
+        grid.scales,
+        grid.zeros,
+        bits=bits,
+        group_size=group_size,
+        mode="asymmetric",
+        quantizer="rtn",
+    )
+    module = ReCastLinear(
+        bits=bits,
+        in_features=columns,
+        out_features=rows,
+        group_size=group_size,
+        bias=True,
+        format=FORMAT.RECAST,
+        sym=False,
+        recast_mode="asymmetric",
+    )
+    module.pack(linear, recast_result=result)
+    module.post_init()
+    module = module.eval()
+    if tile_rows is not None:
+        module.DECODE_TILE_VALUES = tile_rows * module.in_features
+    x = torch.randn(2, columns, requires_grad=True)
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tuple(tensor.shape))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        out = module(x)
+    assert out.numel() > 0
+    assert out.grad_fn is None
+    assert not out.requires_grad
+    assert not saved_shapes
+    with torch.no_grad():
+        expected = module(x.detach())
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
 def test_post_init_and_decode_reject_corrupted_scales():
     module = ReCastLinear(
         bits=2,

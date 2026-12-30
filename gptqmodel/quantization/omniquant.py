@@ -96,10 +96,25 @@ def _group_min_max(weight: torch.Tensor, group_size: int) -> Tuple[torch.Tensor,
     return torch.cat(mins, dim=1), torch.cat(maxs, dim=1)
 
 
-def _group_scale_index(in_features: int, group_size: int, device: torch.device) -> torch.Tensor:
+def _expand_group_values(
+    values: torch.Tensor,
+    in_features: int,
+    group_size: int,
+) -> torch.Tensor:
+    """Broadcast one value per group across its columns without index_select."""
+
+    out_features = values.shape[0]
     if group_size == -1 or group_size >= in_features:
-        return torch.zeros(in_features, dtype=torch.long, device=device)
-    return torch.arange(in_features, dtype=torch.long, device=device) // group_size
+        return values.expand(out_features, in_features)
+    full = in_features // group_size
+    remainder = in_features % group_size
+    full_part = values[:, :full, None].expand(out_features, full, group_size).reshape(
+        out_features, full * group_size
+    )
+    if remainder == 0:
+        return full_part
+    tail_part = values[:, full : full + 1].expand(out_features, remainder)
+    return torch.cat((full_part, tail_part), dim=1)
 
 
 def _fake_quant_rows(
@@ -124,9 +139,8 @@ def _fake_quant_rows(
     zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
     zero = torch.clamp(zero, min=0.0, max=maxq)
 
-    group_index = _group_scale_index(work.shape[1], group_size, work.device)
-    scale_col = scale.index_select(1, group_index)
-    zero_col = zero.index_select(1, group_index)
+    scale_col = _expand_group_values(scale, work.shape[1], group_size)
+    zero_col = _expand_group_values(zero, work.shape[1], group_size)
 
     scaled = work / scale_col
     rounded = torch.round(scaled)
@@ -140,7 +154,7 @@ def _fake_quant_rows(
             # stored scale up even when the original replay step fits.
             stored_scale = scale.to(torch.float16).to(scale.dtype)
             limit = finite_grid_steps(torch.maximum(scale, stored_scale), torch.finfo(torch.float16).max)
-            limit = limit.index_select(1, group_index)
+            limit = _expand_group_values(limit, work.shape[1], group_size)
         rounded = torch.clamp(rounded, min=-limit, max=limit)
     codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
     quantized = scale_col * (codes - zero_col)
