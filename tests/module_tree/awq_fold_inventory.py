@@ -162,6 +162,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "clap": {"default": _released("clap/config.json")},
     "layoutlm": {"default": _released("layoutlm/config.json")},
     "lxmert": {"default": _released("lxmert/config.json")},
+    "layoutlmv3": {"default": _released("layoutlmv3/config.json")},
     "visual_bert": {"default": _released("visual_bert/config.json")},
     "bridgetower": {"default": _released("bridgetower/config.json")},
     "vilt": {"default": _released("vilt/config.json")},

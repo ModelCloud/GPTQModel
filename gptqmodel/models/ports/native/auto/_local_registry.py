@@ -205,6 +205,7 @@ CONFIG = vendored.CONFIG | _entries({
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
     "layoutlm": "layoutlm.configuration.LayoutLMConfig",
     "lxmert": "lxmert.configuration.LxmertConfig",
+    "layoutlmv3": "layoutlmv3.configuration.LayoutLMv3Config",
     "visual_bert": "visual_bert.configuration.VisualBertConfig",
     "bridgetower": "bridgetower.configuration.BridgeTowerConfig",
     "vilt": "vilt.configuration.ViltConfig",
