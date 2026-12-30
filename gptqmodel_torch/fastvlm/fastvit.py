@@ -11,6 +11,8 @@ from torch import Tensor
 from torch.nn import functional as F
 from torch.nn.init import normal_
 
+from .. import norm as norm_ops
+
 
 try:
     from timm.layers import DropPath, SqueezeExcite
@@ -603,12 +605,7 @@ class LayerNormChannel(nn.Module):
         self.eps = eps
 
     def forward(self, x) -> torch.Tensor:
-        u = x.mean(1, keepdim=True)
-        s = (x - u).pow(2).mean(1, keepdim=True)
-        x = (x - u) / torch.sqrt(s + self.eps)
-        x = self.weight.unsqueeze(-1).unsqueeze(-1) * x \
-            + self.bias.unsqueeze(-1).unsqueeze(-1)
-        return x
+        return norm_ops.channel_layer_norm(x, self.weight, self.bias, self.eps)
 
 
 class MHSA(nn.Module):

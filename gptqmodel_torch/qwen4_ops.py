@@ -5,6 +5,7 @@ import math
 import torch
 from torch import nn
 
+from . import norm as norm_ops
 from .nn import rotate_half
 from .qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 
@@ -15,9 +16,7 @@ class Qwen4ExpTextRMSNorm(OffsetRMSNorm):
         self.group_size = group_size or hidden_size
 
     def forward(self, x):
-        values = x.float().unflatten(-1, (-1, self.group_size))
-        values = (values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)).flatten(-2)
-        return (values * (1 + self.weight.float())).to(x.dtype)
+        return norm_ops.offset_rms(x, self.weight, self.eps, group_size=self.group_size)
 
 
 class Qwen4ExpTextRMSNormGated(GatedRMSNorm):
@@ -28,13 +27,8 @@ class Qwen4ExpTextRMSNormGated(GatedRMSNorm):
     def forward(self, hidden_states, gate):
         if self.activation == "silu":
             return super().forward(hidden_states, gate)
-        x = hidden_states.float()
-        return (
-            x
-            * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
-            * self.weight
-            * gate.float().sigmoid()
-        ).to(hidden_states.dtype)
+        x = norm_ops.normalize_rms(hidden_states.float(), self.variance_epsilon)
+        return (x * self.weight * gate.float().sigmoid()).to(hidden_states.dtype)
 
 
 class Qwen4ExpTextGatedDeltaNet(GatedDeltaNet):

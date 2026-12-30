@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from . import norm as norm_ops
 from .activations import ACT2FN
 from .gemma_config import gemma3_rotary_config, gemma3_text_config, gemma_decoder_config
 from .llama import (
@@ -33,11 +34,7 @@ class GemmaScaledRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        y = x.float()
-        y = y * (y.square().mean(-1, keepdim=True) + self.eps).rsqrt()
-        if self.weight is not None:
-            y = y * self.weight.float()
-        return y.to(x.dtype)
+        return norm_ops.scaled_rms(x, self.weight, self.eps)
 
 
 class _GemmaNorm(nn.Module):
@@ -47,9 +44,7 @@ class _GemmaNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden):
-        values = hidden.float()
-        normalized = values * (values.square().mean(-1, keepdim=True) + self.eps).rsqrt()
-        return (normalized * (1 + self.weight.float())).to(hidden.dtype)
+        return norm_ops.offset_rms(hidden, self.weight, self.eps)
 
 
 def _gemma_attn(q, k, v, mask, scale, softcap=None, *, causal=True, dropout=0.0):

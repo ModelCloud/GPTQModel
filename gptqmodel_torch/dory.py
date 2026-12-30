@@ -5,6 +5,7 @@
 import torch
 from torch import nn
 
+from . import norm as norm_ops
 from .activations import ACT2FN
 from .attention import bounded_math_attn, eager_gqa
 from .checkpoint import rename_checkpoint_keys
@@ -62,8 +63,7 @@ def dory_release_names(layers):
 
 class DoryL2Norm(nn.Module):
     def forward(self, x):
-        value = x.float()
-        return (value * torch.rsqrt(value.square().sum(-1, keepdim=True) + 1e-6)).to(x.dtype)
+        return norm_ops.l2_norm(x.float()).to(x.dtype)
 
 
 class _FixedDoryL2Norm(DoryL2Norm):

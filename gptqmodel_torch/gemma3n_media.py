@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import norm as norm_ops
 from .gemma3n_layers import Gemma3nRMSNorm
 
 
@@ -19,11 +20,7 @@ class Gemma3nAudioCumulativeGroupNorm(nn.Module):
 
     def forward(self, features):
         values = features.permute(0, 2, 3, 1).contiguous()
-        count = torch.ones_like(values).sum((2, 3), keepdim=True).cumsum(1).clamp_min(1)
-        mean = values.sum((2, 3), keepdim=True).cumsum(1) / count
-        centered = values - mean
-        variance = centered.square().sum((2, 3), keepdim=True).cumsum(1) / count
-        scaled = centered * (variance + self.eps).rsqrt() * self.weight
+        scaled = norm_ops.cumulative_group_norm(values, self.eps) * self.weight
         return scaled.permute(0, 3, 1, 2).contiguous()
 
 

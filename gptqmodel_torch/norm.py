@@ -65,3 +65,60 @@ def gated_rms_norm(
     if gate is not None and norm_before_gate:
         result = result * F.silu(gate.float())
     return result.to(hidden_states.dtype)
+
+
+def center_last(values):
+    return values - values.mean(-1, keepdim=True)
+
+
+def normalize_rms(values, eps):
+    """RMS reduction in the caller's chosen compute dtype, without output rounding."""
+    return values * inverse_rms(values, eps)
+
+
+def scaled_rms(x, weight, eps, *, out_dtype=None):
+    """Apply optional FP32 gain before an explicit output cast."""
+    normalized = normalize_rms(x.float(), eps)
+    if weight is not None:
+        normalized = normalized * weight.float()
+    return normalized.to(x.dtype if out_dtype is None else out_dtype)
+
+
+def offset_rms(x, weight, eps, *, group_size=None):
+    values = x.float()
+    if group_size is not None:
+        values = values.unflatten(-1, (-1, group_size))
+    normalized = normalize_rms(values, eps)
+    if group_size is not None:
+        normalized = normalized.flatten(-2)
+    return (normalized * (1.0 + weight.float())).to(x.dtype)
+
+
+def l2_norm(values, dim=-1, eps=1e-6):
+    """Sum squares in operand precision. Callers choose any upcast explicitly."""
+    return values * torch.rsqrt(values.square().sum(dim=dim, keepdim=True) + eps)
+
+
+def layer_norm_fp32(x, weight, bias, eps):
+    """Keep both the reduction and the affine result in FP32."""
+    values = x.float()
+    mean = values.mean(-1, keepdim=True)
+    variance = (values - mean).square().mean(-1, keepdim=True)
+    return (values - mean) * torch.rsqrt(variance + eps) * weight.float() + bias.float()
+
+
+def channel_layer_norm(x, weight, bias, eps):
+    """NCHW channel reduction using division by the rounded standard deviation."""
+    mean = x.mean(1, keepdim=True)
+    variance = (x - mean).pow(2).mean(1, keepdim=True)
+    normalized = (x - mean) / torch.sqrt(variance + eps)
+    return weight.unsqueeze(-1).unsqueeze(-1) * normalized + bias.unsqueeze(-1).unsqueeze(-1)
+
+
+def cumulative_group_norm(values, eps):
+    """Use running frame statistics on [batch, time, frequency, channels]."""
+    count = torch.ones_like(values).sum((2, 3), keepdim=True).cumsum(1).clamp_min(1)
+    mean = values.sum((2, 3), keepdim=True).cumsum(1) / count
+    centered = values - mean
+    variance = centered.square().sum((2, 3), keepdim=True).cumsum(1) / count
+    return centered * (variance + eps).rsqrt()
