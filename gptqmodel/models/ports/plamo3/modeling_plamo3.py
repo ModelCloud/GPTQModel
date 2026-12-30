@@ -13,7 +13,7 @@ from torch import nn
 
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary
+from gptqmodel_torch.nn import apply_rotary, rms_norm
 
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
@@ -94,13 +94,7 @@ class Plamo3RMSNorm(nn.Module):
         self.offset = float(offset)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.float()
-        normalized = values * torch.rsqrt(
-            values.square().mean(dim=-1, keepdim=True) + self.eps
-        )
-        normalized = normalized.to(dtype)
-        return normalized * (self.weight.to(dtype) + self.offset)
+        return rms_norm(hidden_states, self.eps) * (self.weight.to(hidden_states.dtype) + self.offset)
 
 
 class Plamo3Embedding(nn.Embedding):

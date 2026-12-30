@@ -19,11 +19,18 @@ Feature extractor class for Whisper
 
 import numpy as np
 
-from ...runtime import is_torch_available, mel_filter_bank, spectrogram, window_function
-from ...runtime import SequenceFeatureExtractor
-from ...runtime import BatchFeature
-from ...runtime import logging
-from ...runtime import TensorType
+from gptqmodel_torch.port_norm import waveform_unit_norm
+
+from ...runtime import (
+    BatchFeature,
+    SequenceFeatureExtractor,
+    TensorType,
+    is_torch_available,
+    logging,
+    mel_filter_bank,
+    spectrogram,
+    window_function,
+)
 
 
 if is_torch_available():
@@ -153,20 +160,13 @@ class WhisperFeatureExtractor(SequenceFeatureExtractor):
         """
         Every array in the list is normalized to have zero mean and unit variance
         """
-        if attention_mask is not None:
-            attention_mask = np.array(attention_mask, np.int32)
-            normed_input_values = []
-
-            for vector, length in zip(input_values, attention_mask.sum(-1)):
-                normed_slice = (vector - vector[:length].mean()) / np.sqrt(vector[:length].var() + 1e-7)
-                if length < normed_slice.shape[0]:
-                    normed_slice[length:] = padding_value
-
-                normed_input_values.append(normed_slice)
-        else:
-            normed_input_values = [(x - x.mean()) / np.sqrt(x.var() + 1e-7) for x in input_values]
-
-        return normed_input_values
+        if attention_mask is None:
+            return [waveform_unit_norm(x) for x in input_values]
+        lengths = np.array(attention_mask, np.int32).sum(-1)
+        return [
+            waveform_unit_norm(vector, length, padding_value)
+            for vector, length in zip(input_values, lengths)
+        ]
 
     def __call__(
         self,

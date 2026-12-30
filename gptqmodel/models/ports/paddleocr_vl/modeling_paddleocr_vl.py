@@ -15,6 +15,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import tiled_eager_grouped_attn
 from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
+from gptqmodel_torch.nn import rms_norm
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -50,11 +51,7 @@ class PaddleOCRVLRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        source_dtype = hidden_states.dtype
-        values = hidden_states.float()
-        variance = values.pow(2).mean(-1, keepdim=True)
-        values = values * torch.rsqrt(variance + self.variance_epsilon)
-        return self.weight * values.to(source_dtype)
+        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
 
 
 class PaddleOCRVLMLP(GatedMLP):

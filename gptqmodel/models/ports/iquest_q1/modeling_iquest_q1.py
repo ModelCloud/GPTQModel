@@ -16,7 +16,7 @@ from gptqmodel_torch.iquest_q1_attention import (
     validate_attn_mask,
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_prefix, topk_softmax
+from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain, topk_softmax
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -136,11 +136,7 @@ class IQuestQ1RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.float()
-        normed = values * torch.rsqrt(
-            values.square().mean(dim=-1, keepdim=True) + self.eps
-        )
-        return (normed * self.weight.float()).to(hidden_states.dtype)
+        return rms_norm_with_float32_gain(hidden_states, self.weight.float(), self.eps)
 
 
 class IQuestQ1Attn(nn.Module):

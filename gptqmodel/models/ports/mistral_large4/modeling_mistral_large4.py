@@ -14,6 +14,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 
 from ..native.auto import NativeModelBase
@@ -89,9 +90,7 @@ class MistralLarge4RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.float()
-        normalized = values * torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + self.eps)
-        return (normalized * self.weight.float()).to(hidden_states.dtype)
+        return rms_norm_with_float32_gain(hidden_states, self.weight.float(), self.eps)
 
 
 class MistralLarge4SoftmaxScaling(nn.Module):

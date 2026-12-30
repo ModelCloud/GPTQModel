@@ -14,7 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
-from gptqmodel_torch.nn import apply_rotary_pos_emb_cast
+from gptqmodel_torch.nn import apply_rotary_pos_emb_cast, rms_norm
 
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
@@ -185,9 +185,7 @@ class JetNemotronCache(DynamicCache):
 
 class JetNemotronRMSNorm(LlamaRMSNorm):
     def forward(self, hidden_states):
-        values = hidden_states.to(torch.float32)
-        variance = values.square().mean(-1, keepdim=True) + self.variance_epsilon
-        return (values * torch.rsqrt(variance)).to(hidden_states.dtype) * self.weight
+        return rms_norm(hidden_states, self.variance_epsilon) * self.weight
 
 
 class JetNemotronRotaryEmbedding(RotaryEmbedding):

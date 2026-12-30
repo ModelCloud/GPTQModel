@@ -17,6 +17,7 @@ from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
+from gptqmodel_torch.norm import offset_rms
 
 from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -71,12 +72,7 @@ class Step3p7RMSNorm(nn.Module):
         self.variance_epsilon = float(eps)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        dtype = hidden_states.dtype
-        values = hidden_states.float()
-        variance = values.square().mean(dim=-1, keepdim=True)
-        normed = values * torch.rsqrt(variance + self.variance_epsilon)
-        normed = normed * (self.weight.float() + 1.0)
-        return normed.to(dtype)
+        return offset_rms(hidden_states, self.weight, self.variance_epsilon)
 
 
 class Step3p7RotaryEmbedding(PatternRotaryEmbedding):

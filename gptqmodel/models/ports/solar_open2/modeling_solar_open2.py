@@ -17,6 +17,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from gptqmodel_torch.norm import l2_norm
+
 from ..model_entry import TypedModelBase
 from ..native.glm4_moe.modeling_glm4_moe import apply_rotary_pos_emb  # partial-rotary aware
 from ..native.kimi_linear.modeling_kimi_linear import (
@@ -63,8 +65,7 @@ class SolarOpen2RMSNormGated(KimiLinearRMSNormGated):
 
 def l2norm(x: torch.FloatTensor, dim: int = -1, eps: float = 1e-6):
     """This function is intended to align with the l2norm implementation in the FLA library."""
-    inv_norm = torch.rsqrt((x * x).sum(dim=dim, keepdim=True) + eps)
-    return x * inv_norm
+    return l2_norm(x, dim=dim, eps=eps)
 
 
 def torch_kda_gate(
