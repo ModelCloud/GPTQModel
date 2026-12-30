@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -263,7 +263,6 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
 | [Audio Spectrogram Transformer](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
-| [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting) | `wav2vec2` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |

@@ -603,7 +603,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](docs/supported-models.md#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](docs/supported-models.md#speecht5-asr) | `speecht5` |
-| [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
+| [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc), [Wav2Vec2 keyword spotting](docs/supported-models.md#wav2vec2-keyword-spotting) | `wav2vec2`, `hubert` |
 | [LASR CTC](docs/supported-models.md#lasr-ctc) | `lasr_ctc` |
 | [Wav2Vec2-BERT CTC](docs/supported-models.md#wav2vec2-bert-ctc) | `wav2vec2-bert` |
 | [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
@@ -645,7 +645,6 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
 | [Audio Spectrogram Transformer](docs/supported-models.md#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
-| [Wav2Vec2 keyword spotting](docs/supported-models.md#wav2vec2-keyword-spotting) | `wav2vec2` |
 | [Audio Flamingo 3](docs/supported-models.md#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](docs/supported-models.md#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
