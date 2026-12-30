@@ -62,7 +62,9 @@ class OwlViTProcessor(ProcessorMixin):
             return pixels
         prompts = [text] if isinstance(text, str) else list(text)
         if prompts and isinstance(prompts[0], (tuple, list)):
-            if len(prompts) != len(pixels.pixel_values) or not all(prompts) or len({len(row) for row in prompts}) != 1:
+            if (len(prompts) != len(pixels.pixel_values)
+                    or not all(isinstance(row, (tuple, list)) and row for row in prompts)
+                    or len({len(row) for row in prompts}) != 1):
                 raise ValueError("Provide equal nonempty query lists per image")
             prompts = [query for row in prompts for query in row]
         else:
@@ -76,7 +78,7 @@ class OwlViTProcessor(ProcessorMixin):
     def post_process_grounded_object_detection(self, outputs, threshold=0.1, target_sizes=None, text_labels=None):
         detections = self.image_processor.post_process_object_detection(outputs, threshold, target_sizes)
         if text_labels is not None:
-            if len(text_labels) != len(detections):
+            if len(text_labels) != len(detections) or any(len(row) != outputs.logits.size(-1) for row in text_labels):
                 raise ValueError("Supply one list of labels per image")
             for result, labels in zip(detections, text_labels, strict=True):
                 result["text_labels"] = [labels[i] for i in result["labels"].tolist()]

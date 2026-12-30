@@ -85,6 +85,9 @@ class OwlViTForObjectDetection(TypedModelBase):
     def get_input_embeddings(self):
         return self.owlvit.text_model.get_input_embeddings()
 
+    def set_input_embeddings(self, value):
+        self.owlvit.text_model.set_input_embeddings(value)
+
     def _make_objectness_head(self, width):
         return None
 

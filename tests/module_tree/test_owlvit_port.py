@@ -58,6 +58,9 @@ def test_owlvit_detector_matches_reference():
     config = dict(**TINY, attn_implementation="eager")
     oracle = reference.OwlViTForObjectDetection(reference.OwlViTConfig(**config)).eval()
     model = OwlViTForObjectDetection(OwlViTConfig(**config)).eval()
+    replacement = torch.nn.Embedding(64, 32)
+    model.set_input_embeddings(replacement)
+    assert model.get_input_embeddings() is replacement
     model.load_state_dict(normalize_checkpoint_state(oracle.state_dict()), strict=True)
     images = [torch.arange(3 * h * w).view(3, h, w).byte() for h, w in ((81, 62), (38, 69))]
     size = {"height": 64, "width": 64}
@@ -101,6 +104,8 @@ def test_owlvit_packed_reload(tmp_path, method):
     rows = [loaded.processor(images=image) for image in images]
     inputs = loaded.processor(images=images[:2], text=[["a", "b"], ["b", "a"]])
     assert inputs.input_ids[:, :4].tolist() == [[62, index, 63, 0] for index in (1, 2, 2, 1)]
+    with pytest.raises(ValueError, match="equal nonempty"):
+        loaded.processor(images=images[:2], text=[["a", "b"], "ab"])
     loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     loaded.save(dst)
@@ -115,5 +120,9 @@ def test_owlvit_packed_reload(tmp_path, method):
     with torch.inference_mode():
         before, after = loaded(**inputs.to(torch.bfloat16)), packed(**restored.to(torch.bfloat16))
     assert after.logits.shape == (2, 64, 2) and after.logits.isfinite().all()
+    labels = [["a", "b"], ["b", "a"]]
+    detections = packed.processor.post_process_grounded_object_detection(after, threshold=0.0, text_labels=labels)
+    for result, queries in zip(detections, labels, strict=True):
+        assert result["text_labels"] == [queries[i] for i in result["labels"].tolist()]
     torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
     torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
