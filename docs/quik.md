@@ -59,11 +59,16 @@ widths are 4 and 8 bits. Supported activation widths are 4 and 16 bits; 16
 means weight-only inference.
 
 For each token, the 4-bit activation path computes `m = min(x_low)` and
-`r = max(max(x_low) - m, 15e-6)` in FP64. The signed code is
-`round(15 * (x_low - m) / r) - 8`, with rounding to nearest-even and clamping
-to the signed 4-bit range. The FP32 accumulation uses `d = r / 15`. Its
-offset correction is `(m + 8 d) * quik_rows_sum`, where `quik_rows_sum` is
-the static sum of decoded low-bit weights for each output row.
+`r = max(max(x_low) - m, 15e-6)` in FP64. The unsigned grid code is
+`q = clamp(round(15 * (x_low - m) / r), 0, 15)`, with rounding to nearest-even.
+The FP32 accumulation uses `d = r / 15`. It selects the integer grid origin
+`z = clamp(floor(-m / d), 0, 15)`, which places `o = m + z d` as close to
+zero as the grid allows within the token's range, and the centered codes are
+`e = q - z`. The low-bit contribution is then
+`o * quik_rows_sum + (e @ codes.T) * (d * scale)`, where `quik_rows_sum` is
+the static sum of decoded low-bit weights for each output row. Combining the
+centered integer dot before scaling keeps the large offset term from
+cancelling against a fixed `8 d` correction in FP32.
 
 This Torch implementation uses max-absolute weight scales, while the QUIK
 paper describes a weight-clipping search. It supports both A4 and weight-only
