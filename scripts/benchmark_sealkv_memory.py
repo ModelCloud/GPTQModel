@@ -8,6 +8,8 @@ the Qwen3-8B attention geometry.
 """
 
 import argparse
+import ctypes
+import gc
 import json
 import statistics
 
@@ -69,14 +71,67 @@ def timed_event(fn):
     return begin.elapsed_time(end)
 
 
+def _status_kb(field):
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith(field + ":"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+
+def measure_cpu_materialize():
+    """Measure dense CPU materialize peak above the retained packed cache."""
+    torch.manual_seed(0)
+    dim, heads = 64, 4
+    cfg = LlamaConfig(
+        hidden_size=heads * dim, head_dim=dim, num_attention_heads=heads,
+        num_key_value_heads=heads, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
+    probe = torch.randn(1, heads, 128, dim, dtype=torch.bfloat16)
+    layer.lazy_initialization(probe, probe)
+    sink = {n: torch.randn(1, heads, 128, dim, dtype=torch.bfloat16) for n in ("k", "v")}
+    block = layer._seal({"k": torch.randn(1, heads, 16, dim), "v": torch.randn(1, heads, 16, dim)})
+    tail = {n: torch.randn(1, heads, 128, dim, dtype=torch.bfloat16) for n in ("k", "v")}
+    layer._chunks = [sink, *([block] * 2048), tail]
+    layer._seq_len = 128 + 2048 * 16 + 128
+    gc.collect()
+    # Release free glibc heap pages so the dense allocation raises RSS even
+    # after earlier CPU work (for example Triton compilation) reused the arena.
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+    try:
+        with open("/proc/self/clear_refs", "w") as clear:
+            clear.write("5")
+    except OSError:
+        return {"peak_MiB": None}
+    before = _status_kb("VmRSS")
+    # Keep the dense result alive across the peak read; discarding it lets
+    # CPython free the buffers before /proc/self/status reports the high-water
+    # mark on this allocator.
+    dense = layer.materialize()
+    after = _status_kb("VmHWM")
+    del dense
+    if before is None or after is None:
+        return {"peak_MiB": None}
+    return {"peak_MiB": round((after - before) / 1024, 2)}
+
+
 @torch.inference_mode()
 def measure(args):
     torch.manual_seed(0)
+    # Measure CPU materialization before CUDA/Triton work fills the process
+    # heap; otherwise freed compiler buffers can satisfy the allocation.
+    result = {"cpu_materialize": measure_cpu_materialize()}
     device = torch.device("cuda", args.gpu)
     torch.cuda.set_device(device)
     dim, heads, qheads = 128, 8, 32
     probe = torch.randn(1, heads, 128, dim, device=device, dtype=torch.bfloat16)
-    result = {}
 
     # Warm Triton compilation on a throwaway layer.
     warm_layer = make_layer(1, heads, qheads, dim, args.kb, args.vb)
@@ -126,6 +181,41 @@ def measure(args):
             "min": round(min(samples), 3),
             "max": round(max(samples), 3),
         }
+
+    # Small-M decode: one query token attends over the packed context and
+    # appends a token, including the periodic full-tail block seal.
+    layer = make_layer(1, heads, qheads, dim, args.kb, args.vb)
+    layer.lazy_initialization(probe, probe)
+    x = torch.randn(1, heads, args.tokens, dim, device=device, dtype=torch.bfloat16)
+    y = torch.randn_like(x)
+    layer.update(x, y)
+    query = torch.randn(1, qheads, 1, dim, device=device, dtype=torch.bfloat16)
+    token_k = torch.randn(1, heads, 1, dim, device=device, dtype=torch.bfloat16)
+    token_v = torch.randn_like(token_k)
+    scale = dim ** -0.5
+    layer._decode_attn_impl(query, token_k, token_v, None, scale)
+    # Warm the attention kernels so the first compile is excluded from timing.
+    layer._decode_attn_impl(query, token_k, token_v, None, scale)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    samples = []
+    for _ in range(args.repeats):
+        begin = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        torch.cuda.synchronize()
+        begin.record()
+        for _ in range(16):
+            layer._decode_attn_impl(query, token_k, token_v, None, scale)
+        end.record()
+        torch.cuda.synchronize()
+        samples.append(begin.elapsed_time(end) / 16)
+    peak = torch.cuda.max_memory_allocated() - base
+    result["decode"] = {
+        "peak_MiB": round(peak / MIB, 2),
+        "median_ms": round(statistics.median(samples), 4),
+    }
 
     # Multi-layer retention after a 1024-token prefill; inputs are released.
     torch.cuda.empty_cache()

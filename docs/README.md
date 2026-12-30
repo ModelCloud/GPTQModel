@@ -265,6 +265,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
 - [TritonV2 dense fallback scratch](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch)
+- [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
