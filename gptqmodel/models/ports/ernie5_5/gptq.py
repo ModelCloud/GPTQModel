@@ -20,6 +20,7 @@ from ....looper.loop_processor import prepare_calibration_dataset_once
 from ....nn_modules.qlinear.torch import TorchLinear
 from ....quantization.config import FORMAT, METHOD, CalibrationConfig
 from ....quantization.gptq import GPTQ
+from ....quantization.iterative_gptq import IterativeGPTQ
 from ....utils.packing import hf_pack_layer
 from ....utils.torch import as_torch_device
 
@@ -157,10 +158,12 @@ def _quantize_projection(path, module, inputs, config):
     source = module.decoded_weight().to(device=device, dtype=torch.bfloat16)
     groups = module.groups
     k = module.in_features
+    solver = IterativeGPTQ if config.iterative is not None else GPTQ
+    storage = config.iterative_gptq_storage_config()
     spec = {
         "bits": int(config.bits),
         "group_size": int(config.group_size),
-        "sym": bool(config.sym),
+        "sym": bool(storage.sym),
         "desc_act": bool(config.desc_act),
         "pack_dtype": str(config.pack_dtype).removeprefix("torch."),
     }
@@ -170,7 +173,7 @@ def _quantize_projection(path, module, inputs, config):
     for index, weight in enumerate(rows):
         dense = nn.Linear(k, weight.size(0), bias=False, device="meta", dtype=weight.dtype)
         dense.weight = nn.Parameter(weight, requires_grad=False)
-        task = GPTQ(dense, qcfg=config)
+        task = solver(dense, qcfg=config)
         try:
             task.quantizer.configure(perchannel=True)
             for value in inputs:
@@ -178,6 +181,7 @@ def _quantize_projection(path, module, inputs, config):
                 group = group.to(device)
                 task.add_batch(fp8_roundtrip(group) if module.round_input else group, None)
             quantized, scales, zeros, group_index, seconds, loss, damp, samples = task.quantize()
+            diagnostics = getattr(task, "iterative_gptq_diagnostics", None)
         finally:
             task.free()
         if not samples or not math.isfinite(loss) or not torch.isfinite(scales).all():
@@ -194,6 +198,8 @@ def _quantize_projection(path, module, inputs, config):
             checkpoint_format=FORMAT.GPTQ_V2,
         )
         reports.append({"module": path, "group": index, "samples": samples, "loss": loss, "damp": damp, "duration": seconds})
+        if diagnostics:
+            reports[-1]["iterative_gptq_diagnostics"] = diagnostics
     replacement.to(destination)
     replacement.post_init()
     return replacement, spec, reports

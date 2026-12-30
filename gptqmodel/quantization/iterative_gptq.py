@@ -13,7 +13,6 @@ import time
 import torch
 from torch import nn
 
-from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
 from .gar import compute_global_perm, compute_local_perms
 from .gptq import GPTQ, _is_memory_allocation_failure
@@ -163,6 +162,11 @@ def _symmetric_candidate(codes, steps, loss, target, gram, weight_gram, midpoint
 class _FixedGrid(GPTQ):
     """Reuse GPTQ's ordering and error feedback, substituting a fixed grid."""
 
+    def _fallback_requested(self):
+        # The parent already admitted this calibrated Hessian, including FEED
+        # augmentation. A fixed-grid retry must never select a different grid.
+        return self.nsamples == 0
+
     def prepare_block_grid(self, weight, hessian=None, correction=None, *, fit_whole_row=True, energy=None):
         dead = super().prepare_block_grid(
             weight, hessian, correction, fit_whole_row=False, energy=energy
@@ -292,7 +296,8 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     # Only the matrix product needs a widened weight copy. Row losses
     # subtract the original weights from FP64 reconstructions.
     weight_gram = pack_rows(
-        (weight.read(widen=True) if isinstance(weight, PackedRows) else weight.double()) @ gram
+        (weight.read(widen=True) if isinstance(weight, PackedRows) else weight.double()) @ gram,
+        diagnostics.get("nf57"),
     )
     current = _row_loss(weight, gram, codes, steps)
     symmetric = config.iterative.mode == "symmetric"
@@ -391,7 +396,7 @@ class IterativeGPTQ(GPTQ):
 
     def _quantize_guarded(self, blocksize=128):
         self.iterative_gptq_diagnostics = {"tried": [], "accepted": []}
-        if not self.nsamples or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
+        if self._fallback_requested():
             return super()._quantize_guarded(blocksize)
 
         start = time.perf_counter()
@@ -433,7 +438,10 @@ class IterativeGPTQ(GPTQ):
         if device.type == "cuda" and hessian.dtype == torch.float32:
             hessian = None
         output = None
-        weight = pack_rows(weight)
+        stats = self.iterative_gptq_diagnostics
+        stats["nf28"] = {}
+        stats["nf57"] = {}
+        weight = pack_rows(weight, stats["nf28"])
         refined = torch.empty_like(scales, device=device, dtype=torch.float32)
         exported_zeros = torch.empty_like(refined)
         loss = gram.new_zeros(())

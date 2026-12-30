@@ -67,6 +67,7 @@ from ..quantization.config import (
     propagation_config_for_module,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..quantization.iterative_gptq import IterativeGPTQ
 from ..quantization.qep import QEP, QEPJointQ
 from ..quantization.tsgo import TSGO
 from ..utils.attn_mask import align_single_head_capture
@@ -295,6 +296,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
+        self.iterative_gptq_diagnostics: Dict[str, dict] = {}
         self.admmq_diagnostics: Dict[str, dict] = {}
         self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
@@ -511,8 +513,6 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         elif qcfg_clone.method == METHOD.TSGO:
             tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.iterative is not None:
-            from ..quantization.iterative_gptq import IterativeGPTQ
-
             tmp = IterativeGPTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
@@ -729,6 +729,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
         if type(task) is ResComp:
             return ("rescomp", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is IterativeGPTQ:
+            return ("iterative", task.columns, *self._hessian_accumulation_settings(task))
         if type(task) is JointQ:
             # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
             # finalized Hessian across its warm start and refinement. Give it
@@ -1175,6 +1177,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         gsq_diagnostics = getattr(g, "gsq_diagnostics", None)
         if gsq_diagnostics is not None:
             module.state["gsq_diagnostics"] = gsq_diagnostics
+        iterative = getattr(g, "iterative_gptq_diagnostics", None)
+        if iterative:
+            module.state["iterative_gptq_diagnostics"] = iterative
+            with self.lock:
+                self.iterative_gptq_diagnostics[module.full_name] = iterative
         jointq_diagnostics = getattr(g, "jointq_diagnostics", None)
         if jointq_diagnostics:
             module.state["jointq_diagnostics"] = jointq_diagnostics
@@ -1497,6 +1504,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if self._feed_runtime is not None:
             self._feed_runtime.clear()
 
+        if self.iterative_gptq_diagnostics:
+            model.iterative_gptq_diagnostics = {"layers": dict(self.iterative_gptq_diagnostics)}
         self._publish_feed_diagnostics(model)
         self._publish_admmq_diagnostics(model)
         self._publish_tsgo_diagnostics(model)

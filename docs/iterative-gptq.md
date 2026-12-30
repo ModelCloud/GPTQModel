@@ -240,3 +240,28 @@ of memory, the solver keeps that matrix dense. Row batches can share
 the packed weights and escape table. The FP64 product belongs to one
 batch. The implementation reuses the warm-start factor and group order
 when available and returns a full-batch result without an extra copy.
+
+### Capture and diagnostics
+
+When shared-input deduplication is enabled, compatible Iterative-GPTQ projections
+such as Q, K and V accumulate one calibration Hessian. Each solver receives
+its own working copy. FEED-augmented experts follow GPTQ's calibration threshold
+policy throughout refinement, including fixed-grid retries.
+
+After quantization, inspect `model.iterative_gptq_diagnostics["layers"]` by
+module name. DeepSeek V4.1 Flash and ERNIE 5.5 projection reports include
+`iterative_gptq_diagnostics` for each enabled group.
+
+- `tried` and `accepted` count rows per round. Empty lists mean no refinement ran.
+- `nf28` and `nf57` count packing outcomes by batch. Missing counters are zero.
+  `packed` indicates success. Dense storage reasons are `unsupported`, `overflow`
+  and `oom`. CPU execution uses the dense path.
+- `escape_groups` counts groups requiring raw storage, including overflow attempts.
+  `dense_bytes` and `allocated_bytes` sum source and retained payload sizes across
+  completed batches, including reserved escape capacity. These totals do not
+  measure peak VRAM.
+
+Run `PYTHONPATH=. python tests/benchmark/benchmark_iterative_nfx.py` on CUDA to
+compare a single exponent window with independent 1024-row and 256-row windows.
+The benchmark checks bitwise reconstruction and times packing, including copies
+of dense fallback tiles. Production uses one window per packed matrix.

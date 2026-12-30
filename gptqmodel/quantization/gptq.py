@@ -4015,6 +4015,14 @@ class GPTQ:
         ):
             return self._quantize_guarded(blocksize=blocksize)
 
+    def _fallback_requested(self):
+        from ..utils.fallback import should_use_fallback
+
+        return self.nsamples == 0 or (
+            not self.feed_augmented
+            and should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples)
+        )
+
     def _quantize_guarded(
             self,
             blocksize=128,
@@ -4355,7 +4363,7 @@ class GPTQ:
         target_device = getattr(self.module, "target_device", None)
         result_device = torch.device(self.module.weight.data.device)
         cpu_fallback_used = False
-        from ..utils.fallback import resolve_fallback_strategy, resolve_threshold, should_use_fallback
+        from ..utils.fallback import resolve_fallback_strategy, resolve_threshold
 
         magr_cfg = getattr(self.qcfg, "magr", None)
         astro_cfg = getattr(self.qcfg, "astro", None)
@@ -4367,14 +4375,7 @@ class GPTQ:
             # RTN is the only data-independent grid, so use it even when the
             # threshold fallback is disabled rather than ship an all-zero module.
             resolved_strategy = FallbackStrategy.RTN
-        fallback_requested = zero_samples or (
-            not self.feed_augmented
-            and should_use_fallback(
-                self.fallback,
-                float(self.nsamples),
-                self.expected_nsamples,
-            )
-        )
+        fallback_requested = self._fallback_requested()
         threshold_raw, is_percent = resolve_threshold(self.fallback, self.expected_nsamples)
         fallback_configured = threshold_raw is not None
 

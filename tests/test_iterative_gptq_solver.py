@@ -164,7 +164,8 @@ def test_refinement_retries_only_uncommitted_rows(monkeypatch, device, mode):
     failure = torch.OutOfMemoryError
     actual, stats = _solve(layer, x, 3, option)
     assert batches == [128, 128, 64, 64, 64]
-    assert stats == expected_stats
+    for key in ("tried", "accepted"):
+        assert stats[key] == expected_stats[key]
     for got, expected in zip(actual[:4], reference[:4]):
         assert torch.equal(got, expected)
     error = actual[0].double() - source.double()
@@ -303,3 +304,62 @@ def test_required_cuda_kernel_reports_build_failure(monkeypatch, op):
     monkeypatch.setattr(extension, "last_error_message", lambda: "CUDA compiler unavailable")
     with pytest.raises(RuntimeError, match="CUDA compiler unavailable"):
         getattr(gptq_cuda, op)()
+
+
+def test_feed_augmented_rows_keep_refinement_and_fixed_grid():
+    from gptqmodel.looper.feed_runtime import FeedRuntime
+    from gptqmodel.quantization.config import Fallback, FeedConfig
+
+    torch.manual_seed(94)
+    layer = nn.Linear(128, 32, bias=False)
+    x = torch.randn(64, 128)
+    outputs = []
+    for threshold in (1, 512):
+        config = GPTQConfig(
+            bits=4, iterative=IterativeGPTQConfig(2), feed=FeedConfig(tau=128),
+            fallback=Fallback(threshold=threshold), offload_to_disk=False,
+        )
+        task = IterativeGPTQ(layer, config)
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(x[:32], None)
+        task.add_batch(x[32:], None)
+        FeedRuntime._mark_augmented(task, 32, 32)
+        outputs.append(task.quantize()[:4])
+        assert task.iterative_gptq_diagnostics["tried"] == [32, 32]
+    assert all(torch.equal(a, b) for a, b in zip(*outputs, strict=True))
+
+
+@torch.no_grad()
+def test_iterative_projection_ports(tmp_path):
+    from types import SimpleNamespace
+
+    from safetensors.torch import save_file
+
+    from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+    from gptqmodel.models.ports.deepseek_v41_flash import gptq as deepseek
+    from gptqmodel.models.ports.ernie5_5 import gptq as ernie
+
+    torch.manual_seed(94)
+    module = ernie.PackedFP8Linear(256, 128, round_input=False)
+    module.weight.copy_(torch.randn(128, 256))
+    module.scale.fill_(1)
+    layer = nn.Linear(256, 128, bias=False, dtype=torch.bfloat16)
+    layer.weight.copy_(module.decoded_weight())
+    x = torch.randn(512, 256, dtype=torch.bfloat16)
+    path = "layers.0.self_attn.wq_a"
+    key = path + ".weight"
+    shard = str(tmp_path / "weights.safetensors")
+    save_file({key: layer.weight}, shard)
+    model = SimpleNamespace(source_weight_map={key: 0}, source_shards=[shard], source_key_map={})
+    for port, args in ((ernie, (path, module)), (deepseek, (model, path, layer))):
+        states = []
+        for option in (None, IterativeGPTQConfig(2)):
+            cfg = GPTQConfig(bits=4, iterative=option, device="cpu", offload_to_disk=False)
+            resolved = clone_gptq_config_for_module(cfg, path)
+            result, spec, reports = port._quantize_projection(*args, [x], resolved)
+            assert spec["sym"] == (option is None)
+            assert resolved.sym
+            if option:
+                assert reports[0]["iterative_gptq_diagnostics"]["accepted"][0] > 0
+            states.append(result.state_dict())
+        assert any(not torch.equal(value, states[1][name]) for name, value in states[0].items())

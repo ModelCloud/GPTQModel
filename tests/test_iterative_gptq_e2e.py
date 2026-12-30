@@ -68,6 +68,9 @@ def test_iterative_gptq_save_reload(tiny_model, tmp_path, bits, fmt, mode):
     dest = tmp_path / "refined"
     opt = IterativeGPTQConfig(max_rounds=3, mode=mode)
     model, packed = _run(source, ids, dest, bits, fmt, opt, {projection: {"iterative": None}})
+    diagnostics = model.iterative_gptq_diagnostics["layers"]
+    assert len(diagnostics) == 6 and projection not in diagnostics
+    assert all(entry["tried"] and entry["nf28"]["dense_bytes"] for entry in diagnostics.values())
     assert base.keys() == packed.keys()
     assert all(t.shape == packed[k].shape and t.dtype == packed[k].dtype for k, t in base.items())
     # Seven projections, including the shared int32 group indices.

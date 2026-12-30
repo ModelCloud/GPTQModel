@@ -45,13 +45,22 @@ class PackedRows:
         )
 
 
-def pack_rows(matrix):
+def pack_rows(matrix, stats=None):
     """Keep the dense source until the complete compressed payload is usable."""
+    def record(reason, used=0, stored=None):
+        if stats is not None:
+            for key, value in (
+                (reason, 1), ("escape_groups", used), ("dense_bytes", matrix.nbytes),
+                ("allocated_bytes", matrix.nbytes if stored is None else stored),
+            ):
+                stats[key] = stats.get(key, 0) + value
+
     if (
         matrix.device.type != "cuda" or torch.version.hip is not None
         or matrix.dtype not in (torch.float32, torch.float64) or not matrix.is_contiguous()
         or matrix.ndim != 2 or matrix.size(1) % 128 or not 0 < matrix.numel() < 2**31
     ):
+        record("unsupported")
         return matrix
     from gptqmodel_nfx import format_for
 
@@ -62,7 +71,8 @@ def pack_rows(matrix):
     try:
         # Leave one exponent above the peak when aligning to NFX's even
         # window. Reserve bounded space for exceptional groups of eight.
-        peak = matrix.abs().amax().view(spec.int_dtype)
+        low, high = torch.aminmax(matrix)
+        peak = torch.maximum(low.abs(), high.abs()).view(spec.int_dtype)
         exponent = (peak >> spec.mantissa_bits) & spec.exp_mask
         base = 2 * int(((exponent - 14) // 2).clamp(0, spec.max_exp_base))
         capacity = max(1, matrix.numel() // 8 // (32 if matrix.dtype == torch.float32 else 100))
@@ -70,7 +80,11 @@ def pack_rows(matrix):
         used = int(count)
     except torch.cuda.OutOfMemoryError:
         # The dense matrix is already available. No partial table escapes.
+        record("oom")
         return matrix
     if used > capacity:
+        record("overflow", used)
         return matrix
+    # The logical escape slice retains the entire reserved allocation.
+    record("packed", used, packed.nbytes + escapes.nbytes)
     return PackedRows(packed, escapes[:used], base)

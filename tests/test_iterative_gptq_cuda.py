@@ -108,12 +108,14 @@ def test_native_matches_eager_refinement(ops, monkeypatch, bits, mode):
     assert calls == {"score", "dot"}
     monkeypatch.setattr(gptq_cuda, "iterative_residuals_op", lambda: None)
     monkeypatch.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
-    monkeypatch.setattr(iterative_gptq, "pack_rows", lambda x: x)
+    monkeypatch.setattr(iterative_gptq, "pack_rows", lambda x, stats: x)
     monkeypatch.setattr(iterative_gptq, "_cached_reencode", lambda *args: None)
     monkeypatch.setattr(IterativeGPTQ, "hessian_inverse", iterative_gptq.GPTQ.hessian_inverse)
     eager = solve()
     assert all(torch.equal(a, b) for a, b in zip(native[0], eager[0]))
-    assert native[1:] == eager[1:]
+    assert native[1] == eager[1]
+    for key in ("tried", "accepted"):
+        assert native[2][key] == eager[2][key]
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
@@ -151,7 +153,10 @@ def test_nfx_wire_format_and_indexed_consumers(dtype):
 def test_nfx_escape_overflow_keeps_dense_source(dtype):
     x = torch.ones(8, 128, device="cuda", dtype=dtype)
     x[:, ::8] = 0
-    assert pack_rows(x) is x
+    stats = {}
+    assert pack_rows(x, stats) is x
+    assert stats["overflow"] == 1 and stats["escape_groups"] > 0
+    assert stats["allocated_bytes"] == stats["dense_bytes"] == x.nbytes
 
 
 def test_nfx_guards_and_empty_selection():
@@ -174,8 +179,8 @@ def test_nfx_solver_uses_both_codecs_and_reuses_factor(monkeypatch):
     seen = set()
     cached = iterative_gptq._cached_reencode
 
-    def observe_pack(x):
-        result = pack_rows(x)
+    def observe_pack(x, stats):
+        result = pack_rows(x, stats)
         if isinstance(result, PackedRows):
             seen.add(x.dtype)
         return result
