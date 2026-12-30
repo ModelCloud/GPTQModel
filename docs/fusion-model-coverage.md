@@ -98,21 +98,21 @@ leaves. Multimodal profiles cover only the declared decoder text stack.
 <!-- BEGIN GENERATED: fusion-qualified -->
 | Model type | Definition | Profiles | Observed runtime parents (test evidence) |
 | --- | --- | --- | --- |
-| `afmoe` | `AfMoeQModel` | `qkv` | `AfmoeAttention` |
-| `cohere` | `LlamaQModel` | `qkv`, `gate_up` | `CohereAttention`, `CohereMLP` |
+| `afmoe` | `AfMoeQModel` | `qkv` | `AfmoeAttn` |
+| `cohere` | `LlamaQModel` | `qkv`, `gate_up` | `CohereAttn`, `CohereMLP` |
 | `cohere2` | `LlamaQModel` | `gate_up` | `Cohere2MLP` |
 | `cohere_compass` | `CohereCompassQModel` | `gate_up` | `CohereCompassMLP` |
-| `deepseek_ocr2` | `DeepSeekOCR2QModel` | `qkv` | `LlamaAttention` |
-| `deepseek_vl` | `DeepSeekVLQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
+| `deepseek_ocr2` | `DeepSeekOCR2QModel` | `qkv` | `LlamaAttn` |
+| `deepseek_vl` | `DeepSeekVLQModel` | `qkv`, `gate_up` | `LlamaAttn`, `LlamaMLP` |
 | `diffusion_gemma` | `DiffusionGemmaQModel` | `gate_up` | `Gemma4UnifiedTextMLP` |
-| `dots1` | `Dots1QModel` | `qkv` | `Dots1Attention` |
-| `ernie4_5` | `Ernie4_5QModel` | `qkv`, `gate_up` | `Ernie4_5Attention`, `Ernie4_5MLP` |
-| `ernie4_5_moe` | `Ernie4_5_MoeQModel` | `qkv` | `Ernie4_5_MoeAttention` |
-| `ernie4_5_vl_moe` | `Ernie4_5_VLMoeQModel` | `qkv` | `Ernie4_5_VLMoeTextAttention` |
+| `dots1` | `Dots1QModel` | `qkv` | `Dots1Attn` |
+| `ernie4_5` | `Ernie4_5QModel` | `qkv`, `gate_up` | `Ernie4_5Attn`, `Ernie4_5MLP` |
+| `ernie4_5_moe` | `Ernie4_5_MoeQModel` | `qkv` | `Ernie4_5_MoeAttn` |
+| `ernie4_5_vl_moe` | `Ernie4_5_VLMoeQModel` | `qkv` | `Ernie4_5_VLMoeTextAttn` |
 | `exaone4` | `Exaone4QModel` | `gate_up` | `Exaone4MLP` |
 | `exaone4_5` | `Exaone4_5QModel` | `gate_up` | `Exaone4MLP` |
 | `falcon_h1` | `FalconH1QModel` | `gate_up` | `FalconH1MLP` |
-| `flint` | `FlintQModel` | `qkv` | `FlintAttention` |
+| `flint` | `FlintQModel` | `qkv` | `FlintAttn` |
 | `gemma` | `LlamaQModel` | `gate_up` | `GemmaMLP` |
 | `gemma2` | `Gemma2QModel` | `gate_up` | `Gemma2MLP` |
 | `gemma3` | `Gemma3ForConditionalGenerationGPTQ` | `gate_up` | `Gemma3MLP` |
@@ -127,51 +127,51 @@ leaves. Multimodal profiles cover only the declared decoder text stack.
 | `hrm_text` | `HrmTextQModel` | `gate_up` | `HrmTextMLP` |
 | `hunyuan_v1_dense` | `HunYuanDenseV1QModel` | `gate_up` | `HunYuanDenseV1MLP` |
 | `hunyuan_vl` | `HunYuanVLQModel` | `gate_up` | `HunYuanVLMLP` |
-| `hy_v3` | `HYV3QModel` | `qkv` | `HYV3Attention` |
-| `inkling_mm_model` | `InklingMMQModel` | `qkv` | `InklingAttention` |
-| `internvl` | `InternVLQModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
+| `hy_v3` | `HYV3QModel` | `qkv` | `HYV3Attn` |
+| `inkling_mm_model` | `InklingMMQModel` | `qkv` | `InklingAttn` |
+| `internvl` | `InternVLQModel` | `qkv`, `gate_up` | `Qwen2Attn`, `Qwen2MLP` |
 | `lfm2` | `LFM2QModel` | `gate_up` | `Lfm2MLP` |
 | `lfm2_vl` | `LFM2VLQModel` | `gate_up` | `Lfm2MLP` |
-| `llama` | `LlamaQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
-| `llava` | `LlavaQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
+| `llama` | `LlamaQModel` | `qkv`, `gate_up` | `LlamaAttn`, `LlamaMLP` |
+| `llava` | `LlavaQModel` | `qkv`, `gate_up` | `LlamaAttn`, `LlamaMLP` |
 | `longcat_flash` | `LongCatFlashQModel` | `gate_up` | `LongcatFlashMLP` |
 | `minicpm3` | `MiniCpm3QModel` | `gate_up` | `MiniCPM3MLP` |
-| `minicpmv4_6` | `MiniCPMV4_6QModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
-| `minimax_m3_vl` | `MiniMaxM3VLGPTQ` | `qkv` | `MiniMaxM3VLAttention` |
+| `minicpmv4_6` | `MiniCPMV4_6QModel` | `qkv`, `gate_up` | `Qwen3_5Attn`, `Qwen3_5MLP` |
+| `minimax_m3_vl` | `MiniMaxM3VLGPTQ` | `qkv` | `MiniMaxM3VLAttn` |
 | `ministral3` | `Ministral3GPTQ` | `gate_up` | `Ministral3MLP` |
 | `mistral` | `LlamaQModel` | `gate_up` | `MistralMLP` |
 | `mistral3` | `Mistral3GPTQ` | `gate_up` | `MistralMLP` |
-| `mllama` | `MLlamaQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttention`, `MllamaTextMLP` |
-| `mllama_text_model` | `MLlamaTextQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttention`, `MllamaTextMLP` |
+| `mllama` | `MLlamaQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttn`, `MllamaTextMLP` |
+| `mllama_text_model` | `MLlamaTextQModel` | `qkv`, `gate_up` | `MllamaTextSelfAttn`, `MllamaTextMLP` |
 | `muse_glimmer` | `MuseGlimmerQModel` | `gate_up` | `MuseGlimmerTextMLP` |
 | `olmo` | `LlamaQModel` | `gate_up` | `OlmoMLP` |
-| `olmo2` | `Olmo2QModel` | `qkv`, `gate_up` | `Olmo2Attention`, `Olmo2MLP` |
-| `olmo3` | `Olmo3QModel` | `qkv`, `gate_up` | `Olmo3Attention`, `Olmo3MLP` |
-| `olmo_hybrid` | `OlmoHybridQModel` | `qkv`, `gate_up` | `OlmoHybridAttention`, `OlmoHybridMLP` |
-| `ovis2` | `Ovis2QModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
-| `phimoe` | `PhiMoEGPTQForCausalLM` | `qkv` | `PhimoeAttention` |
-| `qwen2` | `Qwen2QModel` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
+| `olmo2` | `Olmo2QModel` | `qkv`, `gate_up` | `Olmo2Attn`, `Olmo2MLP` |
+| `olmo3` | `Olmo3QModel` | `qkv`, `gate_up` | `Olmo3Attn`, `Olmo3MLP` |
+| `olmo_hybrid` | `OlmoHybridQModel` | `qkv`, `gate_up` | `OlmoHybridAttn`, `OlmoHybridMLP` |
+| `ovis2` | `Ovis2QModel` | `qkv`, `gate_up` | `Qwen2Attn`, `Qwen2MLP` |
+| `phimoe` | `PhiMoEGPTQForCausalLM` | `qkv` | `PhimoeAttn` |
+| `qwen2` | `Qwen2QModel` | `qkv`, `gate_up` | `Qwen2Attn`, `Qwen2MLP` |
 | `qwen2_5_omni` | `Qwen2_5_OmniGPTQ` | `gate_up` | `Qwen2MLP` |
 | `qwen2_5_vl` | `Qwen2_5_VLQModel` | `gate_up` | `Qwen2MLP` |
-| `qwen2_audio` | `Qwen2AudioGPTQ` | `qkv`, `gate_up` | `Qwen2Attention`, `Qwen2MLP` |
-| `qwen2_moe` | `Qwen2MoeQModel` | `qkv` | `Qwen2MoeAttention` |
+| `qwen2_audio` | `Qwen2AudioGPTQ` | `qkv`, `gate_up` | `Qwen2Attn`, `Qwen2MLP` |
+| `qwen2_moe` | `Qwen2MoeQModel` | `qkv` | `Qwen2MoeAttn` |
 | `qwen2_vl` | `Qwen2VLQModel` | `gate_up` | `Qwen2MLP` |
-| `qwen3` | `Qwen3QModel` | `qkv`, `gate_up` | `Qwen3Attention`, `Qwen3MLP` |
-| `qwen3_5` | `Qwen3_5QModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
-| `qwen3_5_moe` | `Qwen3_5_MoeQModel` | `qkv` | `Qwen3_5MoeAttention` |
-| `qwen3_5_moe_text` | `Qwen3_5_MoeTextQModel` | `qkv` | `Qwen3_5MoeAttention` |
-| `qwen3_5_text` | `Qwen3_5TextQModel` | `qkv`, `gate_up` | `Qwen3_5Attention`, `Qwen3_5MLP` |
-| `qwen3_moe` | `Qwen3MoeQModel` | `qkv` | `Qwen3MoeAttention` |
-| `qwen3_next` | `Qwen3NextGPTQ` | `qkv` | `Qwen3NextAttention` |
-| `qwen3_omni_moe` | `Qwen3OmniMoeGPTQ` | `qkv` | `Qwen3VLTextAttention` |
-| `qwen3_vl` | `Qwen3_VLQModel` | `qkv`, `gate_up` | `Qwen3VLTextAttention`, `Qwen3MLP` |
-| `qwen3_vl_moe` | `Qwen3_VL_MoeQModel` | `qkv` | `Qwen3VLTextAttention` |
-| `qwen4_exp` | `Qwen4ExpQModel` | `qkv` | `Qwen4ExpTextAttention` |
-| `qwen4_exp_text` | `Qwen4ExpTextQModel` | `qkv` | `Qwen4ExpTextAttention` |
+| `qwen3` | `Qwen3QModel` | `qkv`, `gate_up` | `Qwen3Attn`, `Qwen3MLP` |
+| `qwen3_5` | `Qwen3_5QModel` | `qkv`, `gate_up` | `Qwen3_5Attn`, `Qwen3_5MLP` |
+| `qwen3_5_moe` | `Qwen3_5_MoeQModel` | `qkv` | `Qwen3_5MoeAttn` |
+| `qwen3_5_moe_text` | `Qwen3_5_MoeTextQModel` | `qkv` | `Qwen3_5MoeAttn` |
+| `qwen3_5_text` | `Qwen3_5TextQModel` | `qkv`, `gate_up` | `Qwen3_5Attn`, `Qwen3_5MLP` |
+| `qwen3_moe` | `Qwen3MoeQModel` | `qkv` | `Qwen3MoeAttn` |
+| `qwen3_next` | `Qwen3NextGPTQ` | `qkv` | `Qwen3NextAttn` |
+| `qwen3_omni_moe` | `Qwen3OmniMoeGPTQ` | `qkv` | `Qwen3VLTextAttn` |
+| `qwen3_vl` | `Qwen3_VLQModel` | `qkv`, `gate_up` | `Qwen3VLTextAttn`, `Qwen3MLP` |
+| `qwen3_vl_moe` | `Qwen3_VL_MoeQModel` | `qkv` | `Qwen3VLTextAttn` |
+| `qwen4_exp` | `Qwen4ExpQModel` | `qkv` | `Qwen4ExpTextAttn` |
+| `qwen4_exp_text` | `Qwen4ExpTextQModel` | `qkv` | `Qwen4ExpTextAttn` |
 | `seed_oss` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
 | `smollm3` | `LlamaQModel` | `gate_up` | `LlamaMLP` |
-| `smolvlm` | `SmolVLMQModel` | `qkv`, `gate_up` | `LlamaAttention`, `LlamaMLP` |
-| `solar_open` | `SolarOpenQModel` | `qkv` | `SolarOpenAttention` |
+| `smolvlm` | `SmolVLMQModel` | `qkv`, `gate_up` | `LlamaAttn`, `LlamaMLP` |
+| `solar_open` | `SolarOpenQModel` | `qkv` | `SolarOpenAttn` |
 | `stablelm` | `LlamaQModel` | `gate_up` | `StableLmMLP` |
 <!-- END GENERATED: fusion-qualified -->
 
