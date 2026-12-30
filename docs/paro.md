@@ -323,6 +323,45 @@ On the unmodified base `9af52cb0e` the five peak/snapshot tests fail and the
 24 parity tests pass; the branch passes all 29. `tests/test_paro.py` still
 passes its existing STE dispatch, launch-count and parity tests.
 
+## Calibration pseudo-quantize and export scratch
+
+The non-STE reference path used by identity export and
+`_ParoOptimLinear._export_runtime_state` previously materialized four
+full-size planes for one pseudo-quantize call and kept the transformed weight
+alive while export built both the inverse-rotated and scaled pseudo-weight
+planes.  On a 4096x14336 FP32 layer the affine call peaked at 675.5 MiB and
+export at 906.5 MiB.
+
+`pseudo_quantize_dequant(use_ste=False)` now mutates one fresh scaled plane in
+place when no operand requires gradients, preserving the out-of-place path for
+autograd.  Export releases the transformed weight after producing the packed
+qparams and quantized plane, detaches `theta` for the inverse rotation, and
+scales the fresh inverse result in place unless an empty rotation schedule
+returned the quantized tensor itself.  The measured peaks drop to 227.5 MiB
+and 458.5 MiB on the same layer, with bitwise-identical output digests.
+
+The diagrams, full before/after table, measurements and regression coverage
+are in
+[Paro calibration pseudo-quantize and export scratch](kernel-scratch-lifecycle.md#paro-calibration-pseudo-quantize-and-export-scratch).
+
+| Contract field | Paro calibration reference and export |
+| --- | --- |
+| Operation | In-place non-STE affine/symmetric pseudo-quantize/dequantize and transformed-domain export of packed qparams, quantized weights and the inverse-rotated pseudo weight |
+| Regimes | FP32/F16/BF16 calibration weights from 4096x4096 through 4096x14336, group sizes 32/64/128 and bits 2/4/8; inference decode/prefill paths untouched |
+| Dispatch domain | In-place non-STE path when `use_ste=False` and no input tensor requires gradients; differentiable calls keep the out-of-place composition; export always releases the transformed plane before the inverse rotation |
+| Layouts | Per-group `(groups, 1)` scale/zero-point and contiguous `(rows, group_size)` weight views; output keeps the weight shape and dtype |
+| Numerics | Bitwise identical to the out-of-place expression for affine and symmetric boundaries, FP16/BF16 casts and the exported runtime contract; no rounding or reduction order changed |
+| Determinism | Fixed elementwise operation order and one pass over the weight; repeated runs are bitwise identical; no atomics |
+| Arch coverage | Measured on SM 8.9 (RTX 4090) with torch 2.15.0+cu132, Triton 3.9.0; CPU parity tests run without CUDA; ROCm and other architectures were not run |
+| Resources | One fresh full-size plane for pseudo quantize; export holds at most the required quantized and pseudo-weight outputs plus one inverse-rotation plane; no persistent scratch or cache |
+| Runtime contract | No host sync or data-dependent branch; no graph-capture or stream behavior change; inference kernels unchanged |
+| Selectability | Selected by `use_ste=False` and `_ParoOptimLinear._export_runtime_state`; no environment switch or config flag added |
+
+The regression tests live in
+[tests/kernels/test_paro_calibration_scratch.py](../tests/kernels/test_paro_calibration_scratch.py).
+On the unmodified base `568add2b6`, the four peak tests fail and the 25
+correctness tests pass; the branch passes all 29.
+
 ## Native dispatch gate
 
 `ParoLinear` advertises `group_size=16` because its CPU, ATen and dense paths

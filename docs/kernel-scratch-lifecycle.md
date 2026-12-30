@@ -7745,6 +7745,99 @@ memory and snapshot tests fail (5 failures: affine forward 192.5 MiB against
 192.0 MiB against 96 MiB, and missing active-snapshot helpers); the 24
 correctness tests pass on both.
 
+## Paro calibration pseudo-quantize and export scratch
+
+Paro's non-STE calibration paths—the reference
+`pseudo_quantize_dequant(use_ste=False)` used by identity export and
+`_ParoOptimLinear._export_runtime_state`—used to materialize several full-weight
+planes.  The affine reference path held the scaled, rounded, shifted, clamped
+and dequantized planes as separate full-size tensors; on a 4096x14336 FP32
+layer that is 675.5 MiB of transient peak.  Export also kept the transformed
+weight live through the inverse rotation and materialized the scaled pseudo
+weight as a second product, peaking at 906.5 MiB for the same layer.
+
+The non-STE reference now computes in one fresh plane when no differentiable
+input requires an autograd graph: it divides, rounds, shifts, clamps and
+multiplies in place, then casts once if the stored dtype differs.  Differentiable
+calls keep the out-of-place expression so gradients and version counters are
+unchanged.  Export releases the transformed plane after the packed qparams and
+quantized plane are produced, detaches the rotation parameter before the
+inverse rotation, and multiplies the fresh inverse-rotation output in place
+when it is distinct from the quantized plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-size calibration planes"]
+        W1["weight plane"] --> P1["scaled plane"]
+        P1 --> Q1["rounded plane"]
+        Q1 --> C1["shifted and clamped plane"]
+        C1 --> D1["dequantized plane"]
+        E1["export: transformed plane"] --> T1["quantized plane"]
+        T1 --> I1["inverse rotation plane"]
+        I1 --> S1["scaled pseudo plane"]
+        E1 -.->|"held through inverse rotation"| S1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: in-place reference and released transform"]
+        W2["weight plane"] --> P2["scaled plane"]
+        P2 --> Q2["round, shift, clamp and multiply in place"]
+        E2["export: transformed plane"] --> T2["quantized plane"]
+        T2 --> R2["release transformed"]
+        R2 --> I2["inverse rotation plane"]
+        I2 --> M2["multiply by runtime scales in place"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Non-STE pseudo quantize | Separate scaled, rounded, shifted/clamped and dequantized full planes | One fresh full plane mutated in place; final cast only for a dtype mismatch |
+| Export transform lifetime | Transformed weight kept alive through the inverse rotation | Transformed weight released after quantization |
+| Export pseudo weight | `inverse_rotation(quantized) * runtime_scales` allocated a second plane | The inverse-rotation result is scaled in place; an aliased empty-schedule result is copied first |
+| Differentiable calls | Out-of-place composition | Unchanged: the in-place path is gated to calls with no grad-requiring operand |
+| Inference paths | Triton GEMM and dense fallbacks | Unchanged; measured decode/prefill digests and peaks match the baseline |
+
+Measured on a shared host with an RTX 4090 (SM 8.9, GPU 0), torch
+`2.15.0+cu132`, Triton 3.9.0, Python 3.14.4, FP32 weights, group size 128,
+4-bit, 10 synchronized CUDA-event iterations after 3 warmups.  No other CUDA
+compute process was visible on GPU 0 when the runs started; the machine itself
+is shared with other agents.  Baseline and candidate ran in separate processes
+with the same script and inputs; peak is the delta of
+`torch.cuda.max_memory_allocated()` around one call including its required
+output, and every digest matched bitwise.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_paro_calibration_scratch.py --device cuda:0 --iters 10 --warmup 3
+```
+
+| Path | Shape | Symmetry | Peak before | Peak after | Saved | Median before | Median after | Digest |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `pseudo_quantize_dequant` | 4096x4096 | affine | 193.0 MiB | 65.0 MiB | 128.0 MiB | 0.878 ms | 0.588 ms | equal |
+| `pseudo_quantize_dequant` | 4096x4096 | symmetric | 128.5 MiB | 64.5 MiB | 64.0 MiB | 0.588 ms | 0.427 ms | equal |
+| `_export_runtime_state` | 4096x4096 | affine | 259.0 MiB | 131.0 MiB | 128.0 MiB | 1.419 ms | 1.039 ms | equal |
+| `pseudo_quantize_dequant` | 4096x14336 | affine | 675.5 MiB | 227.5 MiB | 448.0 MiB | 3.021 ms | 3.011 ms | equal |
+| `pseudo_quantize_dequant` | 4096x14336 | symmetric | 449.8 MiB | 225.8 MiB | 224.0 MiB | 2.019 ms | 2.013 ms | equal |
+| `_export_runtime_state` | 4096x14336 | affine | 906.5 MiB | 458.5 MiB | 448.0 MiB | 5.215 ms | 5.164 ms | equal |
+| `ParoTritonLinear` decode | 1x4096->4096 | — | 0.0 MiB | 0.0 MiB | 0.0 MiB | 0.0554 ms | 0.0543 ms | equal |
+| `ParoTritonLinear` prefill | 2048x4096->4096 | — | 65.0 MiB | 65.0 MiB | 0.0 MiB | 0.4869 ms | 0.4852 ms | equal |
+
+The large 4096x14336 shapes are bandwidth-bound, so latency is within the
+run-to-run noise floor; the 4096x4096 calibration calls also drop latency
+because fewer full-size allocations and copies run.  The regression tests live
+in
+[tests/kernels/test_paro_calibration_scratch.py](../tests/kernels/test_paro_calibration_scratch.py).
+They pin the affine/symmetric peak ceilings, bitwise parity against explicit
+out-of-place formulas at rounding boundaries for group sizes 32/64/128 and
+bits 2/4/8, FP16/BF16 dtype rounding, autograd preservation for
+differentiable calls, and export's distinct pseudo/quantized planes.  On the
+unmodified base commit `568add2b6`, the four peak tests fail (affine pseudo
+193.0 MiB, symmetric pseudo 128.5 MiB, affine export 259.0 MiB and symmetric
+export 257.5 MiB against 96/96/160/160 MiB limits) while the 25 parity and
+autograd tests pass on both.
+
 ## Paro rotation-gradient partials
 
 `rotate_pair_grad` (`gptqmodel_ext/paro/rotation.cu`) sweeps the saved
