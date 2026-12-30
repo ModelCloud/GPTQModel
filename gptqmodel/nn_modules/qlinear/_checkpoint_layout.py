@@ -606,6 +606,63 @@ def spqr_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def duquant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the DuQuant W4A4 transform module."""
+
+    from ...quantization.duquant_codec import (
+        packed_bytes,
+        rotation_shape,
+        validate_activation_bits,
+        validate_bits,
+        validate_block_size,
+    )
+
+    options = module_config.get("options") or {}
+
+    def option(name, default):
+        if name in module_config:
+            return module_config[name]
+        return options.get(name, default)
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    validate_bits(int(module_config["bits"]))
+    validate_activation_bits(int(option("activation_bits", 4)))
+    block_size = validate_block_size(int(option("block_size", 128)))
+    shared_rotation = bool(option("shared_rotation", False))
+    rotation_groups = option("rotation_groups", None)
+    if rotation_groups is None:
+        permutation_rounds = int(option("permutation_rounds", 1))
+        max_steps = int(option("max_rotation_steps", 256))
+        rotation_enabled = max_steps > 0
+        rotation_groups = 2 if rotation_enabled and permutation_rounds else (
+            1 if rotation_enabled else 0
+        )
+    rotation_groups = int(rotation_groups)
+    if rotation_groups not in (0, 1, 2):
+        raise ValueError(f"DuQuant rotation_groups must be 0, 1 or 2, got {rotation_groups!r}.")
+    shape = rotation_shape(
+        in_features,
+        block_size,
+        rotation=rotation_groups > 0,
+        permutation=rotation_groups >= 2,
+        shared_rotation=shared_rotation,
+    )
+    rules = {
+        "dq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features)), (torch.uint8,)
+        ),
+        "dq_delta": TensorRule.fixed((out_features,), (torch.float16,)),
+        "dq_zero": TensorRule.fixed((out_features,), (torch.int16,)),
+        "dq_smooth_scale": TensorRule.fixed((in_features,), (torch.float16,)),
+        "dq_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "dq_rotations": TensorRule.fixed(shape, (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def slim_llm_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the SliM-LLM mixed-width group module."""
 
@@ -886,6 +943,7 @@ __all__ = [
     "cdquant_tensor_rules",
     "kronq_tensor_rules",
     "cptc_tensor_rules",
+    "duquant_tensor_rules",
     "fitq_tensor_rules",
     "gptq_tensor_rules",
     "gptvq_tensor_rules",

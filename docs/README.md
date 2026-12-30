@@ -135,6 +135,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [AffineQuant equivalent affine transformation](affinequant.md)
+- [DuQuant dual rotation and permutation W4A4 quantization](duquant.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)
 - [AAAC adaptive two-codebook quantization](aaac.md)
 - [SpQR two-level affine and sparse outlier quantization](spqr.md)

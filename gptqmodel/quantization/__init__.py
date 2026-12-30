@@ -38,6 +38,7 @@ from .config import (
                      SqueezeLLMConfig,
                      ReCastConfig,
                      AffineQuantConfig,
+                     DuQuantConfig,
                      GPTVQConfig,
                      SpQRConfig,
                      SlimLLMConfig,
@@ -172,4 +173,5 @@ from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM
 from .spqr import SpQR
+from .duquant import DuQuant
 from .slim_llm import SlimLLM
