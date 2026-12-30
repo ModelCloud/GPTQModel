@@ -122,7 +122,7 @@ from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whol
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
 from ._const import DEVICE
 from .ports.native.auto import get_tokenizer_config
-from .ports.runtime import DecisionConfig, TokenizersBackend, is_processor
+from .ports.runtime import DecisionConfig, FeatureExtractionMixin, TokenizersBackend, is_processor
 
 
 log = setup_logger()
@@ -1058,8 +1058,9 @@ def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
     # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
-    if hasattr(owner, "processor") and is_processor(owner.processor):
-        owner.processor.save(save_dir)
+    processor = getattr(owner, "processor", None)
+    if is_processor(processor) or isinstance(processor, FeatureExtractionMixin):
+        processor.save(save_dir)
 
 
 def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:

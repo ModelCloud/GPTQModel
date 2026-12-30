@@ -3,7 +3,7 @@
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..base import BaseQModel
-from ..local import DecoderCheckpointLoader
+from ..local import DecoderCheckpointLoader, LocalModelLoader
 from .moonshine import MoonshineQModel
 
 
@@ -67,7 +67,34 @@ class WhisperConditionalQModel(MoonshineQModel):
     }]
 
 
+class WhisperClassifierQModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class=WhisperDecoderQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForAudioClassification",
+        processor_class="gptqmodel.models.ports.native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
+        checkpoint_key_for_load=canonicalize_checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(canonicalize_checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(canonicalize_checkpoint_key)
+    require_load_processor = True
+    require_load_tokenizer = False
+    modality = []
+    calibration_inputs = "tensor_kwargs"
+    CAPTURE_DERIVE_POSITION_IDS = False
+    calibration_device_modules = ("encoder.conv1", "encoder.conv2", "encoder.embed_positions")
+    lm_head = "classifier"
+    module_tree = ["encoder", "layers", "#", {
+        "self_attn_layer_norm:!": (), "self_attn": ("q:0", "k:0", "v:0", "out:1"),
+        "final_layernorm:!": (), "up": ("up",), "down": ("down",),
+    }]
+
+    def awq_fold_declarations(self, layer):
+        return []
+
+
 def whisper_definition(architectures):
+    if architectures == ["WhisperForAudioClassification"]:
+        return WhisperClassifierQModel
     if architectures == ["WhisperForConditionalGeneration"]:
         return WhisperConditionalQModel
     return WhisperDecoderQModel

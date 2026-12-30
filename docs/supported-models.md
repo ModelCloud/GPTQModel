@@ -299,7 +299,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
 | [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
-| Whisper audio-to-text and standalone decoder | `whisper` |
+| Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
@@ -346,7 +346,7 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
-| Whisper | Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
+| Whisper | Use `WhisperForAudioClassification` for language identification. Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
 | MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
 | Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
@@ -3569,6 +3569,30 @@ decoder block. The acoustic encoder and decoder cross-attention stay in
 floating point. Use one processor batch per calibration row with
 `batch_size=1`. Pass the transcript as `text` when preparing the row or
 provide `decoder_input_ids` alongside the acoustic features.
+
+For language identification, load `sanchit-gandhi/whisper-medium-fleurs-lang-id`.
+Pass 16 kHz mono waveforms to `model.processor` with `return_tensors="pt"`
+and use the resulting `input_features` for calibration and inference. Read
+`model.model(input_features=features).logits` and map the highest scoring
+class through `model.model.config.id2label`. No tokenizer is needed.
+GPTQ and plain AWQ pack six projections per encoder block (144 in this
+release). The convolutions, projector and classifier stay in floating point.
+
+| Selection | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `whisper_definition` sees `WhisperForAudioClassification` | Selected a standalone decoder | Selects the audio encoder and classification head |
+| `_save_tokenizer_and_processor` receives a standalone feature extractor | Skipped preprocessing metadata | Saves the feature settings for offline reload |
+
+```mermaid
+flowchart TD
+    A["whisper_definition(architectures)"] -->|WhisperForAudioClassification| B[WhisperClassifierQModel]
+    A -->|WhisperForConditionalGeneration| C[WhisperConditionalQModel]
+    A -->|Other| D[WhisperDecoderQModel]
+    B --> E["WhisperFeatureExtractor → input_features"]
+    E --> F["encoder.layers → projector → classifier"]
+    E --> G["_save_tokenizer_and_processor"]
+    G --> H["preprocessor_config.json"]
+```
 
 ### Parakeet
 
