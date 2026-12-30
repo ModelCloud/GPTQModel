@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm
+from gptqmodel_torch.norm import pre_norm_residual, scan_precision
 
 from ...runtime import (
     Cache,
@@ -92,6 +93,11 @@ def causal_conv1d_forward(conv1d, hidden_states, cache=None, layer_idx=0, activa
 
 
 def mamba_scan_forward(module, signal, dt, b, c, gate, cache=None):
+    with scan_precision(signal):
+        return _scan_forward(module, signal, dt, b, c, gate, cache)
+
+
+def _scan_forward(module, signal, dt, b, c, gate, cache):
     delta = F.softplus(dt.float() + module.dt_proj.bias.float()[None, :, None])
     spectrum = -module.A_log.float().exp()
     state = cache.get_recurrent_state(module.layer_idx) if cache is not None else None
@@ -159,8 +165,7 @@ class FalconMambaBlock(GradientCheckpointingLayer):
         self.mixer = FalconMambaMixer(config, index)
 
     def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
-        x = self.norm(hidden_states.to(self.norm.weight.dtype))
-        residual = hidden_states.float() if self.residual_in_fp32 else hidden_states
+        x, residual = pre_norm_residual(hidden_states, self.norm, self.residual_in_fp32)
         return residual + self.mixer(x, cache=cache, attention_mask=attention_mask)
 
 

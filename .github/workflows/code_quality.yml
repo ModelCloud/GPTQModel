@@ -34,4 +34,4 @@ jobs:
           python -m pytest --noconftest -q tests/test_transformers_dependency_inventory.py::test_runtime_does_not_import_transformers
 
       - name: Check modeling vocabulary
-        run: python -m pytest --noconftest -q tests/test_modeling_vocabulary.py
+        run: python -m pytest --noconftest -q tests/test_modeling_vocabulary.py tests/test_norm_modeling_contract.py

@@ -182,7 +182,13 @@ __global__ void cutlass_vptq_dequantize_kernel(
   }
 }
 
-template <typename scalar_t, typename weight_t>
+#if defined(GPTQMODEL_VPTQ_SPECIALIZE_BIAS)
+constexpr bool kSpecializeBias = true;
+#else
+constexpr bool kSpecializeBias = false;
+#endif
+
+template <typename scalar_t, typename weight_t, bool MayHaveBias>
 __global__ void cutlass_vptq_linear_kernel(
     const scalar_t* x,
     scalar_t* output,
@@ -253,7 +259,7 @@ __global__ void cutlass_vptq_linear_kernel(
     for (int offset = 16; offset > 0; offset >>= 1)
       total += __shfl_down_sync(0xffffffff, total, offset);
     if (threadIdx.x == 0) {
-      if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
+      if (MayHaveBias && (kSpecializeBias || bias != nullptr)) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
       output[linear] = rounded<scalar_t>(static_cast<float>(total));
     }
   }
@@ -262,7 +268,7 @@ __global__ void cutlass_vptq_linear_kernel(
 // Follow VPTQ's GEMV mapping: one CTA computes a whole output code vector,
 // with each thread traversing input channels and accumulating all components.
 // This decodes each packed index once for the vector instead of once per output.
-template <typename scalar_t, typename weight_t>
+template <typename scalar_t, typename weight_t, bool MayHaveBias>
 __global__ void cutlass_vptq_linear_vec4_kernel(
     const scalar_t* x,
     scalar_t* output,
@@ -373,7 +379,7 @@ __global__ void cutlass_vptq_linear_vec4_kernel(
         total += __shfl_down_sync(0xffffffff, total, offset);
       const int row = first_row + component;
       if (threadIdx.x == 0 && row < out_features) {
-        if (bias != nullptr) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
+        if (MayHaveBias && (kSpecializeBias || bias != nullptr)) total += load_bias<scalar_t>(bias, bias_is_fp32, row);
         output[static_cast<int64_t>(b) * out_features + row] =
             rounded<scalar_t>(static_cast<float>(total));
       }
@@ -414,7 +420,7 @@ void launch_dequantize(
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-template <typename scalar_t, typename weight_t>
+template <typename scalar_t, typename weight_t, bool MayHaveBias>
 void launch_linear(
     const at::Tensor& x, at::Tensor& output, const at::Tensor& indices,
     const at::Tensor& centroids, const c10::optional<at::Tensor>& res_centroids,
@@ -428,12 +434,12 @@ void launch_linear(
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
     int64_t norm_dim) {
-  const bool bias_is_fp32 = bias.has_value() && bias->scalar_type() == at::kFloat;
-  const void* bias_data = bias.has_value() ? bias->const_data_ptr() : nullptr;
+  const bool bias_is_fp32 = MayHaveBias && bias.has_value() && bias->scalar_type() == at::kFloat;
+  const void* bias_data = MayHaveBias && bias.has_value() ? bias->const_data_ptr() : nullptr;
   const bool vectorized = vector_len == 4 && !outlier_indices.has_value();
   if (vectorized) {
     const dim3 blocks((out_features + 3) / 4, batch);
-    cutlass_vptq_linear_vec4_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_vec4_kernel<scalar_t, weight_t, MayHaveBias><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
@@ -447,7 +453,7 @@ void launch_linear(
   } else {
     const int64_t n = batch * out_features;
     const int blocks = static_cast<int>(n);
-    cutlass_vptq_linear_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_kernel<scalar_t, weight_t, MayHaveBias><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       outlier_indices.has_value() ? outlier_indices->data_ptr<int32_t>() : nullptr,
@@ -867,10 +873,23 @@ at::Tensor vptq_linear_cuda(
   const int64_t batch = x.numel() / in_features;
   auto output = at::empty({batch, out_features}, x.options());
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, x.scalar_type(), "vptq_linear", [&] {
-    launch_linear<scalar_t, scalar_t>(x, output, indices, centroids, res_centroids,
-        outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
-        bias, batch, group_size, in_features, out_features, vector_len, outlier_size,
-        outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
+    if (batch == 0) return;
+    // Specialize the output epilogue only. The optional weight_bias belongs
+    // to codebook normalization and remains independent of the output bias.
+    auto launch = [&](auto with_bias) {
+      launch_linear<scalar_t, scalar_t, decltype(with_bias)::value>(
+          x, output, indices, centroids, res_centroids, outlier_indices,
+          outlier_centroids, inverse_perm, weight_scale, weight_bias,
+          bias, batch, group_size, in_features, out_features, vector_len, outlier_size,
+          outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
+    };
+    // NVCC instantiates both kernel variants for a discarded branch in
+    // this non-template dispatch lambda. Keep the extra launch out of
+    // the default translation unit so its device code is never emitted.
+#if defined(GPTQMODEL_VPTQ_SPECIALIZE_BIAS)
+    if (!bias.has_value()) return launch(std::false_type{});
+#endif
+    launch(std::true_type{});
   });
   auto shape = x.sizes().vec();
   shape.back() = out_features;

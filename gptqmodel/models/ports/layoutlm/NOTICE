@@ -1,3 +1,4 @@
 Independent LayoutLM encoder implementation (Xu et al., arXiv:1912.13318).
 Reuses GPT-QModel's bidirectional encoder. Checked against Transformers 5.26
 and microsoft/layoutlm-base-uncased 30e3cdd39c11f09757b0fcf7598533d05052acef.
+Document QA checked against impira/layoutlm-document-qa beed3c4d02d86017ebca5bd0fdf210046b907aa6.

@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
+from gptqmodel_torch.norm import offset_rms, scaled_rms
 
 from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
@@ -45,12 +46,8 @@ class CloverRMSNorm(nn.Module):
         self.offset = offset
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        source = hidden_states.float()
-        normalized = source * torch.rsqrt(
-            source.square().mean(-1, keepdim=True) + self.eps
-        )
-        gain = self.weight.float() + 1.0 if self.offset else self.weight.float()
-        return (normalized * gain).to(hidden_states.dtype)
+        normalize = offset_rms if self.offset else scaled_rms
+        return normalize(hidden_states, self.weight, self.eps)
 
 
 class CloverLinearCacheLayer:

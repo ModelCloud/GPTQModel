@@ -1023,3 +1023,26 @@ def test_sparse_future_region_is_excluded_before_ranking(artifact_dir):
             input_ids=torch.ones_like(positions), position_ids=positions, output_attentions=True, use_cache=False,
         )
     assert not output.attentions[0][..., 0, 1:].any()
+
+
+@torch.inference_mode()
+def test_window_norm_save_reload_replays_fixture(artifact_dir):
+    model = _load_case("window", artifact_dir / "source")
+    target = artifact_dir / "saved"
+    model.save(target, save_original_format=False)
+    loaded = type(model).load(target, dtype=torch.bfloat16, attn_implementation="eager").eval()
+    ids = _inputs("window")["input_ids"]
+    logits = loaded(input_ids=ids, use_cache=False).logits
+    _close_fixture(logits, _expected("window")["logits"], "reloaded logits")
+    for original, restored in zip(model.model.layers, loaded.model.layers, strict=True):
+        weight = restored.post_attn_layernorm.weight
+        assert weight.dtype == original.post_attn_layernorm.weight.dtype
+        assert torch.equal(weight, original.post_attn_layernorm.weight)
+        # Check the reloaded module directly so the logits tolerance cannot hide
+        # rounding before the gain or a changed zero-centered policy.
+        norm = original.post_attn_layernorm
+        x = torch.linspace(-5.3, 4.7, weight.numel(), dtype=torch.bfloat16).reshape(1, 1, -1)
+        values = x.float()
+        gain = 1.0 + norm.weight.float() if norm.zero_centered else norm.weight.float()
+        expected = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + norm.eps) * gain
+        torch.testing.assert_close(restored.post_attn_layernorm(x), expected.to(x.dtype), rtol=0, atol=0)

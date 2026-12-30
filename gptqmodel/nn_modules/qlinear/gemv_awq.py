@@ -20,6 +20,7 @@ from ...utils.backend import BACKEND
 from ...utils.gemv import calculate_zeros_width
 from ...utils.logger import setup_logger
 from ...utils.packing_math import scale_to_storage_dtype
+from ._adapter_output import finish_adapter, finish_awq_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand, fp32_epilogue_context
 
@@ -261,15 +262,9 @@ class AwqGEMVLinear(AWQuantLinear):
                 bias=bias if fused_bias else None,
             )
 
-        if bias is not None and not fused_bias:
-            # ``out`` is the wide kernel result; add the stored bias
-            # in place so only one allocation (the final cast) remains.
-            out.add_(bias)
-        out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
+        out = finish_awq_output(
+            x, out, self.adapter, input_dtype, pending_bias=None if fused_bias else bias,
+        )
         return out.reshape(out_shape)
 
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):
@@ -471,14 +466,7 @@ class AwqGEMVTritonLinear(AwqGEMVLinear):
                 inputs, self.qweight, self.scales, self.qzeros, group_size,
                 output_dtype=output_dtype,
             )
-        if self.bias is not None:
-            # ``out`` is the wide kernel result; add the stored bias
-            # in place so only one allocation (the final cast) remains.
-            out.add_(self.bias)
-        if out.dtype != input_dtype:
-            out = out.to(dtype=input_dtype)
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
+        out = finish_awq_output(x, out, self.adapter, input_dtype, pending_bias=self.bias)
         return out.reshape(out_shape)
 
 
@@ -650,10 +638,7 @@ class AwqGEMVTorchLinear(AwqGEMVLinear):
                         product.add_(bias)
                 output[:, start:stop].copy_(product.to(dtype=input_dtype))
 
-        if self.adapter:
-            output = self.adapter.apply(x=inputs, out=output)
-
-        return output.reshape(out_shape)
+        return finish_adapter(inputs, output, self.adapter).reshape(out_shape)
 
 
 __all__ = [

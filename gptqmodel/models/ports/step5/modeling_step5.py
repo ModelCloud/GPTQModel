@@ -14,6 +14,8 @@ from gptqmodel_torch.model_nodes import (
     describe_text_model,
     inherit_module_node,
 )
+from gptqmodel_torch.nn import rms_norm_with_float32_gain
+from gptqmodel_torch.norm import center_last, normalize_rms
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -250,14 +252,10 @@ class Step5RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.empty(dim))
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.float()
-        normed = values * torch.rsqrt(
-            values.square().mean(dim=-1, keepdim=True) + self.eps
-        )
         gain = self.weight.float()
         if self.zero_centered:
             gain = 1.0 + gain
-        return (normed * gain).to(hidden_states.dtype)
+        return rms_norm_with_float32_gain(hidden_states, gain, self.eps)
 
 
 class Step5LayerNorm(nn.Module):
@@ -268,13 +266,8 @@ class Step5LayerNorm(nn.Module):
         self.bias = nn.Parameter(torch.empty(dim))
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.float()
-        centered = values - values.mean(dim=-1, keepdim=True)
-        normed = centered * torch.rsqrt(
-            centered.square().mean(dim=-1, keepdim=True) + self.eps
-        )
-        out = normed * self.weight.float() + self.bias.float()
-        return out.to(hidden_states.dtype)
+        normalized = normalize_rms(center_last(hidden_states.float()), self.eps)
+        return (normalized * self.weight.float() + self.bias.float()).to(hidden_states.dtype)
 
 
 class Step5RotaryEmbedding(PatternRotaryEmbedding):

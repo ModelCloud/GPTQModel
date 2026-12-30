@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .. import norm as norm_ops
 from .cache import HCARowState, MLARowState
 from ..forward_dtype_lock import ForwardDtypeLockMixin, _check_forward_dtype
 from .ops import (
@@ -165,10 +166,7 @@ class ErnieLayerNorm(nn.Module):
         self.bias = nn.Parameter(torch.empty(width, dtype=dtype))
 
     def forward(self, x):
-        values = x.float()
-        mean = values.mean(-1, keepdim=True)
-        var = (values - mean).square().mean(-1, keepdim=True)
-        return (values - mean) * torch.rsqrt(var + self.eps) * self.weight.float() + self.bias.float()
+        return norm_ops.layer_norm_fp32(x, self.weight, self.bias, self.eps)
 
 
 class ErnieHyperConnection(nn.Module):

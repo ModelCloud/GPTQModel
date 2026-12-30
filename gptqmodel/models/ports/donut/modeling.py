@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Document generation from shifted-window vision features and mBART."""
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -93,8 +95,10 @@ class WindowAttn(nn.Module):
 
 
 class DonutWindowAttn(WindowAttn):
-    def __init__(self, config, width, heads, *, window_size=None):
+    def __init__(self, config, width, heads, *, window_size=None, divide_scaling=False):
         super().__init__(config, width, heads, window_size=window_size)
+        self.divide_scaling = divide_scaling
+        self.scaling_divisor = math.sqrt(self.head_dim)
         self.relative_position_bias = nn.Parameter(torch.zeros((2 * self.window_size - 1)**2, heads))
         self.register_buffer("relative_position_index", self.position_index())
 
@@ -160,8 +164,8 @@ class ShiftedWindowLayer(GradientCheckpointingLayer):
 
 
 class DonutVisionLayer(ShiftedWindowLayer):
-    def __init__(self, config, width, heads, *, shift, drop_path):
-        super().__init__(config, width, heads, shift=shift, drop_path=drop_path)
+    def __init__(self, config, width, heads, *, shift, drop_path, **attn_kwargs):
+        super().__init__(config, width, heads, shift=shift, drop_path=drop_path, **attn_kwargs)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 

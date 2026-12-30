@@ -26,7 +26,8 @@ standalone Llama decoder to show exactly when a shared prefix saves work.
 stores each layer's keys and values in pages. A bounded radix index maps a
 parent page and the next token IDs to an immutable page. Requests on the same
 dispatcher can use those pages without running the model again for the shared
-tokens. Use one dispatcher per immutable model, adapter and cache policy.
+tokens. Use one dispatcher per immutable model and cache policy. Select named
+LoRA registrations explicitly per text request as described below.
 Ordinary `generate()` calls do not share this index.
 
 For example, with four tokens per page, warm the index with
@@ -139,6 +140,14 @@ Call `cache_stats()` on the dispatcher or worker. The immutable snapshot
 counts eligible text admissions (`requests`), requests reusing at least one
 token (`hits`), `hit_rate`, `partial_hits`, `reused_tokens`, `evictions`,
 `prefix_pages`, `prefix_state_bytes` and direct layer calls (`native_calls`).
+`text_forwards` counts completed text model calls, excluding exact prompt
+cache restores. `mixed_adapter_forwards` counts successful single-token
+forwards combining distinct adapter selections. `mixed_adapter_rows` counts
+all rows in those forwards, including unadapted rows. For example, four
+different selections advancing together through three steps add three
+mixed forwards and twelve rows. The counters store no request identifiers
+or adapter names.
+
 A partial hit also counts as a hit. With no admissions the hit rate is zero.
 
 `kv_bytes` counts unique live and indexed KV tensor payloads. Compare it with
@@ -193,6 +202,57 @@ These counts measure scheduler steps, not elapsed time.
 | A repeated prompt still needs a forward pass | The paged text path processes the final prompt token to obtain next-token logits. Some full-prefill decoders have a separate exact-prompt cache. |
 | Memory exceeds the prefix budget | `max_prefix_pages` limits reusable pages. Active request state and temporary attention tensors also occupy memory. Set it to zero to disable prefix reuse. |
 | A duplicate ID raises an error | Give each live request its own ID. Finish the request or call `dispatch.cancel(request_id)` before reusing it. |
+
+## Named LoRA adapters for text
+
+[Register named LoRA projections](projection-execution.md) after device placement
+and before starting the dispatcher. Pass a name to each text request using
+`dispatch.submit("a", ids, adapters="finance", max_new_tokens=32)` or
+`batcher.submit(ids, adapters="finance", max_new_tokens=32)`. Omitting the name
+selects the base model even inside an eager adapter scope.
+
+To combine updates, pass `adapters={"finance": 0.75, "coding": 0.25}` to
+`generate` or either submission API. For an eager scope, use
+`model.adapters.use({"finance": 0.75, "coding": 0.25})`. Each coefficient
+multiplies that adapter’s PEFT-scaled update on the projections it targets.
+The base projection and bias contribute once. Names are sorted before
+accumulation. Weights may be negative and are used without normalization.
+Use a nonempty mapping and finite weights within the FP32 range. Zero-weight entries still
+require a registered name. An all-zero mapping selects the base model.
+
+The scheduler resolves all names when the caller submits the request. The
+ordered registration identities and coefficients determine which mixtures
+can share prefix pages and execute together. Changing any contributing weight
+or replacing a contributing registration creates a fresh namespace. By default, requests
+with different registrations run in separate forward calls. Requests with the
+same registration can batch when their model and cache layouts permit it.
+The shared page budget applies across all registrations. Each has its own
+radix root and exact prefill keys. Unloading a name leaves queued and active
+requests on their original weights. Reusing that name starts a cold cache
+namespace. Cached pages keep only the registration identity and release their
+slots through normal eviction.
+
+Named selection supports resident text decoders. Encoder inputs, private
+processor inputs and specialized speech and diffusion workers are unsupported.
+Keep model topology, dtype and device placement fixed while serving.
+
+### Share a forward across different LoRA selections
+
+Use `model.continuous_dispatch(group_adapters=True)` or
+`model.continuous_batcher(group_adapters=True)` to let compatible requests
+share a single base forward. This opt-in path supports native dense Gemma, Llama, Mistral,
+Qwen2 and Qwen3 causal decoders in evaluation mode. Every selected adapter
+must target ordinary `TorchLinear` or `AwqTorchLinear` attention or MLP
+projections that preserve row order. A one-token
+step then runs each base projection once for the batch and adds each low-rank
+update to its own rows. This also works with weighted selections and base rows.
+
+Each selection keeps its own cache namespace. MoE and multimodal variants,
+other models, shared or custom projections, replay and full-prompt execution
+retain separate registration
+groups or their private execution path. Hardware and batch shape affect
+whether grouping improves throughput. Compare both settings with your request
+distribution before enabling it in production.
 
 ## Conditioned inputs
 

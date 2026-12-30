@@ -35,6 +35,7 @@ still JIT and still ships no binary.
 | `solve` | `solve.py` | Delegates to the fused `solve_ex` kernel on the `n == 64` envelope |
 | `pinv` | `pinv.py` | FP32 MPS, measured shapes in `SUPPORTED_SHAPES`, min side 64, max side 512 |
 | `eigh` | `eigh.py` | Opted out (`eigh_supported` is always `False`) |
+| `fp64_cholesky` | `fp64_cholesky.py` | host FP64 square, `n >= 2048` |
 
 ## Measured speedups
 

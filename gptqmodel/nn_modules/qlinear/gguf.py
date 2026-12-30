@@ -34,6 +34,7 @@ from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization
 from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import _torch_right_shift
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     fp32_bias_operand,
@@ -2937,10 +2938,7 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             if output.dtype != x_flat.dtype:
                 output = output.to(dtype=x_flat.dtype)
 
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 __all__ = ["GGUFTorchLinear"]

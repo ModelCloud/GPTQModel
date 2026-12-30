@@ -17,6 +17,7 @@ from ...utils.cpu_features import avx512_bf16_error, has_avx512_bf16
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
 from . import AWQuantLinear, detach_cpu_operand
+from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
 from ._fused_train_state import (
@@ -536,10 +537,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 out = matmul_fp32_reduce(x_flat, weight, self.bias).reshape(out_shape)
             else:
                 out = cpu_matmul_preserve_dtype(x_flat, weight).reshape(out_shape)
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["TorchCpuAvx512AwqLinear"]

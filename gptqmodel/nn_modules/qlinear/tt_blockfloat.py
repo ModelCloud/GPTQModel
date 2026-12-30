@@ -37,6 +37,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
 
@@ -44,6 +45,11 @@ from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
 #: Values per shared exponent. The hardware format fixes this; a checkpoint
 #: whose block size differs cannot be fed to a device kernel unchanged.
 BLOCKFLOAT_BLOCK = 16
+
+#: Upper bound for the dense fallback's decoded weight tile.  Output rows are
+#: independent, so the dense linear decodes and multiplies one row tile at a
+#: time instead of holding the whole expanded weight beside the activation.
+_DENSE_LINEAR_SCRATCH_BUDGET_BYTES = 32 * 1024 * 1024
 
 
 def packed_code_bytes(numel: int, bits: int) -> int:
@@ -64,10 +70,7 @@ def packed_code_bytes(numel: int, bits: int) -> int:
         return (numel + 1) // 2
     if bits == 8:
         return numel
-    raise ValueError(
-        f"no Tenstorrent block-float format at {bits!r} bits; "
-        "supported widths are 2, 4 and 8"
-    )
+    raise ValueError(f"no Tenstorrent block-float format at {bits!r} bits; supported widths are 2, 4 and 8")
 
 
 #: Axes a block of 16 shared-exponent values may run along. ``"in"`` stores
@@ -86,17 +89,13 @@ def stored_shape(out_features: int, in_features: int, block_axis: str = "in"):
     return (out_features, in_features) if block_axis == "in" else (in_features, out_features)
 
 
-def _buffer_shape(
-    out_features: int, in_features: int, bits: int, block: int, block_axis: str = "in"
-):
+def _buffer_shape(out_features: int, in_features: int, bits: int, block: int, block_axis: str = "in"):
     """Shapes the three storage buffers must have for this geometry."""
 
     rows, cols = stored_shape(out_features, in_features, block_axis)
     if cols % block:
         axis = "in_features" if block_axis == "in" else "out_features"
-        raise ValueError(
-            f"{axis}={cols} must be a multiple of the block size {block}"
-        )
+        raise ValueError(f"{axis}={cols} must be a multiple of the block size {block}")
     return (
         torch.Size([packed_code_bytes(out_features * in_features, bits)]),
         torch.Size([rows, cols // block]),
@@ -107,12 +106,15 @@ class _BlockfloatStorage(nn.Module):
     """Codes plus exponents, with a dense view computed only when needed."""
 
     def _init_storage(
-        self, out_features: int, in_features: int, bits: int, block: int,
-        block_axis: str = "in", checkpoint_payload: Optional[dict] = None,
+        self,
+        out_features: int,
+        in_features: int,
+        bits: int,
+        block: int,
+        block_axis: str = "in",
+        checkpoint_payload: Optional[dict] = None,
     ):
-        codes_shape, exponents_shape = _buffer_shape(
-            out_features, in_features, bits, block, block_axis
-        )
+        codes_shape, exponents_shape = _buffer_shape(out_features, in_features, bits, block, block_axis)
         self.block_axis = block_axis
         checkpoint_payload = checkpoint_payload or {}
 
@@ -136,9 +138,7 @@ class _BlockfloatStorage(nn.Module):
         register_storage("exponents", exponents_shape, torch.int8)
         # The stored matrix is [out, in] for input-axis blocks and
         # [in, out] for output-axis blocks.
-        register_storage(
-            "code_shape", (2,), torch.int64, stored_shape(out_features, in_features, block_axis)
-        )
+        register_storage("code_shape", (2,), torch.int64, stored_shape(out_features, in_features, block_axis))
         # ``_kernel_linear`` reads the cuBLAS execution policy off this storage
         # owner. A ``BaseQuantLinear`` subclass has already resolved its own
         # policy before storage is initialised; an embedding table is a plain
@@ -207,13 +207,9 @@ class _BlockfloatStorage(nn.Module):
         if self.hip_dispatch(self.codes):
             # The HIP kernel expands the packed stream directly, so the host
             # never materialises the unpacked uint8 code matrix.
-            return tt_blockfloat_hip.dequantize(
-                self.codes, self.exponents, self.bits, shape, dtype
-            )
+            return tt_blockfloat_hip.dequantize(self.codes, self.exponents, self.bits, shape, dtype)
         codes = _unpack_codes(self.codes, self.bits, shape)
-        weight = recompose_blockfloat(
-            codes, self.exponents, bits=self.bits, block=self.block
-        )
+        weight = recompose_blockfloat(codes, self.exponents, bits=self.bits, block=self.block)
         if getattr(self, "block_axis", "in") == "out":
             weight = weight.T.contiguous()
         return weight.to(dtype)
@@ -229,7 +225,10 @@ class _BlockfloatStorage(nn.Module):
         if codes.dtype != torch.uint8:
             codes = codes.to(torch.int64)
         expected_codes, expected_exponents = _buffer_shape(
-            self.out_features, self.in_features, self.bits, self.block,
+            self.out_features,
+            self.in_features,
+            self.bits,
+            self.block,
             getattr(self, "block_axis", "in"),
         )
         if tuple(exponents.shape) != tuple(expected_exponents):
@@ -251,20 +250,20 @@ class _BlockfloatStorage(nn.Module):
         self.codes = packed
         self.exponents = exponents.to(torch.int8).contiguous()
 
-    def set_packed_state(
-        self, packed_codes: torch.Tensor, exponents: torch.Tensor
-    ) -> None:
+    def set_packed_state(self, packed_codes: torch.Tensor, exponents: torch.Tensor) -> None:
         """Install codes that are already packed at the storage density."""
 
         expected_codes, expected_exponents = _buffer_shape(
-            self.out_features, self.in_features, self.bits, self.block,
+            self.out_features,
+            self.in_features,
+            self.bits,
+            self.block,
             getattr(self, "block_axis", "in"),
         )
         packed_codes = packed_codes.to(torch.uint8).contiguous()
         if tuple(packed_codes.shape) != tuple(expected_codes):
             raise ValueError(
-                f"{self.name}: packed code shape {tuple(packed_codes.shape)} "
-                f"does not match {tuple(expected_codes)}"
+                f"{self.name}: packed code shape {tuple(packed_codes.shape)} does not match {tuple(expected_codes)}"
             )
         if tuple(exponents.shape) != tuple(expected_exponents):
             raise ValueError(
@@ -284,19 +283,79 @@ class _BlockfloatStorage(nn.Module):
 
         return self.dequantize()
 
+    def _dequantize_rows(self, start: int, stop: int, dtype: torch.dtype) -> torch.Tensor:
+        """Decode ``[start, stop)`` output rows without expanding the layer.
+
+        ``start``/``stop`` are output-row indices in the logical
+        ``[out_features, in_features]`` orientation.  Input-axis storage is
+        byte-aligned per row for every supported width; output-axis storage is
+        sliced on ``block`` boundaries so the packed exponent fields stay
+        whole.
+        """
+
+        from ...utils.tt_blockfloat_quant import _unpack_codes, recompose_blockfloat
+
+        rows = stop - start
+        if getattr(self, "block_axis", "in") == "out":
+            if start % self.block or stop % self.block:
+                raise ValueError("out-axis weight slices must align to the block size")
+            bytes_per_row = self.out_features * self.bits // 8
+            packed = self.codes.reshape(self.in_features, bytes_per_row)[
+                :, start * self.bits // 8 : stop * self.bits // 8
+            ]
+            codes = _unpack_codes(packed, self.bits, (self.in_features, rows))
+            exponents = self.exponents[:, start // self.block : stop // self.block]
+            weight = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block).T.contiguous()
+            return weight.to(dtype)
+
+        bytes_per_row = self.in_features * self.bits // 8
+        packed = self.codes.reshape(self.out_features, bytes_per_row)[start:stop]
+        codes = _unpack_codes(packed, self.bits, (rows, self.in_features))
+        exponents = self.exponents[start:stop]
+        weight = recompose_blockfloat(codes, exponents, bits=self.bits, block=self.block)
+        return weight.to(dtype)
+
+    def _weight_tile_rows(self, dtype: torch.dtype) -> int:
+        """Output rows whose decoded weight fits the dense fallback budget."""
+
+        row_bytes = self.in_features * dtype.itemsize
+        budget_rows = max(1, _DENSE_LINEAR_SCRATCH_BUDGET_BYTES // max(1, row_bytes))
+        # Align to the shared-exponent block so output-axis slicing can keep
+        # the packed exponent fields whole; cap at a few thousand rows so
+        # CPU BLAS keeps a large enough tile to stay efficient.
+        block = self.block
+        aligned = (budget_rows // block) * block if budget_rows >= block else budget_rows
+        if getattr(self, "block_axis", "in") == "out":
+            aligned = max(block, aligned)
+        return max(1, min(aligned, self.out_features))
+
     def _dense_linear(
-        self, x: torch.Tensor, bias: Optional[torch.Tensor] = None,
+        self,
+        x: torch.Tensor,
+        bias: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Decode only for this call and defer rounding until after bias."""
         dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
-        weight = self.dequantize(dtype=dtype)
-        operand = x.to(dtype)
+        out_dtype = x.dtype
+        shape = x.shape
+        flat_x = x.reshape(-1, shape[-1])
+        operand = flat_x.to(dtype)
         compute_bias = None if bias is None else bias.to(dtype)
+        out = torch.empty((flat_x.shape[0], self.out_features), dtype=out_dtype, device=x.device)
+        tile_rows = self._weight_tile_rows(dtype)
         with fp32_epilogue_context(x.device.type):
-            out = F.linear(operand, weight, compute_bias)
-            if x.device.type != "cpu" or dtype != torch.float32:
-                return out
-            return recover_nonfinite_cpu_linear(out, operand, weight, compute_bias)
+            for start in range(0, self.out_features, tile_rows):
+                stop = min(start + tile_rows, self.out_features)
+                weight = self._dequantize_rows(start, stop, dtype)
+                tile_bias = None if compute_bias is None else compute_bias[start:stop]
+                tile_out = F.linear(operand, weight, tile_bias)
+                if x.device.type == "cpu" and dtype == torch.float32:
+                    tile_out = recover_nonfinite_cpu_linear(tile_out, operand, weight, tile_bias)
+                out[:, start:stop] = tile_out.to(out_dtype)
+                # Release the tile before decoding the next one; otherwise the
+                # previous weight stays bound while the next is constructed.
+                del weight, tile_out, tile_bias
+        return out.reshape(*shape[:-1], self.out_features)
 
     def _kernel_linear(self, x: torch.Tensor, bias: Optional[torch.Tensor] = None):
         """Run the block-float GEMM on this device, or return ``None``.
@@ -344,7 +403,11 @@ class _BlockfloatStorage(nn.Module):
         shape = x.shape
         flat = x.reshape(-1, shape[-1])
         out = bf_cuda.linear(
-            flat, self.codes, self.exponents, self.bits, bias,
+            flat,
+            self.codes,
+            self.exponents,
+            self.bits,
+            bias,
             cublas=self.kernel.blockfloat_cublas,
         )
         return out.reshape(*shape[:-1], out.shape[-1])
@@ -438,11 +501,11 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             resolved_bias_dtype = (
                 bias_dtype
                 if isinstance(bias_dtype, torch.dtype)
-                else dtype if isinstance(dtype, torch.dtype) else torch.float16
+                else dtype
+                if isinstance(dtype, torch.dtype)
+                else torch.float16
             )
-            self.register_buffer(
-                "bias", torch.zeros(out_features, dtype=resolved_bias_dtype)
-            )
+            self.register_buffer("bias", torch.zeros(out_features, dtype=resolved_bias_dtype))
         else:
             self.bias = None
 
@@ -454,18 +517,14 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
 
         weight = linear.weight.detach().to(torch.float32)
         if self.block_axis == "out":
-            self.load_codes_from(
-                quantize_blockfloat(weight.T.contiguous(), self.bits, block=self.block)[0].T
-            )
+            self.load_codes_from(quantize_blockfloat(weight.T.contiguous(), self.bits, block=self.block)[0].T)
         elif self.hip_dispatch(weight):
             # Quantise on the GPU: the exponent search and packing stay on the
             # device instead of round-tripping a dense fp32 copy through torch.
             codes, exponents = tt_blockfloat_hip.quantize(weight, self.bits)
             self.set_packed_state(codes, exponents)
         else:
-            self.load_codes_from(
-                quantize_blockfloat(weight, self.bits, block=self.block)[0]
-            )
+            self.load_codes_from(quantize_blockfloat(weight, self.bits, block=self.block)[0])
         if getattr(linear, "bias", None) is not None:
             # Preserve the source dtype exactly: this buffer is dense state,
             # not a quantized payload, so there is nothing to gain by narrowing.
@@ -500,9 +559,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             out = self._dense_linear(x, bias)
 
         out = out.to(out_dtype)
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):
@@ -831,8 +888,7 @@ def swap_blockfloat_modules(
         checkpoint_payload = None
         if checkpoint_state is not None:
             checkpoint_payload = {
-                name: checkpoint_state.get(f"{prefix}.{name}")
-                for name in ("codes", "exponents", "code_shape")
+                name: checkpoint_state.get(f"{prefix}.{name}") for name in ("codes", "exponents", "code_shape")
             }
 
         if isinstance(module, nn.Embedding):

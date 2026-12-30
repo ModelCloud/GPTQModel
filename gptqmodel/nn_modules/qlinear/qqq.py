@@ -23,6 +23,7 @@ from ...utils.logger import setup_logger
 from ...utils.qqq import qqq_gemm, qqq_runtime_available, qqq_runtime_error
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, scaled_accumulation
 from ._runtime_cache import tensor_cache_key
@@ -977,10 +978,7 @@ class QQQLinear(GroupedQuantLinear):
         # TODO: check if we should reshape at end
         D = D.reshape(out_shape)
 
-        if self.adapter:
-            D = self.adapter.apply(x=A, out=D)
-
-        return D.to(dtype=A_dtype)
+        return finish_adapter(A, D, self.adapter, output_dtype=A_dtype)
 
 
 class _GPUPackedWeight(NamedTuple):
@@ -1878,9 +1876,7 @@ class QQQTorchLinear(QQQLinear):
         quant_A, s1 = self.dynamic_quant(A_flat)
         if self._can_use_gpu_qqq_gemm(A_flat, quant_A, s1):
             D = self._gpu_qqq_forward(quant_A, s1, A_dtype).reshape(out_shape)
-            if self.adapter:
-                D = self.adapter.apply(x=A_flat, out=D)
-            return D
+            return finish_adapter(A_flat, D, self.adapter)
 
         packed_result = self._packed_cpu_matmul(quant_A)
         if packed_result is not None:
@@ -1919,10 +1915,7 @@ class QQQTorchLinear(QQQLinear):
             accum = accum + self.bias.to(device=accum.device, dtype=accum.dtype)
         D = accum.to(dtype=A_dtype).reshape(out_shape)
 
-        if self.adapter:
-            D = self.adapter.apply(x=A_flat, out=D)
-
-        return D
+        return finish_adapter(A_flat, D, self.adapter)
 
 
 __all__ = ["QQQLinear", "QQQTorchLinear"]

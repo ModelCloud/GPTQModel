@@ -13,6 +13,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._g_idx import validate_g_idx_bounds
 from .torch import TorchLinear
@@ -199,7 +200,7 @@ class TritonV2Linear(TorchLinear):
         ).reshape(out_shape)
 
         if self.adapter:
-            out = self.adapter.apply(x=x2.reshape(x.shape), out=out)
+            out = finish_adapter(x2.reshape(x.shape), out, self.adapter)
 
         return out.to(dtype=x.dtype)
 

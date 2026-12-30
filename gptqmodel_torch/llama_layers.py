@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Llama feed-forward and normalization layers for dense and packed projections."""
 
-import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .nn import rms_norm, rms_norm_with_float32_gain
+from .norm import GainOrder, RMSNorm
 
 
 def clamped_glu(gate, up, activation, limit):
@@ -18,32 +17,12 @@ def swiglu_oai(gate, up, alpha, limit):
     return (gate * (alpha * gate).sigmoid()) * (up.clamp(-limit, limit) + 1)
 
 
-class LlamaRMSNorm(nn.Module):
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        return self.weight * rms_norm(hidden_states, self.variance_epsilon)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+class LlamaRMSNorm(RMSNorm):
+    gain_order = GainOrder.ROUND_BEFORE_GAIN
 
 
-class Float32GainRMSNorm(nn.Module):
-    """Apply the learned gain in float32 before restoring the activation dtype."""
-
-    def __init__(self, hidden_size, eps=1e-6):
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(hidden_size))
-        self.variance_epsilon = eps
-
-    def forward(self, hidden_states):
-        return rms_norm_with_float32_gain(hidden_states, self.weight, self.variance_epsilon)
-
-    def extra_repr(self):
-        return f"{tuple(self.weight.shape)}, eps={self.variance_epsilon}"
+class Float32GainRMSNorm(RMSNorm):
+    gain_order = GainOrder.ROUND_AFTER_GAIN
 
 
 def gate_up_product(gate, up, *, post_activation_limit=None):

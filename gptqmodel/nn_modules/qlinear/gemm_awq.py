@@ -34,6 +34,7 @@ from ...utils.host import to_cpu
 from ...utils.kernel import resolve_kernel_config
 from ...utils.packing_math import scale_to_storage_dtype
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_awq_output
 from ._checkpoint_layout import awq_gemm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
@@ -901,12 +902,7 @@ class AwqGEMMLinear(AWQuantLinear):
                     self.kernel,
                 )
 
-        if out.dtype != input_dtype:
-            out = out.to(dtype=input_dtype)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
+        out = finish_awq_output(x, out, self.adapter, input_dtype)
         return out.reshape(out_shape)
 
     def pack(self, linear: nn.Module, scales: torch.Tensor, zeros: torch.Tensor, g_idx: torch.Tensor=None):

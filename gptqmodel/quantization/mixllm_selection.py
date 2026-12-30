@@ -15,6 +15,7 @@ from ..utils.torch import as_torch_device, tf32_high_precision_guard
 
 
 log = setup_logger()
+_SCORE_CHUNK_ELEMENTS = 1 << 20
 
 
 class MixLLMGradientError(ValueError):
@@ -68,9 +69,7 @@ def select_high_rows(scores: Dict[str, torch.Tensor], total_rows: int) -> Dict[s
         raise MixLLMGradientError("MixLLM total high-row count must be non-negative.")
     flat = torch.cat([scores[name].to(torch.float64) for name in names]) if names else torch.empty(0)
     if total_rows > flat.numel():
-        raise MixLLMGradientError(
-            f"MixLLM requested {total_rows} high rows but only {flat.numel()} rows exist."
-        )
+        raise MixLLMGradientError(f"MixLLM requested {total_rows} high rows but only {flat.numel()} rows exist.")
     selected = {name: [] for name in names}
     if total_rows == 0 or not names:
         return selected
@@ -116,11 +115,7 @@ def collect_mixllm_scores(
     if not projections:
         raise MixLLMGradientError("MixLLM salience collection requires at least one projection.")
     device = as_torch_device(device)
-    excluded = (
-        tuple(int(token_id) for token_id in exclude_token_ids)
-        if exclude_token_ids is not None
-        else ()
-    )
+    excluded = tuple(int(token_id) for token_id in exclude_token_ids) if exclude_token_ids is not None else ()
     excluded_set = set(excluded)
 
     parameters = list(model.parameters())
@@ -144,9 +139,7 @@ def collect_mixllm_scores(
                 weight = module.weight.detach()
                 delta = low_delta_fn(weight)
                 if tuple(delta.shape) != tuple(weight.shape):
-                    raise MixLLMGradientError(
-                        f"MixLLM delta shape mismatch for `{name}`."
-                    )
+                    raise MixLLMGradientError(f"MixLLM delta shape mismatch for `{name}`.")
                 deltas[name] = delta.to(device="cpu", dtype=torch.float64)
 
         def make_hook(name: str):
@@ -176,7 +169,12 @@ def collect_mixllm_scores(
             )
         )
 
-        with torch.inference_mode(False), torch.enable_grad(), torch.autocast(device_type=device.type, enabled=False), tf32_high_precision_guard():
+        with (
+            torch.inference_mode(False),
+            torch.enable_grad(),
+            torch.autocast(device_type=device.type, enabled=False),
+            tf32_high_precision_guard(),
+        ):
             for batch in batches:
                 ids = torch.as_tensor(batch["input_ids"], dtype=torch.long)
                 mask = batch.get("attention_mask")
@@ -223,11 +221,18 @@ def collect_mixllm_scores(
                             if output_gradient is None:
                                 continue
                             x = input_tensor.reshape(-1, input_tensor.shape[-1]).to(torch.float64)
-                            g = output_gradient.reshape(-1, output_gradient.shape[-1]).to(torch.float64)
-                            weight_grad = g.transpose(0, 1) @ x
-                            delta = deltas[name].to(device=device)
-                            u = (weight_grad * delta).sum(dim=1)
-                            u_total = u if u_total is None else u_total.add_(u)
+                            g = output_gradient.reshape(-1, output_gradient.shape[-1])
+                            rows = int(g.shape[-1])
+                            if u_total is None:
+                                u_total = torch.zeros(rows, dtype=torch.float64, device=device)
+                            chunk_rows = max(1, _SCORE_CHUNK_ELEMENTS // max(1, int(x.shape[-1])))
+                            delta = deltas[name]
+                            for start in range(0, rows, chunk_rows):
+                                stop = min(start + chunk_rows, rows)
+                                weight_grad = g[:, start:stop].to(torch.float64).transpose(0, 1) @ x
+                                delta_chunk = delta[start:stop].to(device=device)
+                                u_total[start:stop].add_((weight_grad * delta_chunk).sum(dim=1))
+                                del weight_grad, delta_chunk
                         if u_total is not None:
                             score = (u_total + 0.5 * u_total.square()).abs()
                             scores[name].add_(score.cpu())
@@ -241,9 +246,7 @@ def collect_mixllm_scores(
             raise MixLLMGradientError("MixLLM salience calibration requires at least one sequence.")
         for name, total in scores.items():
             if name not in observed:
-                raise MixLLMGradientError(
-                    f"MixLLM salience for `{name}` was never observed during calibration."
-                )
+                raise MixLLMGradientError(f"MixLLM salience for `{name}` was never observed during calibration.")
             score = total.div_(sequences).float()
             if not bool(torch.isfinite(score).all()):
                 raise MixLLMGradientError(f"MixLLM salience for `{name}` is non-finite.")

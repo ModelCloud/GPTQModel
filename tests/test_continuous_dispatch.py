@@ -154,6 +154,8 @@ def test_exact_text_prefill_reuses_logits_and_recurrent_state_with_an_independen
         dispatch.submit(label, prompt, max_new_tokens=2)
     assert dispatch.step() == [("first", 6, False), ("same", 6, False), ("different", 5, False)]
     assert calls == [[1, 2, 3], [4, 5, 6]]
+    assert dispatch.cache_stats().text_forwards == len(calls) == 2
+    assert dispatch.cache_stats().mixed_adapter_forwards == 0
     assert list(dispatch._exact_prefix.entries) == [(4, 5, 6)]
     assert dispatch.step() == [("first", 2, True), ("same", 2, True), ("different", 0, True)]
 

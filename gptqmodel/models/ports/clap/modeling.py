@@ -69,20 +69,40 @@ class FusedPatchEmbedding(DonutPatchEmbedding):
         return self.norm(grid.flatten(2).transpose(1, 2)), *grid.shape[-2:]
 
 
+class ClapAudioEncoder(SwinEncoder):
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
+
+    def _stage_kwargs(self, config, index):
+        return {"divide_scaling": True}
+
+
+class ClapTextModel(RobertaModel):
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
+
+
 class ClapModel(TypedModelBase):
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     config_class = ClapConfig
     main_input_name = "input_features"
     input_modalities = ("audio", "text")
 
     def __init__(self, config):
         super().__init__(config)
-        self.encoder = SwinEncoder(config.audio_config)
+        self.encoder = ClapAudioEncoder(config.audio_config)
         if config.audio_config.enable_fusion:
             self.encoder.patch_embedding = FusedPatchEmbedding(config.audio_config)
         self.final_layernorm = nn.LayerNorm(config.audio_config.hidden_size, eps=config.audio_config.layer_norm_eps)
         self.batch_norm = nn.BatchNorm2d(64)
-        self.text_model = RobertaModel(config.text_config)
+        self.text_model = ClapTextModel(config.text_config)
         self.audio_projection = Projection(config.audio_config.hidden_size, config.projection_dim)
         self.text_projection = Projection(config.text_config.hidden_size, config.projection_dim)
         self.logit_scale_a = nn.Parameter(torch.zeros(()))

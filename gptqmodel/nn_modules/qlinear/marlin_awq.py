@@ -41,6 +41,7 @@ from ...utils.marlin import (
 )
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     linear_wide_bias,
@@ -55,7 +56,33 @@ log = setup_logger()
 
 _AWQ_MARLIN_MIN_CAPABILITY = (8, 0)
 _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES = 64 * 1024 * 1024
+_AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES = 128 * 1024 * 1024
 _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+_AWQ_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS = 32
+
+
+def _awq_marlin_fallback_tile_budget(
+    in_features: int,
+    out_features: int,
+    rows: int,
+    family: str,
+) -> Optional[int]:
+    """Return the FP32 weight-tile budget in bytes, or ``None`` for the full path.
+
+    Ada keeps its original ``rows <= 64`` 32 MiB tile for every weight size.
+    Blackwell ``rows <= 32`` uses a 64 MiB tile only for a full FP32 weight of
+    at least 128 MiB; larger batches and other families keep the legacy
+    full-weight path where the measured tiled path regressed.
+    """
+
+    if family == "ada" and rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS:
+        return _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES
+    if family != "blackwell" or rows > _AWQ_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS:
+        return None
+    if in_features * out_features * 4 < _AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES:
+        return None
+    return _AWQ_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES
 
 
 def _awq_marlin_fallback_tile_width(
@@ -63,15 +90,12 @@ def _awq_marlin_fallback_tile_width(
     out_features: int,
     pack_factor: int,
     element_bytes: int = 4,
+    tile_bytes: int = _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES,
 ) -> int:
     if out_features % pack_factor:
         return out_features
-    budget_columns = _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
-        1, in_features * element_bytes
-    )
-    tile_width = max(
-        pack_factor, (budget_columns // pack_factor) * pack_factor
-    )
+    budget_columns = tile_bytes // max(1, in_features * element_bytes)
+    tile_width = max(pack_factor, (budget_columns // pack_factor) * pack_factor)
     return min(out_features, tile_width)
 
 
@@ -459,9 +483,18 @@ class AwqMarlinLinear(AWQuantLinear):
             return self.empty_linear_output(x)
         if self.__dict__.get("_marlin_scale_fallback", False):
             pack_factor = 32 // self.bits
+            tile_bytes = (
+                _awq_marlin_fallback_tile_budget(
+                    self.in_features,
+                    self.out_features,
+                    rows,
+                    tuning_family(x.device),
+                )
+                if rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS
+                else None
+            )
             can_tile = (
-                rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS
-                and tuning_family(x.device) == "ada"
+                tile_bytes is not None
                 and wide_bias_is_tileable(self.bias, self.out_features)
                 and self.out_features % pack_factor == 0
                 and not (
@@ -505,7 +538,10 @@ class AwqMarlinLinear(AWQuantLinear):
                     self.out_features,
                     self.bias,
                     tile_width=_awq_marlin_fallback_tile_width(
-                        self.in_features, self.out_features, pack_factor
+                        self.in_features,
+                        self.out_features,
+                        pack_factor,
+                        tile_bytes=tile_bytes,
                     ),
                     weight_dtype=torch.float32,
                 )
@@ -526,7 +562,7 @@ class AwqMarlinLinear(AWQuantLinear):
                         self.group_size,
                     )
                 out = linear_wide_bias(x, weight.t(), self.bias)
-            return self.adapter.apply(x=x, out=out) if self.adapter else out
+            return finish_adapter(x, out, self.adapter)
 
         assert self.workspace.numel() > 0, (
             "module.post_init() must be called before module.forward(). "
@@ -574,10 +610,7 @@ class AwqMarlinLinear(AWQuantLinear):
                 use_fp32_reduce=self.fp32,
             )
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["AwqMarlinLinear"]

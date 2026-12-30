@@ -19,7 +19,12 @@ import torch.nn as nn
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.flatquant import _quantize_activation_rows, _stored_factor_inverse, factor_dims, kron_right
+from ...quantization.flatquant import (
+    _quantize_activation_rows_inplace,
+    _stored_factor_inverse,
+    factor_dims,
+    kron_right,
+)
 from ...quantization.flatquant_codec import (
     SUPPORTED_ACT_BITS,
     SUPPORTED_BITS,
@@ -88,6 +93,7 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
     MODEL_DTYPE_BUFFERS = ()
 
     DECODE_TILE_VALUES = 1 << 20
+    ACTIVATION_TILE_VALUES = 1 << 20
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -456,11 +462,17 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
         dtype = torch.float32 if dtype is None else dtype
         self._validate_loaded_state()
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        chunks = []
+        if rows_per_tile >= self.out_features:
+            return self._decoded_rows(0, self.out_features, dtype=dtype)
+        out = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=dtype,
+            device=self.fq_codes.device,
+        )
         for start in range(0, self.out_features, rows_per_tile):
             stop = min(start + rows_per_tile, self.out_features)
-            chunks.append(self._decoded_rows(start, stop, dtype=dtype))
-        return torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
+            out[start:stop] = self._decoded_rows(start, stop, dtype=dtype)
+        return out
 
     def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         """Return the model-frame weight ``B @ P^T @ diag`` used by forward."""
@@ -489,30 +501,36 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features)
         with fp32_epilogue_context(x.device.type):
-            work = flat.to(torch.float32)
             diag = self.fq_diag.to(torch.float32)
             left = self.fq_left.to(torch.float32)
             right = self.fq_right.to(torch.float32)
-            transformed = kron_right(work * diag, left, right)
-            del work
+            transformed = kron_right(flat, left, right, scale=diag, out_dtype=torch.float32)
             if self.a_bits < 16:
                 clip = self.fq_act_clip.float()
-                transformed = _quantize_activation_rows(transformed, self.a_bits, clip[0], clip[1])
+                _quantize_activation_rows_inplace(
+                    transformed,
+                    self.a_bits,
+                    clip[0],
+                    clip[1],
+                    tile_elements=self.ACTIVATION_TILE_VALUES,
+                )
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
             bias = getattr(self, "bias", None)
-            chunks = []
+            out = torch.empty(
+                (rows, self.out_features),
+                dtype=dtype,
+                device=x.device,
+            )
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
                 weight = self._decoded_rows(start, stop, dtype=torch.float32)
                 y = torch.nn.functional.linear(transformed, weight)
                 if bias is not None:
-                    y = y + bias[start:stop].to(torch.float32)
-                chunks.append(y)
-                del weight
+                    y.add_(bias[start:stop].to(torch.float32))
+                out[:, start:stop] = y
+                del weight, y
             del transformed
-            out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=-1)
-            del chunks
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (

@@ -37,6 +37,7 @@ from ...utils.macaq_triton import (
 from ...utils.torch import dynamo_is_compiling
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
@@ -754,9 +755,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
             output = self._forward_torch(x_flat)
 
         output = output.to(x.dtype)
-        if self.adapter:
-            output = self.adapter.apply(x=x_flat, out=output)
-        return output.reshape(original_shape)
+        return finish_adapter(x_flat, output, self.adapter).reshape(original_shape)
 
 
 class MacaqTritonLinear(MacaqLinear):

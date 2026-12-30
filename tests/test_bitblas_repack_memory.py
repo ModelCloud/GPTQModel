@@ -20,7 +20,7 @@ from gptqmodel.nn_modules.qlinear.bitblas import (
 from gptqmodel.nn_modules.qlinear.bitblas_awq import AWQBitBlasKernel
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils import bitblas as bitblas_utils
-from gptqmodel_torch.awq import reverse_awq_order, unpack_awq
+from gptqmodel_torch.awq import AWQ_REVERSE_ORDER, reverse_awq_order, unpack_awq
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -120,6 +120,77 @@ def _oracle_awq_weight(qweight: torch.Tensor, qzeros: torch.Tensor, bits: int) -
     return _oracle_compress(weight_codes, bits), _oracle_compress(zeros_codes, bits)
 
 
+def _oracle_awq_codes_and_zeros(qweight: torch.Tensor, qzeros: torch.Tensor, bits: int):
+    """Decode AWQ four-bit words with independent NumPy shifts.
+
+    The weight fallback path feeds unpacked INT8 codes to ``weight_transform``,
+    so the expected weight is the unpacked ``(out, in)`` code plane; zero
+    points always take the compressed ``(groups, out / 2)`` byte layout.
+    """
+    assert bits == 4
+    words = qweight.detach().cpu().numpy().view(np.uint32)
+    in_features, out_words = words.shape
+    out_features = out_words * 8
+    codes = np.empty((out_features, in_features), dtype=np.uint8)
+    for lane, source in enumerate(AWQ_REVERSE_ORDER):
+        codes[lane::8] = ((words >> (bits * source)) & 0xF).T
+
+    zero_words = qzeros.detach().cpu().numpy().view(np.uint32)
+    groups, zero_out_words = zero_words.shape
+    zero_codes = np.empty((groups, zero_out_words * 8), dtype=np.uint8)
+    for lane, source in enumerate(AWQ_REVERSE_ORDER):
+        zero_codes[:, lane::8] = (zero_words >> (bits * source)) & 0xF
+    zero_packed = zero_codes[:, 0::2] | (zero_codes[:, 1::2] << 4)
+    return torch.from_numpy(codes.view(np.int8)), torch.from_numpy(zero_packed.view(np.int8))
+
+
+def _oracle_awq_pack_bytes(
+    weight: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_size: int,
+    bits: int,
+):
+    """Independent NumPy reference for the AWQ affine code and byte layout."""
+    out_features, in_features = weight.shape
+    groups = in_features // group_size
+    w = weight.detach().cpu().to(torch.float64).numpy()
+    s = scales.detach().cpu().to(torch.float64).numpy()[:, :groups]
+    z = zeros.detach().cpu().to(torch.float64).numpy()[:, :groups]
+    grouped = w.reshape(out_features, groups, group_size)
+    codes = np.rint(grouped / s[:, :, None] + z[:, :, None])
+    codes = np.clip(codes, 0, (1 << bits) - 1).astype(np.uint8)
+    codes = codes.reshape(out_features, in_features)
+    elems_per_byte = 8 // bits
+    packed_weight = np.zeros((out_features, in_features // elems_per_byte), dtype=np.uint8)
+    for lane in range(elems_per_byte):
+        packed_weight |= codes[:, lane::elems_per_byte] << (bits * lane)
+
+    zero_codes = np.rint(zeros.detach().cpu().to(torch.float64).numpy().T).astype(np.int64)
+    zero_codes = np.clip(zero_codes, 0, (1 << bits) - 1).astype(np.uint8)
+    packed_zeros = np.zeros((groups, out_features // elems_per_byte), dtype=np.uint8)
+    for lane in range(elems_per_byte):
+        packed_zeros |= zero_codes[:, lane::elems_per_byte] << (bits * lane)
+    return (
+        torch.from_numpy(packed_weight.view(np.int8)),
+        torch.from_numpy(packed_zeros.view(np.int8)),
+    )
+
+
+def _oracle_gptq_codes(qweight: torch.Tensor, bits: int, remap: bool) -> torch.Tensor:
+    """Decode GPTQ words into the unpacked ``(out, in)`` INT8 code plane."""
+    words = qweight.detach().cpu().to(torch.int64).numpy() & 0xFFFFFFFF
+    per_word = 32 // bits
+    rows, cols = words.shape[1], words.shape[0]
+    codes = np.empty((rows, cols * per_word), dtype=np.int64)
+    mask = (1 << bits) - 1
+    for lane in range(per_word):
+        codes[:, lane::per_word] = (words.T >> (bits * lane)) & mask
+    if remap:
+        codes ^= 1 << (bits - 1)
+    return torch.from_numpy((codes & 0xFF).astype(np.uint8).view(np.int8))
+
+
 def _make_target(cls, *, bits, group_size, dtype=torch.float16, device="cpu", weight_transform=None):
     module = object.__new__(cls)
     torch.nn.Module.__init__(module)
@@ -127,9 +198,7 @@ def _make_target(cls, *, bits, group_size, dtype=torch.float16, device="cpu", we
     module.group_size = group_size
     module.TORCH_DTYPE = dtype
     module._compute_dtype = torch.float16 if dtype == torch.bfloat16 else dtype
-    module.quant_config = BitblasQuantizationConfig(
-        bits, group_size, False, False, torch_dtype=module.compute_dtype
-    )
+    module.quant_config = BitblasQuantizationConfig(bits, group_size, False, False, torch_dtype=module.compute_dtype)
     module.bitblas_matmul = SimpleNamespace(weight_transform=weight_transform)
     module.bias = None
     module.adapter = None
@@ -212,9 +281,7 @@ def test_bitblas_gptq_symmetric_remap_matches_oracle(device, bits):
     source.qzero_format = lambda: 1
 
     module = _make_target(BitblasLinear, bits=bits, group_size=group_size, device=device)
-    module.quant_config = BitblasQuantizationConfig(
-        bits, group_size, False, True, torch_dtype=module.compute_dtype
-    )
+    module.quant_config = BitblasQuantizationConfig(bits, group_size, False, True, torch_dtype=module.compute_dtype)
     module.repack_from_gptq(source)
 
     expected_weight = _oracle_gptq_weight(source.qweight, bits, remap=True)
@@ -226,9 +293,7 @@ def test_bitblas_gptq_symmetric_remap_matches_oracle(device, bits):
 @pytest.mark.parametrize("in_features,out_features,groups", [(64, 64, 2), (32, 32, 1), (128, 16, 2)])
 def test_bitblas_awq_repack_matches_oracle(device, in_features, out_features, groups):
     group_size = in_features // groups
-    source = _make_awq_source(
-        in_features=in_features, out_features=out_features, group_size=group_size, device=device
-    )
+    source = _make_awq_source(in_features=in_features, out_features=out_features, group_size=group_size, device=device)
     module = _make_target(AWQBitBlasKernel, bits=4, group_size=group_size, device=device)
     module.repack_from_awq(source)
 
@@ -257,9 +322,7 @@ def test_bitblas_repack_weight_transform_fallback_preserves_codes(device):
         weight_transform=lambda codes: codes,
     )
     gptq_module.repack_from_gptq(gptq_source)
-    expected_codes = unpack_gptq_qweight(
-        gptq_source.qweight.detach().T.contiguous().view(torch.int8), 4
-    ).contiguous()
+    expected_codes = unpack_gptq_qweight(gptq_source.qweight.detach().T.contiguous().view(torch.int8), 4).contiguous()
     assert torch.equal(gptq_module.qweight.cpu(), expected_codes.cpu())
 
     awq_source = _make_awq_source(
@@ -273,9 +336,7 @@ def test_bitblas_repack_weight_transform_fallback_preserves_codes(device):
         weight_transform=lambda codes: codes,
     )
     awq_module.repack_from_awq(awq_source)
-    intweight, intzeros = unpack_awq(
-        awq_source.qweight.detach().cpu(), awq_source.qzeros.detach().cpu(), 4
-    )
+    intweight, intzeros = unpack_awq(awq_source.qweight.detach().cpu(), awq_source.qzeros.detach().cpu(), 4)
     intweight, intzeros = reverse_awq_order(intweight, intzeros, 4)
     expected_codes = intweight.bitwise_and(0xF).to(torch.int8).t().contiguous()
     _, expected_zeros = _oracle_awq_weight(awq_source.qweight, awq_source.qzeros, 4)
@@ -308,9 +369,7 @@ def test_bitblas_gptq_repack_peak_memory_bounded():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
 def test_bitblas_awq_repack_peak_memory_bounded():
     in_features = out_features = 4096
-    source = _make_awq_source(
-        in_features=in_features, out_features=out_features, group_size=128, device="cuda"
-    )
+    source = _make_awq_source(in_features=in_features, out_features=out_features, group_size=128, device="cuda")
     module = _make_target(AWQBitBlasKernel, bits=4, group_size=128, device="cuda")
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
@@ -374,9 +433,7 @@ def test_bitblas_forward_matches_torch_oracle(device, module_dtype, input_dtype,
     storage = torch.randn(rows * 2, in_features, dtype=torch.float32).to(device=device, dtype=input_dtype)
     x = storage[::2]
     bias = torch.randn(out_features, dtype=compute_dtype, device=device) if with_bias else None
-    module = _make_forward_module(
-        dtype=module_dtype, compute_dtype=compute_dtype, device=device, bias=bias
-    )
+    module = _make_forward_module(dtype=module_dtype, compute_dtype=compute_dtype, device=device, bias=bias)
 
     actual = module(x)
     assert module.bitblas_matmul.seen_contiguous is True
@@ -416,9 +473,7 @@ def test_bitblas_forward_strided_bf16_peak_memory_bounded():
     in_features = out_features = 4096
     storage = torch.randn(rows * 2, in_features, dtype=torch.bfloat16, device="cuda")
     x = storage[::2]
-    module = _make_forward_module(
-        dtype=torch.bfloat16, compute_dtype=torch.float16, device="cuda"
-    )
+    module = _make_forward_module(dtype=torch.bfloat16, compute_dtype=torch.float16, device="cuda")
     module.out_features = out_features
 
     warmup = module(x)
@@ -483,9 +538,7 @@ class _SourceQuantLinear(nn.Module):
         self.out_features = 64
         self.bias = None
         if layer_bytes:
-            self.weight = torch.empty(
-                layer_bytes, dtype=torch.uint8, device=device
-            )
+            self.weight = torch.empty(layer_bytes, dtype=torch.uint8, device=device)
 
 
 class _ReplacementBitblas(nn.Module):
@@ -495,9 +548,7 @@ class _ReplacementBitblas(nn.Module):
         self.out_features = kwargs["out_features"]
         self.bias = None
         if layer_bytes:
-            self.packed = torch.empty(
-                layer_bytes, dtype=torch.uint8, device=device
-            )
+            self.packed = torch.empty(layer_bytes, dtype=torch.uint8, device=device)
 
 
 def test_convert_to_bitblas_releases_source_modules_incrementally(monkeypatch):
@@ -513,21 +564,12 @@ def test_convert_to_bitblas_releases_source_modules_incrementally(monkeypatch):
         released.append(first_source() is None)
         return _ReplacementBitblas(**kwargs)
 
-    monkeypatch.setattr(
-        bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement
-    )
-    bitblas_utils.convert_to_bitblas(
-        model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16
-    )
+    monkeypatch.setattr(bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement)
+    bitblas_utils.convert_to_bitblas(model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16)
 
-    assert released == [False, True, True], (
-        "convert_to_bitblas kept every source layer alive until the loop ended"
-    )
+    assert released == [False, True, True], "convert_to_bitblas kept every source layer alive until the loop ended"
     assert first_source() is None
-    assert all(
-        isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas)
-        for index in range(3)
-    )
+    assert all(isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas) for index in range(3))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
@@ -545,25 +587,184 @@ def test_convert_to_bitblas_peak_memory_bounded(monkeypatch):
     def replacement(**kwargs):
         return _ReplacementBitblas(layer_bytes=layer_bytes, device="cuda", **kwargs)
 
-    monkeypatch.setattr(
-        bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement
-    )
+    monkeypatch.setattr(bitblas_utils, "_select_bitblas_kernel_class", lambda qcfg: replacement)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     baseline = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
-    bitblas_utils.convert_to_bitblas(
-        model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16
-    )
+    bitblas_utils.convert_to_bitblas(model, _SourceQuantLinear, _convert_qcfg(), repack=False, dtype=torch.bfloat16)
     torch.cuda.synchronize()
     peak = torch.cuda.max_memory_allocated() - baseline
     # The old loop held all six source layers while building all six
     # replacements, so it peaked at 24 MiB above the baseline.  With
     # per-layer release only the layer being replaced is live.
-    assert peak <= 2 * layer_bytes, (
-        f"BitBLAS conversion peaked at {peak / MiB:.2f} MiB above baseline"
+    assert peak <= 2 * layer_bytes, f"BitBLAS conversion peaked at {peak / MiB:.2f} MiB above baseline"
+    assert all(isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas) for index in range(layers))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("zero_dtype", [torch.int32, torch.float32], ids=["int", "float"])
+def test_bitblas_awq_pack_matches_oracle_across_tiles(device, zero_dtype):
+    in_features, out_features, group_size = 1024, 2048, 128
+    groups = in_features // group_size
+    out_idx = torch.arange(out_features)
+    grp_idx = torch.arange(groups)
+    zeros = ((out_idx[:, None] + grp_idx[None, :]) % 8).to(zero_dtype)
+    scales = torch.full((out_features, groups), 0.25, dtype=torch.float16)
+    col_group = torch.arange(in_features) // group_size
+    z_exp = zeros[:, col_group].to(torch.int64)
+    linear_idx = torch.arange(out_features * in_features).reshape(out_features, in_features)
+    codes = z_exp + (linear_idx % (16 - z_exp))
+    # quotient = k + 0.25 with scale 0.25: every value is exact in FP16.
+    weight = (((codes - z_exp).to(torch.float32) * 0.25) + 0.0625).to(torch.float16)
+    linear = nn.Linear(in_features, out_features, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.copy_(weight)
+    linear = linear.to(device)
+    scales = scales.to(device)
+    zeros = zeros.to(device)
+
+    module = _make_target(AWQBitBlasKernel, bits=4, group_size=group_size, device=device)
+    module.pack(linear, scales, zeros)
+
+    expected_weight, expected_zeros = _oracle_awq_pack_bytes(linear.weight, scales, zeros, group_size, bits=4)
+    assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_weight.view(torch.uint8))
+    assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
+    assert torch.equal(module.scales.cpu(), scales.to(module.scales.dtype).cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_bitblas_awq_repack_fallback_matches_oracle(device):
+    in_features, out_features, group_size = 2048, 2048, 128
+    source = _make_awq_source(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=group_size,
+        device=device,
     )
-    assert all(
-        isinstance(getattr(model, f"proj{index}"), _ReplacementBitblas)
-        for index in range(layers)
+    module = _make_target(
+        AWQBitBlasKernel,
+        bits=4,
+        group_size=group_size,
+        device=device,
+        weight_transform=lambda codes: codes,
     )
+    module.repack_from_awq(source)
+
+    expected_weight, expected_zeros = _oracle_awq_codes_and_zeros(source.qweight, source.qzeros, bits=4)
+    assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_weight.view(torch.uint8))
+    assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
+    assert torch.equal(module.scales.cpu(), source.scales.t().to(module.scales.dtype).cpu())
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("bits", [2, 4, 8])
+@pytest.mark.parametrize("remap", [False, True], ids=["plain", "remap"])
+def test_bitblas_gptq_repack_fallback_matches_oracle(device, bits, remap):
+    in_features, out_features, group_size = 2048, 768, 32
+    source = _make_gptq_source(
+        in_features=in_features,
+        out_features=out_features,
+        bits=bits,
+        group_size=group_size,
+        device=device,
+    )
+    module = _make_target(
+        BitblasLinear,
+        bits=bits,
+        group_size=group_size,
+        device=device,
+        weight_transform=lambda codes: codes,
+    )
+    if remap:
+        source.qzeros.zero_()
+        source.qzero_format = lambda: 1
+        module.quant_config = BitblasQuantizationConfig(
+            bits, group_size, False, True, torch_dtype=module.compute_dtype
+        )
+
+    module.repack_from_gptq(source)
+
+    expected_weight = _oracle_gptq_codes(source.qweight, bits, remap=remap)
+    assert torch.equal(module.qweight.cpu().view(torch.uint8), expected_weight.view(torch.uint8))
+    if remap:
+        assert module.qzeros.numel() == 0
+    else:
+        expected_zeros = _oracle_gptq_zeros(source.qzeros, bits, requires_v2=False, format_id=2)
+        assert torch.equal(module.qzeros.cpu().view(torch.uint8), expected_zeros.view(torch.uint8))
+    assert torch.equal(module.scales.cpu(), source.scales.t().to(module.scales.dtype).cpu())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_bitblas_awq_pack_peak_memory_bounded():
+    in_features = out_features = 4096
+    group_size = 128
+    groups = in_features // group_size
+    linear = nn.Linear(in_features, out_features, bias=False, dtype=torch.float16, device="cuda")
+    scales = torch.full((out_features, groups), 0.25, dtype=torch.float16, device="cuda")
+    zeros = torch.zeros((out_features, groups), dtype=torch.int32, device="cuda")
+    module = _make_target(AWQBitBlasKernel, bits=4, group_size=group_size, device="cuda")
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    module.pack(linear, scales, zeros)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - base
+    # The full FP32 code plane used to add 64 MiB on top of the 16 MiB codes.
+    assert peak <= 40 * MiB, f"AWQ pack peak {peak / MiB:.2f} MiB exceeds 40 MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_bitblas_awq_repack_fallback_peak_memory_bounded():
+    in_features = out_features = 4096
+    source = _make_awq_source(
+        in_features=in_features,
+        out_features=out_features,
+        group_size=128,
+        device="cuda",
+    )
+    module = _make_target(
+        AWQBitBlasKernel,
+        bits=4,
+        group_size=128,
+        device="cuda",
+        weight_transform=lambda codes: codes,
+    )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    module.repack_from_awq(source)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - base
+    # The old INT32 code plane added 64 MiB beside the 16 MiB INT8 plane.
+    assert peak <= 48 * MiB, f"AWQ fallback peak {peak / MiB:.2f} MiB exceeds 48 MiB"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+def test_bitblas_gptq_repack_fallback_peak_memory_bounded():
+    in_features = out_features = 4096
+    source = _make_gptq_source(
+        in_features=in_features,
+        out_features=out_features,
+        bits=4,
+        group_size=128,
+        device="cuda",
+    )
+    module = _make_target(
+        BitblasLinear,
+        bits=4,
+        group_size=128,
+        device="cuda",
+        weight_transform=lambda codes: codes,
+    )
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    module.repack_from_gptq(source)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - base
+    # The transposed packed copy stayed live beside both INT8 planes.
+    assert peak <= 36 * MiB, f"GPTQ fallback peak {peak / MiB:.2f} MiB exceeds 36 MiB"

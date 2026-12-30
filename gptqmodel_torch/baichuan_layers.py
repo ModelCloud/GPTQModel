@@ -11,6 +11,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from . import norm as norm_ops
+
 
 def _get_interleave(n):
     """Upstream ALiBi slope order, including non-power-of-two head counts."""
@@ -28,8 +30,7 @@ class RMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states):
-        variance = hidden_states.float().pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
+        hidden_states = hidden_states * norm_ops.inverse_rms(hidden_states.float(), self.variance_epsilon)
         if self.weight.dtype in (torch.float16, torch.bfloat16):
             hidden_states = hidden_states.to(self.weight.dtype)
         return self.weight * hidden_states

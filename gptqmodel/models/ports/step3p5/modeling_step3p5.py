@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_prefix
+from gptqmodel_torch.nn import apply_rotary_prefix, rms_norm_with_float32_gain
 
 from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
@@ -81,12 +81,10 @@ class Step3p5RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.empty(dim))
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        values = hidden_states.float()
-        normed = values * torch.rsqrt(values.square().mean(dim=-1, keepdim=True) + self.eps)
         gain = self.weight.float()
         if self.zero_centered:
             gain = 1.0 + gain
-        return (normed * gain).to(hidden_states.dtype)
+        return rms_norm_with_float32_gain(hidden_states, gain, self.eps)
 
 
 def _eager_attn_forward(

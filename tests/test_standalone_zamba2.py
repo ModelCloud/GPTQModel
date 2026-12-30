@@ -144,4 +144,16 @@ def test_released_zamba2_headers(width, layers, state, heads, hybrids, memory, r
     shapes, projections = _source_shapes(model)
     del shapes["lm_head.weight"]
     assert len(shapes) == count and len(projections) == 2 * layers + len(hybrids)
+    # The recorded headers use the released spellings. Translate only
+    # known module segments and keep the published digests independent.
+    aliases = {
+        "token_embedding": "embed_tokens",
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "mlp": "feed_forward", "fused_gate_up": "gate_up_proj", "down": "down_proj",
+    }
+    shapes = {
+        ".".join(aliases.get(part, part) for part in name.split(".")): shape
+        for name, shape in shapes.items()
+    }
+    assert len(shapes) == count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

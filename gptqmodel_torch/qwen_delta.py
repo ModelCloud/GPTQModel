@@ -8,6 +8,8 @@ import functools
 import torch
 from torch import nn
 
+from . import norm as norm_ops
+
 
 TRIANGULAR_SOLVERS = ("auto", "cuda", "torch")
 
@@ -52,7 +54,7 @@ def unit_lower_solve(system, rhs, solver="auto"):
 
 
 def l2norm(x, dim=-1, eps=1e-6):
-    return x * torch.rsqrt(x.square().sum(dim=dim, keepdim=True) + eps)
+    return norm_ops.l2_norm(x, dim, eps)
 
 
 def _head_major(q, k, v, g, beta, normalize):
@@ -167,9 +169,7 @@ class OffsetRMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        values = x.float()
-        normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + self.eps)
-        return (normalized * (1.0 + self.weight.float())).to(x.dtype)
+        return norm_ops.offset_rms(x, self.weight, self.eps)
 
     def extra_repr(self):
         return f"{tuple(self.weight.shape)}, eps={self.eps}"
@@ -182,8 +182,7 @@ class GatedRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, hidden_states, gate):
-        x = hidden_states.float()
-        x = x * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.variance_epsilon)
+        x = norm_ops.normalize_rms(hidden_states.float(), self.variance_epsilon)
         # Round the normalized states before the learned scale and SiLU gate.
         scaled = x.to(hidden_states.dtype) * self.weight
         return (scaled * nn.functional.silu(gate.float())).to(hidden_states.dtype)

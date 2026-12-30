@@ -10,6 +10,7 @@ from .dimensions import StandaloneConfigBoundary
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama import _positive_float, _positive_int, _RMSNorm, packed_group_size, packed_linear
 from .nn import rms_norm
+from .norm import pre_norm_residual, scan_precision
 from .outputs import DecoderOutput
 
 
@@ -104,7 +105,8 @@ class _Mixer(nn.Module):
         step, b, c = self.x_proj(signal.contiguous()).split((self.rank, self.states, self.states), dim=-1)
         dt, b, c = self.discretize(step, b, c)
         previous = cache.get_recurrent_state(self.index) if cache is not None else None
-        scanned, state = selective_scan(signal, dt, b, c, self.A_log, self.D, previous)
+        with scan_precision(signal):
+            scanned, state = selective_scan(signal, dt, b, c, self.A_log, self.D, previous)
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
         return self.out_proj((scanned * F.silu(gate)).to(hidden.dtype))
@@ -118,8 +120,7 @@ class _Block(nn.Module):
         self.residual_in_fp32 = config["residual_in_fp32"]
 
     def forward(self, hidden, mask, cache):
-        signal = self.norm(hidden.to(self.norm.weight.dtype))
-        residual = hidden.float() if self.residual_in_fp32 else hidden
+        signal, residual = pre_norm_residual(hidden, self.norm, self.residual_in_fp32)
         return residual + self.mixer(signal, mask, cache)
 
 

@@ -91,8 +91,10 @@ checks and verify preamble work runs once on both fused and fallback paths.
 Test multiple-source/diamond deduplication, explicit profile replacement, policy
 conflicts, scoped overrides and failure before changing an installed plan.
 Printed/extracted decisions must include origins and winning policy. Definitions
-may use `model_profiles` for per-model role policies. MoE expert
-paths remain excluded by the current planner.
+may use `model_profiles` for per-model role policies. Routed experts require an
+explicit expert profile disabled by default. Verify real routing, per-expert overrides,
+unfused logits, integer-weight parity and fallback after adapter removal.
+Keep the dedicated expert inventory separate from standard dense qualification.
 
 Before adding a qualification, run the real-model topology/planner test and
 the native parent tests in `tests/module_tree/test_fusable_models.py`. Cover

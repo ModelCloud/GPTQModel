@@ -18,6 +18,7 @@ from torch.nn.modules.conv import _ConvNd
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
+from ...adapter.manager import ScopedAdapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
 from ...quantization.quantizer import _scales_for_storage as _scales_for_storage
@@ -49,6 +50,7 @@ from ..forward_dtype_lock import (  # noqa: F401 - re-exported
     _check_forward_dtype,
     require_no_forward,
 )
+from ._adapter_output import finish_flat_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
@@ -594,6 +596,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # already-packed words (issue #4565). One process-wide lock is enough: the
     # transform runs once per module and avoids per-instance lock pickling.
     _cpu_transform_lock = threading.RLock()
+    adapter = ScopedAdapter()
 
     SUPPORTS_BACKENDS: List[BACKEND] = None
     # False for role-specific modules that are instantiated explicitly and
@@ -998,12 +1001,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 ).sum()
                 out = out + zero
         if self.adapter is not None:
-            flat = x.reshape(input_rows(x), self.in_features)
-            out_shape = out.shape
-            out = self.adapter.apply(
-                x=flat,
-                out=out.reshape(flat.shape[0], self.out_features),
-            ).reshape(out_shape)
+            out = finish_flat_adapter(x, out, self.adapter, input_rows(x))
         return out
 
     def smooth_block_size(self) -> int:

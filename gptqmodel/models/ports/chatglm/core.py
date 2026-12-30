@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn import LayerNorm
 
-from gptqmodel_torch.nn import rotate_pairs
+from gptqmodel_torch.nn import inverse_rms, rotate_pairs
 
 from ..runtime import Cache, GradientCheckpointingLayer, logging
 from .configuration_chatglm import ChatGLMConfig
@@ -138,11 +138,8 @@ class RMSNorm(torch.nn.Module):
         self.eps = eps
 
     def forward(self, hidden_states: torch.Tensor):
-        input_dtype = hidden_states.dtype
-        variance = hidden_states.to(torch.float32).pow(2).mean(-1, keepdim=True)
-        hidden_states = hidden_states * torch.rsqrt(variance + self.eps)
-
-        return (self.weight * hidden_states).to(input_dtype)
+        normalized = hidden_states * inverse_rms(hidden_states.float(), self.eps)
+        return (self.weight * normalized).to(hidden_states.dtype)
 
 
 class CoreAttn(torch.nn.Module):

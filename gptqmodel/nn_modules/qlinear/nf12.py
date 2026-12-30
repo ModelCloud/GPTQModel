@@ -35,6 +35,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
 from . import WeightOnlyQuantLinear, empty_linear_output
+from ._adapter_output import finish_adapter, finish_flat_adapter
 from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
@@ -609,11 +610,7 @@ class NF12Linear(WeightOnlyQuantLinear):
                 )
             out = empty_linear_output(x, self.out_features)
             if self.adapter is not None:
-                rows = self.input_rows(x)
-                out = self.adapter.apply(
-                    x=x.reshape(rows, self.in_features),
-                    out=out.reshape(rows, self.out_features),
-                ).reshape(out.shape)
+                out = finish_flat_adapter(x, out, self.adapter, self.input_rows(x))
             return out
 
         if self.input_rows(x) == 0:
@@ -680,9 +677,7 @@ class NF12Linear(WeightOnlyQuantLinear):
                 out = linear_fp32_reduce(x, weight, bias)
             del weight
 
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     def post_init(self):
         super().post_init()

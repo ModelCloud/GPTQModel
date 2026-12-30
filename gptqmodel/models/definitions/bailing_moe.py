@@ -4,6 +4,7 @@
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
 from ..base import BaseQModel
+from ..fusable import FusableConfig
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
@@ -11,6 +12,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 class BailingMoeQModel(BaseQModel):
     awq_groups_from_tree_order = True
 
+    fusable = FusableConfig("bailing_moe").with_routed_lora()
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.bailing_moe.configuration_bailing.BailingConfig",
         model_class="gptqmodel.models.ports.bailing_moe.modeling_bailing.BailingForCausalLM",
