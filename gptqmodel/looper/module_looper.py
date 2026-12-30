@@ -15,7 +15,6 @@ thread pool.
 
 from __future__ import annotations
 
-import copy
 import os
 import threading
 import time
@@ -1985,9 +1984,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             previous_processor = self.processors[p_index - 1] if p_index else None
             reusable_capture = self._reusable_initial_capture(processor, previous_processor)
             if reusable_capture is not None:
-                # Private copy: per-layer kwargs and hidden frontiers diverge
-                # between the native and quantized streams (#5831).
-                processor.receive_input_cache(copy.deepcopy(reusable_capture))
+                # Independent containers per stream (#5831); tensor storage is
+                # read-only during replay and shared instead of duplicated.
+                processor.receive_input_cache(reusable_capture.copy_for_consumer())
                 # The processor owns the copy; do not keep the source capture
                 # alive through the run if its owner later replaces it.
                 del reusable_capture

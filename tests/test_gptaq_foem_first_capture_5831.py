@@ -176,6 +176,78 @@ def test_reused_cache_is_a_private_copy(tmp_path, monkeypatch):
             assert torch.equal(gptq_tensor, native_tensor)
 
 
+def test_reused_cache_shares_read_only_storage(tmp_path, monkeypatch):
+    """The reused capture has private containers but one tensor storage copy."""
+
+    model_dir = _tiny_model(tmp_path / "tiny")
+    rows = _rows()
+    snapshots = {}
+
+    def record(label, original):
+        def receive(processor, cache):
+            original(processor, cache)
+            inner = processor.inputs_cache.unwrap()
+            snapshots[label] = {
+                "inputs": [list(batch) for batch in inner.layer_inputs],
+                "positions": [
+                    None if position is None else position
+                    for position in inner.position_ids
+                ],
+                "masks": list(inner.attention_masks),
+            }
+
+        return receive
+
+    monkeypatch.setattr(
+        native_processor.NativeProcessor,
+        "receive_input_cache",
+        record("native", native_processor.NativeProcessor.receive_input_cache),
+    )
+    monkeypatch.setattr(
+        gptq_processor.GPTQProcessor,
+        "receive_input_cache",
+        record("gptq", gptq_processor.GPTQProcessor.receive_input_cache),
+    )
+
+    _quantize(model_dir, rows, {"gptaq": CONFIGS["gptaq"]})
+
+    native = snapshots["native"]
+    gptq = snapshots["gptq"]
+    assert len(gptq["inputs"]) == len(native["inputs"]) == ROW_COUNT
+    for native_batch, gptq_batch in zip(native["inputs"], gptq["inputs"]):
+        for native_tensor, gptq_tensor in zip(native_batch, gptq_batch):
+            assert gptq_tensor is not native_tensor
+            assert (
+                gptq_tensor.untyped_storage().data_ptr()
+                == native_tensor.untyped_storage().data_ptr()
+            )
+            assert torch.equal(gptq_tensor, native_tensor)
+
+    for native_tensor, gptq_tensor in zip(native["positions"], gptq["positions"]):
+        if native_tensor is None:
+            assert gptq_tensor is None
+            continue
+        assert gptq_tensor is not native_tensor
+        assert (
+            gptq_tensor.untyped_storage().data_ptr()
+            == native_tensor.untyped_storage().data_ptr()
+        )
+
+    for native_tensor, gptq_tensor in zip(native["masks"], gptq["masks"]):
+        if native_tensor is None:
+            assert gptq_tensor is None
+            continue
+        if not torch.is_tensor(native_tensor):
+            assert gptq_tensor is not native_tensor
+            continue
+        assert gptq_tensor is not native_tensor
+        assert (
+            gptq_tensor.untyped_storage().data_ptr()
+            == native_tensor.untyped_storage().data_ptr()
+        )
+        assert torch.equal(gptq_tensor, native_tensor)
+
+
 def test_model_capture_override_disables_reuse(tmp_path, monkeypatch):
     model_dir = _tiny_model(tmp_path / "tiny")
     rows = _rows()

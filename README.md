@@ -253,6 +253,8 @@ Vendored Mamba and causal-conv1d reference kernels bound selective-scan history,
 
 GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; ResComp keeps its pre-quantization snapshot in the module dtype for FP16/BF16 modules and promotes it exactly at the per-column use site; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch) and [ResComp original-weight snapshot](docs/kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot).
 
+The native-capture handoff from `NativeProcessor` to `GPTQProcessor` clones only the cache containers and aliases the read-only tensor storage, so GPTAQ/FOEM replay no longer duplicates every captured activation, mask and position tensor; see [looper native-capture handoff scratch](docs/kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch).
+
 ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, reusing iteration buffers and double-buffering the discrete iterate, scoring PairSwap in bounded chunks, and building its initial PairSwap residual in row chunks; see [ADMM-Q solve scratch](docs/kernel-scratch-lifecycle.md#admm-q-solve-scratch).
 
 SignRound captures only a per-column input-energy vector and a CPU-resident calibration reservoir, then decodes and backpropagates output rows in bounded chunks without a full FP32 weight copy; see [SignRound calibration and solver scratch](docs/kernel-scratch-lifecycle.md#signround-calibration-and-solver-scratch).

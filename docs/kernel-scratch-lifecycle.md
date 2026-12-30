@@ -5586,6 +5586,117 @@ at their intended assertions (the full planes are observed, and the CUDA peaks
 are 328.20 MiB against the 204.80 MiB fallback budget and 290.25 MiB against
 the 140.80 MiB embedding budget).
 
+## Looper native-capture handoff scratch
+
+`NativeProcessor` records the first decoder-layer activations for GPTAQ, FOEM
+and the other native-correction solvers.  When the following `GPTQProcessor`
+reuses that capture, `ModuleLooper` must give each processor its own cache
+containers: both passes replace per-batch list slots and add replay kwargs to
+their own dictionaries, so sharing those containers would let one stream move
+the other stream's frontier (#5831).  The captured tensors themselves are
+read-only during replay.
+
+The previous handoff called `copy.deepcopy` on the whole `InputCache`.  That
+copied every hidden state, attention mask, position id and nested replay kwarg,
+so the native capture and its GPTQ replay copy existed side by side until the
+native processor advanced to the next layer.  On a Llama-3-8B calibration
+window, eight `[1, 2048, 4096]` FP16 batches and their `[1, 1, 2048, 2048]`
+attention masks are 160.14 MiB; the handoff added a second 160.14 MiB copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: deep copy duplicates every capture tensor"]
+        direction TB
+        C0["NativeProcessor capture<br/>hidden states, masks, positions"]
+        C0 --> D0["copy.deepcopy(InputCache)"]
+        D0 --> N0["native cache<br/>160.14 MiB"]
+        D0 --> G0["GPTQ cache<br/>160.14 MiB"]
+        N0 -.-> L0["both resident until native<br/>advances to next layer"]
+        G0 -.-> L0
+    end
+    style N0 fill:#ffccc7,stroke:#cf1322
+    style G0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: independent containers, one tensor storage"]
+        direction TB
+        C1["NativeProcessor capture"] --> S1["InputCache.copy_for_consumer()"]
+        S1 --> K1["clone lists and dicts<br/>clone mask entries"]
+        K1 --> T1["detach tensor leaves<br/>same storage, new object"]
+        T1 --> N1["native cache<br/>own containers"]
+        T1 --> G1["GPTQ cache<br/>own containers"]
+        N1 --> R1["native advances to next layer<br/>drops its list references"]
+        G1 --> R2["shared storage stays resident<br/>only for GPTQ replay"]
+    end
+    style K1 fill:#d9f7be,stroke:#237804
+    style T1 fill:#d9f7be,stroke:#237804
+    style R2 fill:#d9f7be,stroke:#237804
+```
+
+`InputCache.copy_for_consumer` clones lists, dictionaries, tuples,
+`CapturedAttnMasks` entries and nested branch caches recursively while
+`_alias_capture_storage` returns `tensor.detach()` for every tensor leaf.  The
+alias is a distinct Python tensor object, so the existing private-container
+contract holds, but its `untyped_storage()` is the source storage.  A memo keeps
+repeated references (for example `src_inputs` pointing at the same hidden-state
+objects) aliased inside the new cache.  Disk-backed sequences stay immutable
+and are reused directly; non-tensor leaves keep `copy.deepcopy` semantics.  A
+caller-supplied tensor that actually requires gradients falls back to a real
+clone so autograd metadata is never shared.
+
+| Cache element | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| Hidden-state tensors | Full clone per batch | Distinct tensor object sharing storage | Until last consumer drops it |
+| Attention masks and keep masks | Full clone of `CapturedAttnMasks` entries | Independent entry list and tensor objects aliasing storage | Until native advances or replay finishes |
+| Position ids and nested kwargs | Deep-copied tensors | Cloned dict/list containers, aliased tensor leaves | Per replay stream |
+| `src_inputs` and branch caches | Deep-copied | Recursive container clone; source aliases preserved by memo | Per replay stream |
+| Disk-backed layer outputs | Reused immutable sequence | Reused immutable sequence | Owned by spill storage |
+
+The regression tests are
+[tests/test_looper_capture_storage_share.py](../tests/test_looper_capture_storage_share.py)
+and the new handoff assertion in
+[tests/test_gptaq_foem_first_capture_5831.py](../tests/test_gptaq_foem_first_capture_5831.py).
+The first pins storage aliasing, container independence, repeated-reference
+preservation, bitwise tensor parity across FP16/BF16/FP32 on CPU and CUDA, and
+the single-copy storage budget.  The second drives the real tiny-model GPTAQ
+path and asserts that the native and GPTQ caches hold different tensor objects
+with identical storage pointers.  On the unmodified base, the new handoff test
+fails at its storage-pointer assertion; the existing
+`test_reused_capture_matches_double_capture` continues to compare the quantized
+state dictionary bit for bit against a double-capture control.
+
+Measured with
+[scripts/bench_looper_capture_copy.py](../scripts/bench_looper_capture_copy.py)
+on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=1`, CUDA 13.2, Torch
+2.15.0+cu132).  The host was shared: load average was about 30-37 and GPU 1 was
+idle at 1 MiB used and 0% utilization when the CUDA run started.  CUDA peaks are
+`max_memory_allocated - baseline` deltas over five synchronized calls after one
+warmup; CPU peaks are sampled RSS deltas after `malloc_trim`.  Latencies are
+median synchronized wall times with observed min-max ranges.
+
+| Case (FP16) | Source | Before peak | After peak | Peak change | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CUDA, `[1, 2048, 4096]`, 8 batches | 160.14 MiB | 160.14 MiB | **0.00 MiB** | -160.14 MiB (-100%) | 1.85 ms (0.89-1.98) | **0.12 ms (0.11-0.14)** |
+| CPU, `[1, 512, 2048]`, 4 batches | 9.02 MiB | 9.03 MiB | **0.01 MiB** | -9.02 MiB (-99.9%) | 3.92 ms (3.31-43.01) | **0.16 ms (0.14-0.19)** |
+
+The CPU latency range includes a shared-host scheduling outlier; a separate
+run observed the same `0.14-0.18 ms` candidate range and a wider baseline
+range.  The extra unique tensor storage column in the benchmark reports
+`160.14 MiB -> 0.00 MiB` and `9.02 MiB -> 0.00 MiB`; it is the allocator-free
+confirmation that no new tensor storage is created.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_looper_capture_copy.py --device cuda \
+  --seq 2048 --hidden 4096 --batches 8 --mode both
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_looper_capture_copy.py --device cpu \
+  --seq 512 --hidden 2048 --batches 4 --mode both
+```
+
 ## RTN row-streamed quantization scratch
 
 Plain RTN used to widen the whole module weight into an FP32 clone and

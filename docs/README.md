@@ -266,6 +266,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Smoother applicability](smoother-applicability.md)
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
+- [Looper native-capture handoff scratch](kernel-scratch-lifecycle.md#looper-native-capture-handoff-scratch)
 - [TritonV2 dense fallback scratch](kernel-scratch-lifecycle.md#tritonv2-dense-fallback-scratch)
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
