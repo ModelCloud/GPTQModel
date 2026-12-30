@@ -271,6 +271,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [BitsAndBytes Triton 4-bit GEMM scratch](kernel-scratch-lifecycle.md#bitsandbytes-triton-4-bit-gemm-scratch)
 - [SealKV encode scratch](kernel-scratch-lifecycle.md#sealkv-encode-scratch)
 - [FP8 lean output-column tiling](kernel-scratch-lifecycle.md#fp8-lean-output-column-tiling)
+- [FP8 block-scale decode output-column tiling](kernel-scratch-lifecycle.md#fp8-block-scale-decode-output-column-tiling)
 - [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [AWQ Torch output-column tiles](kernel-scratch-lifecycle.md#awq-torch-output-column-tiles)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)

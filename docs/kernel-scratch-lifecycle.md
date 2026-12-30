@@ -2054,6 +2054,103 @@ every output-column tile and is not duplicated per tile.
 [Tests](../tests/kernels/test_fp8_lean_tile_scratch.py),
 [Benchmark](../scripts/bench_fp8_lean_scratch.py)
 
+## FP8 block-scale decode output-column tiling
+
+The block-scale single-pass decode in
+[`_forward_block_decode`](../gptqmodel/nn_modules/qlinear/fp8.py) used to
+materialise the whole `[N, K]` decoded weight in the activation dtype and hold
+its whole `[M, N]` FP32 GEMM product beside it.  On a 14336 x 4096 layer that
+was a 112 MiB decoded weight and a 112 MiB FP32 product at M = 2048; the FP32
+product was then cast to the activation dtype.  Output columns are independent
+in the reduction `y[m, n] = sum_k x[m, k] * code[n, k] / scale[n // 128,
+k // 128]`, so the decode now works in output-column panels.
+
+`_block_decode_tile_columns` selects a block-row-aligned panel width under one
+80 MiB combined budget for the decoded panel and its FP32 product.  It prefers
+the measured widths (`5120`, `4096`, `2048` down to `128`) and falls back to a
+block-aligned width for unusual block rows.  When the full weight already fits
+the budget, the original single-GEMM path runs unchanged; when it does not,
+each panel's decoded weight and product are released before the next panel is
+allocated.  The output stays whole and contiguous, and a non-tileable bias
+(more than one leading axis) keeps the full-width path.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-weight single-pass decode"]
+        W0["weight FP8 N x K"] --> D0["fp8_block_decode whole weight<br/>decoded N x K in activation dtype"]
+        S0["scale grid"] --> D0
+        D0 --> G0["matmul_fp32_reduce<br/>FP32 M x N product"]
+        X0["x_flat M x K"] --> G0
+        G0 --> R0["BF16 repair / cast<br/>output M x N"]
+        D0 --> R0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded output-column panels"]
+        W1["weight FP8 N x K"] --> T1{"_block_decode_tile_columns<br/>full panel fits budget?"}
+        T1 -- "yes" --> F1["full decode + one GEMM + repair"]
+        T1 -- "no: block-aligned width" --> L1["panel loop start..stop"]
+        L1 --> D1["fp8_block_decode weight[start:stop]<br/>scale rows [start/br : stop/br]"]
+        S1["scale grid"] --> D1
+        D1 --> G1["matmul_fp32_reduce<br/>FP32 M x width product"]
+        X1["x_flat M x K"] --> G1
+        G1 --> R1["per-panel BF16 repair when needed"]
+        R1 --> O1["out[:, start:stop].copy_"]
+        O1 --> MORE1{"more panels?"}
+        MORE1 -- "yes" --> L1
+        MORE1 -- "no" --> OUT1["return contiguous M x N out"]
+        F1 --> OUT1
+        BAD1["non-tileable bias"] -.->|"keep full-width path"| F1
+    end
+```
+
+The tile width depends only on `(rows, out_features, in_features, dtype,
+block_rows)`, never on tensor values, so the launch pattern is deterministic
+and CUDA-graph capturable.  Each panel's dot product has its own reduction, so
+the GEMM tile shape can select a different cuBLAS reduction order; measured
+BF16 outputs differ from the full-width path by at most one BF16 ULP on random
+fixtures, and FP64-oracle error is unchanged.  No decoded panel or FP32
+product is retained after the call, and the differentiable path concatenates
+the panel outputs so autograd still differentiates through every panel.
+
+Measured on idle RTX 4090 (SM 89) and RTX 5090 (SM 120) devices
+(`torch 2.15.0+cu132`, Triton 3.9.0, CUDA 13.2) on a shared host; no exclusive
+GPU lock was taken.  Peak is the `torch.cuda.max_memory_allocated` delta over
+the resident module and input, including the required output tensor; latency
+is the interleaved `scripts/bench_ab.py` median (5 rounds, 10 iterations,
+3.0% measured noise floor).  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_fp8_block_scratch.py --rounds 5 --iters 10
+```
+
+| Device | Layer N x K | M | Peak before | Peak after | Median before | Median after | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ----------- |
+| RTX 4090 | 4096 x 4096 | 1 | 0.01 MiB | 0.01 MiB | 0.0292 ms | 0.0293 ms | unchanged (fused GEMV) |
+| RTX 4090 | 4096 x 4096 | 16 | 0.12 MiB | 0.12 MiB | 0.0306 ms | 0.0306 ms | within noise |
+| RTX 4090 | 4096 x 4096 | 512 | 48.12 MiB | 48.12 MiB | 0.1280 ms | 0.1287 ms | unchanged (fits budget) |
+| RTX 4090 | 4096 x 4096 | 2048 | 80.00 MiB | 80.00 MiB | 0.4716 ms | 0.4696 ms | within noise |
+| RTX 4090 | 14336 x 4096 | 512 | 154.00 MiB | 72.12 MiB | 0.5775 ms | 0.5496 ms | 1.05x faster |
+| RTX 4090 | 14336 x 4096 | 2048 | 280.00 MiB | 156.00 MiB | 1.6706 ms | 1.6861 ms | within noise |
+| RTX 5090 | 4096 x 4096 | 1 | 0.01 MiB | 0.01 MiB | 0.0280 ms | 0.0281 ms | unchanged (fused GEMV) |
+| RTX 5090 | 4096 x 4096 | 16 | 0.12 MiB | 0.12 MiB | 0.0288 ms | 0.0287 ms | within noise |
+| RTX 5090 | 4096 x 4096 | 512 | 72.00 MiB | 72.00 MiB | 0.1448 ms | 0.1453 ms | within noise |
+| RTX 5090 | 4096 x 4096 | 2048 | 96.00 MiB | 96.00 MiB | 0.4094 ms | 0.4101 ms | within noise |
+| RTX 5090 | 14336 x 4096 | 1 | 0.03 MiB | 0.03 MiB | 0.0399 ms | 0.0400 ms | unchanged (fused GEMV) |
+| RTX 5090 | 14336 x 4096 | 16 | 0.44 MiB | 0.44 MiB | 0.0402 ms | 0.0400 ms | within noise |
+| RTX 5090 | 14336 x 4096 | 512 | 172.00 MiB | 96.00 MiB | 0.4467 ms | 0.4187 ms | 1.07x faster |
+| RTX 5090 | 14336 x 4096 | 2048 | 280.00 MiB | 168.00 MiB | 1.2922 ms | 1.3208 ms | within noise |
+
+Small-M decode still takes the fused W8A16 GEMV, so its peak and latency are
+unchanged.  The 4096 x 4096 layer at M = 512 and 2048 fits its 80 MiB panel
+budget and stays on the single-GEMM path; wider layers and long prefills split.
+
+[Tests](../tests/kernels/test_fp8_block_decode_tile_scratch.py),
+[Benchmark](../scripts/bench_fp8_block_scratch.py)
+
 ## FP4 and NVFP4 transient scratch
 
 The portable NVFP4 activation encoder (`nvfp4_input`) cast a whole prefill
