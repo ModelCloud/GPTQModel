@@ -9020,6 +9020,154 @@ the previous encoder.  On `512x1024` and `1024x2048` FP32 fixtures the
 reconstructed relative error changed by at most `5.3e-6` (two seeds each),
 and the existing MDBF quality tests pass.
 
+## Quantization helper scratch
+
+The shared quantization helpers materialized full-size FP32 planes for the
+whole activation or weight block before applying a pointwise or per-row
+operation.  On a 2048x4096 NVFP4 activation, the block-scale search and QDQ
+kept the full FP32 cast plus every candidate plane; a 2048x2048 SmoothMSE block
+held expanded saliency and per-candidate residuals; `quantize_prepared` kept
+the rounded codes and the scaled output in separate planes; and FEED cast the
+whole router weight to FP32 before selecting one `(i, j)` pair.  Held-out NVFP4
+producer measurement decoded the entire carrier and compared full FP32
+reference, decoded, delta and squared planes at once.
+
+The helpers now bound those planes by the unit their math is independent of:
+blocks for NVFP4 block-scale selection, output rows for SmoothMSE and held-out
+measurement, and selected router pair rows for FEED.  `quantize_prepared`
+reuses its rounding plane for the affine result.  No helper retains a scratch
+plane after the call, and all per-row or per-block arithmetic and tie order are
+unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Old: full-size helper planes"]
+        N1["nvfp4_block_qdq and _nvfp4_mse_quantize_blocks"] --> N2["x.float() plus every candidate plane sized to all blocks"]
+        N2 --> N3["search, QDQ and output cast over the full tensor"]
+        S1["mse_optimal_quant"] --> S2["_normalize_weights expands 1-D saliency to all rows"]
+        S2 --> S3["_eval_mse holds full row-candidate planes for every step"]
+        Q1["quantize_prepared"] --> Q2["x / scale plane, then separate clamp and result planes"]
+        F1["iter_feed_chunks"] --> F2["router weight cast to one full FP32 tensor"]
+        F2 --> F3["index pair rows and subtract into another plane"]
+        C1["measure_nvfp4_producers"] --> C2["full FP32 reference, full decode, delta and square planes"]
+        N1 -. "non-finite input" .-> X1["ValueError"]
+        C1 -. "non-finite decoded" .-> X1
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1 failure
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["New: bounded helper scratch"]
+        N1["nvfp4_block_qdq"] --> N2{"Blocks exceed 2M elements?"}
+        N2 -- Yes --> N3["slice to _NVFP4_QDQ_CHUNK_ELEMENTS and fill one output"]
+        N2 -- No --> N4["_nvfp4_mse_quantize_block_chunk"]
+        N3 --> N4
+        N5["_nvfp4_mse_quantize_blocks"] --> N6{"Blocks exceed 4M elements?"}
+        N6 -- Yes --> N7["slice leading blocks and fill preallocated outputs"]
+        N6 -- No --> N8["single block chunk"]
+        N7 --> N8
+        S1["mse_optimal_quant"] --> S2{"rows x columns exceeds 2M elements?"}
+        S2 -- Yes --> S3["normalize 1-D saliency once and evaluate bounded row chunks"]
+        S2 -- No --> S4["single _mse_optimal_quant_chunk"]
+        S3 --> S4
+        Q1["quantize_prepared"] --> Q2["q = x / scale"]
+        Q2 --> Q3["round, clamp, add/sub and multiply in place"]
+        F1["iter_feed_chunks"] --> F2["index pair rows only and cast those to FP32"]
+        F2 --> F3["subtract in place and validate the pair chunk"]
+        C1["measure_nvfp4_producers"] --> C2["_measurement_chunks yields 1M-element FP32 rows"]
+        C2 --> C3["decode, delta, energy and amax per chunk"]
+        N4 -. "no finite candidate" .-> X2["ValueError"]
+        F3 -. "non-finite difference" .-> X2
+        C2 -. "non-finite decoded" .-> X2
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X2 failure
+```
+
+| Helper | Previous transient | Current transient | Arithmetic contract |
+| --- | --- | --- | --- |
+| NVFP4 QDQ and block search | Full FP32 cast plus every candidate plane for all blocks | 2M-element QDQ chunks and 4M-element block-search slices, filled into preallocated outputs | Per-block candidate ranking and cast are bitwise identical |
+| SmoothMSE shrink search | Expanded saliency and full candidate planes per search step | One owned normalized 1-D vector and 2M-element row chunks; owned copy is normalized in place | Per-row ternary search, tie order and output are bitwise identical |
+| `quantize_prepared` | Division, rounding, affine clamp and final scale multiply in separate planes | One work plane reused through round, clamp, add/subtract and scale | Bitwise identical for tensor or scalar grids and tensor code bounds |
+| FEED pair construction | Whole router weight copied to FP32 before selecting a pair | Only selected `(i, j)` pair rows are cast, subtracted in place and validated | Same FP32 differences and deterministic pair order |
+| Held-out NVFP4 measurement | Full reference, decoded, delta, square and energy planes | 1M-element FP32 row chunks, with decode, delta, square and energy released per chunk | Same statistics within FP32 reduction order; nonfinite values still raise |
+
+### Measurement
+
+Peak is additional memory above pre-allocated inputs: CPU uses the live-storage
+peak of a `TorchDispatchMode` probe and CUDA uses
+`torch.cuda.max_memory_allocated()` minus the pre-call allocation.  Latency is
+the median wall-clock time per call after warmup.  Both arms run the same
+benchmark script on the same host and device.  CPU runs used four Torch threads
+on a shared AMD Eng Sample 100-000001458-01 host (640 logical CPUs, 754 GiB
+RAM; load average 89-191 during the runs), so CPU latencies include contention.
+CUDA runs used GPU 3 (`CUDA_VISIBLE_DEVICES=3`), an NVIDIA GeForce RTX 4090
+(SM89) with driver 615.71.10.  Environment: Python 3.14.4, torch
+2.15.0+cu132, Triton 3.9.0.
+
+```bash
+PYTHONPATH=. /root/venv/bin/python scripts/bench_quant_helpers_memory.py \
+  --device cpu --threads 4 --iters 5 --warmup 1
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_quant_helpers_memory.py --device cuda:0 --iters 5 --warmup 2
+```
+
+The benchmark lives at
+[scripts/bench_quant_helpers_memory.py](../scripts/bench_quant_helpers_memory.py).
+CPU NVFP4 QDQ used 2048x2048 BF16 and CUDA used 2048x4096 BF16; CPU
+`quantize_prepared` used 512x1024 BF16 and CUDA used 2048x4096 BF16.  The other
+shapes match across devices: 600,000 NVFP4 blocks, 2048x2048 FP16 SmoothMSE
+with channel saliency, a 512x4096 FP16 router with `chunk_rows=128`, and a
+4096x512 token-scaled held-out NVFP4 carrier.
+
+| Operation | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| NVFP4 block QDQ, `least_squares` | 173.25 -> 110.75 MiB | 437.00 -> 309.05 ms | 346.50 -> 118.75 MiB | 6.77 -> 7.30 ms |
+| NVFP4 block-scale search, `least_squares` | 359.92 -> 210.69 MiB | 1054.28 -> 809.79 ms | 359.92 -> 210.69 MiB | 8.02 -> 7.46 ms |
+| SmoothMSE shrink search | 224.23 -> 128.15 MiB | 581.38 -> 341.19 ms | 224.23 -> 128.15 MiB | 6.21 -> 8.17 ms |
+| `quantize_prepared`, groupwise False | 6.00 -> 2.00 MiB | 0.116 -> 0.091 ms | 96.00 -> 32.00 MiB | 0.198 -> 0.121 ms |
+| `quantize_prepared`, groupwise True | 4.00 -> 2.00 MiB | 0.071 -> 0.064 ms | 64.00 -> 32.00 MiB | 0.131 -> 0.085 ms |
+| FEED first pair chunk | 14.00 -> 10.00 MiB | 3.78 -> 3.28 ms | 14.00 -> 10.00 MiB | 0.71 -> 0.74 ms |
+| Held-out NVFP4 producer measurement | 24.00 -> 8.00 MiB | 1.50 -> 3.57 ms | 24.00 -> 8.00 MiB | 0.15 -> 0.28 ms |
+
+The CPU and CUDA peaks are allocation-stable.  The chunked row paths add loop
+and launch overhead on some shapes, most visibly for held-out measurement and
+2048-row SmoothMSE on CUDA, while the larger CPU runs benefit from better
+cache locality.  Shared-host CPU timings and CUDA timings taken while another
+agent held a GPU varied by more than 10x in one run; the table reports the
+stable rerun, and the peaks are the acceptance metric.
+
+The regressions live in
+[tests/test_quant_helper_scratch_memory.py](../tests/test_quant_helper_scratch_memory.py).
+On the unmodified base commit `d80f3ba6c`, 17 of the 45 cases fail at the
+intended peak assertions: six NVFP4 QDQ peak limits, both SmoothMSE peaks, the
+element-saliency plane, four `quantize_prepared` peaks, both FEED pair-cast
+peaks, and both held-out producer peaks.  The remaining 28 parity, boundary,
+non-contiguous, scalar-grid, code-bound, mixed-dtype, grad-fallback and
+token-scaled controls pass on the base.  After the change all 45 cases pass,
+including bitwise parity with unchunked row or block slices across every NVFP4
+recipe.
+
+Scratch contract:
+
+- `nvfp4_block_qdq` uses `_NVFP4_QDQ_CHUNK_ELEMENTS = 2 << 20` elements and
+  `_nvfp4_mse_quantize_blocks` uses `_NVFP4_SEARCH_CHUNK_ELEMENTS = 4 << 20`
+  elements.  Both skip the chunked path for grad-requiring operands.
+- `mse_optimal_quant` uses `_MSE_ROW_CHUNK_ELEMENTS = 2 << 20` elements.  A
+  1-D saliency vector is normalized once and broadcast; tensor value limits
+  are aligned on the row axis for each chunk.  Grad-requiring saliency keeps
+  the out-of-place path.
+- `quantize_prepared` performs rounding, clamping and affine reconstruction in
+  one work plane when inputs do not require grad; the differentiable
+  out-of-place path remains for grad-requiring inputs.
+- `iter_feed_chunks` casts only the selected pair rows to FP32 and subtracts
+  in place; it never materializes the whole router weight in FP32.
+- `measure_nvfp4_producers` yields 1M-element FP32 row chunks for NVFP4
+  carriers and releases each decoded, delta and squared plane before the next
+  chunk.  Non-NVFP4 modes retain the full decode.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -9099,6 +9247,19 @@ and the existing MDBF quality tests pass.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.
+- NVFP4 block-scale search and QDQ evaluate bounded block slices; per-block
+  selection and output casts stay bitwise identical to the unchunked path.
+- SmoothMSE shrink search normalizes one owned saliency vector and evaluates
+  bounded row chunks; per-row search and selected grids stay bitwise
+  identical.
+- `quantize_prepared` reuses one work plane for rounding, clamping and affine
+  reconstruction; scalar and tensor grids and code bounds stay bitwise
+  identical, while grad-requiring inputs keep the out-of-place path.
+- FEED casts only selected router pair rows to FP32 and subtracts them in
+  place; the full router weight is never materialized in FP32.
+- Held-out NVFP4 producer measurement decodes and accumulates reference,
+  delta, energy and amax in bounded FP32 row chunks; nonfinite decoded values
+  still raise `ValueError`.
 - The NVFP4/MXFP8 reference decoders fill their required FP32 output one bounded
   row chunk at a time; their code, scale and factor planes are chunk-sized and
   released before the call returns.

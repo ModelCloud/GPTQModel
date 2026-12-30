@@ -263,6 +263,11 @@ consumes the encoded stream and emits BF16/FP16 for the unselected `lm_head`. A 
 selected block is also a model-dtype boundary. The current scope does not
 provide an FP8/FP4 KV cache or fully low-precision internal attention math.
 
+The portable NVFP4 rounder and block-scale search process bounded block slices
+instead of full FP32 candidate planes, while held-out producer measurement
+decodes and scores bounded row chunks; both preserve the per-block or per-row
+math. See [quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch).
+
 The guarded dtype audit runs a short forward pass and a cached two-token
 generation on a saved checkpoint. It records selected W4A Linear, RMSNorm,
 attention, MLP, and decoder boundaries. It also checks that successive

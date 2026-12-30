@@ -21,6 +21,11 @@ FP4_E2M1_MAX = 6.0
 # though the E4M3 local scale and E2M1 code can still carry the block (#5652).
 FP32_MIN_SUBNORMAL = 2.0**-149
 NVFP4_E4M3_SEARCH_RADIUS = 8
+# Each block-scale candidate owns several block-shaped FP32 planes.  Process
+# blocks in bounded slices so those temporary planes never scale with the whole
+# activation tensor; the per-block math is unchanged.
+_NVFP4_SEARCH_CHUNK_ELEMENTS = 4 << 20
+_NVFP4_QDQ_CHUNK_ELEMENTS = 2 << 20
 NVFP4_RECIPES = {
     "nvidia", "nvidia_headroom", "four_six", "least_squares", "least_squares_headroom", "least_squares_grid"
 }
@@ -325,18 +330,10 @@ def _nvfp4_global_scale_from_amax(value: torch.Tensor, *, grid_dtype: torch.dtyp
     return scale
 
 
-def _nvfp4_mse_quantize_blocks(
-    blocks: torch.Tensor, global_scale: torch.Tensor, recipe: str = "least_squares"
+def _nvfp4_mse_quantize_block_chunk(
+    blocks: torch.Tensor, global_scale: torch.Tensor, recipe: str
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Choose an E4M3 block scale by monotone least-squares refinement.
-
-    The two Four-Over-Six scales seed separate E2M1 code assignments.  For
-    each assignment, solve the scalar least-squares problem, round the result
-    back to E4M3, and retain it only when its true block SSE is lower.  One
-    final refinement of the winning assignment makes this a strict superset
-    of the old two-candidate search without introducing a non-hardware scale.
-    """
-    recipe = nvfp4_kernel_recipe(recipe)
+    """Run the block-scale search on one bounded slice of blocks."""
     block_amax = torch.linalg.vector_norm(blocks, ord=float("inf"), dim=-1, keepdim=True)
     # Compare candidates and solve the least-squares scale in units of a
     # per-block power of two.  Scaling by 2**-e is exact for finite values, so
@@ -471,6 +468,73 @@ def _nvfp4_mse_quantize_blocks(
     return best_local, best_values
 
 
+def _nvfp4_mse_quantize_blocks(
+    blocks: torch.Tensor, global_scale: torch.Tensor, recipe: str = "least_squares"
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Choose an E4M3 block scale by monotone least-squares refinement.
+
+    The two Four-Over-Six scales seed separate E2M1 code assignments.  For
+    each assignment, solve the scalar least-squares problem, round the result
+    back to E4M3, and retain it only when its true block SSE is lower.  One
+    final refinement of the winning assignment makes this a strict superset
+    of the old two-candidate search without introducing a non-hardware scale.
+    """
+    recipe = nvfp4_kernel_recipe(recipe)
+    scale = torch.as_tensor(global_scale)
+    grad_scale = isinstance(global_scale, torch.Tensor) and global_scale.requires_grad
+    if (
+        (torch.is_grad_enabled() and (blocks.requires_grad or grad_scale))
+        or blocks.numel() <= _NVFP4_SEARCH_CHUNK_ELEMENTS
+        or scale.numel() != 1
+        or blocks.ndim < 2
+    ):
+        return _nvfp4_mse_quantize_block_chunk(blocks, global_scale, recipe)
+
+    leading = blocks.shape[:-1]
+    width = blocks.shape[-1]
+    max_blocks = max(1, _NVFP4_SEARCH_CHUNK_ELEMENTS // width)
+    value_dtype = torch.promote_types(blocks.dtype, torch.float32)
+    out_local = torch.empty(
+        leading + (1,), dtype=torch.float8_e4m3fn, device=blocks.device
+    )
+    out_values = torch.empty(
+        blocks.shape, dtype=value_dtype, device=blocks.device
+    )
+    if blocks.is_contiguous():
+        flat_blocks = blocks.view(-1, width)
+        flat_local = out_local.view(-1, 1)
+        flat_values = out_values.view(-1, width)
+        for start in range(0, flat_blocks.shape[0], max_blocks):
+            stop = min(flat_blocks.shape[0], start + max_blocks)
+            local, values = _nvfp4_mse_quantize_block_chunk(
+                flat_blocks[start:stop], global_scale, recipe
+            )
+            flat_local[start:stop].copy_(local)
+            flat_values[start:stop].copy_(values)
+        return out_local, out_values
+
+    # A non-contiguous view cannot be flattened without copying the whole
+    # activation.  Slice its largest leading axis when the remaining outer and
+    # inner blocks still fit the chunk budget; otherwise keep the one-pass path.
+    dim = max(range(len(leading)), key=lambda axis: leading[axis])
+    outer = math.prod(leading[:dim]) if dim else 1
+    inner = math.prod(leading[dim + 1:])
+    step = max_blocks // max(1, outer * inner)
+    if step < 1:
+        return _nvfp4_mse_quantize_block_chunk(blocks, global_scale, recipe)
+    for start in range(0, leading[dim], step):
+        stop = min(start + step, leading[dim])
+        index = [slice(None)] * blocks.ndim
+        index[dim] = slice(start, stop)
+        key = tuple(index)
+        local, values = _nvfp4_mse_quantize_block_chunk(
+            blocks[key], global_scale, recipe
+        )
+        out_local[key].copy_(local)
+        out_values[key].copy_(values)
+    return out_local, out_values
+
+
 def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
                     recipe: str = "least_squares") -> torch.Tensor:
     """Quantize block-16 values with hardware-scale least-squares refinement."""
@@ -478,15 +542,40 @@ def nvfp4_block_qdq(x: torch.Tensor, global_scale: torch.Tensor | float,
         return x
     if x.shape[-1] % 16:
         raise ValueError("NVFP4 Linear input K must be divisible by 16.")
-    x32 = x.float()
-    peak = torch.linalg.vector_norm(x32, ord=float("inf"))
+    peak = torch.linalg.vector_norm(x, ord=float("inf"))
     if not bool(torch.isfinite(peak).all()):
         raise ValueError("NVFP4 Linear input contains NaN or infinity.")
     global_scale = torch.as_tensor(global_scale, device=x.device, dtype=torch.float32)
     if not bool(torch.isfinite(global_scale).all()) or bool((global_scale <= 0).any()):
         raise ValueError("NVFP4 global scale must be positive and finite.")
-    blocks = x32.reshape(*x.shape[:-1], x.shape[-1] // 16, 16)
-    local, values = _nvfp4_mse_quantize_blocks(blocks, global_scale, recipe)
-    result = values * local.float()
-    result.mul_(global_scale)
-    return result.reshape_as(x).to(x.dtype)
+    recipe = nvfp4_kernel_recipe(recipe)
+    if (
+        global_scale.numel() != 1
+        or (
+            torch.is_grad_enabled()
+            and (x.requires_grad or global_scale.requires_grad)
+        )
+    ):
+        x32 = x.float()
+        blocks = x32.reshape(*x.shape[:-1], x.shape[-1] // 16, 16)
+        local, values = _nvfp4_mse_quantize_blocks(blocks, global_scale, recipe)
+        result = values * local.float()
+        result.mul_(global_scale)
+        return result.reshape_as(x).to(x.dtype)
+
+    flat = x.reshape(-1, 16)
+    out = torch.empty_like(x, memory_format=torch.contiguous_format)
+    out_flat = out.view(-1, 16)
+    chunk_blocks = max(1, _NVFP4_QDQ_CHUNK_ELEMENTS // 16)
+    for start in range(0, flat.shape[0], chunk_blocks):
+        stop = min(flat.shape[0], start + chunk_blocks)
+        chunk = flat[start:stop].float()
+        if not bool(torch.isfinite(chunk).all()):
+            raise ValueError("NVFP4 Linear input contains NaN or infinity.")
+        local, values = _nvfp4_mse_quantize_block_chunk(
+            chunk, global_scale, recipe
+        )
+        result = values * local.float()
+        result.mul_(global_scale)
+        out_flat[start:stop].copy_(result.to(x.dtype))
+    return out

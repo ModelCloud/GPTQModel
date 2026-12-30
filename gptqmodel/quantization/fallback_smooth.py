@@ -42,6 +42,10 @@ SMOOTH_MAD_STEP_FRACTION = 0.5
 # 4-bit affine grid width, used only when a direct caller cannot name its grid.
 SMOOTH_MAD_DEFAULT_MAXQ = 15
 
+# Row-wise MSE search works independently per output row.  Bound its
+# candidate-shaped FP32 scratch to this many block elements per chunk.
+_MSE_ROW_CHUNK_ELEMENTS = 2 << 20
+
 
 def affine_range_with_zero(
     lo: torch.Tensor, hi: torch.Tensor
@@ -472,28 +476,53 @@ def _normalize_weights(weights: Optional[torch.Tensor], rows: int, columns: int,
     if weights is None:
         return None
     weights = torch.as_tensor(weights, device=device, dtype=dtype)
+    grad_weights = torch.is_grad_enabled() and weights.requires_grad
     if weights.dim() == 1:
         if weights.numel() != columns:
             raise ValueError(
                 f"weights must have one entry per input column ({columns}), got {weights.numel()}"
             )
-        weights = weights.reshape(1, 1, columns).expand(rows, 1, columns)
+        if grad_weights:
+            work = weights.reshape(1, 1, columns).expand(rows, 1, columns)
+        else:
+            # Every output row shares the same channel weights.  Normalize the
+            # single vector before broadcasting it so no row-sized plane is built.
+            work = weights.reshape(1, 1, columns).clone()
+            broadcast = True
     elif weights.dim() == 2:
         if tuple(weights.shape) != (rows, columns):
             raise ValueError(
                 f"weights must have shape ({rows}, {columns}), got {tuple(weights.shape)}"
             )
-        weights = weights.reshape(rows, 1, columns)
+        if grad_weights:
+            work = weights.reshape(rows, 1, columns)
+        else:
+            work = weights.reshape(rows, 1, columns).clone()
+            broadcast = False
     else:
         raise ValueError(
             f"weights must be 1-D or 2-D, got {weights.dim()}-D"
         )
-    weights = torch.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0).clamp_min(0.0)
-    row_max = weights.amax(dim=2, keepdim=True)
-    scaled = weights / torch.where(row_max > 0, row_max, torch.ones_like(row_max))
-    total = scaled.sum(dim=2, keepdim=True)
-    uniform = torch.full_like(weights, 1.0 / columns)
-    return torch.where(total > 0, scaled / total.clamp_min(eps), uniform)
+    if grad_weights:
+        work = torch.nan_to_num(work, nan=0.0, posinf=0.0, neginf=0.0).clamp_min(0.0)
+        row_max = work.amax(dim=2, keepdim=True)
+        scaled = work / torch.where(row_max > 0, row_max, torch.ones_like(row_max))
+        total = scaled.sum(dim=2, keepdim=True)
+        uniform = torch.full_like(scaled, 1.0 / columns)
+        return torch.where(total > 0, scaled / total.clamp_min(eps), uniform)
+    # Sanitize and normalize in place on the owned copy.  Each row is scaled by
+    # its own positive maximum before summing, then divided by the clamped row
+    # total; all-zero rows keep the uniform fallback.
+    torch.nan_to_num_(work, nan=0.0, posinf=0.0, neginf=0.0)
+    work.clamp_min_(0.0)
+    row_max = work.amax(dim=2, keepdim=True)
+    work.div_(torch.where(row_max > 0, row_max, torch.ones_like(row_max)))
+    total = work.sum(dim=2, keepdim=True)
+    work.div_(total.clamp_min(eps))
+    work.masked_fill_(total <= 0, 1.0 / columns)
+    if broadcast:
+        return work.expand(rows, 1, columns)
+    return work
 
 
 def element_saliency_weights(block: torch.Tensor, *, eps: float = 1e-12) -> torch.Tensor:
@@ -508,8 +537,18 @@ def element_saliency_weights(block: torch.Tensor, *, eps: float = 1e-12) -> torc
     weight, because one huge element's error is cheap compared with the
     smaller step it buys for the other 127 elements.
     """
-    magnitude = block.float().abs()
-    return magnitude + magnitude.mean(dim=1, keepdim=True).clamp_min(eps)
+    magnitude = block.float()
+    if torch.is_grad_enabled() and block.requires_grad:
+        magnitude = magnitude.abs()
+        return magnitude + magnitude.mean(dim=1, keepdim=True).clamp_min(eps)
+    if magnitude is block:
+        # ``float()`` returns the caller's tensor when it is already FP32;
+        # allocate an owned plane instead of mutating the source block.
+        magnitude = magnitude.abs()
+    else:
+        magnitude.abs_()
+    magnitude.add_(magnitude.mean(dim=1, keepdim=True).clamp_min(eps))
+    return magnitude
 
 
 def hessian_column_weights(hessian: Optional[torch.Tensor], columns: int, *, device=None) -> Optional[torch.Tensor]:
@@ -538,37 +577,18 @@ def hessian_column_weights(hessian: Optional[torch.Tensor], columns: int, *, dev
     return torch.nan_to_num(diag.float(), nan=0.0, posinf=0.0, neginf=0.0).clamp_min(0.0)
 
 
-def mse_optimal_quant(
+def _mse_optimal_quant_chunk(
     block: torch.Tensor,
     qcfg: QuantizeConfig,
     maxq: int,
     *,
     steps: int,
-    maxshrink: float,
-    eps: float = 1e-8,
-    weights: Optional[torch.Tensor] = None,
-    value_limit: float | torch.Tensor | None = None,
+    shrink: float,
+    eps: float,
+    weights: Optional[torch.Tensor],
+    value_limit: float | torch.Tensor | None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Ternary search over shrink factors: O(log steps).
-
-    The unshrunk range (``p = 1``) is the plain quantization baseline, so it is
-    scored explicitly and starts as the incumbent. Only a candidate whose
-    measured error is strictly lower replaces it, which keeps the returned grid
-    no worse than that baseline under the same weights even when the ternary
-    probes and their refinement never reach the right endpoint.
-
-    ``weights`` supplies saliency instead of the uniform mean: either a
-    per-input-channel vector (the GPTQ/QQQ Hessian diagonal) or a per-element
-    matrix (the calibration-free ``element_saliency_weights`` proxy). The
-    unweighted mean is the right objective only when every weight is equally
-    visible at the layer output; in a trained transformer it is not, and
-    clipping a row's largest weights can lower the unweighted error while
-    raising the layer's output error.
-
-    ``value_limit`` bounds every candidate's integer codes to the magnitudes
-    the caller narrows the reconstruction to, so the winner is scored on the
-    codes that will be packed instead of one that overflows on the way out.
-    """
+    """Run the row-independent shrink search for one bounded block chunk."""
     block_f = block.float()
     rows = block_f.shape[0]
     weights = _normalize_weights(
@@ -585,9 +605,6 @@ def mse_optimal_quant(
         max_val = block_f.max(dim=1, keepdim=True).values
         min_val, max_val = affine_range_with_zero(min_val, max_val)
         base_zero = None
-
-    steps = max(int(math.log(max(steps, 2)) / math.log(1.5)) + 1, 3)
-    shrink = max(min(maxshrink, 1.0), 1e-3)
 
     # Left, Right pointer
     l, r = torch.full((rows, 1), shrink, device=block_f.device, dtype=block_f.dtype), torch.ones((rows, 1), device=block_f.device, dtype=block_f.dtype)
@@ -651,3 +668,106 @@ def mse_optimal_quant(
     dequant_best = (q - zero_best) * scale_best
 
     return dequant_best, scale_best, zero_best
+
+
+def mse_optimal_quant(
+    block: torch.Tensor,
+    qcfg: QuantizeConfig,
+    maxq: int,
+    *,
+    steps: int,
+    maxshrink: float,
+    eps: float = 1e-8,
+    weights: Optional[torch.Tensor] = None,
+    value_limit: float | torch.Tensor | None = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Ternary search over shrink factors: O(log steps).
+
+    The unshrunk range (``p = 1``) is the plain quantization baseline, so it is
+    scored explicitly and starts as the incumbent. Only a candidate whose
+    measured error is strictly lower replaces it, which keeps the returned grid
+    no worse than that baseline under the same weights even when the ternary
+    probes and their refinement never reach the right endpoint.
+
+    ``weights`` supplies saliency instead of the uniform mean: either a
+    per-input-channel vector (the GPTQ/QQQ Hessian diagonal) or a per-element
+    matrix (the calibration-free ``element_saliency_weights`` proxy). The
+    unweighted mean is the right objective only when every weight is equally
+    visible at the layer output; in a trained transformer it is not, and
+    clipping a row's largest weights can lower the unweighted error while
+    raising the layer's output error.
+
+    ``value_limit`` bounds every candidate's integer codes to the magnitudes
+    the caller narrows the reconstruction to, so the winner is scored on the
+    codes that will be packed instead of one that overflows on the way out.
+
+    Every output row is independent, so wide blocks are evaluated in bounded
+    row chunks without changing the per-row search or its tie order.
+    """
+    steps = max(int(math.log(max(steps, 2)) / math.log(1.5)) + 1, 3)
+    shrink = max(min(maxshrink, 1.0), 1e-3)
+    rows, columns = block.shape
+
+    if weights is not None:
+        weights = torch.as_tensor(
+            weights, device=block.device, dtype=torch.float32
+        )
+        if weights.dim() == 1:
+            if weights.numel() != columns:
+                raise ValueError(
+                    f"weights must have one entry per input column ({columns}), "
+                    f"got {weights.numel()}"
+                )
+        elif weights.dim() == 2:
+            if tuple(weights.shape) != (rows, columns):
+                raise ValueError(
+                    f"weights must have shape ({rows}, {columns}), "
+                    f"got {tuple(weights.shape)}"
+                )
+        else:
+            raise ValueError(
+                f"weights must be 1-D or 2-D, got {weights.dim()}-D"
+            )
+
+    if rows * columns <= _MSE_ROW_CHUNK_ELEMENTS:
+        return _mse_optimal_quant_chunk(
+            block, qcfg, maxq, steps=steps, shrink=shrink, eps=eps,
+            weights=weights, value_limit=value_limit,
+        )
+
+    chunk_rows = max(1, _MSE_ROW_CHUNK_ELEMENTS // max(1, columns))
+    if chunk_rows >= rows:
+        return _mse_optimal_quant_chunk(
+            block, qcfg, maxq, steps=steps, shrink=shrink, eps=eps,
+            weights=weights, value_limit=value_limit,
+        )
+
+    dequant = torch.empty(
+        (rows, columns), dtype=torch.float32, device=block.device
+    )
+    scale = torch.empty((rows, 1), dtype=torch.float32, device=block.device)
+    zero = torch.empty_like(scale)
+    for start in range(0, rows, chunk_rows):
+        stop = min(rows, start + chunk_rows)
+        chunk_weights = (
+            weights[start:stop]
+            if weights is not None and weights.dim() == 2
+            else weights
+        )
+        limit = value_limit
+        if (
+            isinstance(value_limit, torch.Tensor)
+            and value_limit.dim() > 0
+            and value_limit.numel() == rows
+        ):
+            # The finite-bound helper aligns a lane vector along the scale's
+            # leading row axis regardless of its input layout.
+            limit = value_limit.reshape(rows)[start:stop]
+        chunk_dequant, chunk_scale, chunk_zero = _mse_optimal_quant_chunk(
+            block[start:stop], qcfg, maxq, steps=steps, shrink=shrink,
+            eps=eps, weights=chunk_weights, value_limit=limit,
+        )
+        dequant[start:stop].copy_(chunk_dequant)
+        scale[start:stop].copy_(chunk_scale)
+        zero[start:stop].copy_(chunk_zero)
+    return dequant, scale, zero
