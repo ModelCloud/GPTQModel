@@ -94,6 +94,24 @@ When [activation precision](../../../../tests/test_effective_weight_10629.py)
 is configurable, vary it on fresh modules with identical weight payloads
 and require the same effective weight.
 
+#### One-sided affine groups
+
+A bounded integer zero point forces zero into the representable interval.
+Fitting only the observed span can collapse distinct weights onto one code.
+Use separate full groups `[10, 20]` and `[-20, -10]` at two bits. Zero
+padding can accidentally supply the missing endpoint.
+
+- For [TesseraQ](../../../../tests/test_tesseraq_math.py) with scale refinement
+  off, expect scale `20 / 3` rounded to storage and zero points 0 and 3
+  respectively. Check distinct codes within each group and decode them
+  independently with `scale * (code - zero)`. The outer endpoint should
+  reconstruct within storage rounding error. Repeat as a short tail.
+- For [TSGO literal search](../../../../tests/test_tsgo.py), compare the
+  one-sided winner with independent affine candidate enumeration using the
+  stored scale and the same objective. Include a zero endpoint. Keep a
+  mixed-sign group `[-3, 4]` in the same batch and assert its literal zero
+  point stays 0. This catches a fallback applied to every row.
+
 #### AWQ affine rounding
 
 Use two INT4 groups to separate rounding order from quotient precision.

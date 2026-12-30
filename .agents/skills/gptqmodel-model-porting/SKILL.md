@@ -229,6 +229,9 @@ forward-path hits that discover model geometry or select a module.
      check its protected checkpoint values on a half-precision load and retain
      the release's active layer types when shrinking rotary configurations.
      Use the [native port checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#native-port-checkpoint-fixtures).
+   - **Shared layers.** Match each family's [scale placement, dropout and gain rounding](../gptqmodel-regression-test-design/references/model-ports.md#shared-layer-arithmetic)
+     through the layer that selects the implementation. Check the input
+     precision supplied by its caller.
    - **Attention policy.** For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
