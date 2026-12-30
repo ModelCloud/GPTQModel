@@ -6735,6 +6735,100 @@ memory and snapshot tests fail (5 failures: affine forward 192.5 MiB against
 192.0 MiB against 96 MiB, and missing active-snapshot helpers); the 24
 correctness tests pass on both.
 
+## Paro rotation-gradient partials
+
+`rotate_pair_grad` (`gptqmodel_ext/paro/rotation.cu`) sweeps the saved
+activation and the incoming gradient back through every Paro rotation and
+accumulates the angle gradient.  It used to write one FP32 partial per 4-row
+granule before a second kernel folded them, so the partial buffer grew with the
+token count: `[KROT, ceil(rows / 4), hidden / 2]` FP32, or
+`rows * hidden * KROT / 2` bytes.  At `rows = 8192`, `hidden = 8192` and
+`KROT = 8` that is 256 MiB of transient scratch beside the 512 MiB of required
+outputs; at `rows = 2048` it is 64 MiB.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: one partial per 4-row granule"]
+        A0["rotate_pair_grad rows=8192"] --> B0["allocate partials<br/>krot x granules x h/2 FP32<br/>256 MiB at 8192 x 8192"]
+        B0 --> C0["grid row_tiles x groups<br/>one CTA per CTA_M rows"]
+        C0 --> D0["CTA writes one partial per granule"]
+        D0 --> E0["reduce folds every granule<br/>in ascending order"]
+    end
+```
+
+The partial buffer is now bounded by `kRotateGradPartialBudgetBytes` (16 MiB)
+and at most 256 chunks.  Below the cap each granule keeps its own partial.
+Above it, the granules are split into chunk slots of at least four granules
+(16 rows, the largest `CTA_M`), and one CTA per slot loops over its row tiles:
+each rotation's granule sums are accumulated in registers in ascending granule
+order, and one partial is written per slot.  The unchanged reduce kernel walks
+the slots in ascending order.  Chunk boundaries depend only on the granule
+count and the slot count, never on `cta_m`/`row_pad`, so every launch plan
+still produces bit-identical output.
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded chunked partials"]
+        A1["rotate_pair_grad rows=8192"] --> B1{"granules above chunk cap?"}
+        B1 -- "No" --> C1["slots = granules<br/>per-granule partials"]
+        B1 -- "Yes" --> D1["slots <= 16 MiB / per-slot bytes<br/>at least four granules per slot"]
+        C1 --> E1["CTA writes one partial per granule"]
+        D1 --> F1["CTA loops its chunk's row tiles<br/>acc[r] += granule sum in ascending order"]
+        F1 --> G1["write one partial per slot"]
+        E1 --> H1["reduce folds slots in ascending order"]
+        G1 --> H1
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Partial scratch size | `[KROT, granules, hidden / 2]` FP32; grows with rows and hidden | At most 16 MiB (`kRotateGradPartialBudgetBytes`) and at most 256 slots (`kRotateGradMaxChunks`) |
+| Granule coverage | One CTA per `CTA_M`-row tile, one partial per 4-row granule | Above the cap one CTA per slot loops over its chunk's row tiles; at least 16 rows per slot |
+| Gradient order | Granule partials folded in ascending order | Slot partials folded in ascending order; each slot folds its granules in ascending order |
+| Launch-plan independence | Fixed 4-row granule partials | Unchanged: slot boundaries use only the granule and slot counts |
+| Numerics | FP32 sum over every granule | Non-chunked shapes are bitwise identical to the previous kernel; chunked shapes change only the FP32 summation association (measured max drift 2.6e-4 on 8192x2048 against values of order 50, within the 2e-3 inference tolerance) |
+
+`scripts/bench_paro_rotation_scratch.py` measures `rotate` and
+`rotate_pair_grad` over decode and prefill row counts on the baseline and
+candidate trees.  Peak is the delta of `torch.cuda.max_memory_allocated()`
+around one call (including required outputs); scratch subtracts the two rotated
+outputs and the angle gradient; latency is the median CUDA-event time after
+warmup.
+
+Measured on an RTX 4090 (SM 8.9, shared host), `torch 2.15.0+cu132`,
+`CUDA_VISIBLE_DEVICES=0`, FP32, `hidden = 8192`, `krot = 8`, `cta_m = 8`,
+`row_pad = 2`, 30 iterations:
+
+| Regime | Rows | Peak before | Peak after | Scratch before | Scratch after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Decode | 1 | 0.312 MiB | 0.312 MiB | 0.125 MiB | 0.125 MiB | 0.0145 ms | 0.0143 ms |
+| Decode | 16 | 1.625 MiB | 1.625 MiB | 0.500 MiB | 0.500 MiB | 0.0163 ms | 0.0151 ms |
+| Prefill | 512 | 48.125 MiB | 48.125 MiB | 16.000 MiB | 16.000 MiB | 0.0922 ms | 0.0870 ms |
+| Prefill | 2048 | 192.125 MiB | 144.125 MiB | 64.000 MiB | 16.000 MiB | 0.4588 ms | 0.3523 ms |
+| Prefill | 8192 | 768.125 MiB | 528.125 MiB | 256.000 MiB | 16.000 MiB | 1.8632 ms | 1.2784 ms |
+
+The forward `rotate` op is unchanged: its peak equals the required output and
+its latency and output digest match the baseline at every row count.  FP16
+`rotate_pair_grad` at `hidden = 4096`, `rows = 2048` shows the same effect:
+peak 64.062 to 40.062 MiB, scratch 32 to 8 MiB, median 0.1382 to 0.0886 ms.
+Output digests match the baseline for every non-chunked shape; the two chunked
+rows differ only in the FP32 gradient association.
+
+Smaller hidden widths do not regress: at `hidden = 2048`, `rows = 8192`, peak
+drops from 192.031 to 136.031 MiB and median from 0.4578 to 0.3287 ms; at
+`hidden = 512`, `rows = 8192`, peak drops from 48.008 to 34.008 MiB and median
+from 0.1127 to 0.0718 ms; at `hidden = 128`, `rows = 8192`, peak drops from
+12.002 to 8.502 MiB and median from 0.0543 to 0.0357 ms.
+
+The regression tests live in
+[`tests/test_paro.py`](../tests/test_paro.py):
+`test_paro_pair_grad_chunked_partials_match_per_slot_fold`,
+`test_paro_pair_grad_chunked_launch_plan_invariant`,
+`test_paro_pair_grad_chunked_matches_fp64_oracle` and
+`test_paro_pair_grad_chunked_scratch_is_bounded`.  On the unmodified base
+commit `47d9ad293`, the slot-fold test and the 80 MiB peak bound fail (the
+base peak is 96.06 MiB); the launch-plan and FP64 oracle tests pass on both.
+
 ## Torch INT8 activation and bias scratch
 
 `TorchInt8Linear` / `Int8PackedModule` runs one
@@ -12016,6 +12110,11 @@ reports 12.0 MiB of rank-one scratch growth against the 10.0 MiB bound.
 - Paro's wide dense fallbacks (dense matmul, tiled matmul, batch fallback and
   Triton dense epilogue) bound the FP32 activation and product planes by row
   chunks above their row and byte gates; no chunk scratch survives the call.
+- Paro's fused rotation backward bounds its angle-gradient partials to a
+  16 MiB budget and at most 256 launch-plan-independent chunks; a chunked CTA
+  folds its granules in ascending order and the reduce walks chunks ascending,
+  so no full per-granule partial plane survives the call and every launch plan
+  stays bit-identical.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is
