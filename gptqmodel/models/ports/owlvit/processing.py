@@ -56,8 +56,14 @@ class OwlViTProcessor(ProcessorMixin):
         self.image_processor.save(dst, **kwargs)
         return self.tokenizer.save(dst, **kwargs)
 
-    def __call__(self, images, text=None, *, return_tensors="pt", **kwargs):
+    def __call__(self, images, text=None, *, query_images=None, return_tensors="pt", **kwargs):
         pixels = self.image_processor(images, return_tensors=return_tensors, **kwargs)
+        if query_images is not None:
+            if text is not None:
+                raise ValueError("Choose image or text queries")
+            queries = self.image_processor(query_images, return_tensors=return_tensors, **kwargs)
+            pixels["query_pixel_values"] = queries.pixel_values
+            return pixels
         if text is None:
             return pixels
         prompts = [text] if isinstance(text, str) else list(text)
