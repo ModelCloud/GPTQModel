@@ -6052,6 +6052,146 @@ Contracts:
 - Empty relaxation geometry still returns to the eager path, and an empty
   document list has zero staged batches.
 
+## GSQ scalar-training initialization and eager-relaxation scratch
+
+Staged GSQ prepares trainable scalar candidates before replaying a block.
+W2 projections and fallback runs use the eager `_ScalarRelaxation` autograd
+function in `gptqmodel/quantization/gsq_training.py`: the fused kernel does not
+serve W2, explicit draws (`trusted_uniform=False`), empty geometry, or a
+disabled backend. Both initialization and eager relaxation previously
+materialized several full `[choices, rows, columns]` planes at once.
+
+### Candidate initialization
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane initialization"]
+        W0["weight / scales[:, group]"] --> I0["initial[rows, columns]"]
+        I0 --> C0["candidates[choices, rows, columns]"]
+        I0 --> P0["prior[choices, rows, columns]"]
+        C0 --> L0["logits[choices, rows, columns]"]
+        P0 --> L0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: 16 MiB row chunks"]
+        W1["weight and scales"] --> R1["row chunk"]
+        R1 --> C1["candidates chunk"]
+        R1 --> V1["valid chunk"]
+        R1 --> P1["prior chunk"]
+        P1 --> L1["logits chunk"]
+        C1 --> C2["candidates buffer"]
+        V1 --> V2["valid buffer"]
+        L1 --> L2["logits buffer"]
+    end
+```
+
+`scalar_training_candidates` now computes one row chunk at a time, bounded by
+16 MiB for the candidate plane, and fills the existing persistent
+`candidates`, `valid`, `initial` and `logits` buffers. The candidate, validity,
+prior and logit values are bitwise identical to the pre-change full-plane
+formula across W2/W3/W4 and FP16/BF16/FP32 weight, scale and noise dtypes.
+
+### Eager relaxation forward and backward
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: full-plane eager relaxation"]
+        U0["uniform[choices, rows, columns]"] --> N0["noise full plane"]
+        L0["logits full plane"] --> M0["masked logits full plane"]
+        M0 --> S0["scaled full plane"]
+        N0 --> S0
+        S0 --> P0["probability full plane"]
+        P0 --> E0["expected"]
+        P0 --> B0["backward categorical full plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: row-chunked eager relaxation"]
+        U1["uniform"] --> R1["row chunk bounded by 16 MiB"]
+        L1["logits and valid mask"] --> R1
+        R1 --> P1["probability chunk"]
+        R1 --> E1["expected chunk"]
+        P1 --> B1["backward categorical chunk"]
+        P1 --> PS["saved probability plane"]
+        E1 --> ES["saved expected plane"]
+    end
+```
+
+`relaxed_scalar_weights` accepts the module's `valid` mask directly, so the
+module no longer builds a full masked copy of `logits` before calling the
+autograd function. `_ScalarRelaxation.forward` and `backward` iterate row
+chunks sized to 16 MiB for one candidate plane, reuse the Gumbel-noise scratch
+in place, and write into the existing full `probability`, `expected`, output,
+`logit_gradient` and `scale_gradient` results. The saved probability and
+expected tensors remain because they are part of the autograd contract. No
+dense or dequantized persistent cache is introduced.
+
+The chunked forward and backward preserve the eager arithmetic order and
+match an independent FP64 Torch oracle; the candidate initialization matches
+the pre-change formula bitwise. `GSQScalarTrainingModule` uses the eager path
+for W2 and whenever `trusted_uniform=False`, NVRTC/HIPRTC is unavailable, or
+geometry is empty.
+
+### Measured effect
+
+Measured with [`scripts/bench_gsq_training_scratch.py`](../scripts/bench_gsq_training_scratch.py)
+on GPU 1, an idle NVIDIA GeForce RTX 4090 (SM 89, 48 GiB) on a shared host
+where GPUs 0 and 4 were busy, torch 2.15.0+cu132. Peak is the synchronized
+`torch.cuda.max_memory_allocated()` delta around one call with inputs
+pre-allocated outside the window; latency is the median of 5 synchronized
+calls (3 for 4096x4096) for construction (`init`) and eager forward+backward
+(`step`). BF16 weights, FP32 scales/logits, group size 64.
+
+| Shape / bits | Metric | Before | After | Change |
+| --- | --- | --- | --- | --- |
+| 2048x2048 W2 | init peak | 224.0 MiB | 116.0 MiB | -108.0 MiB |
+| 2048x2048 W2 | init latency | 1.38 ms | 0.94 ms | -0.44 ms |
+| 2048x2048 W2 | step peak | 440.3 MiB | 184.3 MiB | -256.0 MiB |
+| 2048x2048 W2 | step latency | 4.75 ms | 2.47 ms | -2.28 ms |
+| 2048x2048 W3 | init peak | 316.0 MiB | 262.3 MiB | -53.7 MiB |
+| 2048x2048 W3 | init latency | 1.84 ms | 2.53 ms | +0.69 ms |
+| 2048x2048 W3 | step peak | 516.3 MiB | 253.0 MiB | -263.3 MiB |
+| 2048x2048 W3 | step latency | 5.12 ms | 3.00 ms | -2.12 ms |
+| 2048x2048 W4 | init peak | 316.0 MiB | 262.3 MiB | -53.7 MiB |
+| 2048x2048 W4 | init latency | 1.83 ms | 2.51 ms | +0.68 ms |
+| 2048x2048 W4 | step peak | 516.3 MiB | 253.0 MiB | -263.3 MiB |
+| 2048x2048 W4 | step latency | 5.13 ms | 2.99 ms | -2.14 ms |
+| 4096x4096 W3 | init peak | 1264.0 MiB | 850.2 MiB | -413.8 MiB |
+| 4096x4096 W3 | init latency | 8.67 ms | 9.01 ms | +0.34 ms |
+| 4096x4096 W3 | step peak | 2065.0 MiB | 877.7 MiB | -1187.3 MiB |
+| 4096x4096 W3 | step latency | 22.23 ms | 11.76 ms | -10.47 ms |
+
+The persistent candidate, validity, initial and logits buffers remain
+unchanged; only the transient planes are bounded. The 2048x2048
+initialization pays a small launch/loop overhead for the row chunks, while
+4096x4096 initialization and both step shapes are faster because the full
+planes no longer overflow working-set locality.
+
+The regression is
+[tests/test_gsq_training_scratch.py](../tests/test_gsq_training_scratch.py).
+On unmodified base `3ae987caf`, the two CUDA peak tests fail at the intended
+assertions (1264.0 MiB > 1000 MiB for initialization, 2065.0 MiB > 1200 MiB for
+the eager step); the same tests pass on the candidate branch (850.2 MiB and
+877.7 MiB). The FP64-oracle and bitwise candidate-parity tests pass on both
+trees.
+
+Contracts:
+
+- Initialization and eager relaxation allocate only bounded 16 MiB row chunks
+  for transient candidate, masked-logit, noise, scaled, probability and
+  backward categorical planes; the required full saved probability and
+  expected tensors remain.
+- Candidate/valid/initial/logits values are bitwise unchanged from the
+  pre-change full-plane formula, and eager forward and backward match the FP64
+  oracle including invalid candidate masks.
+- The fused `cutlass_gsq_*` kernel path is unchanged; empty geometry and
+  unsupported draws continue to use the eager fallback.
+
 ## Paro STE calibration scratch
 
 The Paro calibration loop evaluates the affine and symmetric
