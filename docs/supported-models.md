@@ -1922,6 +1922,11 @@ It ranks three proposals by descending IoU. Set `multimask_output=False`
 for one proposal or `hq_token_only=True` for the shared refinement mask.
 The latter preserves the IoU scores of the original proposals.
 
+Check mask overlap on held-out prompts before packing every block. To keep
+the early feature grid dense, start with FP16 compute, group size 16 and
+`dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}`. This packs eight
+projections across the final two blocks.
+
 ### SAM ViT-B
 
 [Segment Anything](https://huggingface.co/facebook/sam-vit-base) accepts
