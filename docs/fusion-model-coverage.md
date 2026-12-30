@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **487 registered model types**: **75 qualified** and **412 not
+accounts for all **488 registered model types**: **75 qualified** and **413 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -543,6 +543,7 @@ layout alone does not authorize it.
 | `superglue` | `SuperGlueQModel` | Cross-image attention exchanges key and value inputs between views. |
 | `swiftformer` | `SwiftFormerQModel` | The additive mixer has no value projection and no qualified fusion. |
 | `swin` | `SwinQModel` | Shifted-window classification attention has no qualified fusion profile. |
+| `swin2sr` | `Swin2SRQModel` | Swin2SR quantizes only the single MLP expansion per block. There are no sibling packed projections. |
 | `swinv2` | `Swinv2QModel` | Shifted-window classification attention has no qualified fusion profile. |
 | `switch_transformers` | `SwitchTransformersQModel` | Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile. |
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |

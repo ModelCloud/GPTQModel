@@ -69,7 +69,7 @@ class Swinv2WindowAttn(WindowAttn):
         scores = scores + 16 * table[index].permute(2, 0, 1).sigmoid()
         if region_mask is not None:
             scores = (scores.unflatten(0, (-1, region_mask.size(0))) + region_mask[:, None]).flatten(0, 1)
-        weights = self.dropout(scores.softmax(-1))
+        weights = self.dropout(scores.softmax(-1).to(value.dtype))
         hidden = (weights @ value).transpose(1, 2).flatten(-2)
         return self.dropout(self.out(hidden)), weights
 

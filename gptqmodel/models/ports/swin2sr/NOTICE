@@ -1,0 +1,3 @@
+Native Swin2SR lightweight image super-resolution.
+Configuration, image processor and tensor layout from caidas/swin2SR-lightweight-x2-64 at 07e8e61492ce6daf4f34c651622960faf110c17f.
+Behavior compared against transformers.models.swin2sr 5.26.0 using the released checkpoint.

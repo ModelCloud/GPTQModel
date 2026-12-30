@@ -405,6 +405,7 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swin2sr import Swin2SRQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.superglue import SuperGlueQModel  # noqa: E402
@@ -597,6 +598,7 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "audio-spectrogram-transformer": ASTQModel,
+    "swin2sr": Swin2SRQModel,
     "swinv2": Swinv2QModel,
     "focalnet": FocalNetQModel,
     "convnext": ConvNextQModel,

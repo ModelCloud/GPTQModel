@@ -8,6 +8,7 @@
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "audio-spectrogram-transformer": "ASTQModel",
+    "swin2sr": "Swin2SRQModel",
     "swinv2": "Swinv2QModel",
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
@@ -1486,6 +1487,24 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "Swin2SRQModel/gptq": {
+      "layers": ["stages"],
+      "blocks": [
+        ["layers.0.self_attn:!", "layers.0.self_attn.q:!", "layers.0.self_attn.k:!", "layers.0.self_attn.v:!", "layers.0.self_attn.out:!", "layers.0.self_attn.position_bias.up:!", "layers.0.self_attn.position_bias.down:!", "layers.0.post_self_attn_layernorm:!", "layers.0.mlp.up", "layers.0.mlp.down:!", "layers.0.post_feedforward_layernorm:!"],
+        ["layers.1.self_attn:!", "layers.1.self_attn.q:!", "layers.1.self_attn.k:!", "layers.1.self_attn.v:!", "layers.1.self_attn.out:!", "layers.1.self_attn.position_bias.up:!", "layers.1.self_attn.position_bias.down:!", "layers.1.post_self_attn_layernorm:!", "layers.1.mlp.down:!", "layers.1.post_feedforward_layernorm:!"],
+        ["layers.1.mlp.up"],
+        ["layers.2.self_attn:!", "layers.2.self_attn.q:!", "layers.2.self_attn.k:!", "layers.2.self_attn.v:!", "layers.2.self_attn.out:!", "layers.2.self_attn.position_bias.up:!", "layers.2.self_attn.position_bias.down:!", "layers.2.post_self_attn_layernorm:!", "layers.2.mlp.down:!", "layers.2.post_feedforward_layernorm:!"],
+        ["layers.2.mlp.up"],
+        ["layers.3.self_attn:!", "layers.3.self_attn.q:!", "layers.3.self_attn.k:!", "layers.3.self_attn.v:!", "layers.3.self_attn.out:!", "layers.3.self_attn.position_bias.up:!", "layers.3.self_attn.position_bias.down:!", "layers.3.post_self_attn_layernorm:!", "layers.3.mlp.down:!", "layers.3.post_feedforward_layernorm:!"],
+        ["layers.3.mlp.up"],
+        ["layers.4.self_attn:!", "layers.4.self_attn.q:!", "layers.4.self_attn.k:!", "layers.4.self_attn.v:!", "layers.4.self_attn.out:!", "layers.4.self_attn.position_bias.up:!", "layers.4.self_attn.position_bias.down:!", "layers.4.post_self_attn_layernorm:!", "layers.4.mlp.down:!", "layers.4.post_feedforward_layernorm:!"],
+        ["layers.4.mlp.up"],
+        ["layers.5.self_attn:!", "layers.5.self_attn.q:!", "layers.5.self_attn.k:!", "layers.5.self_attn.v:!", "layers.5.self_attn.out:!", "layers.5.self_attn.position_bias.up:!", "layers.5.self_attn.position_bias.down:!", "layers.5.post_self_attn_layernorm:!", "layers.5.mlp.down:!", "layers.5.post_feedforward_layernorm:!"],
+        ["layers.5.mlp.up"],
+        ["conv:!"],
+        ["proj:!"]
       ]
     },
     "Swinv2QModel/gptq": {
