@@ -39,6 +39,12 @@ from ..utils.kernel import KernelConfig, resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
+from .affinequant_codec import (
+    LAYOUT_VERSION as AFFINEQUANT_LAYOUT_VERSION,
+)
+from .affinequant_codec import (
+    SUPPORTED_BITS as AFFINEQUANT_SUPPORTED_BITS,
+)
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .exl3_solver import (
@@ -230,6 +236,8 @@ class FORMAT(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
+    # AffineQuant equivalent affine transform (layout affinequant-v1).
+    AFFINEQUANT = "affinequant"
     # RPTQ channel-cluster affine grid (layout rptq-cluster-v1).
     RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
@@ -321,6 +329,8 @@ class METHOD(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
+    # AffineQuant: block-level equivalent affine transformation.
+    AFFINEQUANT = "affinequant"
     # RPTQ: activation-range channel clustering with per-cluster affine grids.
     RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
@@ -440,6 +450,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
+    # AffineQuant stores 2/3/4/8-bit row-major group grids with FP16 scales.
+    METHOD.AFFINEQUANT: tuple(AFFINEQUANT_SUPPORTED_BITS),
     # RPTQ stores packed signed codes with per-cluster FP16 scales and INT16 zeros.
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
@@ -1627,6 +1639,8 @@ def resolve_quant_format(
         return FORMAT.SQUEEZELLM
     if method == METHOD.RECAST:
         return FORMAT.RECAST
+    if method == METHOD.AFFINEQUANT:
+        return FORMAT.AFFINEQUANT
     if method == METHOD.RPTQ:
         return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
@@ -4038,6 +4052,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
+    METHOD.AFFINEQUANT: {
+        FORMAT.AFFINEQUANT,
+    },
     METHOD.RPTQ: {
         FORMAT.RPTQ,
     },
@@ -4142,6 +4159,9 @@ SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
+AFFINEQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AFFINEQUANT,
+)
 RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RPTQ,
 )
@@ -4216,6 +4236,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.OWQ: METHOD.OWQ,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
+    FORMAT.AFFINEQUANT: METHOD.AFFINEQUANT,
     FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.FTQ: METHOD.FTQ,
@@ -7074,7 +7095,16 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ, METHOD.OWQ):
+    if method in (
+        METHOD.ADMMQ,
+        METHOD.TSGO,
+        METHOD.RECAST,
+        METHOD.AFFINEQUANT,
+        METHOD.RPTQ,
+        METHOD.GPTVQ,
+        METHOD.TESSERAQ,
+        METHOD.OWQ,
+    ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7105,6 +7135,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.TESSERAQ,
         METHOD.TSGO,
         METHOD.RECAST,
+        METHOD.AFFINEQUANT,
         METHOD.OWQ,
         METHOD.GPTVQ,
     ):
@@ -7798,6 +7829,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.OWQ,
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
+        METHOD.AFFINEQUANT,
         METHOD.GPTVQ,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
@@ -8463,6 +8495,60 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "CDQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "AffineQuant fits one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "AffineQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "AffineQuant uses no Hessian damping grid; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "AffineQuant does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "foem",
+        lambda value: value is not None,
+        "AffineQuant does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "AffineQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "AffineQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "AffineQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.AFFINEQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "AffineQuant does not run GSQ; remove `gsq`.",
     ),
     (
         METHOD.KRONQ,
@@ -15274,6 +15360,197 @@ class ReCastConfig(GPTQConfig):
         }
 
 
+AFFINEQUANT_VALID_BITS: Tuple[int, ...] = tuple(AFFINEQUANT_SUPPORTED_BITS)
+
+
+@dataclass
+class AffineQuantConfig(GPTQConfig):
+    """Configuration for AffineQuant equivalent affine transformation.
+
+    AffineQuant (arXiv:2403.12544v1) learns an invertible input-channel affine
+    transform and translation per projection against the unquantized decoder
+    block output, with a banded gradual mask that keeps the transform
+    invertible during optimization.  The checkpoint layout
+    ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
+    FP16 inverse transform and shift, and the folded FP32 bias.
+    """
+
+    method: METHOD = field(default=METHOD.AFFINEQUANT)
+    format: FORMAT = field(default=FORMAT.AFFINEQUANT)
+    bits: int = field(default=4, metadata={"choices": list(AFFINEQUANT_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    alpha: float = field(default=0.5)
+    stability_factor: float = field(default=1.0)
+    epochs: int = field(default=10)
+    let_lr: float = field(default=5e-3)
+    lwc_lr: float = field(default=1e-2)
+    weight_decay: float = field(default=0.0)
+    micro_batch: int = field(default=2)
+    lwc: bool = field(default=True)
+    use_matrix: bool = field(default=True)
+    use_shift: bool = field(default=True)
+    aug_loss: bool = field(default=False)
+    mask_block_size: Optional[int] = field(default=None)
+    layout_version: str = field(default=AFFINEQUANT_LAYOUT_VERSION)
+
+    offload_to_disk: bool = field(default=False)
+
+    _METHOD = METHOD.AFFINEQUANT
+    _EXPORT_FORMATS = AFFINEQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = AFFINEQUANT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "alpha",
+        "stability_factor",
+        "epochs",
+        "let_lr",
+        "lwc_lr",
+        "weight_decay",
+        "micro_batch",
+        "lwc",
+        "use_matrix",
+        "use_shift",
+        "aug_loss",
+        "mask_block_size",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        for name in ("lwc", "use_matrix", "use_shift", "aug_loss"):
+            value = getattr(self, name)
+            if not isinstance(value, bool):
+                raise TypeError(
+                    f"{self.__class__.__name__}: `{name}` must be a bool, "
+                    f"got {type(value).__name__} ({value!r})."
+                )
+        if not isinstance(self.offload_to_disk, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `offload_to_disk` must be a bool, "
+                f"got {type(self.offload_to_disk).__name__} ({self.offload_to_disk!r})."
+            )
+        if self.offload_to_disk:
+            log.warn(
+                "AffineQuantConfig: block-level optimization requires resident "
+                "modules; disabling `offload_to_disk`."
+            )
+            self.offload_to_disk = False
+        super().__post_init__()
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"AffineQuantConfig: `bits` must be one of {list(AFFINEQUANT_VALID_BITS)}, "
+                f"got {self.bits!r}."
+            )
+        if self.bits not in AFFINEQUANT_VALID_BITS:
+            raise ValueError(
+                f"AffineQuantConfig: `bits` must be one of {list(AFFINEQUANT_VALID_BITS)}, "
+                f"got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("AffineQuantConfig: `desc_act` is not supported; use desc_act=False.")
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                f"AffineQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if self.group_size == 0 or self.group_size < -1:
+            raise ValueError(
+                f"AffineQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if self.layout_version != AFFINEQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"AffineQuantConfig: `layout_version` must be "
+                f"{AFFINEQUANT_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "AffineQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+        for name in ("alpha", "stability_factor", "let_lr", "lwc_lr", "weight_decay"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(
+                    f"AffineQuantConfig: `{name}` must be a finite number, got {value!r}."
+                )
+        if not 0.0 <= float(self.alpha) <= 1.0:
+            raise ValueError(
+                f"AffineQuantConfig: `alpha` must be in [0, 1], got {self.alpha!r}."
+            )
+        if not 0.0 < float(self.stability_factor) <= 1.0:
+            raise ValueError(
+                "AffineQuantConfig: `stability_factor` must be in (0, 1], "
+                f"got {self.stability_factor!r}."
+            )
+        if float(self.let_lr) <= 0 or float(self.lwc_lr) <= 0:
+            raise ValueError("AffineQuantConfig: learning rates must be positive.")
+        if float(self.weight_decay) < 0:
+            raise ValueError("AffineQuantConfig: `weight_decay` must be non-negative.")
+        for name, minimum in (("epochs", 0), ("micro_batch", 1)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"AffineQuantConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"AffineQuantConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        if self.mask_block_size is not None:
+            if (
+                isinstance(self.mask_block_size, bool)
+                or not isinstance(self.mask_block_size, int)
+                or self.mask_block_size <= 0
+            ):
+                raise ValueError(
+                    "AffineQuantConfig: `mask_block_size` must be None or a positive integer, "
+                    f"got {self.mask_block_size!r}."
+                )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return AFFINEQUANT_VALID_BITS
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"AffineQuantConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"`bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {"kernel": resolve_kernel_config(self)}
+
+
 GPTVQ_VALID_BITS: Tuple[int, ...] = (2,)
 
 
@@ -17715,6 +17992,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
+    (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, AffineQuantConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
@@ -17828,7 +18106,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

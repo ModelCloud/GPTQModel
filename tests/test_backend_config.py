@@ -327,6 +327,8 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.ReCastConfig(device=d), "cpu", False, False, BACKEND.RECAST_TORCH),
     (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(device=d), "cpu", False, False, BACKEND.AFFINEQUANT_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(device=d), "cuda:0", False, False, BACKEND.AFFINEQUANT_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cpu", False, False, BACKEND.GPTVQ_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
 ]

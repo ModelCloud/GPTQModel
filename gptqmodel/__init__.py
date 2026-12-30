@@ -479,6 +479,7 @@ from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,
     ADMMQConfig,
+    AffineQuantConfig,
     AQLMConfig,
     AutoDtypeCast,
     AWQConfig,

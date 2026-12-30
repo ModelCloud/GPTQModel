@@ -19,6 +19,7 @@ import pytest
 
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.quantization.config import (
+    AffineQuantConfig,
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
@@ -55,6 +56,7 @@ _CONFIG_FACTORIES = (
     (KronQConfig, {"bits": 4, "group_size": 128}),
     (QescConfig, {"bits": 4, "group_size": 128, "qesc_top_k": 4}),
     (ReCastConfig, {"bits": 2, "group_size": 128}),
+    (AffineQuantConfig, {"bits": 4, "group_size": 128}),
     (RPTQConfig, {}),
     (GPTVQConfig, {"bits": 2}),
 )

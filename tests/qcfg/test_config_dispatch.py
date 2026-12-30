@@ -487,6 +487,7 @@ _FACTORY_CONTRACT = {
     "RPTQConfig": (METHOD.RPTQ, FORMAT.RPTQ, (), None),
     "KronQConfig": (METHOD.KRONQ, FORMAT.KRONQ, (), None),
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
+    "AffineQuantConfig": (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, (), None),
     "GPTVQConfig": (METHOD.GPTVQ, FORMAT.GPTVQ, (), None),
     "OmniQuantConfig": (
         METHOD.OMNIQUANT,
@@ -581,6 +582,7 @@ _DECLARED_CONTRACT = {
     "OWQConfig": (METHOD.OWQ, (FORMAT.OWQ,), False, False, False),
     "SqueezeLLMConfig": (METHOD.SQUEEZELLM, (FORMAT.SQUEEZELLM,), False, False, False),
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
+    "AffineQuantConfig": (METHOD.AFFINEQUANT, (FORMAT.AFFINEQUANT,), False, False, False),
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
@@ -667,6 +669,7 @@ _RESOLUTION_ORDER = (
     ("rptq", "rptq", "RPTQConfig"),
     ("kronq", "kronq", "KronQConfig"),
     ("recast", "recast", "ReCastConfig"),
+    ("affinequant", "affinequant", "AffineQuantConfig"),
     ("gptvq", "gptvq", "GPTVQConfig"),
     ("mdbf", "mdbf_v1", "MDBFConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
