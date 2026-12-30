@@ -291,6 +291,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig": [
         "fast_vlm"
     ],
+    "gptqmodel.models.ports.flava.configuration.FlavaConfig": [
+        "flava"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],

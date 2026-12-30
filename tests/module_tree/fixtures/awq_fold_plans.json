@@ -1098,6 +1098,16 @@
       }
     }
   },
+  "flava": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/flava/config.json"},
+      "layers": {
+        "image_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "altclip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/altclip/config.json"},

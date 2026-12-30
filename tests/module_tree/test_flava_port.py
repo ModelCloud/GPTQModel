@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.flava import FlavaQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.flava.checkpoint import checkpoint_key
+from gptqmodel.models.ports.flava.configuration import FlavaConfig
+from gptqmodel.models.ports.flava.modeling import FlavaModel
+from gptqmodel.models.ports.native.auto import NativeConfig, NativeProcessor
+from gptqmodel.weight_loader import safe_open
+
+
+_PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+_ENCODER = "image_model.encoder.layers"
+
+
+def _options():
+    shared = {"hidden_size": 32, "num_hidden_layers": 2, "num_attention_heads": 4, "intermediate_size": 64}
+    return {
+        "attn_implementation": "eager",
+        "text_config": dict(**shared, vocab_size=8, max_position_embeddings=16),
+        "image_config": dict(**shared, image_size=48, patch_size=16),
+        "projection_dim": 16,
+    }
+
+
+def test_flava_released_plan():
+    config = FlavaConfig.load(Path(__file__).parents[1] / "fixtures/ports/flava")
+    with torch.device("meta"):
+        model = FlavaModel(config)
+    plan = ModulePlan.from_tree(FlavaQModel.module_tree)
+    state = model.state_dict()
+    assert len(state) == 402
+    # Translated release header, restricted to paired scoring weights.
+    shapes = {k: list(v.shape) for k, v in state.items()}
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "2b9547a6c29164a9a87ee319584dc9fda17e554a995ac5358d072b58d4731acc"
+    for layer in model.image_model.encoder.layers:
+        owners = {name.rpartition(".")[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+        assert owners - _PROJECTIONS == {"input_layernorm", "post_attn_layernorm"}
+        assert FlavaQModel.awq_fold_declarations(None, layer) == []
+    assert plan.find("self_attn.q_extra") is None
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_flava_packed_reload(tmp_path, recipe):
+    source = tmp_path / "nested/flava"
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(123)
+        dense = FlavaModel(FlavaConfig(**_options())).eval().bfloat16()
+    state = dense.state_dict()
+    state["flava.image_model.encoder.layer.0.attention.attention.query.weight"] = state.pop(
+        f"{_ENCODER}.0.self_attn.q.weight"
+    )
+    state["flava.text_model.embeddings.word_embeddings.weight"] = state.pop("text_model.embeddings.token_embedding.weight")
+    dense.save(source, state_dict=state)
+    (source / "vocab.txt").write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\n春\n节\n狗\n", encoding="utf-8")
+    (source / "preprocessor_config.json").write_text(json.dumps({"size": 48}), encoding="utf-8")
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    quant = recipe(bits=4, group_size=16, device="cpu", fallback=None)
+    working = GPTQModel.load(
+        tmp_path, quant=quant, hub=HubConfig(subfolder="nested/flava", offline=True), **options
+    )
+    images = torch.randint(0, 256, (5, 3, 39, 51), generator=torch.Generator().manual_seed(45), dtype=torch.uint8)
+    rows = [dict(working.processor(image, return_tensors="pt")) for image in images[:4]]
+    working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    target = tmp_path / "packed"
+    working.save(target)
+    paths = {f"{_ENCODER}.{i}.{name}" for i in range(2) for name in _PROJECTIONS}
+    with safe_open(target / "model.safetensors", framework="pt") as tensors:
+        assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
+        for key, weight in dense.state_dict().items():
+            if key.rpartition(".")[0] not in paths:
+                torch.testing.assert_close(tensors.get_tensor(key), weight, rtol=0, atol=0)
+    packed = GPTQModel.load(target, device="cpu", hub=HubConfig(offline=True), **options)
+    assert packed.tokenizer is not None
+    pixels = packed.processor(images[-1], return_tensors="pt").pixel_values
+    assert pixels.shape == (1, 3, 48, 48)
+    selected = NativeConfig.load(tmp_path, subfolder="nested/flava", local_files_only=True)
+    assert isinstance(selected, FlavaConfig)
+    processor = NativeProcessor.load(tmp_path, subfolder="nested/flava", local_files_only=True)
+    torch.testing.assert_close(processor(images[-1]).pixel_values, pixels, atol=0, rtol=0)
+    with torch.inference_mode():
+        inputs = dict(packed.processor(images=images[-1], text=["春节", "狗"]))
+        assert inputs["input_ids"].tolist() == [[2, 5, 6, 3], [2, 7, 3, 0]]
+        inputs["pixel_values"] = pixels.bfloat16()
+        result = packed.model(**inputs)
+        logits = result.logits_per_image
+        assert logits.shape == (1, 2) and logits.isfinite().all()
+        torch.testing.assert_close(logits.T, result.logits_per_text)
+        torch.testing.assert_close(logits, working.model(**inputs).logits_per_image, atol=0, rtol=0)
+        torch.testing.assert_close(result.text_embeds, dense(**inputs).text_embeds)
+
+
+def test_flava_bidirectional_reference():
+    oracle = pytest.importorskip("transformers")
+    options = _options()
+    options["multimodal_config"] = options["image_config"].copy()
+    reference = oracle.FlavaModel(oracle.FlavaConfig(**options)).eval()
+    native = FlavaModel(FlavaConfig(**_options())).eval()
+    mapped = {checkpoint_key(k): v for k, v in reference.state_dict().items()}
+    native.load_state_dict({k: mapped[k] for k in native.state_dict()}, strict=True)
+    ids = torch.tensor([[2, 5, 6, 3], [2, 7, 3, 0]])
+    mask = ids.ne(0).long()
+    pixels = torch.randn(1, 3, 48, 48)
+    with torch.inference_mode():
+        image = reference.image_model(pixels).last_hidden_state[:, 0]
+        text = reference.text_model(ids, attention_mask=mask).last_hidden_state[:, 0]
+        result = native(pixel_values=pixels, input_ids=ids, attention_mask=mask)
+        torch.testing.assert_close(result.image_embeds, torch.nn.functional.normalize(reference.image_projection(image)))
+        torch.testing.assert_close(result.text_embeds, torch.nn.functional.normalize(reference.text_projection(text)))

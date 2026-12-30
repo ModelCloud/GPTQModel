@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
 | [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
+| [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
@@ -1679,6 +1680,23 @@ Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_r
 GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
 last audio stage. The earlier stages, text encoder, projection heads and
 normalization layers stay dense. AWQ folds no scales.
+
+### FLAVA
+
+Load [facebook/flava-full](https://huggingface.co/facebook/flava-full/tree/51e2b5fac49169959b01da7f3708d8e0d8d7304a)
+with `model = GPTQModel.load("facebook/flava-full", device="cpu", convert_bin=True)`.
+Pass an RGB image and candidate captions to
+`inputs = model.processor(images=image, text=captions, padding=True, return_tensors="pt")`.
+Move inputs to the model device and cast pixels to its compute dtype.
+`model.model(**inputs).logits_per_image` scores each caption using the normalized
+projections of the two encoders' first tokens and the learned temperature.
+
+Image-only calibration selects the six attention and feed-forward projections
+in each of 12 image blocks for GPTQ or plain AWQ. The text tower and both
+projections stay dense. This inference profile excludes multimodal fusion,
+pretraining heads, codebook and unused poolers. Exports contain only the
+paired scoring model.
+
 
 ### AltCLIP
 
