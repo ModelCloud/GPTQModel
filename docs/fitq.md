@@ -85,8 +85,9 @@ flowchart TD
   extension name is `fitq_cpu`), so FITQ quantizes without a GPU. It takes
   the native encoder's arguments and returns the same `(words int32 [R, W],
   q uint8 [R, 256])`. Rings run in parallel on the intra-op thread pool; each
-  thread owns one `O(keep x 64)` workspace, so memory does not grow with the
-  number of rings. A beam step evaluates 16 (AVX-512) or 8 (AVX2) branches
+  thread owns one `O(keep x 64)` workspace plus one reusable step context, so
+  memory does not grow with the number of rings or the ring length. A beam
+  step evaluates 16 (AVX-512) or 8 (AVX2) branches
   per vector, with a scalar path elsewhere; `torch.ops.gptqmodel_fitq_cpu.isa()`
   reports the best available path. Set
   `FITQConfig(kernel=KernelConfig(fitq_cpu_isa=...))` to cap encoding at scalar
@@ -103,7 +104,9 @@ flowchart TD
   (128 C4 samples; 7 minutes with an RTX 4090), and the two checkpoints are
   equally close to BF16 (KL 0.134 vs 0.135, top-1 agreement 80.9% vs
   80.8%). If the extension cannot be built, `encode_tiles` falls back to
-  `encode_rings_reference`, which is 500-2,000x slower on CPU.
+  `encode_rings_reference`, which is 500-2,000x slower on CPU. The reference
+  encoder chunks rings under a 128 MiB scratch budget; see
+  [CPTC and FITQ CPU and Python residual scratch](kernel-scratch-lifecycle.md#cptc-and-fitq-cpu-and-python-residual-scratch).
 * **Row-scale refit.** With the codes fixed, a row's Hessian error depends
   only on its own scale, so `s* = (w H c^T) / (c H c^T)` is exact per row.
   `refit_scales=True` keeps the refit only when it lowers the error. It is

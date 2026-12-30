@@ -226,13 +226,13 @@ struct Workspace {
   int n_pool = 0;
   std::vector<int> order;
   std::vector<uint32_t> backptr;  // n_steps * keep
-  std::vector<StepCtx> steps;
+  StepCtx step;
   int counts[kMaxBuckets + 1];
   float mapped[4 * kMaxSteps];
 
   explicit Workspace(const Params& p)
       : state(p.keep), next_state(p.keep), cost(p.keep), next_cost(p.keep), order(p.keep),
-        pool(p.keep), backptr(static_cast<size_t>(p.n_steps) * p.keep), steps(p.n_steps) {}
+        pool(p.keep), backptr(static_cast<size_t>(p.n_steps) * p.keep) {}
 };
 
 // The step's best `keep` candidates so far: a binary max-heap on (cost, id),
@@ -396,7 +396,6 @@ void encode_ring(const Params& p, StepFn beam_step, Workspace& ws, const float* 
     const float t = std::min(std::max(targets[i], -kTargetLimit), kTargetLimit);
     ws.mapped[i] = std::fma(0.5f, t, 128.f);
   }
-  for (int step = 0; step < p.n_steps; ++step) build_step(p, ws.mapped, step, ws.steps[step]);
   const int overlap = p.L - p.kS;
   const uint32_t omask = overlap >= 32 ? 0xFFFFFFFFu : ((1u << overlap) - 1u);
 
@@ -408,7 +407,8 @@ void encode_ring(const Params& p, StepFn beam_step, Workspace& ws, const float* 
     const int step = it < p.warmup ? (p.n_steps - p.warmup + it) : (it - p.warmup);
     // Restart the costs at the ring start so the warm-up does not bias selection.
     if (it == p.warmup) std::fill(ws.cost.begin(), ws.cost.begin() + n_surv, 0.f);
-    n_surv = beam_step(p, ws.steps[step], ws, n_surv, 0u, 0u, nullptr);
+    build_step(p, ws.mapped, step, ws.step);
+    n_surv = beam_step(p, ws.step, ws, n_surv, 0u, 0u, nullptr);
   }
   const uint32_t prefix = ws.state[0] & omask;
 
@@ -419,7 +419,8 @@ void encode_ring(const Params& p, StepFn beam_step, Workspace& ws, const float* 
   for (int step = 0; step < p.n_steps; ++step) {
     uint32_t cmask = 0u, cval = 0u;
     step_constraint(p, step, prefix, &cmask, &cval);
-    n_surv = beam_step(p, ws.steps[step], ws, n_surv, cmask, cval,
+    build_step(p, ws.mapped, step, ws.step);
+    n_surv = beam_step(p, ws.step, ws, n_surv, cmask, cval,
                        ws.backptr.data() + static_cast<size_t>(step) * p.keep);
   }
 
@@ -450,7 +451,8 @@ void encode_ring(const Params& p, StepFn beam_step, Workspace& ws, const float* 
   uint32_t state = prefix;
   for (int step = 0; step < p.n_steps; ++step) {
     state = ((state << p.kS) | chosen[step]) & p.mask;
-    const StepCtx& s = ws.steps[step];
+    build_step(p, ws.mapped, step, ws.step);
+    const StepCtx& s = ws.step;
     uint32_t r;
     if (p.family == 0) {
       r = syav_word(state, s.k0);

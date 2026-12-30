@@ -72,6 +72,31 @@ def hadamard(value, *, transpose=False):
     return matmul_hadU(value.contiguous(), transpose=transpose)
 
 
+def _hadamard_owned(value):
+    """CPU Hadamard that consumes an owned contiguous FP32 tensor as scratch.
+
+    The caller must not need the input afterwards and must not require
+    gradients. Unlike :func:`hadamard`, this does not clone the input before
+    the butterfly, so only the ping-pong destination is allocated.
+    """
+
+    width = value.shape[-1]
+    if not (
+        value.device.type == "cpu"
+        and value.dtype == torch.float32
+        and is_pow2(width)
+        and not (torch.is_grad_enabled() and value.requires_grad)
+    ):
+        return hadamard(value)
+    shape = value.shape
+    rows = value.reshape(-1, width)
+    if not rows.is_contiguous():
+        rows = rows.contiguous()
+    result = _butterfly_last(rows, torch.empty_like(rows))
+    result.div_(torch.tensor(width).sqrt())
+    return result.reshape(shape)
+
+
 def _butterfly_last(x, out):
     """Unnormalized Walsh-Hadamard butterfly along the last axis of a 2-D tensor.
 
