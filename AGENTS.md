@@ -85,6 +85,11 @@ changed instructions or examples.
 
 ## Repository-wide rules
 
+- Keep Triton out of installation requirements, extras and mandatory imports.
+  Prefer native CUDA for new GPU kernels. Retire existing Triton paths when
+  the replacement preserves correctness and wins measured decode and prefill
+  comparisons. Preserve coverage for other devices and unsupported layouts.
+
 - Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
   `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
   for automatic symbol naming. For native, generated, embedded and standalone
