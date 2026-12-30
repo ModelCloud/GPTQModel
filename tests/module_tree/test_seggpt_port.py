@@ -107,3 +107,17 @@ def test_merge_pairs_the_same_example_across_streams():
         streams = torch.tensor([1.0, 3.0, 9.0, 17.0])[:, None, None, None].expand(-1, 4, 2, 32)
         merged = layer(streams)
         torch.testing.assert_close(merged[:, 0, 0, 0], torch.tensor([5.0, 10.0]))
+
+
+def test_prompt_mask_preserves_binary_edges():
+    from PIL import Image
+
+    from gptqmodel.models.ports.seggpt.processing import SegGptProcessor
+
+    processor = SegGptProcessor.load(_PORT)
+    example = Image.new("RGB", (5, 5))
+    mask = Image.new("L", (5, 5))
+    mask.paste(255, (2, 0, 5, 5))
+    batch = processor(example, prompt_images=example, prompt_masks=mask)
+    assert batch.prompt_masks.shape == (1, 3, 448, 448)
+    torch.testing.assert_close(batch.prompt_masks[0, 0].unique(), torch.tensor([-0.485, 0.515]) / 0.229)

@@ -48,6 +48,6 @@ class SegGptConfig(ModelingConfig):
         if (
             not taps
             or sorted(set(taps)) != list(taps)
-            or not 0 <= self.merge_index <= taps[0] <= taps[-1] < self.num_hidden_layers
+            or not 0 <= self.merge_index <= taps[0] <= taps[-1] < self.layers_hidden
         ):
             raise ValueError("SegGPT decoder taps must follow the stream merge")

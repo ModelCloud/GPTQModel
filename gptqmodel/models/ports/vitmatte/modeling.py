@@ -33,7 +33,7 @@ def _relative(table, n):
 
 
 class SpatialAttn(nn.Module):
-    def __init__(self, d, heads, side, *, attn_implementation="eager", dropout=0.0, fp32_softmax=False):
+    def __init__(self, d, heads, side, *, width=None, attn_implementation="eager", dropout=0.0, fp32_softmax=False):
         super().__init__()
         self.attn_heads = heads
         self.attn_implementation = attn_implementation
@@ -42,7 +42,7 @@ class SpatialAttn(nn.Module):
         self.fused_qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * side - 1, d // heads))
-        self.rel_pos_w = nn.Parameter(torch.zeros_like(self.rel_pos_h))
+        self.rel_pos_w = nn.Parameter(torch.zeros(2 * (width or side) - 1, d // heads))
 
     def set_attn_implementation(self, implementation):
         if implementation not in ("eager", "sdpa"):
@@ -111,12 +111,11 @@ class MatteLayer(nn.Module):
             d,
             spec["num_attention_heads"],
             self.window or height,
+            width=self.window or width,
             attn_implementation=spec.get("_attn_implementation", "eager"),
             dropout=spec.get("attention_dropout", 0.0),
             fp32_softmax=spec.get("_fp32_softmax", False),
         )
-        if not self.window and width != height:
-            self.self_attn.rel_pos_w = nn.Parameter(torch.zeros(2 * width - 1, d // self.self_attn.attn_heads))
         self.post_attn_layernorm = nn.LayerNorm(d, eps=1e-6)
         self.mlp = nn.Module()
         self.mlp.up = nn.Linear(d, 4 * d)

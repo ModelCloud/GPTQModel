@@ -98,7 +98,7 @@ class SegGptForImageSegmentation(TypedModelBase):
         super().__init__(config)
         self.embeddings = PromptEmbedding(config)
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(PromptLayer(config, i) for i in range(config.num_hidden_layers))
+        self.encoder.layers = nn.ModuleList(PromptLayer(config, i) for i in range(config.layers_hidden))
         self.encoder.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.decoder = MaskDecoder(config)
         self.post_init()
