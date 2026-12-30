@@ -89,15 +89,18 @@ def _teacher_mask_from_logits(
     if rows == 0:
         return values, indices
     ranking_dtype = _teacher_value_dtype(logits.dtype)
+    # MPS cannot hold FP64 logits, so rank those on their source device.
+    ranking_device = logits.device if ranking_dtype == torch.float64 and device.type == "mps" else device
+    narrows_values = ranking_dtype == torch.float64 and dtype == torch.float32
     step = max(1, _QESC_MASK_CHUNK_ELEMENTS // max(experts, 1))
     for start in range(0, rows, step):
         stop = min(start + step, rows)
-        chunk = logits[start:stop].to(device=device, dtype=ranking_dtype)
+        chunk = logits[start:stop].to(device=ranking_device, dtype=ranking_dtype)
         if not bool(torch.isfinite(chunk).all()):
             raise ValueError("QESC teacher logits contain non-finite values.")
         chunk_values, chunk_indices = _mask_rows(chunk, top_k)
         converted_values = chunk_values.to(dtype=dtype)
-        if not bool(torch.isfinite(converted_values).all()):
+        if narrows_values and not bool(torch.isfinite(converted_values).all()):
             raise ValueError("QESC teacher logits contain non-finite values.")
         values[start:stop].copy_(converted_values)
         indices[start:stop].copy_(chunk_indices)
@@ -247,9 +250,12 @@ def qesc_calibrate_router(
             teacher_logits, top_k, device=device, dtype=compute_dtype
         )
     else:
-        top_values = teacher_top_values.to(device=device, dtype=compute_dtype)
-        if not _isfinite_all(top_values):
-            raise ValueError("QESC teacher top-k values contain non-finite values.")
+        top_values = teacher_top_values
+        if top_values.dtype == torch.float64 and compute_dtype == torch.float32:
+            top_values = top_values.float()
+            if not _isfinite_all(top_values):
+                raise ValueError("QESC teacher top-k values contain non-finite values.")
+        top_values = top_values.to(device=device, dtype=compute_dtype)
         top_indices = teacher_top_indices.to(device=device, dtype=torch.int64)
         if top_indices.shape[1] != top_k:
             raise ValueError(

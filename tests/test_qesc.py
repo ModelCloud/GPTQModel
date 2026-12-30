@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import torch
 from torch import nn
+from torch.overrides import TorchFunctionMode
 
 from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
 
@@ -68,12 +69,19 @@ def test_qesc_ties_resolve_by_lower_expert_index():
                 not torch.cuda.is_available(), reason="requires an accelerator"
             ),
         ),
+        pytest.param(
+            "mps",
+            marks=pytest.mark.skipif(
+                not torch.backends.mps.is_available(), reason="requires Apple MPS"
+            ),
+        ),
     ],
 )
 def test_qesc_direct_and_precomputed_paths_agree_on_adjacent_fp64_values(device):
     qesc = _qesc()
     adjacent = math.nextafter(1.0, 2.0)
-    logits = torch.tensor([[1.0, adjacent]], dtype=torch.float64, device=device)
+    teacher_device = "cpu" if device == "mps" else device
+    logits = torch.tensor([[1.0, adjacent]], dtype=torch.float64, device=teacher_device)
     student = torch.ones(1, 1, device=device)
     weight = torch.zeros(2, 1, device=device)
 
@@ -95,6 +103,8 @@ def test_qesc_direct_and_precomputed_paths_agree_on_adjacent_fp64_values(device)
     )
     assert direct_w[0].abs().sum().item() == 0
     assert direct_w[1].abs().sum().item() > 0
+    assert direct_w.device.type == device
+    assert direct_w.dtype == weight.dtype
     assert torch.equal(direct_w, cached_w)
     assert torch.equal(direct_loss, cached_loss)
 
@@ -222,6 +232,27 @@ def test_qesc_teacher_value_conversion_preserves_finite_checks(device):
             teacher_top_values=values,
             teacher_top_indices=indices,
         )
+
+
+def test_qesc_fp64_teacher_ranks_before_mps_transfer():
+    class EmulateMPSWithoutFP64(TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            device = kwargs.get("device")
+            if device is not None and device.type == "mps":
+                assert kwargs["dtype"] != torch.float64, "MPS cannot receive FP64 tensors"
+                kwargs = {**kwargs, "device": torch.device("cpu")}
+            return func(*args, **kwargs)
+
+    qesc = _qesc()
+    logits = torch.tensor([[1.0, math.nextafter(1.0, 2.0)]], dtype=torch.float64)
+    with EmulateMPSWithoutFP64():
+        values, indices = qesc._teacher_mask_from_logits(
+            logits, top_k=1, device=torch.device("mps"), dtype=torch.float32
+        )
+    assert indices.tolist() == [[1]]
+    assert values.dtype == torch.float32
+    assert values.tolist() == [[1.0]]
 
 
 def test_qesc_zero_student_input_stops_without_update():
