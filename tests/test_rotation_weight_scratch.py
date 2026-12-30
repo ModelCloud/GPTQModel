@@ -88,7 +88,7 @@ class _Embedding(torch.nn.Module):
         )
 
 
-class _Attention(torch.nn.Module):
+class _Attn(torch.nn.Module):
     def __init__(self, hidden, dtype):
         super().__init__()
         self.q_proj = torch.nn.Linear(hidden, hidden, bias=False, dtype=dtype)
@@ -108,7 +108,7 @@ class _Mlp(torch.nn.Module):
 class _Layer(torch.nn.Module):
     def __init__(self, hidden, intermediate, dtype):
         super().__init__()
-        self.self_attn = _Attention(hidden, dtype)
+        self.self_attn = _Attn(hidden, dtype)
         self.mlp = _Mlp(hidden, intermediate, dtype)
 
 
