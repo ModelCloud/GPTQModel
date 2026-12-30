@@ -17,6 +17,8 @@ import torch
 _FLOAT_SIGN = -0x80000000
 _FLOAT_MAGNITUDE = 0x7FFFFFFF
 _CANONICAL_NAN_BITS = 0x7FC00000
+_DOUBLE_MAGNITUDE = 0x7FFFFFFFFFFFFFFF
+_DOUBLE_INF_BITS = 0x7FF0000000000000
 # Bound the widened key tensor and the row width for the opt-in GPU path.
 # A full 1,024-tile FTQ rate-16 beam batch reaches both limits.
 _DIRECT_TOPK_MAX_ROW_SIZE = 256
@@ -84,8 +86,8 @@ def deterministic_topk(
     hot loop over small candidate sets. The float probe is cheaper for many
     wide or tie-free selections and remains the default.
 
-    Float64 inputs use a stable sort directly: their order does not fit the
-    int64 key packing that carries the index tie-break.
+    Float64 inputs sort signed integer value keys stably to keep their full
+    precision. The stable sort resolves index ties.
     """
 
     if values.dim() == 0:
@@ -97,9 +99,16 @@ def deterministic_topk(
     if k == 0 or size == 0:
         return torch.topk(values, k, dim=dim, largest=largest, sorted=True)
 
-    if values.is_floating_point() and values.element_size() > 4:
-        sorted_values, sorted_indices = torch.sort(values, dim=dim, descending=largest, stable=True)
-        return sorted_values.narrow(dim, 0, k), sorted_indices.narrow(dim, 0, k)
+    if values.dtype == torch.float64:
+        bits = values.view(torch.int64)
+        magnitude = bits & _DOUBLE_MAGNITUDE
+        # Signed magnitudes order finite values and infinities, and both zeros
+        # become 0. Group every NaN above +inf regardless of sign or payload.
+        keys = torch.where(bits < 0, -magnitude, magnitude)
+        keys.masked_fill_(magnitude > _DOUBLE_INF_BITS, _DOUBLE_MAGNITUDE)
+        # Copy the prefix so the returned indices own only k entries per row.
+        indices = keys.argsort(dim=dim, descending=largest, stable=True).narrow(dim, 0, k).clone()
+        return values.gather(dim, indices), indices
 
     moved = values.movedim(dim, -1)
     lead = moved.shape[:-1]

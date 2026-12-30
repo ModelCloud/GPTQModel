@@ -127,6 +127,27 @@ def test_float64_topk_matches_a_stable_sort(device, prefer_direct, kind, largest
     torch.testing.assert_close(picked.cpu(), ref_values, rtol=0, atol=0, equal_nan=True)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("largest", [True, False])
+def test_float64_wide_topk_preserves_payloads_and_returns_compact_results(device, largest):
+    levels = torch.tensor(
+        [float("-inf"), -1, -0.0, 0.0, 1, 1 + 2**-52, float("inf")], dtype=torch.float64
+    )
+    nan_bits = torch.tensor([0x7FF8000000000001, -0x0007FFFFFFFFFFFE], dtype=torch.int64)
+    levels = torch.cat((levels, nan_bits.view(torch.float64)))
+    values = levels.repeat(3, 59).to(device).T
+    k = 200
+
+    picked, indices = deterministic_topk(values, k, dim=0, largest=largest)
+    ref_values, ref_indices = _stable_reference(values, k, 0, largest)
+
+    assert torch.equal(indices.cpu(), ref_indices)
+    assert torch.equal(picked.cpu().view(torch.int64), ref_values.view(torch.int64))
+    for result in (picked, indices):
+        storage_bytes = result.untyped_storage().nbytes()
+        assert storage_bytes == result.numel() * result.element_size()
+
+
 def test_float_keys_follow_float_order_and_merge_signed_zeros():
     values = torch.tensor([float("-inf"), -2.0, -1e-30, -0.0, 0.0, 1e-30, 3.0, float("inf"), float("nan")])
 
