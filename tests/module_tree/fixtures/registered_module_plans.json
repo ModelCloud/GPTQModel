@@ -1523,8 +1523,9 @@
     "FocalNetQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["downsample:!"],
         ["norm1:!"],
-        ["modulation.projection_in:!", "modulation.projection_out"],
+        ["modulation.projection_in:!", "modulation.focal_layers:!", "modulation.projection_context:!", "modulation.projection_out"],
         ["norm2:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1533,6 +1534,8 @@
     "ConvNextQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["downsampling_layer:!"],
+        ["dwconv:!"],
         ["layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1541,6 +1544,8 @@
     "UperNetQModel/gptq": {
       "layers": ["backbone.encoder.layers"],
       "blocks": [
+        ["downsampling_layer:!"],
+        ["dwconv:!"],
         ["layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1549,6 +1554,8 @@
     "DINOv3ConvNextQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["downsampling_layer:!"],
+        ["dwconv:!"],
         ["layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1557,14 +1564,20 @@
     "SwiftFormerQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["downsample:!"],
+        ["blocks:!"],
+        ["local_representation:!"],
         ["self_attn.q", "self_attn.k"],
         ["self_attn.proj"],
-        ["self_attn.out"]
+        ["self_attn.out"],
+        ["mlp:!"]
       ]
     },
     "ConvNextV2QModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
+        ["downsampling_layer:!"],
+        ["dwconv:!"],
         ["layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
@@ -1578,7 +1591,8 @@
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
-        ["mlp.down"]
+        ["mlp.down"],
+        ["residual_projection:!"]
       ]
     },
     "SamQModel/gptq": {
@@ -1628,7 +1642,7 @@
       "layers": ["stages.2.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.spatial_q:!", "self_attn.spatial_k:!", "self_attn.spatial_v:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
@@ -5861,7 +5875,7 @@
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
+        ["self_attn.q.base_layer", "self_attn.q.lora_a:!", "self_attn.q.lora_b:!", "self_attn.k", "self_attn.v.base_layer", "self_attn.v.lora_a:!", "self_attn.v.lora_b:!"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
@@ -5872,7 +5886,7 @@
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
+        ["self_attn.q.base_layer", "self_attn.q.lora_a:!", "self_attn.q.lora_b:!", "self_attn.k", "self_attn.v.base_layer", "self_attn.v.lora_a:!", "self_attn.v.lora_b:!"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],

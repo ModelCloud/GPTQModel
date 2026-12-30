@@ -21,4 +21,6 @@ class HieraQModel(ViTQModel):
         "self_attn": ("fused_qkv:0", "out:1"),
         "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
+        # The stage-transition residual projection stays in the source dtype.
+        "residual_projection:!": (),
     }]
