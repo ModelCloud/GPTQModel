@@ -700,7 +700,7 @@ def _mla_dims(source: Any, layer_cfg: Any) -> Optional[int]:
         return None
 
 
-def _attention_dimension(value: Any, *, default: Optional[int] = None) -> Optional[int]:
+def _attn_dimension(value: Any, *, default: Optional[int] = None) -> Optional[int]:
     """Read an integer shape, with None and integer zero as unset values."""
     if value is None:
         return default
@@ -727,15 +727,15 @@ def _gqa_dims(
         # view. Guessing ``hidden_size // heads`` here is what made Gemma 4
         # report 210 KiB/token, so report unknown instead.
         return None
-    heads = _attention_dimension(heads)
+    heads = _attn_dimension(heads)
     if heads is None:
         return None
-    kv_heads = _attention_dimension(kv_heads, default=heads)
-    head_dim = _attention_dimension(head_dim, default=0)
+    kv_heads = _attn_dimension(kv_heads, default=heads)
+    head_dim = _attn_dimension(head_dim, default=0)
     if kv_heads is None or head_dim is None:
         return None
     if head_dim == 0:
-        hidden = _attention_dimension(hidden)
+        hidden = _attn_dimension(hidden)
         if hidden is None:
             return None
         head_dim = hidden // heads
