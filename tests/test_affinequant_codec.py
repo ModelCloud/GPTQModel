@@ -436,3 +436,19 @@ def test_chunked_streams_match_small_oracle(monkeypatch):
         sym=False,
     )
     torch.testing.assert_close(decoded, grid.decoded, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_asymmetric_zero_fits_after_fp16_scale_rounding(device):
+    # The nearest FP16 scale rounds down enough that the ideal zero rounds to 256.
+    weight = torch.tensor([[-255 * 1.004e-5, 0.0]], device=device)
+    grid = codec.encode_weight(weight, bits=8, group_size=-1, sym=False)
+    assert grid.scales.item() == 169 * 2**-24
+    assert grid.zeros_packed.tolist() == [[254]]
+    assert grid.codes.tolist() == [[0, 254]]
+    assert grid.decoded.tolist() == [[-254 * grid.scales.item(), 0.0]]
+
+
+def test_asymmetric_scale_cap_still_rejects_unreachable_zero():
+    with pytest.raises(ValueError, match="zero point out of range"):
+        codec.encode_weight(torch.tensor([[-1e30, 0.0]]), bits=8, group_size=-1, sym=False)

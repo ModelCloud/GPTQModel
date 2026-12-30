@@ -445,6 +445,13 @@ def encode_weight(
                 span / float(max_code),
             )
             stored, readback = _readback_fp16_scale(raw, f"group {group_index} scale")
+            if bits == 8:
+                # A subnormal FP16 scale can round down far enough to push a
+                # one-sided 8-bit group's zero point past 255. Round up only
+                # for those groups, preserving rejection above the scale cap.
+                needs_larger = (raw <= _MAX_SCALE) & (torch.round(-low / readback) > max_code)
+                stored = torch.where(needs_larger, torch.nextafter(stored, torch.full_like(stored, torch.inf)), stored)
+                readback = stored.float()
             scales[:, group_index] = stored
             zero_float = torch.round((-low / readback).clamp(min=-float(_MAX_ZERO_POINT), max=float(_MAX_ZERO_POINT)))
             if bool((zero_float < 0).any()) or bool((zero_float > max_code).any()):

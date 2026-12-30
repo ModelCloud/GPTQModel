@@ -135,10 +135,10 @@ overrides may only change `bits`. Block optimization keeps modules resident, so
 
 * The stored inverse and shift are FP16; values that overflow FP16 are rejected
   during packing rather than silently clipped.
-* Asymmetric groups whose FP16-read-back zero point would fall outside the
-  unsigned code range are rejected instead of silently producing unreachable
-  codes. This follows the published correction for one-sided groups and is
-  reported as an error per group.
+* If FP16 rounding alone pushes an asymmetric zero point beyond the code
+  range, the encoder uses the next larger FP16 scale and recomputes the
+  zero point and codes. Zero points outside the range after scale capping
+  still fail validation.
 * The optimizer computes `A^-1` inside each block forward during training; this
   is the main calibration cost. The inference kernel performs the inverse
   transform once per input batch and decodes output tiles on demand.
