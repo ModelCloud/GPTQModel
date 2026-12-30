@@ -139,17 +139,18 @@ def _allocate_reduce_scratch(
 def _reduce_scratch_rows(rows: int, max_par: int) -> int:
     """Return the exact ``C`` rows the native kernel indexes for this batch.
 
-    ``qqq_gemm.cu`` processes at most four 16-row blocks per CTA slice.  A
-    batch up to 64 rows needs only ``16 * ceil(rows / 16)`` scratch rows.  A
-    larger batch launches ``min(max_par, rows // 64)`` parallel 64-row
-    problems, each indexing at most 64 rows of ``C``.  The native validator
-    uses the same bound, so allocating fewer rows is rejected before launch.
+    ``qqq_gemm.cu`` predicates every ``C`` access against the live batch row,
+    so a batch up to 64 rows needs exactly ``rows`` scratch rows; a one-row
+    decode no longer pays for the 16-row tensor-core tile pitch.  A larger
+    batch launches ``min(max_par, rows // 64)`` parallel 64-row problems, each
+    indexing 64 rows of ``C``.  The native validator uses the same bound, so
+    allocating fewer rows is rejected before launch.
     """
 
     if rows <= 0:
         return 0
     if rows <= 64:
-        return 16 * ((rows + 15) // 16)
+        return rows
     return 64 * min(max_par, rows // 64)
 
 # The Marlin-derived QQQ W4A8 kernel (``gptqmodel_ext/qqq/qqq_gemm.cu``) is
