@@ -13,6 +13,8 @@ class ViTHybridConfig(ViTConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
+        if self.architectures and self.architectures != ["ViTHybridForImageClassification"]:
+            raise ValueError("ViT Hybrid supports image classification only")
         spec = {
             "model_type": "bit", "layer_type": "bottleneck", "num_channels": self.channels,
             "embedding_size": 64, "num_groups": 32, "hidden_act": "relu", "depths": [3, 4, 9],
@@ -22,9 +24,10 @@ class ViTHybridConfig(ViTConfig):
         }
         if self.backbone_config is not None:
             for name, default in spec.items():
-                if name not in {"embedding_size", "num_groups", "depths", "hidden_sizes"}:
-                    if self.backbone_config.get(name, default) != default:
-                        raise ValueError(f"ViT Hybrid requires BiT {name}={default!r}")
+                if name in {"embedding_size", "num_groups", "depths", "hidden_sizes"}:
+                    continue
+                if self.backbone_config.get(name, default) != default:
+                    raise ValueError(f"ViT Hybrid requires BiT {name}={default!r}")
             spec.update(self.backbone_config)
         self.backbone_config = spec
         if self.patch_size != 1 or self.image_size % 16:
@@ -33,7 +36,7 @@ class ViTHybridConfig(ViTConfig):
             raise ValueError("ViT Hybrid requires three non-empty BiT stages")
         groups = spec["num_groups"]
         stem = spec["embedding_size"]
-        if groups < 1 or stem < 1 or stem % groups or any(
-            width < 1 or width % (4 * groups) for width in spec["hidden_sizes"][:3]
+        if groups < 1 or stem < 2 or stem % groups or any(
+            width < 8 or width % (4 * groups) for width in spec["hidden_sizes"][:3]
         ):
             raise ValueError("BiT groups must divide the stem and each bottleneck width")

@@ -44,6 +44,8 @@ def test_vit_hybrid_release_plan():
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert owners == _PROJECTIONS | {"input_layernorm", "post_attn_layernorm"}
         assert {owner for owner in owners if plan.find(owner).quantize} == _PROJECTIONS
+    with pytest.raises(ValueError, match="classification"):
+        ViTHybridConfig(architectures=["ViTHybridModel"])
     with pytest.raises(ValueError, match="layer_type"):
         ViTHybridConfig(backbone_config={"layer_type": "preactivation"})
     with pytest.raises(ValueError, match="unit patches"):
