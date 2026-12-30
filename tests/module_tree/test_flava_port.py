@@ -119,6 +119,53 @@ def test_flava_bidirectional_reference():
         torch.testing.assert_close(result.text_embeds, torch.nn.functional.normalize(reference.text_projection(text)))
 
 
+def test_flava_defaults_to_eager_and_rejects_sdpa():
+    options = _options()
+    options.pop("attn_implementation")
+    model = FlavaModel(FlavaConfig(**options))
+    assert model.config._attn_implementation == "eager"
+    assert model.config.image_config._attn_implementation == "eager"
+    assert model.config.text_config._attn_implementation == "eager"
+    with pytest.raises(ValueError, match="does not support"):
+        FlavaModel(FlavaConfig(**options, attn_implementation="sdpa"))
+
+
+def test_flava_training_dropout_matches_reference():
+    oracle = pytest.importorskip("transformers")
+    options = _options()
+    options.pop("attn_implementation")
+    local_options = {**options, "image_config": options["image_config"].copy(),
+                     "text_config": options["text_config"].copy()}
+    for config in (local_options["image_config"], local_options["text_config"]):
+        config.update(hidden_dropout_prob=0.5, attention_dropout=0.5)
+    reference_options = {**options, "image_config": options["image_config"].copy(),
+                         "text_config": options["text_config"].copy()}
+    for config in (reference_options["image_config"], reference_options["text_config"]):
+        config.update(hidden_dropout_prob=0.5, attention_probs_dropout_prob=0.5)
+    reference_options["multimodal_config"] = reference_options["image_config"].copy()
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(31)
+        reference = oracle.FlavaModel(oracle.FlavaConfig(**reference_options)).eval()
+        native = FlavaModel(FlavaConfig(**local_options)).eval()
+    mapped = {checkpoint_key(name): value for name, value in reference.state_dict().items()}
+    native.load_state_dict({name: mapped[name] for name in native.state_dict()}, strict=True)
+    reference.train()
+    native.train()
+    ids = torch.tensor([[2, 5, 6, 3], [2, 7, 3, 0]])
+    mask = ids.ne(0).long()
+    pixels = torch.randn(1, 3, 48, 48, generator=torch.Generator().manual_seed(4))
+    torch.manual_seed(55)
+    expected_image = reference.image_model(pixels).last_hidden_state
+    torch.manual_seed(55)
+    actual_image = native.image_model(pixels)
+    torch.manual_seed(55)
+    expected_text = reference.text_model(ids, attention_mask=mask).last_hidden_state
+    torch.manual_seed(55)
+    actual_text = native.text_model(ids, mask, None)
+    torch.testing.assert_close(actual_image, expected_image, atol=0, rtol=0)
+    torch.testing.assert_close(actual_text, expected_text, atol=0, rtol=0)
+
+
 def test_flava_image_tokens_are_initialized():
     for seed in (417, 481):
         with torch.random.fork_rng(devices=[]):
