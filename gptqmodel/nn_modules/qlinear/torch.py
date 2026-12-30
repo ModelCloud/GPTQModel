@@ -155,6 +155,12 @@ class _CompiledDequantizeWeight:
                 and module._can_use_triton_dequant()
             ):
                 return type(module).dequantize_weight(module, num_itr=num_itr, dtype=dtype)
+            # Without Triton the wrapper goes directly to the compiled Torch
+            # fallback. Give native packed decode the same priority as eager.
+            if module.qweight.is_cuda:
+                decoded = module._try_packed_cuda(num_itr, dtype)
+                if decoded is not None:
+                    return decoded
             qweight, zeros, g_idx_long, scales, decode_dtype = module._prepare_248_decode(dtype)
             return self._compiled(
                 qweight,
@@ -896,13 +902,7 @@ class TorchLinear(PackableQuantLinear):
             had_dim=self.had_dim,
         ).to(target_dtype)
 
-    def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
-        """Reconstruct the packed weight, preferably in ``dtype``.
-
-        ``dtype`` is the caller's requested decode dtype (the base class takes
-        the same argument).  It is honoured only when every decoded weight fits
-        it; otherwise the range-safe decode keeps the reduction wide (#5606).
-        """
+    def _try_packed_cuda(self, num_itr, dtype):
         if (self.bits in (2, 3, 4, 8) and num_itr == 1 and not self.training and not self.planar
                 and not torch.compiler.is_compiling() and self.pack_dtype == torch.int32
                 and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
@@ -914,9 +914,19 @@ class TorchLinear(PackableQuantLinear):
             # Wide INT3 FP32 stores were bandwidth-bound on GB10.
             if (self.bits != 3 or output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
                     or not self._triton_dequant_enabled):
-                decoded = decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits)
-                if decoded is not None:
-                    return decoded
+                return decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits)
+        return None
+
+    def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
+        """Reconstruct the packed weight, preferably in ``dtype``.
+
+        ``dtype`` is the caller's requested decode dtype (the base class takes
+        the same argument).  It is honoured only when every decoded weight fits
+        it; otherwise the range-safe decode keeps the reduction wide (#5606).
+        """
+        decoded = self._try_packed_cuda(num_itr, dtype)
+        if decoded is not None:
+            return decoded
 
         # Triton dequant currently handles the common single-iteration layout.
         # Multi-iteration requests (num_itr > 1) are routed to the torch path below.
