@@ -100,14 +100,11 @@ def _worker(args) -> dict:
                 profile_memory=True,
             ) as prof:
                 layer(x)
-        path = tempfile.mktemp(suffix=".json")
-        try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "trace.json")
             prof.export_chrome_trace(path)
             with open(path, encoding="utf-8") as handle:
                 trace = json.load(handle)
-        finally:
-            if os.path.exists(path):
-                os.unlink(path)
         allocated = [
             event["args"]["Total Allocated"]
             for event in trace["traceEvents"]
