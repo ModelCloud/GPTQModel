@@ -148,3 +148,27 @@ def test_q1_0_g128_u32_cache_build_does_not_widen_all_sign_bytes(monkeypatch):
         | torch.bitwise_left_shift(widened[:, 3::4, :], 24)
     ).contiguous()
     assert torch.equal(sign_words, expected)
+
+
+@requires_cuda
+@pytest.mark.parametrize("rows,k", [(1, 2048), (7, 512), (256, 2048)])
+def test_q1_byte_and_word_dot_match_unpacked_signs(rows, k):
+    """Check both launch signatures against exact integer-valued products."""
+    pytest.importorskip("triton")
+    n = 67  # Include a partial column tile.
+    rng = torch.Generator(device="cuda").manual_seed(4811)
+    signs = torch.randint(2, (k, n), device="cuda", generator=rng)
+    shifts = torch.arange(8, device="cuda")[None, :, None]
+    packed = (signs.view(-1, 8, n) << shifts).sum(1).byte().view(-1, 16, n)
+    scale = torch.randint(-2, 3, (k // 128, n), device="cuda", generator=rng).half()
+    x = torch.randint(-2, 3, (rows, k), device="cuda", generator=rng).half()
+    bias = torch.ones(n, device="cuda")
+    expected = x.float() @ ((signs * 2 - 1) * scale.repeat_interleave(128, 0)).float() + bias
+    config = {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 64, "num_warps": 4, "num_stages": 2}
+    for word in (False, True):
+        layout = "_u32" if word else ""
+        specialization = "_k2048" if rows == 1 else ""
+        launch = getattr(gguf_triton, f"_launch_q1_0_g128{layout}{specialization}_fixed_matmul")
+        data = gguf_triton._pack_q1_0_g128_sign_words(packed) if word else packed
+        actual = launch(x, data, scale, fixed_config=config, bias=bias, output_dtype=torch.float32)
+        assert torch.equal(actual, expected)

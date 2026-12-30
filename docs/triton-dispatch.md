@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # GPTQ Triton decode and small-M dispatch
 
-For single-iteration evaluation on NVIDIA SM80+, TorchLinear decodes continuous INT3 weights and zero points with CUDA. The decoder reads three INT32 words per 32 codes, including the two codes that span words. It respects the range-checked output dtype. Planar layouts, training and scale gradients bypass this kernel. When Triton is enabled, FP32 outputs above 16,777,216 elements keep the Triton path because the 4096 × 11008 benchmark showed no consistent CUDA gain.
+For single-iteration evaluation on NVIDIA SM80+, TorchLinear decodes contiguous 2-, 3-, 4- and 8-bit weights and zero points packed into INT32 with CUDA. Each thread handles one output column and unpacks one word for 2, 4 or 8 bits. For continuous INT3 it reads three INT32 words per 32 codes, including the two codes that span words. It respects the range-checked output dtype. Planar layouts, training and scale gradients bypass this kernel. When Triton is enabled, INT3 FP32 outputs above 16,777,216 elements keep the Triton path because the 4096 × 11008 benchmark showed no consistent CUDA gain.
 
 On Intel XPU, backend selection verifies the installed Triton runtime by decoding a 32 × 32 INT4 matrix on the current device. The probe checks every output against the expected value and caches the result per device. It uses fixed inputs so validation leaves the model RNG unchanged.
 
@@ -332,7 +332,7 @@ range-safe decode gate was added for
 
 | Operation | Previous path | Current selection |
 | --- | --- | --- |
-| TorchLinear continuous INT3 | Triton or Torch | CUDA for eligible evaluation, with the original choices for unsupported layouts and wide FP32 |
+| TorchLinear INT2/3/4/8 | CUDA for eligible INT3, otherwise Triton or Torch | CUDA for eligible packed evaluation, with the original choices for unsupported layouts and wide INT3 FP32 |
 | AWQ and Paro weight expansion | Triton | CUDA for supported inputs. Paro prefers Triton for 16-bit outputs above 16,777,216 elements when available. |
 | MXFP8 W8A16 | Triton decode | CUDA for small batches and weights, or when Triton is absent |
 | NF28 | Triton plane decode and reduction | CUDA for eligible planes and split-K reductions. Flat untagged small prefill keeps its Triton finish. |
@@ -340,13 +340,13 @@ range-safe decode gate was added for
 
 ```mermaid
 flowchart TD
-    A[TorchLinear.dequantize_weight] --> B{Continuous INT3 eval, one iteration, no scale gradient?}
+    A[TorchLinear.dequantize_weight] --> B{INT2/3/4/8 eval, one iteration, no scale gradient?}
     B -->|No| F{Triton enabled and eligible?}
-    B -->|Yes| C{FP32 above 16M elements and Triton enabled?}
+    B -->|Yes| C{INT3 FP32 above 16M elements and Triton enabled?}
     C -->|Yes| F
-    C -->|No| D["_int3_cuda.decode checks SM80+, layout and dtype"]
+    C -->|No| D["_packed_cuda.decode checks SM80+, layout and dtype"]
     D -->|Unsupported| F
-    D -->|Supported| E[cutlass_int3_decode]
+    D -->|Supported| E[cutlass_gptq_decode]
     F -->|Yes| G[_dequantize_weight_triton]
     F -->|No| H[Portable Torch decode]
     E --> I[Range-checked output]
@@ -354,4 +354,25 @@ flowchart TD
     H --> I
     E -. Launch failure .-> J[Raise CUDA error]
     style J fill:#fcc,color:#111
+```
+
+### NF28 tile packing and MACaQ rotation
+
+| Operation | Earlier selection | Current selection |
+| --- | --- | --- |
+| NF28 tiled packing on NVIDIA | Native CUDA or NVIDIA Triton | Native CUDA when supported. Without CUDA bindings, keep the tagged layout. ROCm retains Triton. |
+| MACaQ fused rotation and MXFP4 packing | FP32 switched to Triton above 2 MiB | Supported NVIDIA inputs through 16 MiB use CUDA for FP16, BF16 and FP32. Larger inputs prefer Triton when installed. |
+
+```mermaid
+flowchart TD
+    A[prepare_tiles] --> B{Eligible for tiles?}
+    B -->|No| C[Keep tagged layout]
+    B -->|Yes| D{ROCm?}
+    D -->|Yes| E[AMD Triton pack]
+    D -->|No| F{Native CUDA available?}
+    F -->|Yes| G[CUDA tile pack]
+    F -->|No| C
+    H[rot_scale_quantize_mxfp4] --> I{Eligible CUDA and input up to 16 MiB or Triton absent?}
+    I -->|Yes| J[macaq_cuda.quantize]
+    I -->|No| K[Existing fallback]
 ```

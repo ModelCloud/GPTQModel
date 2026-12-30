@@ -111,8 +111,8 @@ def paro_dequantize(
             and (not prefer_triton or importlib.util.find_spec("triton") is None)):
         return _decode(qweight, scales, qzeros, result, group_size, word_start, tile_words)
 
-    from .triton.gemm import _dequantize_fallback
+    from gptqmodel.quantization.awq.modules.triton.dequant import _dequantize_fallback
 
     return _dequantize_fallback(
-        qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y,
+        qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y, paro=True,
     )

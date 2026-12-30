@@ -109,6 +109,15 @@ if torch.cuda.is_available() and torch.version.hip is None:
     factor = torch.eye(2, device=x.device)
     y = matmul_hadU_cuda(x, factor, 2, portable=True)
     torch.testing.assert_close(y.view(2, 8)[:, 0], x.new_full((2,), 2))
+    if torch.cuda.get_device_capability() >= (8, 0):
+        from gptqmodel.nn_modules.qlinear._packed_cuda import decode
+
+        groups = x.new_zeros(32, dtype=torch.int32)
+        for bits in (2, 4, 8):
+            word = sum(1 << shift for shift in range(0, 32, bits))
+            weights = groups.new_full((bits, 32), word)
+            result = decode(x.dtype, weights, x.new_ones((1, 32)), groups.new_zeros((1, bits)), groups, bits)
+            torch.testing.assert_close(result, x.new_ones((32, 32)))
     if torch.cuda.get_device_capability() >= (8, 9):
         from gptqmodel.quantization.awq.quantize.clip_cuda import try_clip_cuda
         from gptqmodel.utils.macaq_triton import dequantize_mxfp4, quantize_mxfp4

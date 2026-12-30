@@ -93,3 +93,17 @@ def test_prepare_tiles_without_triton(monkeypatch):
     pack = prepare_nf28_planes if torch.cuda.get_device_capability() == (8, 9) else prepare_tiles
     planes = pack(packed, escapes, base, 64, 64)
     assert planes.tag == -2 and torch.equal(planes.decode(), weight)
+
+
+@pytest.mark.skipif(bool(torch.version.hip), reason="NVIDIA CUDA packing")
+def test_missing_cuda_bindings_skip_tiled_pack_without_triton(monkeypatch):
+    import sys
+
+    from gptqmodel_nfx import _nf28_pack_tiles as pack
+
+    weight = torch.ones(64, 64, device="cuda")
+    packed, escapes, base = nf28.encode(weight, 57)
+    monkeypatch.setattr(pack, "driver", None)
+    monkeypatch.setitem(sys.modules, "gptqmodel_nfx._nf28_pack_triton", None)
+    assert pack.prepare_tiles(packed, escapes, base, 64, 64) is None
+    assert pack.prepare_tiles_host(packed, escapes, base, 64, 64) is None

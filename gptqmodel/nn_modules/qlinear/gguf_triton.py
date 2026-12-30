@@ -444,8 +444,10 @@ if _TRITON_AVAILABLE:
         return tl.dot(activation, low, accumulator)
 
 
+    # Q1 shares one dot loop. Keep separate launch signatures and tuning
+    # caches for byte and word layouts, with a literal 16 blocks at K=2048.
     @triton_jit
-    def _gguf_q1_0_g128_fused_matmul_kernel_impl(
+    def _gguf_q1_dot(
         x_ptr,
         sign_ptr,
         scale_ptr,
@@ -467,6 +469,7 @@ if _TRITON_AVAILABLE:
         FORCE_FP32_DOT: tl.constexpr,
         BLOCK_SIZE_M: tl.constexpr,
         BLOCK_SIZE_N: tl.constexpr,
+        WORDS: tl.constexpr,
     ):
         pid_m = tl.program_id(0)
         pid_n = tl.program_id(1)
@@ -477,7 +480,6 @@ if _TRITON_AVAILABLE:
         n_mask = offs_n < N
 
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 8)
 
         for block_idx in range(0, NUM_BLOCKS):
             scale = tl.load(
@@ -494,16 +496,27 @@ if _TRITON_AVAILABLE:
                     other=0.0,
                 )
 
-                packed = tl.load(
-                    sign_ptr
-                    + block_idx * stride_qb
-                    + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
-                    + offs_n[None, :] * stride_qn,
-                    mask=n_mask[None, :],
-                    other=0,
-                )
-                sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
-                signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
+                if not WORDS:
+                    packed = tl.load(
+                        sign_ptr
+                        + block_idx * stride_qb
+                        + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
+                        + offs_n[None, :] * stride_qn,
+                        mask=n_mask[None, :],
+                        other=0,
+                    )
+                    bit_shifts = tl.arange(0, 8)
+                    sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
+                    signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
+                else:
+                    packed = tl.load(
+                        sign_ptr + block_idx * stride_qb + sign_group * stride_qq + offs_n * stride_qn,
+                        mask=n_mask,
+                        other=0,
+                    )
+                    packed = tl.cast(packed, tl.uint32)
+                    bit_shifts = tl.arange(0, 32)
+                    signs = (packed[None, :] >> bit_shifts[:, None]) & 0x01
                 weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
                 if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
                     accumulator += tl.dot(
@@ -521,235 +534,62 @@ if _TRITON_AVAILABLE:
             out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
             accumulator,
             mask=m_mask[:, None] & n_mask[None, :],
+        )
+
+    @triton_jit
+    def _gguf_q1_0_g128_fused_matmul_kernel_impl(
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+        stride_xm, stride_xk, stride_qb, stride_qq, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
+    ):
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+            stride_xm, stride_xk, stride_qb, stride_qq, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, False,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_u32_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        NUM_BLOCKS,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qg,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+        stride_xm, stride_xk, stride_qb, stride_qg, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 32)
-
-        for block_idx in range(0, NUM_BLOCKS):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr + block_idx * stride_qb + sign_group * stride_qg + offs_n * stride_qn,
-                    mask=n_mask,
-                    other=0,
-                )
-                packed = tl.cast(packed, tl.uint32)
-                sign_bits = (packed[None, :] >> bit_shifts[:, None]) & 0x01
-                weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, NUM_BLOCKS,
+            stride_xm, stride_xk, stride_qb, stride_qg, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, True,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_k2048_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qq,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N,
+        stride_xm, stride_xk, stride_qb, stride_qq, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 8)
-
-        for block_idx in range(0, 16):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr
-                    + block_idx * stride_qb
-                    + (sign_group * 4 + tl.arange(0, 4))[:, None] * stride_qq
-                    + offs_n[None, :] * stride_qn,
-                    mask=n_mask[None, :],
-                    other=0,
-                )
-                sign_bits = (packed[:, None, :] >> bit_shifts[None, :, None]) & 0x01
-                signs = tl.reshape(sign_bits, (32, BLOCK_SIZE_N))
-                weight = (tl.cast(signs, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, 16,
+            stride_xm, stride_xk, stride_qb, stride_qq, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, False,
         )
 
     @triton_jit
     def _gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl(
-        x_ptr,
-        sign_ptr,
-        scale_ptr,
-        out_ptr,
-        bias_ptr,
-        M,
-        N,
-        stride_xm,
-        stride_xk,
-        stride_qb,
-        stride_qg,
-        stride_qn,
-        stride_sb,
-        stride_sn,
-        stride_om,
-        stride_on,
-        HAS_BIAS: tl.constexpr,
-        FORCE_FP32_DOT: tl.constexpr,
-        BLOCK_SIZE_M: tl.constexpr,
-        BLOCK_SIZE_N: tl.constexpr,
+        x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N,
+        stride_xm, stride_xk, stride_qb, stride_qg, stride_qn, stride_sb, stride_sn, stride_om, stride_on,
+        HAS_BIAS: tl.constexpr, FORCE_FP32_DOT: tl.constexpr,
+        BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr,
     ):
-        pid_m = tl.program_id(0)
-        pid_n = tl.program_id(1)
-
-        offs_m = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        offs_n = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-        m_mask = offs_m < M
-        n_mask = offs_n < N
-
-        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-        bit_shifts = tl.arange(0, 32)
-
-        for block_idx in range(0, 16):
-            scale = tl.load(
-                scale_ptr + block_idx * stride_sb + offs_n * stride_sn,
-                mask=n_mask,
-                other=0.0,
-            )
-
-            for sign_group in range(0, 4):
-                offs_k = block_idx * 128 + sign_group * 32 + tl.arange(0, 32)
-                a = tl.load(
-                    x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :] * stride_xk,
-                    mask=m_mask[:, None],
-                    other=0.0,
-                )
-
-                packed = tl.load(
-                    sign_ptr + block_idx * stride_qb + sign_group * stride_qg + offs_n * stride_qn,
-                    mask=n_mask,
-                    other=0,
-                )
-                packed = tl.cast(packed, tl.uint32)
-                sign_bits = (packed[None, :] >> bit_shifts[:, None]) & 0x01
-                weight = (tl.cast(sign_bits, tl.float16) * 2.0 - 1.0) * scale[None, :]
-                if x_ptr.dtype.element_ty == tl.float32 or FORCE_FP32_DOT:
-                    accumulator += tl.dot(
-                        a.to(tl.float32), weight.to(tl.float32), input_precision="ieee"
-                    )
-                elif x_ptr.dtype.element_ty == tl.bfloat16:
-                    accumulator = _gguf_dot_bf16(a, weight, accumulator)
-                else:
-                    accumulator += tl.dot(a, weight)
-
-        if HAS_BIAS:
-            bias = tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)
-            accumulator += bias[None, :]
-        tl.store(
-            out_ptr + offs_m[:, None] * stride_om + offs_n[None, :] * stride_on,
-            accumulator,
-            mask=m_mask[:, None] & n_mask[None, :],
+        _gguf_q1_dot(
+            x_ptr, sign_ptr, scale_ptr, out_ptr, bias_ptr, M, N, 16,
+            stride_xm, stride_xk, stride_qb, stride_qg, stride_qn,
+            stride_sb, stride_sn, stride_om, stride_on,
+            HAS_BIAS, FORCE_FP32_DOT, BLOCK_SIZE_M, BLOCK_SIZE_N, True,
         )
 
     _gguf_q1_0_g128_fused_matmul_kernel_small = custom_autotune.autotune(
