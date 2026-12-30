@@ -15,6 +15,8 @@ from gptqmodel.adapter.adapter import Lora
 
 @torch.inference_mode()
 def benchmark(checkpoint, prompt, tokens, repeats, rank):
+    if tokens < 1 or repeats < 1 or rank < 0:
+        raise ValueError("Expected positive tokens and repeats, and a nonnegative rank")
     model = GPTQModel.load(checkpoint, backend=BACKEND.TORCH, device="cuda:0",
                            dtypes=DtypeConfig(compute=torch.float16), attn=EagerAttn())
     model.model.eval()
@@ -49,8 +51,8 @@ def benchmark(checkpoint, prompt, tokens, repeats, rank):
             samples.append(time.perf_counter() - start)
             torch.testing.assert_close(output, result)
             del output
-        return result, dict(seconds=statistics.median(samples), resident_bytes=start_bytes,
-                            peak_bytes=torch.cuda.max_memory_allocated())
+        return result, {"seconds": statistics.median(samples), "resident_bytes": start_bytes,
+                            "peak_bytes": torch.cuda.max_memory_allocated()}
 
     def logits():
         return model.model(input_ids=ids, attention_mask=mask, use_cache=False).logits.float().cpu()
@@ -65,14 +67,18 @@ def benchmark(checkpoint, prompt, tokens, repeats, rank):
         raise ValueError("Non-finite logits")
     error = (expected_logits - actual_logits).abs().max().item()
     agreement = (expected_logits.argmax(-1) == actual_logits.argmax(-1)).float().mean().item()
+    if rank and not all(module.adapter is not None for group in plan.groups for module in group.modules):
+        raise RuntimeError("Expected static LoRA on all fused projections")
     calls = [group.calls for group in plan.groups]
     actual, fused = measure()
     torch.testing.assert_close(actual, expected)
+    if actual.shape[-1] != ids.size(1) + tokens:
+        raise RuntimeError("Generation returned an unexpected sequence length")
     if not all(group.calls > count for group, count in zip(plan.groups, calls, strict=True)):
         raise RuntimeError("Some planned groups never executed")
-    print(json.dumps(dict(groups=len(plan.groups), rank=rank, prompt_tokens=ids.size(1),
-                          max_logit_error=error, top1_agreement=agreement, generated_tokens=tokens,
-                          direct=direct, fused=fused, exact_tokens=True)))
+    print(json.dumps({"groups": len(plan.groups), "rank": rank, "prompt_tokens": ids.size(1),
+                      "max_logit_error": error, "top1_agreement": agreement, "generated_tokens": tokens,
+                      "direct": direct, "fused": fused, "exact_tokens": True}))
 
 
 if __name__ == "__main__":

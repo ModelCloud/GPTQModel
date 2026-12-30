@@ -204,7 +204,8 @@ and before starting the dispatcher. Pass a name to each text request using
 selects the base model even inside an eager adapter scope.
 
 To combine updates, pass `adapters={"finance": 0.75, "coding": 0.25}` to
-`generate`, `model.adapters.use`, or either submission API. Each coefficient
+`generate` or either submission API. For an eager scope, use
+`model.adapters.use({"finance": 0.75, "coding": 0.25})`. Each coefficient
 multiplies that adapter’s PEFT-scaled update on the projections it targets.
 The base projection and bias contribute once. Names are sorted before
 accumulation. Weights may be negative and are used without normalization.

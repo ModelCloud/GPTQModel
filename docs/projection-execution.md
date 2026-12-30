@@ -13,7 +13,11 @@ The kernel class, bits and format describe the installed module where exposed.
 A missing activation dtype means the module has no observed eager dtype lock.
 The bias field reports the current tensor and bias_policy reports the resolved
 source requirement when available. Fusion describes the planner decision.
-An individual forward can still fall back after a guard checks its inputs.
+The planner's rejection appears in `fusion_reason`. For installed groups,
+`fusion_blocker` reports common live restrictions such as training mode,
+hooks, replacement and scoped bindings. Compare `fused_calls` across two
+snapshots to see whether the group executed. These checks do not evaluate
+input-specific guards, allocate packed operands or trace individual requests.
 
 ## Select adapters
 
@@ -56,6 +60,12 @@ requests by captured registration and keeps prefix pages separate. Unloading
 and registering the same name creates a new cache identity. Requests using
 different adapters can be pending together and execute in separate batches.
 
+To combine registered updates on a single request, pass
+`adapters={"finance": 0.75, "coding": 0.25}`. The mapping identifies
+a weighted sum. Each module adds its matching updates in name order
+before the final cast. See [continuous decoding](continuous-decoding.md)
+for coefficient validation and cache identity.
+
 For a scheduler that already owns contiguous token rows, call
 `model.adapters.project_segments(path, x, [("finance", 3), (None, 1)])`
 before unloading the adapter. This lower-level inference helper accepts a
@@ -74,9 +84,11 @@ coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
 | LoRA | Each projection held a single adapter | Opted-in targets resolve a concrete adapter in the request context |
 | Projection fusion | Any adapter disabled the group | Fully covered static Torch GPTQ groups share a base projection |
 | Continuous text | Workers lacked an explicit adapter choice | Each request retains its selection across decode steps and prefix reuse |
-| VPTQ CUDA | Reduction kernels handled optional bias at runtime | An opt-in [build](vptq.md) selects a compiled bias or bias-free reduction |
+| VPTQ CUDA | Reduction kernels handled optional bias at runtime | An isolated [benchmark build](vptq.md) selects a compiled bias or bias-free reduction |
 | Local normalization | 52 implementations were allowlisted | Shared operators own the reductions and the guard rejects local copies |
-| Klear routed experts | Expert projections were excluded | The explicit `expert_gate_up` override can pair frozen Torch GPTQ LoRA leaves within each expert |
+| Klear, Bailing MoE, Xing4.0 and LLaDA2 routed experts | Expert projections were excluded | The explicit `expert_gate_up` override can pair frozen Torch GPTQ LoRA leaves within each expert |
+| Scan precision | Autocast could narrow FP32 contractions | Shared scan precision guards protect recurrence and pre-norm residual handling |
+| Output operations | Each backend selected bias and adapter rounding separately | Shared helpers handle adapters and wide AWQ GEMV bias across 14 backend files |
 | Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
 
 ```mermaid
@@ -135,3 +147,25 @@ maximum absolute error, and additional peak allocated bytes on CUDA.
 The benchmark covers one and 512 rows with 64 input channels and rank eight.
 It measures projection dispatch and arithmetic only. Use a representative
 model to estimate generation throughput.
+
+## Full-model validation
+
+Run `python -m tests.benchmark_model_execution /path/to/checkpoint --rank 8`
+on a local Torch GPTQ Llama checkpoint with NVIDIA CUDA. The runner uses
+the model tokenizer, seeded synthetic static LoRA, eager attention and
+cached greedy generation. It checks all planned groups ran, compares prompt
+logits and requires identical generated IDs. Use `--rank 0` for the base model.
+
+A Llama 3.2 1B Instruct checkpoint quantized by RTN to four bits with group
+size 128 ran all 32 groups on GB10. The default 114-token prompt produced
+16 identical tokens with rank eight. All prompt top choices agreed. Maximum
+absolute logit drift was 0.04297. Median wall time over five warm generations
+fell from 403.81 to 377.08 ms. Peak allocated memory rose from 1,119,256,064
+to 1,154,712,576 bytes. These sequential runs use one prompt and include
+generation overhead. They do not establish task accuracy or a general speedup.
+See [routed expert measurements](fusion-planner.md) for a separate MLP benchmark.
+
+With `--rank 16` the same comparison gave 423.62 versus 397.30 ms and
+1,126,858,240 versus 1,162,314,752 peak allocated bytes. Maximum absolute
+logit drift was 0.03906 with full prompt top-1 and generated token agreement.
+These GB10 measurements do not exercise the SM89 or gfx1201 prefill kernels.
