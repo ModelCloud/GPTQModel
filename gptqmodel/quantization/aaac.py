@@ -9,6 +9,7 @@ stored through :mod:`gptqmodel.quantization.aaac_codec`.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from ..looper.named_module import NamedModule
 from ..utils.logger import setup_logger
 from . import aaac_codec as codec
 from .device_order import device_reduction_key as _device_reduction_key
+from .vptq import _deterministic_segment_sum
 
 
 log = setup_logger()
@@ -95,10 +97,8 @@ def _quantile(sorted_values: torch.Tensor, q: float) -> torch.Tensor:
     if length == 1:
         return sorted_values[0].clone()
     position = float(q) * float(length - 1)
-    lo = int(torch.floor(torch.tensor(position)).item())
-    hi = int(torch.ceil(torch.tensor(position)).item())
-    lo = max(0, min(lo, length - 1))
-    hi = max(0, min(hi, length - 1))
+    lo = math.floor(position)
+    hi = math.ceil(position)
     if lo == hi:
         return sorted_values[lo].clone()
     frac = position - lo
@@ -205,8 +205,13 @@ def _update_tables(
                 points = values[mask]
                 weights = column_weight.unsqueeze(0).expand_as(values)[mask]
                 point_codes, _ = _nearest_codes(points, current)
-                sum_weights.scatter_add_(0, point_codes, weights)
-                sum_weighted.scatter_add_(0, point_codes, weights * points)
+                totals = _deterministic_segment_sum(
+                    codec.AAAC_TABLE_SIZE,
+                    point_codes,
+                    torch.stack((weights, weights * points), dim=1),
+                )
+                sum_weights.add_(totals[:, 0])
+                sum_weighted.add_(totals[:, 1])
             nonempty = sum_weights > 0
             next_table = current.clone()
             next_table[nonempty] = sum_weighted[nonempty] / sum_weights[nonempty]
@@ -224,14 +229,14 @@ def _packed_selection(sigma: torch.Tensor, group_size: int, selection_group_size
 
 def _skipped_result(
     weight: torch.Tensor,
-    importance: torch.Tensor,
     group_size: int,
     selection_group_size: int,
     reason: str,
 ) -> AAACQuantResult:
     out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
     padded = codec.padded_in_features(in_features, group_size)
-    scale_bytes, _ = codec.encode_scales(weight, group_size, selection_group_size)
+    unit_scale, _ = codec.encode_scales(weight.new_zeros((1, 1)), group_size, selection_group_size)
+    scale_bytes = unit_scale.expand(out_features, padded // group_size, -1).contiguous()
     indices = torch.zeros(
         (out_features, padded // 2), dtype=torch.uint8, device=weight.device
     )
@@ -335,7 +340,7 @@ def aaac_solve(
     device = weight.device
     imp = importance.to(device=device, dtype=torch.float64)
     if not bool((imp > 0).any()):
-        return _skipped_result(weight, imp, group_size, selection_group_size, "zero_importance")
+        return _skipped_result(weight, group_size, selection_group_size, "zero_importance")
 
     padded = codec.padded_in_features(in_features, group_size)
     scale_bytes, scale_values = codec.encode_scales(
@@ -461,9 +466,6 @@ class AAAC:
         self.fwd_counter = 0
         self.lock = threading.Lock()
         self._importance_chunks: Dict[torch.device, torch.Tensor] = {}
-        self.expected_nsamples: Optional[float] = None
-        self.fallback_used = False
-        self.quant_result: Optional[AAACQuantResult] = None
 
     @staticmethod
     def _validate_module(module: nn.Module) -> None:
@@ -576,5 +578,4 @@ class AAAC:
         result.stats["loss"] = loss
         result.stats["nsamples"] = int(self.nsamples)
         result.stats["duration"] = float(duration)
-        self.quant_result = result
         return result, duration, loss

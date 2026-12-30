@@ -373,6 +373,6 @@ def test_construction_dynamic_rule_and_checkpoint_load_agree(name, key):
     restored = QuantizeConfig.from_quant_config(payload)
 
     assert type(restored) is cls
-    smoother = restored.smoother if key == "smoother" else restored.fallback.smooth
+    smoother = restored.smoother if key == "smoother" else getattr(restored.fallback, "smooth", None)
     assert (smoother is None) is rejected
     assert (key in restored.dynamic["r"]) is not rejected

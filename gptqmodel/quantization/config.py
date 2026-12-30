@@ -8722,6 +8722,12 @@ _UNAPPLIED_OPTION_RULES = (
         "AAAC is weight-only; remove `activation`.",
     ),
     (
+        METHOD.AAAC,
+        "fallback",
+        lambda value: value is not None and value is not False,
+        "AAAC leaves unobserved projections dense; remove `fallback`.",
+    ),
+    (
         METHOD.QESC,
         "gptaq",
         lambda value: value is not None,
@@ -14223,6 +14229,7 @@ class AAACConfig(PreProcessorConfig):
     layout_version: str = field(default=AAAC_LAYOUT_VERSION)
     desc_act: Optional[bool] = field(default=False)
     sym: bool = field(default=False)
+    fallback: Optional[Fallback] = field(default=None)
 
     _METHOD = METHOD.AAAC
     _EXPORT_FORMATS = AAAC_EXPORT_FORMATS

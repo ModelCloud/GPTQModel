@@ -111,18 +111,26 @@ def test_aaac_solver_roundtrip_and_final_assignment(group_size, selection_group_
     assert result.stats["objective"] == pytest.approx(expected_objective, rel=1e-9, abs=1e-9)
 
 
-def test_aaac_ties_lowest_index_and_table_zero():
-    weight = torch.zeros((2, 16), dtype=torch.float64)
-    importance = torch.ones(16, dtype=torch.float64)
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_aaac_ties_lowest_index_and_table_zero(device):
+    weight = torch.zeros((2, 16), dtype=torch.float64, device=device)
+    importance = torch.ones(16, dtype=torch.float64, device=device)
     result = aaac_solve(weight, importance, group_size=16, selection_group_size=16, outer_iters=1, inner_iters=1)
     assert torch.all(result.tables == 0)
-    assert torch.all(result.selection == 0)
+    assert torch.all(result.scales & 0x80 == 0)
     assert torch.all(codec.unpack_indices(result.indices, 2, 16) == 0)
     assert result.stats["objective"] == 0.0
 
 
 def test_aaac_zero_importance_is_reported_as_skipped():
-    weight = torch.randn(2, 16, dtype=torch.float64)
+    # The dense projection can stay at source precision even if its weights
+    # would exceed the scale range of a quantized projection.
+    weight = torch.full((2, 16), 1e5, dtype=torch.float64)
     importance = torch.zeros(16, dtype=torch.float64)
     result = aaac_solve(weight, importance, group_size=16, selection_group_size=16)
     assert result.skipped

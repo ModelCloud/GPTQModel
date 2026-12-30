@@ -444,6 +444,7 @@ OPTION_MATRIX = [
     (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
     (AAACConfig, "desc_act", True, False),
     (AAACConfig, "sym", True, False),
+    (AAACConfig, "fallback", {"threshold": "1%"}, None),
 ]
 
 

@@ -5,10 +5,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 import torch.nn as nn
 
+from gptqmodel.looper.aaac_processor import AAACProcessor
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import aaac_tensor_rules
 from gptqmodel.nn_modules.qlinear.aaac import AAACLinear
@@ -249,8 +253,44 @@ def test_aaac_linear_tiled_forward_and_accumulated_bias():
     torch.testing.assert_close(out.double(), expected, rtol=1e-5, atol=1e-5)
 
 
+def test_aaac_calibration_replay_rounds_after_bias():
+    source = nn.Linear(16, 1, bias=True, dtype=torch.bfloat16)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[0, 0] = 1
+        source.bias.fill_(-3)
+    named = NamedModule(source, name="projection", full_name="projection", layer_index=0)
+    result = aaac_solve(
+        source.weight.detach(), torch.ones(16), group_size=16, selection_group_size=16,
+        outer_iters=1, inner_iters=1,
+    )
+    # Construct a packed scaled weight of 3.0078125, which BF16 rounds to 3.
+    result.tables.zero_()
+    result.tables[0, 0] = 1.203125
+    result.scales.fill_(0x42)  # E4M3FN 2.5.
+    result.indices.zero_()
+    x = torch.zeros(1, 16, dtype=torch.bfloat16)
+    x[0, 0] = 1
+    original = source(x).detach()
+    processor = AAACProcessor.__new__(AAACProcessor)
+    task = SimpleNamespace(qcfg=SimpleNamespace(pack_dtype=torch.int32))
+    processor._install_packed_replay(named, task, result)
+    expected = (x.double() @ _independent_decode(result).T + source.bias.double()).to(x.dtype)
+    torch.testing.assert_close(source(x), expected, rtol=0, atol=0)
+    assert expected.item() == 0.0078125
+    processor._remove_packed_replay(named)
+    assert not hasattr(source, "_aaac_replay")
+    torch.testing.assert_close(source(x), original, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_aaac_linear_output_dtype_matches_input(dtype):
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_aaac_linear_output_dtype_matches_input(dtype, device):
     torch.manual_seed(29)
     result = aaac_solve(
         torch.randn(3, 16, dtype=torch.float64), torch.ones(16),
@@ -259,8 +299,20 @@ def test_aaac_linear_output_dtype_matches_input(dtype):
     module = AAACLinear(bits=4, in_features=16, out_features=3, bias=False, group_size=16, selection_group_size=16)
     linear = nn.Linear(16, 3, bias=False)
     module.pack(linear=linear, aaac_result=result)
+    module.to(device)
     module.post_init()
-    x = torch.randn(2, 16, dtype=dtype)
-    out = module(x)
+    x = torch.randn(2, 16, dtype=dtype, device=device, requires_grad=True)
+    expected_weight = _independent_decode(result).to(device)
+    saved_shapes = []
+
+    def record_saved_tensor(tensor):
+        saved_shapes.append(tensor.shape)
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record_saved_tensor, lambda tensor: tensor):
+        out = module(x)
     assert out.dtype == dtype
-    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out, (x.detach().double() @ expected_weight.T).to(dtype), atol=2e-3, rtol=2e-3)
+    assert (3, 16) not in saved_shapes and (16, 3) not in saved_shapes
+    out.sum().backward()
+    torch.testing.assert_close(x.grad, expected_weight.sum(dim=0).to(dtype).expand_as(x), atol=2e-3, rtol=2e-3)

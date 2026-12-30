@@ -211,7 +211,28 @@ def test_aaac_decode_matches_hand_fixture_and_roundtrip():
     assert torch.all(decoded2[0, 16:] == 0.0)
 
 
-def test_aaoc_validate_rejects_malformed_payload():
+def test_aaac_selection_tile_crosses_byte_boundaries():
+    # Three bits per row. Rows 1 and 2 span byte 0 and byte 1.
+    bitmap = torch.tensor([0b11100101, 0b00001010], dtype=torch.uint8)
+    expected = torch.tensor([[False, False, True], [True, True, False]])
+    torch.testing.assert_close(codec.unpack_selection(bitmap, 4, 3, row_start=1, row_end=3), expected)
+
+
+def test_aaac_pack_validation_checks_selected_decode_range():
+    indices = torch.zeros((1, 8), dtype=torch.uint8)
+    scales = torch.tensor([[[0x40]]], dtype=torch.uint8)  # Scale 2.
+    tables = torch.zeros((2, 16), dtype=torch.bfloat16)
+    tables[0, 1] = torch.finfo(torch.bfloat16).max
+    geometry = {"out_features": 1, "in_features": 16, "group_size": 16, "selection_group_size": 16}
+
+    # A finite but unused entry can exceed the decoder's range.
+    codec.validate_aaac_tensors(indices, scales, tables, None, **geometry)
+    indices[0, 0] = 1
+    with pytest.raises(ValueError, match="decoded weights must be finite"):
+        codec.validate_aaac_tensors(indices, scales, tables, None, **geometry)
+
+
+def test_aaac_validate_rejects_malformed_payload():
     indices = torch.zeros((1, 8), dtype=torch.uint8)
     scales = torch.tensor([[[0x38]]], dtype=torch.uint8)
     tables = codec.encode_tables(torch.zeros((2, 16), dtype=torch.float32))

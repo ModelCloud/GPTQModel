@@ -239,7 +239,7 @@ def encode_scales(
 
     if torch.any(~torch.isfinite(magnitude)):
         raise ValueError("AAAC scale is not finite after storage rounding")
-    rounded_to_zero = (~zero_group) & (raw > 0) & (magnitude == 0)
+    rounded_to_zero = (~zero_group) & (magnitude == 0)
     if torch.any(rounded_to_zero):
         raise ValueError("AAAC nonzero scale rounds to zero")
 
@@ -320,10 +320,11 @@ def encode_tables(tables: torch.Tensor) -> torch.Tensor:
             f"tables must have shape ({AAAC_NUM_TABLES}, {AAAC_TABLE_SIZE}), "
             f"got {tuple(tables.shape)}"
         )
-    if not torch.isfinite(tables).all():
-        raise ValueError("AAAC tables must contain only finite values")
     # PyTorch's float -> bfloat16 cast uses round-to-nearest-even.
-    return tables.to(torch.bfloat16).contiguous()
+    encoded = tables.to(torch.bfloat16).contiguous()
+    if not torch.isfinite(encoded).all():
+        raise ValueError("AAAC tables must be finite after BF16 rounding")
+    return encoded
 
 
 def decode_tables(tables: torch.Tensor) -> torch.Tensor:
@@ -368,7 +369,8 @@ def pack_selection(selection: torch.Tensor) -> torch.Tensor:
 
 
 def unpack_selection(
-    bitmap: torch.Tensor, out_features: int, selection_groups: int
+    bitmap: torch.Tensor, out_features: int, selection_groups: int,
+    *, row_start: int = 0, row_end: int | None = None,
 ) -> torch.Tensor:
     out_features = _as_int(out_features, "out_features")
     selection_groups = _as_int(selection_groups, "selection_groups")
@@ -381,30 +383,22 @@ def unpack_selection(
         raise ValueError(
             f"selection bitmap shape must be ({expected_bytes},), got {tuple(bitmap.shape)}"
         )
+    if row_end is None:
+        row_end = out_features
+    if not 0 <= row_start <= row_end <= out_features:
+        raise ValueError(f"invalid selection row tile [{row_start}, {row_end})")
     total = out_features * selection_groups
     remainder = total % 8
     if remainder and torch.any(bitmap[-1] >> remainder != 0):
         raise ValueError("AAAC selection bitmap has nonzero padding bits")
-    shifts = torch.arange(8, dtype=torch.int64, device=bitmap.device)
-    bits = ((bitmap.to(torch.int64).unsqueeze(1) >> shifts) & 1).reshape(-1)[:total]
-    return bits.to(torch.bool).reshape(out_features, selection_groups)
-
-
-def _selection_matrix(
-    selection: torch.Tensor | None,
-    sign_selection: torch.Tensor | None,
-    out_features: int,
-    selection_groups: int,
-    group_size: int,
-    selection_group_size: int,
-) -> torch.Tensor:
-    if selection_group_size == group_size:
-        if sign_selection is None:
-            raise ValueError("missing selection sign bits")
-        return sign_selection.to(torch.bool)
-    if selection is None:
-        raise ValueError("selection bitmap is required when selection_group_size < group_size")
-    return unpack_selection(selection, out_features, selection_groups)
+    first_bit = row_start * selection_groups
+    last_bit = row_end * selection_groups
+    first_byte, offset = divmod(first_bit, 8)
+    tile_bytes = bitmap[first_byte : (last_bit + 7) // 8]
+    shifts = torch.arange(8, dtype=torch.uint8, device=bitmap.device)
+    bits = ((tile_bytes.unsqueeze(1) >> shifts) & 1).reshape(-1)
+    bits = bits[offset : offset + last_bit - first_bit]
+    return bits.to(torch.bool).reshape(row_end - row_start, selection_groups)
 
 
 def decode_weight_tile(
@@ -480,9 +474,9 @@ def decode_weight_tile(
     else:
         if selection is None:
             raise ValueError("selection bitmap is required")
-        # The bitmap stores all rows; unpack then select the tile's rows.
-        full_sigma = unpack_selection(selection, out_features, selection_groups)
-        sigma = full_sigma[row_start:row_end]
+        sigma = unpack_selection(
+            selection, out_features, selection_groups, row_start=row_start, row_end=row_end
+        )
 
     codes = unpack_indices(row_indices, row_end - row_start, padded)
     sigma_k = sigma.to(torch.long).repeat_interleave(selection_group_size, dim=1)
@@ -625,3 +619,16 @@ def validate_aaac_tensors(
         if tail_start_byte < indices.shape[1]:
             if torch.any(indices[:, tail_start_byte:] != 0):
                 raise ValueError("AAAC indices have nonzero tail nibbles")
+
+    # An extreme, unused table entry does not invalidate the stored weights.
+    # Decode bounded tiles only if the maximum possible product can overflow.
+    if magnitudes.amax().double() * tables.float().abs().amax().double() > torch.finfo(torch.float32).max:
+        rows_per_tile = max(1, (1 << 20) // padded)
+        for start in range(0, out_features, rows_per_tile):
+            decoded = decode_weight_tile(
+                indices, scales, tables, selection, out_features, in_features,
+                group_size, selection_group_size,
+                row_start=start, row_end=min(start + rows_per_tile, out_features),
+            )
+            if not torch.isfinite(decoded).all():
+                raise ValueError("AAAC decoded weights must be finite in float32")

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from copy import copy
+from types import MethodType
 from typing import Any, Dict, Optional
 
 import torch
@@ -8,7 +10,7 @@ import torch
 from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.checkpoint_modules import is_packed_module
-from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
+from ..looper.gptq_processor import GPTQProcessor
 from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -18,13 +20,17 @@ from ..looper.loop_processor import (
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
+from ..nn_modules.hooked_linear import StopForward
 from ..nn_modules.qlinear.aaac import AAACLinear
 from ..quantization.aaac import AAAC
+from ..quantization.aaac_codec import scale_type_for_group_size
 from ..quantization.config import FORMAT, METHOD
 from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
+from ..utils.p2p import safe_move_to
 from ..utils.torch import CPU
+from .module_coverage import record_runtime_dynamic_exclusion
 
 
 log = setup_logger()
@@ -54,21 +60,16 @@ class AAACProcessor(GPTQProcessor):
         raise NotImplementedError("AAACProcessor's calibration_dataset cannot be modified")
 
     def preprocess(self, module: NamedModule, fallback=None, **kwargs):
-        del kwargs
+        del fallback, kwargs
         resolved_cfg = self.qcfg.resolve_module_config(module.full_name)
-        qcfg_clone = clone_gptq_config_for_module(
-            self.qcfg,
-            module.full_name,
-            fallback=fallback,
-            resolved_cfg=resolved_cfg,
-        )
-        if qcfg_clone is None:
+        if resolved_cfg.excluded:
             return
         bind_resolved_module_config(module, resolved_cfg)
-        self.qcfg_dynamic = qcfg_clone
+        qcfg_clone = copy(self.qcfg)
+        for name in ("bits", "group_size", "selection_group_size", "outer_iters", "inner_iters"):
+            setattr(qcfg_clone, name, resolved_cfg.get(name, getattr(qcfg_clone, name)))
+        qcfg_clone.scale_type = scale_type_for_group_size(qcfg_clone.group_size)
         task = self.task_cls(module=module, qcfg=qcfg_clone)
-        task.fallback = qcfg_clone.fallback
-        task.expected_nsamples = getattr(self, "total_calibration_tokens", None)
         self.tasks[module.name] = task
 
     def _shared_input_task_enabled(self, task: Any) -> bool:
@@ -95,6 +96,57 @@ class AAACProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    @torch.inference_mode()
+    def _packed_replay_forward(linear, x: torch.Tensor) -> torch.Tensor:
+        replay = linear._aaac_replay
+        output = safe_move_to(replay(safe_move_to(x, replay.aaac_indices.device)), x.device)
+        hook = getattr(linear, "forward_hook", None)
+        if hook is not None:
+            hook(linear, (x,), output)
+            if getattr(linear, "forward_hook_last", False):
+                raise StopForward("Forwarding stopped")
+        return output
+
+    def _install_packed_replay(self, module: NamedModule, task: AAAC, result) -> None:
+        linear = module.module
+        replay = self.linear_cls(
+            bits=result.bits,
+            in_features=result.in_features,
+            out_features=result.out_features,
+            bias=linear.bias is not None,
+            group_size=result.group_size,
+            selection_group_size=result.selection_group_size,
+            pack_dtype=task.qcfg.pack_dtype,
+            dtype=module.module_dtype,
+        )
+        replay.pack(linear=linear, aaac_result=result)
+        # Resolve a registered child on each replica during calibration.
+        linear._aaac_replay = replay.to(linear.weight.device)
+        module.state["aaac_original_forward"] = linear.__dict__.get("forward")
+        linear.forward = MethodType(self._packed_replay_forward, linear)
+
+    @staticmethod
+    def _remove_packed_replay(module: NamedModule) -> None:
+        if "aaac_original_forward" not in module.state:
+            return
+        linear = module.module
+        original = module.state.pop("aaac_original_forward")
+        if original is None:
+            linear.__dict__.pop("forward", None)
+        else:
+            linear.forward = original
+        del linear._aaac_replay
+
+    def prepare_layer_post_quantize(
+        self, *, model: BaseQModel, layer_module: torch.nn.Module, layer_index: int,
+        processed_modules: Dict[str, NamedModule], is_lm_head_module: bool,
+    ) -> None:
+        del model, layer_module, layer_index, is_lm_head_module
+        for module in processed_modules.values():
+            if isinstance(module, NamedModule):
+                self._remove_packed_replay(module)
+
     def process(
         self,
         module: NamedModule,
@@ -116,9 +168,9 @@ class AAACProcessor(GPTQProcessor):
             task.free()
 
         if result.skipped:
-            result = self._result_to_cpu(result)
             with self.lock:
-                module.state["aaac_result"] = result
+                record_runtime_dynamic_exclusion(self.qcfg, module.full_name, exact=True)
+            log.info("AAAC retains %s at its source dtype (%s).", module.full_name, result.stats["skip_reason"])
             self.record_stat_row(
                 module,
                 loss=avg_loss,
@@ -128,18 +180,16 @@ class AAACProcessor(GPTQProcessor):
             )
             return
 
-        replay_wq = self._replay_weight(
-            module, result.quantized_weight.to(dtype=module.module_dtype)
-        )
+        result_weight = result.quantized_weight
         if self.calculate_w_wq_diff:
+            replay_wq = self._replay_weight(module, result_weight.to(dtype=module.module_dtype))
             w_wq_diff = (
                 module.weight.data.to(dtype=torch.float32)
-                - replay_wq.to(dtype=torch.float32)
+                - self._replay_weight(module, result_weight)
             )
-        else:
-            w_wq_diff = None
 
         result = self._result_to_cpu(result)
+        self._install_packed_replay(module, task, result)
 
         with self.lock:
             module.state["aaac_result"] = result
@@ -155,10 +205,9 @@ class AAACProcessor(GPTQProcessor):
             duration=duration,
         )
 
-        module.weight.data = replay_wq
-
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
+        self._remove_packed_replay(module)
         with self.lock:
             result = module.state.pop("aaac_result", None)
         if result is None:
@@ -171,9 +220,6 @@ class AAACProcessor(GPTQProcessor):
         with self.lock:
             module.state.pop("w", None)
             module.state.pop("w_wq_diff", None)
-
-        if result.skipped:
-            return
 
         layers = {module.full_name: model.model.get_submodule(module.full_name)}
         module_label = getattr(module, "full_name", getattr(module, "name", ""))

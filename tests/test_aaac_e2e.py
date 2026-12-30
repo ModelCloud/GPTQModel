@@ -25,7 +25,8 @@ pytestmark = [pytest.mark.cpu]
         not torch.cuda.is_available(), reason="accelerator unavailable",
     )),
 ])
-def test_aaac_tiny_model_quantize_save_reload(tmp_path, device):
+@pytest.mark.parametrize("mixed_layouts", [False, True])
+def test_aaac_tiny_model_quantize_save_reload(tmp_path, device, mixed_layouts, monkeypatch):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -49,15 +50,39 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device):
     Qwen2ForCausalLM(config).save_pretrained(source_dir)
     build_wordlevel_tokenizer().save(source_dir)
 
+    q_proj = "model.layers.0.self_attn.q"
+    k_proj = "model.layers.0.self_attn.k"
+    v_proj = "model.layers.0.self_attn.v"
+    dynamic = {
+        r"+:.*\.q$": {"group_size": 16},
+        r"+:.*\.k$": {"selection_group_size": 8, "outer_iters": 2, "inner_iters": 3},
+        r"+:.*\.v$": {"outer_iters": 2},
+    } if mixed_layouts else None
     qcfg = AAACConfig(
-        group_size=16,
+        group_size=128 if mixed_layouts else 16,
         selection_group_size=16,
         outer_iters=1,
         inner_iters=2,
         offload_to_disk=False,
         device=device,
+        dynamic=dynamic,
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    if mixed_layouts:
+        from gptqmodel.quantization.aaac import AAAC
+
+        add_batch = AAAC.add_batch
+
+        def add_batch_with_inactive_v_proj(task, inp, *args, **kwargs):
+            if task.name == "self_attn.v":
+                inp = torch.zeros_like(inp)
+            if task.name == "self_attn.k":
+                assert task.qcfg.selection_group_size == 8
+                assert task.qcfg.outer_iters == 2
+                assert task.qcfg.inner_iters == 3
+            return add_batch(task, inp, *args, **kwargs)
+
+        monkeypatch.setattr(AAAC, "add_batch", add_batch_with_inactive_v_proj)
     calibration = [
         {
             "input_ids": torch.tensor([[1, 3, 5, 7, 9, 11, 13, 15 + i]]),
@@ -84,9 +109,9 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device):
     assert quantization["format"] == "aaac"
     assert quantization["quant_method"] == "aaac"
     assert quantization["bits"] == 4
-    assert quantization["group_size"] == 16
+    assert quantization["group_size"] == (128 if mixed_layouts else 16)
     assert quantization["selection_group_size"] == 16
-    assert quantization["scale_type"] == "e4m3fn"
+    assert quantization["scale_type"] == ("fp16" if mixed_layouts else "e4m3fn")
     assert quantization["layout_version"] == "aaac-v1"
 
     reloaded = GPTQModel.load(str(output_dir), dtype=torch.bfloat16, device=device)
@@ -95,8 +120,19 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device):
         for name, module in reloaded.model.named_modules()
         if isinstance(module, AAACLinear)
     }
-    assert len(modules) == 7
+    assert len(modules) == (6 if mixed_layouts else 7)
     assert all(module.format.value == "aaac" for module in modules.values())
+    if mixed_layouts:
+        assert modules[q_proj].group_size == 16
+        assert modules[q_proj].scale_type == "e4m3fn"
+        assert modules[k_proj].group_size == 128
+        assert modules[k_proj].selection_group_size == 8
+        torch.testing.assert_close(
+            reloaded.model.get_submodule(v_proj).weight.cpu(),
+            model.model.get_submodule(v_proj).weight.cpu(),
+            rtol=0,
+            atol=0,
+        )
 
     with torch.inference_mode():
         after = reloaded.model(input_ids.to(device)).logits.cpu()
@@ -110,9 +146,9 @@ def test_aaac_tiny_model_quantize_save_reload(tmp_path, device):
         "checkpoint_format": "aaac",
         "layout_version": "aaac-v1",
         "aaac_bits": "4",
-        "aaac_group_size": "16",
+        "aaac_group_size": str(qcfg.group_size),
         "aaac_selection_group_size": "16",
-        "aaac_scale_type": "e4m3fn",
+        "aaac_scale_type": qcfg.scale_type,
     }
     with safe_open(checkpoint_path, framework="pt") as checkpoint:
         with safe_open(resave_dir / "model.safetensors", framework="pt") as resaved:
