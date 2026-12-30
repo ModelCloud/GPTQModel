@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 qubitium@modelcloud.ai
+# SPDX-License-Identifier: Apache-2.0
+# Copied/adapted from the AWQ Triton kernels used in vLLM and GPT-QModel.
+#
+# Copyright 2024 The vLLM team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Shared packed INT4 fallback for full AWQ and tiled Paro outputs."""
+
+import triton
+import triton.language as tl
+
+from gptqmodel.utils.triton_device import get_same_device_cm
+from gptqmodel.utils.triton_jit import jit as triton_jit
+
+
+@triton_jit
+def awq_dequantize_kernel(
+    qweight_ptr,
+    scales_ptr,
+    zeros_ptr,
+    group_size,
+    result_ptr,
+    num_words,
+    word_start,
+    tile_words,
+    num_rows,
+    PARO: tl.constexpr,
+    BLOCK_SIZE_X: tl.constexpr,
+    BLOCK_SIZE_Y: tl.constexpr,
+):
+    if not PARO:
+        word_start = 0
+        tile_words = num_words
+    pid_x = tl.program_id(axis=0)
+    pid_y = tl.program_id(axis=1)
+
+    offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
+    word_x = word_start + pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
+    offsets = num_words * offsets_y[:, None] + word_x[None, :]
+
+    masks_y = offsets_y < num_rows
+    masks_x = word_x < num_words
+    masks = masks_y[:, None] & masks_x[None, :]
+
+    result_offsets_y = offsets_y
+    result_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
+    result_offsets = 8 * tile_words * result_offsets_y[:, None] + result_offsets_x[None, :]
+
+    result_masks_y = result_offsets_y < num_rows
+    result_masks_x = result_offsets_x < tile_words * 8
+    result_masks = result_masks_y[:, None] & result_masks_x[None, :]
+
+    iweights = tl.load(qweight_ptr + offsets, masks)
+    iweights = tl.interleave(iweights, iweights)
+    iweights = tl.interleave(iweights, iweights)
+    iweights = tl.interleave(iweights, iweights)
+
+    reverse_order_tensor = ((tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]).reshape(8)
+    shifts = reverse_order_tensor * 4
+    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_Y * BLOCK_SIZE_X, 8))
+    shifts = tl.reshape(shifts, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
+    iweights = (iweights >> shifts) & 0xF
+
+    zero_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
+    zero_offsets = num_words * zero_offsets_y[:, None] + word_x[None, :]
+
+    zero_masks_y = zero_offsets_y < num_rows // group_size
+    zero_masks = zero_masks_y[:, None] & masks_x[None, :]
+
+    zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
+    zeros = tl.interleave(zeros, zeros)
+    zeros = tl.interleave(zeros, zeros)
+    zeros = tl.interleave(zeros, zeros)
+    zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
+    zeros = (zeros >> shifts) & 0xF
+
+    scale_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
+    scale_offsets_x = (
+        word_start * 8
+        + pid_x * BLOCK_SIZE_X * 8
+        + tl.arange(0, BLOCK_SIZE_X * 8)
+    )
+    scale_offsets = num_words * 8 * scale_offsets_y[:, None] + scale_offsets_x[None, :]
+    scale_masks_y = scale_offsets_y < num_rows // group_size
+    scale_masks_x = scale_offsets_x < num_words * 8
+    scale_masks = scale_masks_y[:, None] & scale_masks_x[None, :]
+
+    scales = tl.load(scales_ptr + scale_offsets, scale_masks)
+    scales = tl.broadcast_to(scales, (BLOCK_SIZE_Y, BLOCK_SIZE_X * 8))
+
+    if PARO:
+        # Preserve Paro's scale-dependent rounding before the output cast.
+        iweights = (iweights - zeros) * scales
+    else:
+        COMPUTE_DTYPE: tl.constexpr = (
+            tl.float64 if result_ptr.type.element_ty == tl.float64 else tl.float32
+        )
+        iweights = (iweights - zeros).to(COMPUTE_DTYPE) * scales.to(COMPUTE_DTYPE)
+    iweights = iweights.to(result_ptr.type.element_ty)
+    tl.store(result_ptr + result_offsets, iweights, result_masks)
+
+
+def _dequantize_fallback(
+    qweight, scales, qzeros, group_size, result, word_start, tile_words, block_size_x, block_size_y, *, paro,
+):
+    y = qweight.shape[0]
+    x = qweight.shape[1]
+
+    grid = (triton.cdiv(tile_words, block_size_x), triton.cdiv(y, block_size_y))
+    with get_same_device_cm(qweight):
+        awq_dequantize_kernel[grid](
+            qweight,
+            scales,
+            qzeros,
+            group_size,
+            result,
+            x,
+            word_start,
+            tile_words,
+            y,
+            PARO=paro,
+            BLOCK_SIZE_X=block_size_x,
+            BLOCK_SIZE_Y=block_size_y,
+        )
+
+    return result

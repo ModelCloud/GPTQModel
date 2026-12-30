@@ -486,13 +486,12 @@ def rot_scale_quantize_mxfp4(
     groups = k // MXFP4_BLOCK
     packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
-    # On GB10 the fused CUDA path wins through 2048 x 4096 half-precision
-    # elements. Large FP32 or wider prefills can still favor Triton.
-    limit = 524_288 if x.dtype == torch.float32 else 8_388_608
+    # The GB10 crossover follows activation bytes for FP16, BF16 and FP32.
+    # Wider prefills can still favor Triton.
     if (not IS_ROCM and not torch.compiler.is_compiling()
             and macaq_cuda.supported(x.device, torch.bfloat16)
             and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
-            and (not TRITON_AVAILABLE or x.numel() <= limit)):
+            and (not TRITON_AVAILABLE or x.nbytes <= 16 * 1024**2)):
         macaq_cuda.quantize(x, packed, e8m0, rounding, pre_scale=pre_scale, bh=bh)
         return packed, e8m0
     scale = (

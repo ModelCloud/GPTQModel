@@ -541,3 +541,18 @@ def test_cuda_activation_pack_without_triton(monkeypatch, rounding):
             assert torch.equal(actual, expected)
         decoded = macaq_triton.dequantize_mxfp4(*direct, x.shape[1])
         assert torch.equal(decoded, macaq.macaq_quantize_activations(x, rounding=rounding))
+
+
+@pytest.mark.parametrize("rounding", ["reference", "rne"])
+def test_cuda_rotated_fp32_prefill_at_16_mib(monkeypatch, rounding):
+    if not torch.cuda.is_available() or not macaq_triton.macaq_cuda.supported(torch.device("cuda"), torch.bfloat16):
+        pytest.skip("Native MACaQ rotation requires CUDA SM80+ and NVRTC")
+    # Exercise dispatch with Triton available, including the largest CUDA prefill.
+    monkeypatch.setattr(macaq_triton, "TRITON_AVAILABLE", True)
+    monkeypatch.setattr(macaq_triton, "_rot_scale_quant_kernel", None, raising=False)
+    x = torch.randn(1024, 4096, device="cuda", dtype=torch.float32)
+    identity = torch.eye(32, device=x.device)
+    packed, scales = macaq_triton.rot_scale_quantize_mxfp4(x, bh=identity, rounding=rounding)
+    actual = macaq_triton.dequantize_mxfp4(packed, scales, x.shape[1])
+    expected = macaq.macaq_quantize_activations(x.bfloat16(), rounding=rounding)
+    assert torch.equal(actual, expected)

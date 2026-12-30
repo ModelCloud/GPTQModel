@@ -134,24 +134,38 @@ if TRITON_AVAILABLE:
         return tl.where((raw & 128) != 0, -value, value)
 
     @triton_jit
-    def _nvfp4_wide_tile(
+    def _decode_e8m0(byte):
+        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
+        normal = byte.to(tl.int32) << 23
+        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
+        return bits.to(tl.float32, bitcast=True)
+
+
+    @triton_jit
+    def _scaled_wide_tile(
         a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
         offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
         HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
-        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, MXFP8: tl.constexpr = False,
     ):
         """Recover an exceptional tile's range through the global scale and bias."""
         acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float64)
         for column in range(K):
             activation = tl.load(a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0)
-            packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
-            scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
-            if CLAMP_ZERO_BLOCK_SCALES:
-                scales = tl.maximum(scales, 1)
-            code = (packed >> ((column % 2) * 4)) & 15
-            values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
+            if MXFP8:
+                raw = tl.load(b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0)
+                scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 32, mask=n_mask, other=127)
+                values = _decode_e4m3(raw).to(tl.float64) * _decode_e8m0(scales).to(tl.float64)
+            else:
+                packed = tl.load(b_ptr + offs_n * stride_bn + column // 2, mask=n_mask, other=0)
+                scales = tl.load(bsc_ptr + offs_n * stride_bsn + column // 16, mask=n_mask, other=0)
+                if CLAMP_ZERO_BLOCK_SCALES:
+                    scales = tl.maximum(scales, 1)
+                code = (packed >> ((column % 2) * 4)) & 15
+                values = _decode_e2m1(code).to(tl.float64) * _decode_e4m3(scales).to(tl.float64)
             acc += activation[:, None].to(tl.float64) * values[None, :]
-        acc *= tl.load(gs_ptr).to(tl.float64)
+        if not MXFP8:
+            acc *= tl.load(gs_ptr).to(tl.float64)
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n * stride_bias, mask=n_mask, other=0).to(tl.float64)
             acc += bias[None, :]
@@ -182,7 +196,7 @@ if TRITON_AVAILABLE:
                 valid = valid & ~(tl.abs(current) <= 3.4028234663852886e38)
                 if tl.sum(tl.sum(valid.to(tl.int32), 1), 0) == 0:
                     return
-            result = _nvfp4_wide_tile(
+            result = _scaled_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
                 offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, stride_bias,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
@@ -224,66 +238,13 @@ if TRITON_AVAILABLE:
             acc = acc + bias[None, :]
         invalid = ~(tl.abs(acc) <= 3.4028234663852886e38) & m_mask[:, None] & n_mask[None, :]
         if tl.sum(tl.sum(invalid.to(tl.int32), 1), 0) > 0:
-            acc = _nvfp4_wide_tile(
+            acc = _scaled_wide_tile(
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
                 offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
             ).to(tl.float32)
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
-
-    @triton_jit
-    def _decode_e8m0(byte):
-        # Byte 0 is 2**-127, a binary32 subnormal that exp2.approx flushes.
-        normal = byte.to(tl.int32) << 23
-        bits = tl.where(byte == 0, 0x00400000, tl.where(byte == 255, 0x7FC00000, normal))
-        return bits.to(tl.float32, bitcast=True)
-
-
-    @triton_jit
-    def _mxfp8_wide_store(
-        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
-        stride_am, stride_bn, stride_bsn, stride_cm,
-        HAS_BIAS: tl.constexpr,
-        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, WIDE_N: tl.constexpr,
-    ):
-        offs_m = (tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
-        m_mask = offs_m < M
-        for chunk in range(0, BLOCK_N // WIDE_N):
-            offs_n = (
-                tl.program_id(1) * BLOCK_N + chunk * WIDE_N + tl.arange(0, WIDE_N)
-            ).to(tl.int64)
-            n_mask = offs_n < N
-            acc = tl.zeros((BLOCK_M, WIDE_N), tl.float64)
-            for column in range(K):
-                activation = tl.load(
-                    a_ptr + offs_m * stride_am + column, mask=m_mask, other=0.0
-                )
-                raw = tl.load(
-                    b_ptr + offs_n * stride_bn + column, mask=n_mask, other=0
-                )
-                scales = tl.load(
-                    bsc_ptr + offs_n * stride_bsn + column // 32,
-                    mask=n_mask,
-                    other=127,
-                )
-                weight = (
-                    _decode_e4m3(raw).to(tl.float64)
-                    * _decode_e8m0(scales).to(tl.float64)
-                )
-                acc += activation[:, None].to(tl.float64) * weight[None, :]
-            if HAS_BIAS:
-                bias = tl.load(
-                    bias_ptr + offs_n, mask=n_mask, other=0
-                ).to(tl.float64)
-                acc += bias[None, :]
-            c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
-            tl.store(
-                c_ptrs,
-                acc.to(c_ptr.dtype.element_ty),
-                mask=m_mask[:, None] & n_mask[None, :],
-            )
-
 
     @triton_jit
     def _mxfp8_w8a16_kernel(
@@ -360,13 +321,17 @@ if TRITON_AVAILABLE:
                 tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=output_mask)
 
         if needs_wide:
-            _mxfp8_wide_store(
-                a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, M, N, K,
-                stride_am, stride_bn, stride_bsn, stride_cm,
-                HAS_BIAS, BLOCK_M, BLOCK_N, WIDE_N,
-            )
-
-
+            # Bound the FP64 accumulator footprint for wide prefill tiles.
+            for chunk in range(0, BLOCK_N // WIDE_N):
+                cols = (pid_n * BLOCK_N + chunk * WIDE_N + tl.arange(0, WIDE_N)).to(tl.int64)
+                valid = cols < N
+                wide = _scaled_wide_tile(
+                    a_ptr, b_ptr, bsc_ptr, bias_ptr, None, K,
+                    offs_m, cols, m_mask, valid, stride_am, stride_bn, stride_bsn, 1,
+                    HAS_BIAS, False, BLOCK_M, WIDE_N, MXFP8=True,
+                )
+                ptrs = c_ptr + offs_m[:, None] * stride_cm + cols[None, :]
+                tl.store(ptrs, wide.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & valid[None, :])
 
 
 @lru_cache(maxsize=64)

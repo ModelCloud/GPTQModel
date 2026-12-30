@@ -903,18 +903,18 @@ class TorchLinear(PackableQuantLinear):
         the same argument).  It is honoured only when every decoded weight fits
         it; otherwise the range-safe decode keeps the reduction wide (#5606).
         """
-        if (self.bits == 3 and num_itr == 1 and not self.training and not self.planar
+        if (self.bits in (2, 3, 4, 8) and num_itr == 1 and not self.training and not self.planar
                 and not torch.compiler.is_compiling() and self.pack_dtype == torch.int32
                 and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
                 and self.qweight.is_cuda
                 and not (torch.is_grad_enabled() and self.scales.requires_grad)):
-            from ._int3_cuda import decode
+            from ._packed_cuda import decode
 
             output_dtype = self._resolve_decode_dtype(dtype)
-            # Wide FP32 stores were bandwidth-bound on GB10.
-            if (output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
+            # Wide INT3 FP32 stores were bandwidth-bound on GB10.
+            if (self.bits != 3 or output_dtype != torch.float32 or self.g_idx.numel() * self.scales.shape[-1] <= 4096**2
                     or not self._triton_dequant_enabled):
-                decoded = decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx)
+                decoded = decode(output_dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits)
                 if decoded is not None:
                     return decoded
 
