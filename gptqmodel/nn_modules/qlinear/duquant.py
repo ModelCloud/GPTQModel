@@ -42,6 +42,15 @@ from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
 
 
+def _validate_permutation(perm: torch.Tensor, groups: int) -> None:
+    identity = torch.arange(perm.numel(), dtype=perm.dtype, device=perm.device)
+    if groups < 2:
+        if not torch.equal(perm, identity):
+            raise ValueError("DuQuantLinear: dq_perm must be the identity when permutation is disabled.")
+    elif not torch.equal(torch.sort(perm, stable=True).values, identity):
+        raise ValueError("DuQuantLinear: dq_perm must be a bijection.")
+
+
 class DuQuantLinear(WeightOnlyQuantLinear):
     """Portable Torch DuQuant W4A4 projection."""
 
@@ -423,12 +432,6 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             or tuple(result.perm.shape) != (self.in_features,)
         ):
             raise ValueError("DuQuantLinear `" + self.name + "`: perm must be int32 with in_features entries.")
-        sorted_perm, _ = torch.sort(result.perm.to(torch.int64), stable=True)
-        if not torch.equal(
-            sorted_perm,
-            torch.arange(self.in_features, dtype=torch.int64, device=sorted_perm.device),
-        ):
-            raise ValueError("DuQuantLinear `" + self.name + "`: perm must be a bijection of [0, in_features).")
         rotations = result.rotations
         if not isinstance(rotations, torch.Tensor) or rotations.dtype != torch.float16:
             raise ValueError("DuQuantLinear `" + self.name + "`: rotations must be a float16 tensor.")
@@ -449,6 +452,7 @@ class DuQuantLinear(WeightOnlyQuantLinear):
                 "DuQuantLinear `" + getattr(self, "name", "") + "`: rotations group count "
                 f"{groups} does not match expected {expected_groups}."
             )
+        _validate_permutation(result.perm, groups)
         if groups > 0 and self.in_features % self.block_size:
             raise ValueError("DuQuantLinear `" + getattr(self, "name", "") + "`: block_size must divide in_features.")
         expected_l = 1 if self.shared_rotation else self.in_features // self.block_size
@@ -543,12 +547,6 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             raise ValueError("DuQuantLinear: dq_smooth_scale must be finite and positive.")
         if self.dq_perm.shape != (self.in_features,) or self.dq_perm.dtype != torch.int32:
             raise ValueError("DuQuantLinear: dq_perm has invalid shape or dtype.")
-        sorted_perm, _ = torch.sort(self.dq_perm.to(torch.int64), stable=True)
-        if not torch.equal(
-            sorted_perm,
-            torch.arange(self.in_features, dtype=torch.int64, device=sorted_perm.device),
-        ):
-            raise ValueError("DuQuantLinear: dq_perm must be a bijection.")
         if self.dq_rotations.ndim != 4 or self.dq_rotations.dtype != torch.float16:
             raise ValueError("DuQuantLinear: dq_rotations must be 4-D float16.")
         if self.dq_rotations.shape[2:] != (self.block_size, self.block_size):
@@ -558,6 +556,7 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             raise ValueError("DuQuantLinear: dq_rotations group count must be 0, 1 or 2.")
         if self.rotation_groups is not None and groups != int(self.rotation_groups):
             raise ValueError("DuQuantLinear: dq_rotations group count does not match module config.")
+        _validate_permutation(self.dq_perm, groups)
         if groups > 0:
             if self.in_features % self.block_size:
                 raise ValueError("DuQuantLinear: rotations require block_size to divide in_features.")

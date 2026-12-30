@@ -400,3 +400,25 @@ def test_transform_free_linear_allows_non_divisible_block_size():
         out = module(x)
     assert out.shape == (3, 8)
     np.testing.assert_allclose(out.numpy(), _oracle_forward(x, result, None), rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("groups", [0, 1])
+def test_disabled_permutation_requires_identity_on_pack_and_reload(groups):
+    linear, result = _case()
+    identity = torch.arange(result.in_features, dtype=torch.int32)
+    result = replace(
+        result,
+        permutation_rounds=0,
+        max_rotation_steps=groups,
+        rotations=result.rotations[:1] if groups else result.rotations[:0, :1],
+        perm=identity,
+    )
+    module = _module(result, linear)
+    module.validate_decode_range()
+    swapped = identity.flip(0)
+    with pytest.raises(ValueError, match="identity"):
+        module.pack(linear=linear, duquant_result=replace(result, perm=swapped))
+    assert torch.equal(module.dq_perm, identity)
+    module.load_state_dict({**module.state_dict(), "dq_perm": swapped})
+    with pytest.raises(ValueError, match="identity"):
+        module.validate_decode_range()

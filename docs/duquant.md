@@ -89,7 +89,7 @@ The checkpoint format is `duquant-v1`. Each projection owns:
   to the per-token activation grid.
 * `dq_zero`: `int16 [out]`, `RNE(clamp(-l / delta, -1e4, 1e4))`.
 * `dq_smooth_scale`: `float16 [in]`.
-* `dq_perm`: `int32 [in]`.
+* `dq_perm`: `int32 [in]`. With zero or one rotation group, this must be the identity permutation.
 * `dq_rotations`: `float16 [groups, L, block_size, block_size]`. `groups` is
   `2` when both rotation stages and permutation are enabled, `1` for
   rotation-only, and `0` when transforms are disabled. `L` is `1` for a shared
