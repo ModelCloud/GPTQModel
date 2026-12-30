@@ -389,6 +389,27 @@ def test_indexed_attention_preserves_bias_and_visibility(mask_kind):
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
 
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+])
+@torch.inference_mode()
+def test_full_indexer_ranks_visible_keys_by_additive_bias(device):
+    config = HYV4VLTextConfig(**{**tiny_config()["text_config"], "index_topk": 2}, attn_implementation="eager")
+    attn = _IndexedAttn(config, 0).eval().to(device)
+    attn.indexer.wq_b.weight.zero_()
+    hidden = torch.eye(5, config.hidden_size, device=device)[None]
+    cos = hidden.new_ones(1, 5, config.qk_rope_head_dim)
+    embedding = (cos, torch.zeros_like(cos))
+    mask = hidden.new_tensor([-torch.inf, -2.0, 0.25, -0.5, -1.0]).expand(1, 1, 5, 5)
+    actual, indices = attn(hidden, mask, embedding, None, None, None)
+    # Keep only the two highest biases so the control cannot select another key.
+    control = mask.clone()
+    control[..., [1, 4]] = -torch.inf
+    expected, _ = attn(hidden, control, embedding, None, None, None)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(indices, indices.new_tensor([2, 3]).expand_as(indices))
+
+
 @pytest.mark.parametrize("mask_kind", ["boolean", "dtype_min"])
 def test_full_indexer_excludes_masked_high_score_key(mask_kind):
     config = HYV4VLTextConfig(**{**tiny_config()["text_config"], "index_topk": 1}, attn_implementation="eager")
