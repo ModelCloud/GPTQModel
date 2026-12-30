@@ -80,8 +80,8 @@ def gptq_block_update(
 _ITERATIVE = TorchOpsJitExtension(
     name="gptqmodel_iterative_ops",
     namespace="gptqmodel_iterative",
-    required_ops=("residuals", "group_dot"),
-    sources=lambda: [str(_SOURCE_DIR / "iterative.cu")],
+    required_ops=("residuals", "group_dot", "nfx_pack", "nfx_consume"),
+    sources=lambda: [str(_SOURCE_DIR / name) for name in ("iterative.cu", "iterative_nfx.cu")],
     build_root_env="GPTQMODEL_GPTQ_BLOCK_BUILD_ROOT",
     default_build_root=lambda: default_torch_ops_build_root("iterative_gptq"),
     display_name="Iterative-GPTQ scoring",

@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Lossless, projection-local NFX storage for Iterative-GPTQ."""
+
+from dataclasses import dataclass
+
+import torch
+
+
+@dataclass(frozen=True)
+class PackedRows:
+    """NF28 source weights or NF57 projected weights with a shared escape table."""
+
+    packed: torch.Tensor
+    escapes: torch.Tensor
+    base: int
+    rows: torch.Tensor | None = None
+
+    @property
+    def device(self):
+        return self.packed.device
+
+    def __len__(self):
+        return len(self.packed) if self.rows is None else len(self.rows)
+
+    def __getitem__(self, index):
+        # Slices keep global escape offsets. Active sets compose indices
+        # without materializing the selected FP64 rows.
+        if self.rows is None and isinstance(index, slice):
+            return PackedRows(self.packed[index], self.escapes, self.base)
+        if self.rows is not None:
+            index = self.rows[index]
+        elif index.dtype == torch.bool:
+            index = index.nonzero().flatten()
+        return PackedRows(self.packed, self.escapes, self.base, index.contiguous())
+
+    def read(self, codes=None, steps=None, *, widen=False):
+        from .gptq_cuda import _ITERATIVE
+
+        return _ITERATIVE.op("nfx_consume")(
+            self.packed, self.escapes, self.base, self.rows,
+            codes.contiguous() if codes is not None else None,
+            steps.contiguous() if steps is not None else None,
+            self.escapes.dtype == torch.int64, widen,
+        )
+
+
+def pack_rows(matrix):
+    """Keep the dense source until the complete compressed payload is usable."""
+    if (
+        matrix.device.type != "cuda" or torch.version.hip is not None
+        or matrix.dtype not in (torch.float32, torch.float64) or not matrix.is_contiguous()
+        or matrix.ndim != 2 or matrix.size(1) % 128 or not 0 < matrix.numel() < 2**31
+    ):
+        return matrix
+    from gptqmodel_nfx import format_for
+
+    from .gptq_cuda import _ITERATIVE
+
+    spec = format_for(matrix.dtype).SPEC
+    pack = _ITERATIVE.op("nfx_pack")
+    try:
+        # Leave one exponent above the peak when aligning to NFX's even
+        # window. Reserve bounded space for exceptional groups of eight.
+        peak = matrix.abs().amax().view(spec.int_dtype)
+        exponent = (peak >> spec.mantissa_bits) & spec.exp_mask
+        base = 2 * int(((exponent - 14) // 2).clamp(0, spec.max_exp_base))
+        capacity = max(1, matrix.numel() // 8 // (32 if matrix.dtype == torch.float32 else 100))
+        packed, escapes, count = pack(matrix, base, capacity)
+        used = int(count)
+    except torch.cuda.OutOfMemoryError:
+        # The dense matrix is already available. No partial table escapes.
+        return matrix
+    if used > capacity:
+        return matrix
+    return PackedRows(packed, escapes[:used], base)

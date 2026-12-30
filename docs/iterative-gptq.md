@@ -39,7 +39,7 @@ Dynamic rules use the same key. For example,
 projections. The saved quantization metadata uses `meta.iterative` with
 `max_rounds` and `mode`.
 
-On NVIDIA CUDA, the [two JIT kernels](#cuda-scoring-and-refinement) are
+On NVIDIA CUDA, the [JIT kernels](#cuda-scoring-and-refinement) are
 required for supported operations. The first build needs a working CUDA
 toolchain. CPU quantization does not load this extension.
 
@@ -108,7 +108,7 @@ flowchart TD
     U -->|mirror| C{Attempt cap reached?}
     K --> C
     H --> C
-    C -->|No| G[_reencode via _FixedGrid]
+    C -->|No| G[Re-encode using cached ordering or _FixedGrid]
     G --> J{Codes changed?}
     J -->|Yes| F
     J -->|No| E
@@ -136,8 +136,9 @@ stops independently and each scale still covers 128 input columns.
 
 The solver widens the weight slice to FP64 only for its matrix product.
 On CUDA, it releases the original FP32 Hessian after forming the FP64
-Gram matrix. Each re-encoding pass doubles the Gram entries in FP64
-before storing them in the private FP32 Hessian that GPTQ can modify.
+Gram matrix. Re-encoding reuses the warm-start factor and column order
+when possible. If the fixed-grid solver needs a private FP32 Hessian,
+it doubles the Gram entries in FP64 before narrowing them.
 
 After allocating shared buffers, `_cuda_workspace_bytes` budgets half the
 driver's free bytes plus half the unused PyTorch reservation on the
@@ -195,7 +196,7 @@ change stop before another solve.
 
 ### CUDA scoring and refinement
 
-On NVIDIA CUDA, Iterative-GPTQ requires both JIT kernels and uses them
+On NVIDIA CUDA, Iterative-GPTQ requires its JIT kernels and uses them
 automatically for supported operations. The first eligible operation loads
 the cached extension or builds it with the CUDA toolchain. A build or load
 failure stops quantization and reports the error. CPU runs need no CUDA
@@ -213,8 +214,29 @@ the complete solver against the eager path with both export modes.
 | Numerics | Round to nearest even, separate multiply and subtract, preserve PyTorch reduction order and first-minimum selection |
 | Fallback | Use the eager scorer on unsupported layouts, devices or exponents |
 
-During refinement, the second CUDA operation contracts each contiguous FP64
+During refinement, the dense group-dot kernel contracts each contiguous FP64
 projection with its corresponding 128 signed INT8 codes. Each warp reduces
 four adjacent products per lane in FP64, then combines lanes at offsets
 16, 8, 4, 2 and 1. The result is one FP64 number per row and group. The
 eager multiply and sum remain the reference for other layouts and devices.
+
+### Lossless CUDA workspace compression
+
+On NVIDIA CUDA, the solver attempts to pack the FP32 weight copy as NF28 and the
+FP64 weight–Gram product as NF57. Both use the eight-value layouts from
+`gptqmodel_nfx`. These are private scratch buffers. Checkpoint tensors
+and inference formats stay unchanged.
+
+| Operation | Input and output contract |
+|---|---|
+| Pack | Contiguous FP32 or FP64 G128 rows, with a bounded table of raw bits for groups outside the exponent window |
+| NF28 read | Decode selected rows into FP32 for re-encoding, FP64 for multiplication, or directly into the FP64 reconstruction error |
+| NF57 contraction | Decode four values per lane and multiply by signed INT8 codes using the same FP64 reduction order as the dense kernel |
+
+Each operation uses the input device and current CUDA stream. The escape
+budget is one group per 32 groups for NF28 and one per 100 for NF57,
+with a minimum of one. If a table would overflow or packing runs out
+of memory, the solver keeps that matrix dense. Row batches can share
+the packed weights and escape table. The FP64 product belongs to one
+batch. The implementation reuses the warm-start factor and group order
+when available and returns a full-batch result without an extra copy.

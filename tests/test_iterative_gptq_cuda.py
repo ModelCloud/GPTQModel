@@ -5,8 +5,9 @@ import pytest
 import torch
 
 from gptqmodel import GPTQConfig, IterativeGPTQConfig
-from gptqmodel.quantization import gptq_cuda
+from gptqmodel.quantization import gptq_cuda, iterative_gptq
 from gptqmodel.quantization.iterative_gptq import IterativeGPTQ
+from gptqmodel.quantization.iterative_nfx import PackedRows, pack_rows
 from gptqmodel.quantization.quantizer import _mse_shrink_grid
 
 
@@ -107,6 +108,92 @@ def test_native_matches_eager_refinement(ops, monkeypatch, bits, mode):
     assert calls == {"score", "dot"}
     monkeypatch.setattr(gptq_cuda, "iterative_residuals_op", lambda: None)
     monkeypatch.setattr(gptq_cuda, "iterative_group_dot_op", lambda: None)
+    monkeypatch.setattr(iterative_gptq, "pack_rows", lambda x: x)
+    monkeypatch.setattr(iterative_gptq, "_cached_reencode", lambda *args: None)
+    monkeypatch.setattr(IterativeGPTQ, "hessian_inverse", iterative_gptq.GPTQ.hessian_inverse)
     eager = solve()
     assert all(torch.equal(a, b) for a, b in zip(native[0], eager[0]))
     assert native[1:] == eager[1:]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_nfx_wire_format_and_indexed_consumers(dtype):
+    from gptqmodel_nfx import format_for
+
+    codec = format_for(dtype)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        x = torch.linspace(-1.5, 1.5, 64 * 384, device="cuda", dtype=dtype).view(64, 384)
+        x[7, 0] = -0.0
+        x[7, 1] = torch.finfo(dtype).tiny
+        packed = pack_rows(x)
+        assert isinstance(packed, PackedRows)
+        assert packed.escapes.shape[0] > 0
+        decoded = codec.decode(packed.packed, packed.escapes, packed.base // 2)
+        assert torch.equal(decoded.view(codec.SPEC.int_dtype), x.view(codec.SPEC.int_dtype))
+        index = torch.tensor([5, 0, 5, 11], device=x.device)
+        subset = packed[2:14][index]
+        ref = x[2:14][index]
+        codes = torch.randint(-8, 8, (4, 3, 128), dtype=torch.int8, device=x.device)
+        if dtype == torch.float32:
+            assert torch.equal(subset.read().view(torch.int32), ref.view(torch.int32))
+            assert torch.equal(subset.read(widen=True), ref.double())
+            scales = torch.randn(4, 3, device=x.device)
+            expected = (codes * scales.unsqueeze(-1)).flatten(1).double() - ref
+            assert torch.equal(subset.read(codes, scales), expected)
+        else:
+            expected = (codes * ref.view_as(codes)).sum(-1)
+            assert torch.equal(subset.read(codes), expected)
+            mask = index == 5
+            assert torch.equal(subset[mask].read(codes[mask]), expected[mask])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_nfx_escape_overflow_keeps_dense_source(dtype):
+    x = torch.ones(8, 128, device="cuda", dtype=dtype)
+    x[:, ::8] = 0
+    assert pack_rows(x) is x
+
+
+def test_nfx_guards_and_empty_selection():
+    x = torch.ones(16, 128, device="cuda")
+    p = pack_rows(x)
+    assert isinstance(p, PackedRows)
+    assert p[:0].read().shape == (0, 128)
+    invalid = torch.tensor([-1, len(x)], device=x.device)
+    assert p[invalid].read().isnan().all()
+    assert PackedRows(torch.zeros_like(p.packed), p.escapes[:0], p.base).read().isnan().all()
+    with pytest.raises(RuntimeError):
+        PackedRows(p.packed[:, :-1].contiguous(), p.escapes, p.base).read()
+    with pytest.raises(RuntimeError):
+        p.read(torch.zeros(16, 1, 128, dtype=torch.int8, device=x.device))
+    with pytest.raises(RuntimeError):
+        gptq_cuda._ITERATIVE.op("nfx_pack")(x, 0, x.numel())
+
+
+def test_nfx_solver_uses_both_codecs_and_reuses_factor(monkeypatch):
+    seen = set()
+    cached = iterative_gptq._cached_reencode
+
+    def observe_pack(x):
+        result = pack_rows(x)
+        if isinstance(result, PackedRows):
+            seen.add(x.dtype)
+        return result
+
+    def observe_reencode(*args):
+        result = cached(*args)
+        if result is not None:
+            seen.add("cached")
+        return result
+
+    monkeypatch.setattr(iterative_gptq, "pack_rows", observe_pack)
+    monkeypatch.setattr(iterative_gptq, "_cached_reencode", observe_reencode)
+    layer = torch.nn.Linear(256, 128, bias=False, device="cuda")
+    cfg = GPTQConfig(bits=4, iterative=IterativeGPTQConfig(max_rounds=2), offload_to_disk=False)
+    task = IterativeGPTQ(layer, cfg)
+    task.quantizer.configure(perchannel=True)
+    x = torch.randn(512, 256, device="cuda")
+    task.add_batch(x, layer(x))
+    task.quantize()
+    task.release_replay_pack()
+    assert seen == {torch.float32, torch.float64, "cached"}
