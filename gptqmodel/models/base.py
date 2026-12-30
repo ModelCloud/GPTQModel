@@ -5987,6 +5987,7 @@ class BaseQModel(nn.Module):
             layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv_cache=kv_cache,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
+            adapter_manager=getattr(self, "adapters", None),
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
             page_size=page_size, max_batch_size=max_batch_size, max_prefix_pages=max_prefix_pages,
             forward_context=model_global_state_lock().reader,
@@ -5994,7 +5995,7 @@ class BaseQModel(nn.Module):
 
     @functools.cached_property
     def adapters(self):
-        """Named LoRA bindings for synchronous eager generation."""
+        """Named LoRA bindings for eager generation and paged text requests."""
         from ..adapter.manager import AdapterManager
 
         return AdapterManager(self.model)

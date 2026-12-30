@@ -125,3 +125,107 @@ def test_binding_rejects_a_different_locked_activation_dtype():
     with pytest.raises(ValueError, match="locked"):
         manager.register("bad", {"0": _lora(1)}, dtype=torch.float16)
     assert vars(model[0])["adapter"] is None
+
+
+def _adapter_dispatch(capacity=4, device="cpu", **kwargs):
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.dispatch import ContinuousDispatch
+
+    model = torch.nn.Sequential(_linear()).to(device)
+    model[0].scales.zero_()
+    manager = AdapterManager(model)
+    for name, value in (("left", 1), ("right", 2)):
+        manager.register(name, {"0": _lora(value)}, dtype=torch.float32)
+    calls = []
+
+    def forward(input_ids, attention_mask, cache, **unused):
+        calls.append(tuple(input_ids.shape))
+        # Each token contributes its ID plus the selected adapter gain.
+        unit = torch.nn.functional.one_hot(torch.zeros_like(input_ids), 32).float()
+        values = (input_ids + model(unit)[..., 0])[:, None, :, None]
+        _, history = cache.update(values, values, 0)
+        if attention_mask.ndim == 4:
+            history = history.masked_fill(attention_mask.transpose(-1, -2) < 0, 0)
+        score = history.sum((1, 2, 3))
+        return SimpleNamespace(logits=torch.nn.functional.one_hot(score.long() % 32, 32)[:, None])
+
+    engine = ContinuousDispatch(
+        forward, device=device, dtype=torch.float32, max_batch_size=4, page_size=2,
+        max_prefix_pages=capacity, adapter_manager=manager, **kwargs,
+    )
+    return engine, manager, calls
+
+
+@pytest.mark.parametrize("capacity", [0, 1, 8])
+def test_adapter_cohorts_and_radix_keys(capacity):
+    engine, manager, calls = _adapter_dispatch(capacity)
+    prompt = [1, 2, 3]
+    with manager.use("right"):
+        for ident, name in enumerate(("left", "right", None, "left")):
+            engine.submit(ident, prompt, max_new_tokens=1, adapters=name)
+        assert engine.step() == []
+        assert calls == [(2, 1), (1, 1), (1, 1)]
+        assert engine.step() == []
+        assert engine.step() == [(0, 9, True), (1, 12, True), (2, 6, True), (3, 9, True)]
+    assert engine.cache_stats().prefix_pages <= capacity
+    if capacity == 8:
+        engine.submit(4, [1, 2, 9], max_new_tokens=1, adapters="right")
+        assert engine.step() == [(4, 18, True)]
+        assert engine.cache_stats().reused_tokens == 2
+        manager.unload("right")
+        manager.register("right", {"0": _lora(3)}, dtype=torch.float32)
+        engine.submit(5, prompt, max_new_tokens=1, adapters="right")
+        assert engine.step() == []
+        assert engine.step() == []
+        assert engine.step() == [(5, 15, True)]
+        assert engine.cache_stats().reused_tokens == 2
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU"))])
+def test_batcher_snapshots_registration_before_worker_admission(device):
+    from gptqmodel_torch.dispatch import ContinuousBatcher
+
+    engine, manager, _ = _adapter_dispatch(device=device)
+    with ContinuousBatcher(engine) as batcher:
+        with engine._lock:
+            old = batcher.submit([1, 2, 3], max_new_tokens=2, adapters="left")
+            manager.unload("left")
+            manager.register("left", {"0": _lora(3)}, dtype=torch.float32)
+            new = batcher.submit([1, 2, 3], max_new_tokens=2, adapters="left")
+        assert old.result(timeout=10) == [9, 19]
+        assert new.result(timeout=10) == [15, 1]
+        assert batcher.submit([1, 2, 3], max_new_tokens=1, adapters="left").result(timeout=10) == [15]
+
+
+def test_reject_unknown_or_unsupported_adapter_before_admission():
+    from gptqmodel_torch.dispatch import ContinuousDispatch
+
+    bare = ContinuousDispatch(None, device="cpu", dtype=torch.float32)
+    with pytest.raises(ValueError, match="adapter manager"):
+        bare.submit(1, [1], max_new_tokens=1, adapters="left")
+    engine, _, _ = _adapter_dispatch()
+    with pytest.raises(KeyError):
+        engine.submit(1, [1], max_new_tokens=1, adapters="unknown")
+    with pytest.raises(ValueError, match="text-only"):
+        engine.submit(1, [1], max_new_tokens=1, adapters="left", processor_inputs={})
+    assert engine.step() == []
+
+
+def test_exact_prefill_and_partial_root_are_private_to_registration():
+    engine, _, calls = _adapter_dispatch(exact_text_prefill=True, model_masks=True)
+    for ident, name in enumerate(("left", "right", "left", None)):
+        engine.submit(ident, [1, 2, 3], max_new_tokens=1, adapters=name)
+    assert engine.step() == [(0, 9, True), (1, 12, True), (2, 9, True), (3, 6, True)]
+    assert calls == [(1, 3)] * 3
+
+    engine, _, _ = _adapter_dispatch()
+    engine.submit(0, [1, 2], max_new_tokens=1, adapters="left")
+    assert engine.step() == []
+    assert engine.step() == [(0, 5, True)]
+    engine.submit(1, [1, 3], max_new_tokens=1, adapters="right")
+    engine.submit(2, [1, 3], max_new_tokens=1, adapters="left")
+    assert engine.step() == [(2, 6, True)]
+    assert engine.step() == [(1, 8, True)]
+    assert engine.cache_stats().reused_tokens == 1

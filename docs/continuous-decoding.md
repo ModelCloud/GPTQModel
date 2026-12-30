@@ -194,6 +194,27 @@ These counts measure scheduler steps, not elapsed time.
 | Memory exceeds the prefix budget | `max_prefix_pages` limits reusable pages. Active request state and temporary attention tensors also occupy memory. Set it to zero to disable prefix reuse. |
 | A duplicate ID raises an error | Give each live request its own ID. Finish the request or call `dispatch.cancel(request_id)` before reusing it. |
 
+## Named LoRA adapters for text
+
+[Register named LoRA projections](projection-execution.md) after device placement
+and before starting the dispatcher. Pass one name to each text request using
+`dispatch.submit("a", ids, adapters="finance", max_new_tokens=32)` or
+`batcher.submit(ids, adapters="finance", max_new_tokens=32)`. Omitting the name
+selects the base model even inside an eager adapter scope.
+
+The scheduler resolves the name when the caller submits the request. Requests
+with different registrations run in separate forward calls. Requests with the
+same registration can batch when their model and cache layouts permit it.
+The shared page budget applies across all registrations. Each has its own
+radix root and exact prefill keys. Unloading a name leaves queued and active
+requests on their original weights. Reusing that name starts a cold cache
+namespace. Cached pages keep only the registration identity and release their
+slots through normal eviction.
+
+Named selection supports resident text decoders. Encoder inputs, private
+processor inputs and specialized speech and diffusion workers are unsupported.
+Keep model topology, dtype and device placement fixed while serving.
+
 ## Conditioned inputs
 
 For decoder-only multimodal generation, pass the processor mapping with

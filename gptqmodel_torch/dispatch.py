@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from operator import index
 from threading import Lock
+from weakref import WeakSet
 
 import torch
 
@@ -222,13 +223,22 @@ def _trim_window_pages(req, windows, page_size):
             del pages[oldest]
 
 
+def _prefix_edge(req, parent, tokens):
+    # Only the root needs qualification. Child pages inherit identity from
+    # their parent. Preserve token count for partial-page prefix matching.
+    if parent is None and tokens and (selection := getattr(req, "selection", None)) is not None:
+        if selection.cache_key is not None:
+            return ((selection.cache_key, tokens[0]), *tokens[1:])
+    return tokens
+
+
 def _publish_prefix_page(prefix, req, page_size, end):
     page_index = end // page_size - 1
     slot = page_index - req.first_page
     parent = req.pages[slot - 1] if slot else None
     if parent is not None and not parent.indexed:
         return
-    tokens = tuple(req.tokens[end - page_size : end])
+    tokens = _prefix_edge(req, parent, tuple(req.tokens[end - page_size : end]))
     if (page := prefix.lookup(parent, tokens)) is not None:
         req.pages[slot] = page
         req.sequence_state = page.sequence_state.copy()
@@ -253,6 +263,7 @@ class _Request:
     first_page: int = 0
     window_pages: dict = field(default_factory=dict)
     cuda_tables: dict = field(default_factory=dict)
+    selection: object = None
 
 
 class _LayerView:
@@ -592,6 +603,7 @@ class ContinuousDispatch:
         model_masks=False,
         layer_count=0,
         forward_context=nullcontext,
+        adapter_manager=None,
         conditional=None,
         requires_source=False,
         replay_prefix=False,
@@ -642,6 +654,8 @@ class ContinuousDispatch:
         self.layer_count = layer_count
         self.model_masks = model_masks
         self.forward_context = forward_context
+        self.adapter_manager = adapter_manager
+        self._prepared_adapters = WeakSet()
         self.forward = forward
         self.device = torch.device(device)
         self.dtype = dtype
@@ -711,7 +725,18 @@ class ContinuousDispatch:
         self._prepare_prompt = getattr(adapter, "prepare_prompt", None)
         self._requires_rotary_context = bool(getattr(adapter, "requires_rotary_context", False))
 
-    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None):
+    def _adapter_snapshot(self, adapters):
+        if self.adapter_manager is None:
+            if adapters is not None:
+                raise ValueError("Named adapters require a dispatcher with an adapter manager")
+            return None
+        return self.adapter_manager.snapshot(adapters)
+
+    def submit(self, request_id, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None,
+               adapters=None):
+        if adapters is not None and (self.requires_source or processor_inputs is not None):
+            raise ValueError("Named adapters require a text-only decoder request")
+        selection = self._adapter_snapshot(adapters)
         if self.requires_source and processor_inputs is None:
             raise ValueError("Encoder-decoder generation requires source processor_inputs and decoder prompt IDs")
         tokens = [index(token) for token in input_ids]
@@ -745,7 +770,7 @@ class ContinuousDispatch:
                 context.text_forward = self.forward
             if context is not None and self._codec:
                 raise ValueError("Paged SealKV requires plain text without a private model context")
-            req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens))
+            req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens), selection=selection)
             self._waiting.append((request_id, req))
             self._ids.add(request_id)
 
@@ -769,7 +794,7 @@ class ContinuousDispatch:
             parent = None
             while req.position + self.page_size < len(req.tokens):
                 chunk = tuple(req.tokens[req.position : req.position + self.page_size])
-                page = self._prefix.lookup(parent, chunk)
+                page = self._prefix.lookup(parent, _prefix_edge(req, parent, chunk))
                 if page is None:
                     break
                 req.pages.append(page)
@@ -783,7 +808,8 @@ class ContinuousDispatch:
                 req.sequence_state.update(parent.sequence_state)
             if self._partial and self.max_prefix_pages and not req.sequence_state:
                 stop = min(len(req.tokens) - 1, req.position + self.page_size - 1)
-                page, count = self._prefix.partial(parent, req.tokens[req.position:stop], self.page_size)
+                edge = _prefix_edge(req, parent, req.tokens[req.position:stop])
+                page, count = self._prefix.partial(parent, edge, self.page_size)
                 if page is not None:
                     req.pages.append(page)
                     req.position += count
@@ -824,7 +850,7 @@ class ContinuousDispatch:
         cache.native = self.kv_cache.attn == "native" and requests[0].context is None and not self.full_prefill
         exact_key = None
         if self._exact_prefix is not None and requests[0].context is None and positions[0] == 0:
-            exact_key = tuple(requests[0].tokens)
+            exact_key = _prefix_edge(requests[0], None, tuple(requests[0].tokens))
             restored, seed = self._exact_prefix.restore(exact_key, cache, advance=False)
             if restored:
                 return self._text_choices(seed)
@@ -897,7 +923,7 @@ class ContinuousDispatch:
                 group = ("private", ident)
             else:
                 group = (
-                    "text",
+                    "text", req.selection,
                     req.position if self.model_masks or self.replay_prefix else None,
                     req.prompt_length if (self.full_prefill or self.replay_prefix) and req.position == 0 else None,
                 )
@@ -911,7 +937,12 @@ class ContinuousDispatch:
                 else 1
             )
             try:
-                tokens = self._forward_tokens([req for _, req in rows], length)
+                if first.selection is not None and first.selection.ready and first.selection not in self._prepared_adapters:
+                    # A dispatcher retains one CUDA stream for its entire lifetime.
+                    first.selection.prepare_stream()
+                    self._prepared_adapters.add(first.selection)
+                with first.selection.use() if first.selection is not None else nullcontext():
+                    tokens = self._forward_tokens([req for _, req in rows], length)
             except Exception as error:
                 # A partially written page belongs only to these rows. Leave
                 # other cohorts and reusable, previously committed pages intact.
@@ -983,7 +1014,7 @@ class ContinuousDispatch:
         if parent is not None and not parent.indexed:
             return
         count = req.position % self.page_size
-        tokens = tuple(req.tokens[-count:])
+        tokens = _prefix_edge(req, parent, tuple(req.tokens[-count:]))
         if any(edge[:count] == tokens for edge in self._prefix.branches.get((parent, tokens[0]), ())):
             return
         self._prefix.publish(parent, tokens, _copy_span(page, count, count))
@@ -1012,6 +1043,10 @@ class ContinuousBatcher:
         from concurrent.futures import Future
 
         future = Future()
+        if dispatch_options.get("adapters") is not None:
+            if not isinstance(self.dispatcher, ContinuousDispatch):
+                raise ValueError("Named adapters require a text dispatcher")
+            dispatch_options["adapters"] = self.dispatcher._adapter_snapshot(dispatch_options["adapters"])
         # The worker can run on a different CUDA stream from the caller
         # that produced the processor tensors. Keep inputs alive until the
         # worker has enqueued its request-private snapshot.
@@ -1049,6 +1084,7 @@ class ContinuousBatcher:
                 return
             for future, tokens, budget, eos, processor_inputs, ready, options in pending:
                 if future.cancelled():
+                    options.clear()
                     continue
                 try:
                     if ready:
@@ -1067,6 +1103,10 @@ class ContinuousBatcher:
                         future.set_exception(error)
                     except InvalidStateError:
                         pass  # The submitting thread cancelled during validation.
+                finally:
+                    # The worker can idle indefinitely after this batch. Release
+                    # queued snapshots as soon as the dispatcher owns the request.
+                    options.clear()
             for future in list(active):
                 if future.cancelled():
                     self.dispatcher.cancel(future)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Named LoRA bindings for synchronous eager requests."""
+"""Named LoRA bindings for eager and paged text requests."""
 
 from __future__ import annotations
 
@@ -15,6 +15,35 @@ from .adapter import Lora
 
 
 _selected = ContextVar("gptqmodel_lora", default={})
+
+
+class _AdapterSnapshot:
+    """One immutable registration. Prefix indexes keep only the lightweight key."""
+
+    def __init__(self, binding, entries):
+        self.binding = binding
+        self.entries = entries
+        self.cache_key = object() if entries else None
+        devices = {adapter.lora_A.device for adapter in entries.values() if adapter.lora_A.is_cuda}
+        self.ready = {device: torch.cuda.current_stream(device).record_event() for device in devices}
+
+    def prepare_stream(self):
+        """Order registration before decode and protect pending kernels after unload."""
+        for device, event in self.ready.items():
+            stream = torch.cuda.current_stream(device)
+            stream.wait_event(event)
+            for adapter in self.entries.values():
+                if adapter.lora_A.device == device:
+                    adapter.lora_A.record_stream(stream)
+                    adapter.lora_B.record_stream(stream)
+
+    @contextmanager
+    def use(self):
+        token = _selected.set({**_selected.get(), self.binding: self.entries})
+        try:
+            yield
+        finally:
+            _selected.reset(token)
 
 
 class ScopedAdapter:
@@ -40,6 +69,7 @@ class AdapterManager:
         self._model = model
         self._binding = object()
         self._entries = {}
+        self._base = _AdapterSnapshot(self._binding, {})
 
     def load(self, name: str, path: str, *, targets: Sequence[str], dtype: torch.dtype):
         """Bind a PEFT checkpoint to explicit runtime module paths using LoRA's alias resolver."""
@@ -86,26 +116,32 @@ class AdapterManager:
             adapter.align_forward_dtype(dtype)
             entries[module] = adapter
 
+        snapshot = _AdapterSnapshot(self._binding, entries)
         for module in entries:
             module._adapter_binding = self._binding
             vars(module).pop("adapter", None)
-        self._entries[name] = entries
+        self._entries[name] = snapshot
 
     def unload(self, name: str):
         """Drop the registration. Active contexts retain their own snapshot."""
         del self._entries[name]
 
-    @contextmanager
+    def snapshot(self, name):
+        """Capture once at submission, before queueing or crossing a worker boundary."""
+        if isinstance(name, _AdapterSnapshot):
+            if name.binding is not self._binding:
+                raise ValueError("Adapter belongs to another model")
+            return name
+        if name is None:
+            return self._base
+        if not isinstance(name, str):
+            raise TypeError("Expected a single registered adapter name")
+        return self._entries[name]
+
     def use(self, name: str | None):
         """Select one named adapter or disable it for a nested scope."""
-        entries = {} if name is None else self._entries[name]
-        token = _selected.set({**_selected.get(), self._binding: entries})
-        try:
-            yield
-        finally:
-            _selected.reset(token)
+        return self.snapshot(name).use()
 
-    @torch.no_grad()
     def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | None, int]]):
         """Run one eager Torch projection on contiguous request rows with a shared base GEMM."""
         from ..nn_modules.qlinear.torch import TorchLinear
@@ -120,7 +156,7 @@ class AdapterManager:
         for name, length in segments:
             if type(length) is not int or length <= 0:
                 raise ValueError("Each segment requires a positive integer row count")
-            adapter = None if name is None else self._entries[name].get(module)
+            adapter = None if name is None else self._entries[name].entries.get(module)
             if runs and runs[-1][0] is adapter:
                 runs[-1] = (adapter, runs[-1][1] + length)
             else:
