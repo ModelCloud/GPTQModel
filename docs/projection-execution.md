@@ -111,3 +111,15 @@ flowchart LR
   reductions in named norm implementations and common pre-gate casts. Remove
   entries from `tests/legacy_norm_reductions.txt` as existing owners migrate.
   Independent reference tests remain necessary for numerical equivalence.
+
+## Reproduce the fusion comparison
+
+From a checkout with the test dependencies, run
+`python -m tests.benchmark_projection_execution --device cpu` or replace
+`cpu` with the desired CUDA device, for example `cuda:0`. The benchmark
+checks output parity, then alternates independent and grouped projections
+on the same tiny Llama fixture. It reports elapsed microseconds per group,
+maximum absolute error, and additional peak allocated bytes on CUDA.
+The benchmark covers one and 512 rows with 64 input channels and rank eight.
+It measures projection dispatch and arithmetic only. Use a representative
+model to estimate generation throughput.
