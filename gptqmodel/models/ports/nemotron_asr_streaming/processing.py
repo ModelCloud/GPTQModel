@@ -4,9 +4,9 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from ...runtime import BatchFeature
-from ..parakeet.feature_extraction_parakeet import LOG_ZERO_GUARD_VALUE, ParakeetFeatureExtractor
-from ..parakeet.processing_parakeet import ParakeetProcessor
+from ..runtime import BatchFeature
+from ..native.parakeet.feature_extraction_parakeet import LOG_ZERO_GUARD_VALUE, ParakeetFeatureExtractor
+from ..native.parakeet.processing_parakeet import ParakeetProcessor
 
 
 class NemotronAsrStreamingFeatureExtractor(ParakeetFeatureExtractor):

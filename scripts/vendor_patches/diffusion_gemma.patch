@@ -295,6 +295,15 @@
  
      @staticmethod
      def _compute_tokens_per_forward(
+@@ -983,7 +984,7 @@
+         # (The same applies to the self-conditioning logits)
+         self_conditioning_logits = model_kwargs.pop("self_conditioning_logits", None)
+ 
+-        mask_mapping = self.model.decoder.create_diffusion_decoder_attention_mask(
++        mask_mapping = self.model.decoder.create_diffusion_decoder_attn_mask(
+             config=self.config,
+             inputs_embeds=current_canvas.unsqueeze(-1),  # we only need a dummy tensor with the same shape[:2] here
+             cache=cache,
 @@ -1035,7 +1036,7 @@
          processed_logits = logits_processor(input_ids, raw_logits, cur_step=cur_step)
          probs = torch.softmax(processed_logits, dim=-1, dtype=torch.float32)

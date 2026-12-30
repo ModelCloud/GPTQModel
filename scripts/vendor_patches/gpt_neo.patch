@@ -17,3 +17,21 @@
      r"""
      attention_types (`list`, *optional*, defaults to `[[['global', 'local'], 12]]`):
          The type of attention for each layer in a `List` of the following format `[[["attention_type"],
+@@ -74,7 +75,7 @@
+     def __post_init__(self, **kwargs):
+         if self.attention_types is None:
+             self.attention_types = [[["global", "local"], 12]]
+-        self.attention_layers = self.expand_attention_types_params(self.attention_types)
++        self.attention_layers = self.expand_attn_types_params(self.attention_types)
+         super().__post_init__(**kwargs)
+ 
+     def validate_architecture(self):
+@@ -90,7 +91,7 @@
+             )
+ 
+     @staticmethod
+-    def expand_attention_types_params(attention_types):
++    def expand_attn_types_params(attention_types):
+         attentions = []
+         for item in attention_types:
+             for _ in range(item[1]):

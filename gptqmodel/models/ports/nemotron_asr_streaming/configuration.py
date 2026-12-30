@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import torch
 from huggingface_hub.dataclasses import strict
-from ..parakeet.configuration_parakeet import ParakeetEncoderConfig, ParakeetRNNTConfig
+from ..native.parakeet.configuration_parakeet import ParakeetEncoderConfig, ParakeetRNNTConfig
 
 
 @strict
