@@ -264,6 +264,7 @@ class _Request:
     window_pages: dict = field(default_factory=dict)
     cuda_tables: dict = field(default_factory=dict)
     selection: object = None
+    group_rows: bool = False
 
 
 class _LayerView:
@@ -604,6 +605,7 @@ class ContinuousDispatch:
         layer_count=0,
         forward_context=nullcontext,
         adapter_manager=None,
+        group_adapters=False,
         conditional=None,
         requires_source=False,
         replay_prefix=False,
@@ -656,6 +658,14 @@ class ContinuousDispatch:
         self.forward_context = forward_context
         self.adapter_manager = adapter_manager
         self._prepared_adapters = WeakSet()
+        if not isinstance(group_adapters, bool):
+            raise TypeError("group_adapters must be a bool")
+        self._row_targets = (
+            adapter_manager.row_preserving_targets(forward)
+            if group_adapters and adapter_manager is not None
+            and not (full_prefill or replay_prefix or independent_prefix_replay or exact_text_prefill or requires_source)
+            else frozenset()
+        )
         self.forward = forward
         self.device = torch.device(device)
         self.dtype = dtype
@@ -771,6 +781,8 @@ class ContinuousDispatch:
             if context is not None and self._codec:
                 raise ValueError("Paged SealKV requires plain text without a private model context")
             req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens), selection=selection)
+            if self._row_targets and context is None:
+                req.group_rows = selection.entries.keys() <= self._row_targets
             self._waiting.append((request_id, req))
             self._ids.add(request_id)
 
@@ -923,7 +935,8 @@ class ContinuousDispatch:
                 group = ("private", ident)
             else:
                 group = (
-                    "text", req.selection.cache_key if req.selection is not None else None,
+                    "text", req.group_rows,
+                    req.selection.cache_key if req.selection is not None and not req.group_rows else None,
                     req.position if self.model_masks or self.replay_prefix else None,
                     req.prompt_length if (self.full_prefill or self.replay_prefix) and req.position == 0 else None,
                 )
@@ -937,12 +950,19 @@ class ContinuousDispatch:
                 else 1
             )
             try:
-                if first.selection is not None and first.selection.ready and first.selection not in self._prepared_adapters:
-                    # A dispatcher retains one CUDA stream for its entire lifetime.
-                    first.selection.prepare_stream()
-                    self._prepared_adapters.add(first.selection)
-                with first.selection.use() if first.selection is not None else nullcontext():
-                    tokens = self._forward_tokens([req for _, req in rows], length)
+                requests = [req for _, req in rows]
+                selections = [req.selection for req in requests] if first.group_rows else [first.selection]
+                for selection in selections:
+                    if selection is not None and selection.ready and selection not in self._prepared_adapters:
+                        # A dispatcher retains one CUDA stream for its entire lifetime.
+                        selection.prepare_stream()
+                        self._prepared_adapters.add(selection)
+                if first.group_rows and any(s.cache_key != first.selection.cache_key for s in selections):
+                    scope = self.adapter_manager._use_rows(selections)
+                else:
+                    scope = first.selection.use() if first.selection is not None else nullcontext()
+                with scope:
+                    tokens = self._forward_tokens(requests, length)
             except Exception as error:
                 # A partially written page belongs only to these rows. Leave
                 # other cohorts and reusable, previously committed pages intact.

@@ -195,6 +195,70 @@ class AdapterManager:
         """Select a registration, a weighted sum, or the unadapted base."""
         return self.snapshot(name).use()
 
+    def row_preserving_targets(self, forward):
+        """Audit the native one-token projections once while building the scheduler."""
+        from ..models.dispatch import DispatchModel
+
+        model = self._model
+        if type(forward) is not DispatchModel or forward.model is not model or forward.family != "llama":
+            return frozenset()
+        from ..models.ports.native.llama.modeling_llama import (
+            LlamaAttn,
+            LlamaDecoderLayer,
+            LlamaForCausalLM,
+            LlamaMLP,
+            LlamaModel,
+        )
+        from ..nn_modules.qlinear.torch import TorchLinear
+
+        if type(model) is not LlamaForCausalLM or type(model.model) is not LlamaModel or model.training:
+            return frozenset()
+        allowed = set()
+        for block in model.model.layers:
+            if type(block) is not LlamaDecoderLayer or "forward" in vars(block):
+                return frozenset()
+            for owner, kind, names in (
+                (block.self_attn, LlamaAttn, ("q", "k", "v", "out")),
+                (block.mlp, LlamaMLP, ("gate", "up", "down")),
+            ):
+                if type(owner) is not kind or "forward" in vars(owner):
+                    continue
+                for name in names:
+                    target = getattr(owner, name, None)
+                    if type(target) is TorchLinear and not target.training and "forward" not in vars(target):
+                        allowed.add(target)
+        # Shared projections may have an additional caller that reorders the rows.
+        seen = set()
+        for _, module in model.named_modules(remove_duplicate=False):
+            if module in seen:
+                allowed.discard(module)
+            seen.add(module)
+        return frozenset(allowed)
+
+    @contextmanager
+    def _use_rows(self, selections):
+        """Apply per-request deltas to a batch with exactly one row per request."""
+        targets = {}
+        for row, selection in enumerate(selections):
+            for module, adapter in selection.entries.items():
+                if module not in targets:
+                    targets[module] = [None] * len(selections)
+                targets[module][row] = adapter
+        entries = {}
+        for module, adapters in targets.items():
+            runs = []
+            for adapter in adapters:
+                if runs and runs[-1][0] is adapter:
+                    runs[-1] = (adapter, runs[-1][1] + 1)
+                else:
+                    runs.append((adapter, 1))
+            entries[module] = _SegmentedLora(runs)
+        token = _selected.set({**_selected.get(), self._binding: entries})
+        try:
+            yield
+        finally:
+            _selected.reset(token)
+
     def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | Mapping[str, float] | None, int]]):
         """Run one eager Torch projection on contiguous request rows with a shared base GEMM."""
         from ..nn_modules.qlinear.torch import TorchLinear
@@ -232,6 +296,9 @@ class _SegmentedLora:
         self.runs = runs
 
     def apply(self, x, out):
+        rows = sum(length for _, length in self.runs)
+        if x.ndim != 2 or x.shape[0] != rows or out.shape[0] != rows or out.numel() != rows * out.shape[-1]:
+            raise ValueError("Expected one contiguous projection row per adapter segment row")
         results = []
         start = 0
         for adapter, length in self.runs:

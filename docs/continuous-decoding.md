@@ -215,7 +215,7 @@ require a registered name. An all-zero mapping selects the base model.
 The scheduler resolves all names when the caller submits the request. The
 ordered registration identities and coefficients determine which mixtures
 can share prefix pages and execute together. Changing any contributing weight
-or replacing a contributing registration creates a fresh namespace. Requests
+or replacing a contributing registration creates a fresh namespace. By default, requests
 with different registrations run in separate forward calls. Requests with the
 same registration can batch when their model and cache layouts permit it.
 The shared page budget applies across all registrations. Each has its own
@@ -227,6 +227,22 @@ slots through normal eviction.
 Named selection supports resident text decoders. Encoder inputs, private
 processor inputs and specialized speech and diffusion workers are unsupported.
 Keep model topology, dtype and device placement fixed while serving.
+
+### Share a forward across different LoRA selections
+
+Use `model.continuous_dispatch(group_adapters=True)` or
+`model.continuous_batcher(group_adapters=True)` to let compatible requests
+share a single base forward. This opt-in path supports native Llama causal
+decoders in evaluation mode. Every selected adapter must target ordinary
+TorchLinear attention or MLP projections that preserve row order. A one-token
+step then runs each base projection once for the batch and adds each low-rank
+update to its own rows. This also works with weighted selections and base rows.
+
+Each selection keeps its own cache namespace. Other models, shared or custom
+projections, replay and full-prompt execution retain separate registration
+groups or their private execution path. Hardware and batch shape affect
+whether grouping improves throughput. Compare both settings with your request
+distribution before enabling it in production.
 
 ## Conditioned inputs
 
