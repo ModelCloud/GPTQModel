@@ -611,6 +611,61 @@ def test_tiled_forward_releases_tile_outputs_before_epilogue(device):
     assert tracker.peak <= 2.25 * activation_bytes
 
 
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize(
+    "leading_shape", ((), (2,)), ids=("2d", "3d")
+)
+def test_tiled_forward_allocates_one_wide_output(device, leading_shape):
+    torch.manual_seed(7)
+    in_features, out_features, rows = 24, 4096, 128
+    module = TetraLinear(
+        bits=2,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        register_buffers=True,
+        backend=BACKEND.TETRA_TORCH,
+    ).to(torch.device(device))
+    with torch.no_grad():
+        module.codes.random_(0, 256)
+        module.row_scales.fill_(0.5)
+        module.gain_centroids.fill_(1.0)
+        module.rotation_signs.copy_(
+            torch.where(torch.rand(in_features, device=device) > 0.5, 1.0, -1.0)
+        )
+        module.rotation_small.copy_(torch.eye(module.rotation_k, device=device))
+        module.bias.uniform_(-1.0, 1.0)
+    module.DECODE_TILE_VALUES = rows * 24
+    module.DECODE_TILE_VALUES_ACCEL = rows * 24
+    module.DECODE_TILE_MAX_THREADS = 1 << 30
+
+    x = torch.randn(
+        (*leading_shape, rows, in_features), device=device, dtype=torch.float32
+    )
+    with torch.no_grad():
+        module(x)
+
+    calls = []
+    original_rows = type(module)._decode_rows
+
+    def tracked_rows(self, start, end):
+        calls.append((start, end))
+        return original_rows(self, start, end)
+
+    module._decode_rows = tracked_rows.__get__(module, type(module))
+    tracker = _LiveStorageBytes()
+    with torch.no_grad(), tracker:
+        out = module(x)
+
+    assert out.shape == (*leading_shape, rows, out_features)
+    assert torch.isfinite(out).all()
+    assert len(calls) > 1
+    output_bytes = out.numel() * out.element_size()
+    # Holding every tile output and then concatenating into another full
+    # output keeps about two output-sized buffers live at once.
+    assert tracker.peak <= 1.5 * output_bytes
+
+
 def _input_width(kind, in_features):
     if kind == "minus_one":
         return in_features - 1
