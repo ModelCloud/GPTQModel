@@ -46,6 +46,39 @@ class _AdapterSnapshot:
             _selected.reset(token)
 
 
+class _WeightedLora:
+    """Add every low-rank contribution to a single wide base, then narrow once."""
+
+    def __init__(self, terms):
+        self.terms = terms
+
+    def apply(self, x, out):
+        result_dtype = torch.promote_types(out.dtype, x.dtype)
+        result = out.to(torch.promote_types(result_dtype, torch.float32))
+        for adapter, coefficient in self.terms:
+            result = adapter.apply(x=x, out=result, coefficient=coefficient)
+        return result.to(result_dtype)
+
+
+class _MixtureSnapshot(_AdapterSnapshot):
+    """Borrow projections from registrations without storing them in the prefix index."""
+
+    def __init__(self, binding, components):
+        self.binding = binding
+        self.components = components
+        self.cache_key = tuple((entry.cache_key, weight) for entry, weight in components)
+        self.ready = any(entry.ready for entry, _ in components)
+        terms = {}
+        for entry, weight in components:
+            for module, adapter in entry.entries.items():
+                terms.setdefault(module, []).append((adapter, weight))
+        self.entries = {module: _WeightedLora(group) for module, group in terms.items()}
+
+    def prepare_stream(self):
+        for entry, _ in self.components:
+            entry.prepare_stream()
+
+
 class ScopedAdapter:
     """Non-data descriptor shadowed by the ordinary instance field until registration."""
 
@@ -134,15 +167,35 @@ class AdapterManager:
             return name
         if name is None:
             return self._base
+        if isinstance(name, Mapping):
+            if not name or not all(isinstance(key, str) for key in name):
+                raise ValueError("Expected a nonempty mapping of registered names to weights")
+            # Resolve in a fixed order so equivalent requests can safely share
+            # pages and cohorts, even across unload and same-name replacement.
+            registrations = self._entries.copy()
+            components = []
+            for key, weight in sorted(name.items()):
+                entry = registrations[key]
+                if type(weight) not in (int, float) or not (
+                    weight == 0 or 2.0**-149 <= abs(weight) <= torch.finfo(torch.float32).max
+                ):
+                    raise ValueError("Adapter weights must be finite numbers within the FP32 range")
+                if weight:
+                    components.append((entry, float(weight)))
+            if not components:
+                return self._base
+            if len(components) == 1 and components[0][1] == 1:
+                return components[0][0]
+            return _MixtureSnapshot(self._binding, tuple(components))
         if not isinstance(name, str):
-            raise TypeError("Expected a single registered adapter name")
+            raise TypeError("Expected a registered adapter name or weight mapping")
         return self._entries[name]
 
-    def use(self, name: str | None):
-        """Select one named adapter or disable it for a nested scope."""
+    def use(self, name: str | Mapping[str, float] | None):
+        """Select a registration, a weighted sum, or the unadapted base."""
         return self.snapshot(name).use()
 
-    def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | None, int]]):
+    def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | Mapping[str, float] | None, int]]):
         """Run one eager Torch projection on contiguous request rows with a shared base GEMM."""
         from ..nn_modules.qlinear.torch import TorchLinear
 
@@ -156,7 +209,7 @@ class AdapterManager:
         for name, length in segments:
             if type(length) is not int or length <= 0:
                 raise ValueError("Each segment requires a positive integer row count")
-            adapter = None if name is None else self._entries[name].entries.get(module)
+            adapter = self.snapshot(name).entries.get(module)
             if runs and runs[-1][0] is adapter:
                 runs[-1] = (adapter, runs[-1][1] + length)
             else:

@@ -198,12 +198,23 @@ These counts measure scheduler steps, not elapsed time.
 ## Named LoRA adapters for text
 
 [Register named LoRA projections](projection-execution.md) after device placement
-and before starting the dispatcher. Pass one name to each text request using
+and before starting the dispatcher. Pass a name to each text request using
 `dispatch.submit("a", ids, adapters="finance", max_new_tokens=32)` or
 `batcher.submit(ids, adapters="finance", max_new_tokens=32)`. Omitting the name
 selects the base model even inside an eager adapter scope.
 
-The scheduler resolves the name when the caller submits the request. Requests
+To combine updates, pass `adapters={"finance": 0.75, "coding": 0.25}` to
+`generate`, `model.adapters.use`, or either submission API. Each coefficient
+multiplies that adapter’s PEFT-scaled update on the projections it targets.
+The base projection and bias contribute once. Names are sorted before
+accumulation. Weights may be negative and are used without normalization.
+Use a nonempty mapping and finite weights within the FP32 range. Zero-weight entries still
+require a registered name. An all-zero mapping selects the base model.
+
+The scheduler resolves all names when the caller submits the request. The
+ordered registration identities and coefficients determine which mixtures
+can share prefix pages and execute together. Changing any contributing weight
+or replacing a contributing registration creates a fresh namespace. Requests
 with different registrations run in separate forward calls. Requests with the
 same registration can batch when their model and cache layouts permit it.
 The shared page budget applies across all registrations. Each has its own

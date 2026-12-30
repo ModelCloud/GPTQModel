@@ -95,6 +95,7 @@ def test_generate_scopes_loaded_peft_without_double_scaling(tmp_path):
     x = torch.ones(2, 32)
     base = model.model.self_attn.q(x)
     torch.testing.assert_close(model.generate(x, adapters="a"), base + 96)
+    torch.testing.assert_close(model.generate(x, adapters={"a": -0.25}), base - 24)
     torch.testing.assert_close(model.generate(x), base)
 
 
@@ -229,3 +230,86 @@ def test_exact_prefill_and_partial_root_are_private_to_registration():
     assert engine.step() == [(2, 6, True)]
     assert engine.step() == [(1, 8, True)]
     assert engine.cache_stats().reused_tokens == 1
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU"))])
+def test_weighted_mixed_rank_cancels_before_narrowing(device):
+    model = torch.nn.Sequential(_linear(), _linear()).to(device)
+    manager = AdapterManager(model)
+    first = _lora(2048)
+    first._lora_scale_folded = False
+    first.lora_scale = 2.0
+    second = Lora(rank=2, lora_A=torch.ones(32, 2), lora_B=torch.full((2, 32), 1024.0))
+    manager.register("a", {"0": first, "1": _lora(1)}, dtype=torch.float16)
+    manager.register("b", {"0": second}, dtype=torch.float16)
+    x = torch.ones(3, 32, device=device, dtype=torch.float16)
+    base = model[0](x)
+    other = model[1](x)
+    weights = {"b": -2, "a": 1}
+    with manager.use(weights):
+        torch.testing.assert_close(model[0](x), base)
+        torch.testing.assert_close(model[1](x), other + 32)
+        with manager.use({"a": 0.25, "b": -0.25}):
+            torch.testing.assert_close(model[0](x), (base.float() + 16384).half())
+            torch.testing.assert_close(model[1](x), other + 8)
+    torch.testing.assert_close(model[0](x), base)
+    out = manager.project_segments("0", x, [(weights, 2), ({"a": 0.125}, 1)])
+    torch.testing.assert_close(out[:2], base[:2])
+    torch.testing.assert_close(out[2:], (base[2:].float() + 16384).half())
+
+
+def test_weighted_adapter_identity_and_bad_inputs():
+    engine, manager, _ = _adapter_dispatch()
+    assert manager.snapshot({"left": 1, "right": 0}) is manager.snapshot("left")
+    assert manager.snapshot({"left": 0}) is manager.snapshot(None)
+    for weights in (
+        {}, {0: 1}, {"left": True}, {"left": float("inf")}, {"left": float("nan")},
+        {"left": "0.1"}, {"left": 10**400}, {"left": 1e-50},
+    ):
+        with pytest.raises(ValueError):
+            engine.submit(1, [0], max_new_tokens=1, adapters=weights)
+    with pytest.raises(KeyError):
+        manager.snapshot({"unknown": 0})
+    assert engine.step() == []
+
+
+def test_weighted_registrations_group_and_reuse_only_matching_prefixes():
+    engine, manager, calls = _adapter_dispatch(capacity=8)
+    weights = {"left": 0.5, "right": 0.75}
+    for ident, selection in enumerate((weights, dict(reversed(weights.items())), {"left": 1, "right": 1})):
+        engine.submit(ident, [1, 2, 3], max_new_tokens=1, adapters=selection)
+    weights.clear()
+    assert engine.step() == []
+    assert calls == [(2, 1), (1, 1)]
+    assert engine.step() == []
+    assert engine.step() == [(0, 12, True), (1, 12, True), (2, 15, True)]
+    same = {"left": 0.5, "right": 0.75}
+    engine.submit(3, [1, 2, 4], max_new_tokens=1, adapters=same)
+    assert engine.step() == [(3, 13, True)]
+    assert engine.cache_stats().reused_tokens == 2
+    manager.unload("right")
+    manager.register("right", {"0": _lora(6)}, dtype=torch.float32)
+    engine.submit(4, [1, 2, 3], max_new_tokens=1, adapters=same)
+    assert engine.step() == []
+    assert engine.step() == []
+    assert engine.step() == [(4, 21, True)]
+    assert engine.cache_stats().reused_tokens == 2
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU"))])
+def test_weighted_worker_pins_each_registration(device):
+    from gptqmodel_torch.dispatch import ContinuousBatcher
+
+    engine, manager, _ = _adapter_dispatch(device=device)
+    with ContinuousBatcher(engine) as batcher:
+        mix = {"left": 0.5, "right": 0.75}
+        with engine._lock:
+            old = batcher.submit([1, 2, 3], max_new_tokens=2, adapters=mix)
+            manager.unload("right")
+            manager.register("right", {"0": _lora(6)}, dtype=torch.float32)
+            new = batcher.submit([1, 2, 3], max_new_tokens=2, adapters=mix)
+            mix.clear()
+        assert old.result(timeout=10) == [12, 26]
+        assert new.result(timeout=10) == [21, 15]

@@ -923,7 +923,7 @@ class ContinuousDispatch:
                 group = ("private", ident)
             else:
                 group = (
-                    "text", req.selection,
+                    "text", req.selection.cache_key if req.selection is not None else None,
                     req.position if self.model_masks or self.replay_prefix else None,
                     req.prompt_length if (self.full_prefill or self.replay_prefix) and req.position == 0 else None,
                 )
