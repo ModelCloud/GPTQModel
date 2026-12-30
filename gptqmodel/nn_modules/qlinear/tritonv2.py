@@ -13,9 +13,12 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.python import has_gil_disabled
+from ...utils.rocm import IS_ROCM
+from ...utils.torch import dynamo_is_compiling
 from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._g_idx import validate_g_idx_bounds
+from ._numerics import linear_wide_bias_tiled, wide_bias_is_tileable
 from .torch import TorchLinear
 
 
@@ -23,6 +26,54 @@ log = setup_logger()
 
 
 _validate_g_idx_bounds = validate_g_idx_bounds
+
+
+# The range-safe fallback below used to reconstruct the full FP32 weight and
+# the full FP32 activation/product planes.  Large prefill batches now decode
+# one aligned output-column tile at a time and reduce bounded row chunks into
+# one preallocated activation-dtype output.  Decode-sized and mid batches keep
+# the untiled path because splitting their GEMMs measured slower than the
+# extra transient allocation.
+_WIDE_PREFILL_MIN_ROWS = 2048
+_WIDE_PREFILL_MIN_WEIGHT_BYTES = 64 * 1024 * 1024
+_WIDE_PREFILL_WIDE_WEIGHT_BYTES = 128 * 1024 * 1024
+_WIDE_PREFILL_COLUMNS = 1024
+_WIDE_PREFILL_WIDE_COLUMNS = 2048
+_WIDE_PREFILL_MAX_TILE_BYTES = 128 * 1024 * 1024
+_WIDE_PREFILL_CHUNK_BYTES = 256 * 1024 * 1024
+_WIDE_TILE_ALIGN = 32
+
+
+def _wide_tile_plan(in_features: int, out_features: int, rows: int) -> Tuple[int, int] | None:
+    """Return ``(columns, chunk_bytes)`` for a tiled FP32 decode, or ``None``.
+
+    Only large prefills pay for extra dequant and GEMM launches.  A full FP32
+    weight below 64 MiB stays on the untiled path.  Weights up to 128 MiB use
+    2048-column tiles so the GEMM stays wide, while larger weights use
+    1024-column tiles to keep each tile near cache capacity.  A tile wider
+    than 128 MiB is halved until it fits.  Batches whose FP32 activation plane
+    exceeds the chunk budget stay untiled so the helper never repeats the
+    promotion for every column tile.
+    """
+
+    if (
+        in_features <= 0
+        or out_features < _WIDE_TILE_ALIGN
+        or rows < _WIDE_PREFILL_MIN_ROWS
+        or rows * in_features * 4 > _WIDE_PREFILL_CHUNK_BYTES
+    ):
+        return None
+
+    full_bytes = in_features * out_features * 4
+    if full_bytes < _WIDE_PREFILL_MIN_WEIGHT_BYTES:
+        return None
+    target = _WIDE_PREFILL_WIDE_COLUMNS if full_bytes <= _WIDE_PREFILL_WIDE_WEIGHT_BYTES else _WIDE_PREFILL_COLUMNS
+    while target > _WIDE_TILE_ALIGN and in_features * target * 4 > _WIDE_PREFILL_MAX_TILE_BYTES:
+        target //= 2
+    columns = min(target, out_features)
+    if columns >= out_features or columns < _WIDE_TILE_ALIGN:
+        return None
+    return columns, _WIDE_PREFILL_CHUNK_BYTES
 
 
 class TritonV2Linear(TorchLinear):
@@ -71,18 +122,18 @@ class TritonV2Linear(TorchLinear):
     """
 
     def __init__(
-            self,
-            bits: int,
-            group_size: int,
-            desc_act: bool,
-            sym: bool,
-            in_features,
-            out_features,
-            bias: bool = False,
-            pack_dtype: torch.dtype = torch.int32,
-            adapter: Adapter = None,
-            register_buffers: bool = True,
-            **kwargs,
+        self,
+        bits: int,
+        group_size: int,
+        desc_act: bool,
+        sym: bool,
+        in_features,
+        out_features,
+        bias: bool = False,
+        pack_dtype: torch.dtype = torch.int32,
+        adapter: Adapter = None,
+        register_buffers: bool = True,
+        **kwargs,
     ):
         super().__init__(
             bits=bits,
@@ -96,7 +147,8 @@ class TritonV2Linear(TorchLinear):
             backend=kwargs.pop("backend", BACKEND.GPTQ_TRITON),
             adapter=adapter,
             register_buffers=register_buffers,
-            **kwargs)
+            **kwargs,
+        )
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
@@ -117,22 +169,19 @@ class TritonV2Linear(TorchLinear):
         triton_v = version.parse(triton_version)
 
         if triton_v < version.parse("2.0.0"):
-            return False, ImportError(
-                f"triton version must be >= 2.0.0: actual = {triton_version}"
-            )
+            return False, ImportError(f"triton version must be >= 2.0.0: actual = {triton_version}")
 
         # GIL=0 is tested with Triton 3.4.0 and it works
         if has_gil_disabled() and triton_v < version.parse("3.4.0"):
             return False, RuntimeError(
-                "GIL is disabled and not compatible with current Triton. "
-                "Please upgrade to Triton >= 3.4.0"
+                "GIL is disabled and not compatible with current Triton. Please upgrade to Triton >= 3.4.0"
             )
 
         return True, None
 
     @classmethod
     def validate(cls, **args) -> Tuple[bool, Optional[Exception]]:
-        device = args.get('device')
+        device = args.get("device")
 
         ok, error = cls.cached_validate_once()
         if not ok:
@@ -152,9 +201,108 @@ class TritonV2Linear(TorchLinear):
         # of bounds on the device (CWE-125). Validate once here at load — the
         # Torch backend's scales[g_idx] gather already faults safely on the same
         # input — instead of letting the raw value reach the kernel.
-        _validate_g_idx_bounds(
-            self.g_idx, self.scales, layer_name=type(self).__name__
+        _validate_g_idx_bounds(self.g_idx, self.scales, layer_name=type(self).__name__)
+
+    def _wide_fallback_plan(self, x: torch.Tensor) -> Tuple[int, int, torch.dtype] | None:
+        """Return the bounded tiled plan for an overflowing activation forward."""
+
+        if self.adapter is not None or self.planar or IS_ROCM:
+            return None
+        if torch.is_grad_enabled() or dynamo_is_compiling():
+            return None
+        if x.device.type != "cuda" or not x.is_contiguous():
+            return None
+        if not wide_bias_is_tileable(self.bias, self.out_features):
+            return None
+        if self.bits not in (2, 4, 8) or self.pack_dtype_bits not in (8, 16, 32):
+            return None
+        pack_scale = self.pack_dtype_bits // self.bits
+        if pack_scale < 1 or 32 % pack_scale:
+            return None
+        if self.qzero_format() != 2:
+            return None
+        if self.out_features % _WIDE_TILE_ALIGN:
+            return None
+        if self.g_idx.ndim != 1 or self.g_idx.shape[0] != self.in_features:
+            return None
+        tensors = (self.qweight, self.scales, self.qzeros, self.g_idx)
+        if any(tensor.device != x.device for tensor in tensors):
+            return None
+        qweight, scales, qzeros, g_idx = tensors
+        if not (
+            qweight.is_contiguous() and scales.is_contiguous() and qzeros.is_contiguous() and g_idx.is_contiguous()
+        ):
+            return None
+        num_groups = scales.shape[0]
+        expected_qweight = (
+            (self.in_features + pack_scale - 1) // pack_scale,
+            self.out_features,
         )
+        if qweight.shape != expected_qweight or scales.shape != (num_groups, self.out_features):
+            return None
+        expected_zeros = (num_groups, self.out_features // pack_scale)
+        if qzeros.shape != expected_zeros:
+            return None
+        rows = x.numel() // x.shape[-1] if x.shape[-1] else 0
+        if (
+            max(
+                self.in_features * self.out_features,
+                qweight.numel(),
+                scales.numel(),
+                rows * self.out_features,
+            )
+            >= 2**31
+        ):
+            return None
+        # The range-safe fallback writes its decoded weight in FP32.  A
+        # pathological checkpoint whose decoded weight exceeds FP32 keeps the
+        # existing Torch FP64 path.
+        decode_dtype = self._forward_decode_dtype(x.dtype)
+        if decode_dtype != torch.float32:
+            return None
+        wide_bytes = (
+            8 if (x.dtype == torch.float64 or (self.bias is not None and self.bias.dtype == torch.float64)) else 4
+        )
+        if rows * self.in_features * wide_bytes > _WIDE_PREFILL_CHUNK_BYTES:
+            return None
+        plan = _wide_tile_plan(self.in_features, self.out_features, rows)
+        if plan is None:
+            return None
+        return plan[0], plan[1], decode_dtype
+
+    def _forward_wide_tiled(self, x: torch.Tensor, out_shape) -> Optional[torch.Tensor]:
+        """Reduce an overflowing activation-dtype forward in bounded tiles."""
+
+        plan = self._wide_fallback_plan(x)
+        if plan is None:
+            return None
+        columns, chunk_bytes, decode_dtype = plan
+
+        from ..triton_utils.dequant import dequant
+
+        def weight_tile(start: int, stop: int) -> torch.Tensor:
+            return dequant(
+                decode_dtype,
+                self.qweight,
+                self.scales,
+                self.qzeros,
+                self.g_idx,
+                self.bits,
+                self.pack_dtype_bits,
+                self.maxq,
+                columns=(start, stop),
+            )
+
+        out = linear_wide_bias_tiled(
+            x,
+            weight_tile,
+            self.out_features,
+            self.bias,
+            tile_width=columns,
+            weight_dtype=decode_dtype,
+            chunk_bytes=chunk_bytes,
+        )
+        return out if out.shape == out_shape else out.reshape(out_shape)
 
     def forward(self, x):
         if self.training:
@@ -183,6 +331,10 @@ class TritonV2Linear(TorchLinear):
         # The Triton decoder writes to the activation dtype. If a decoded
         # weight would overflow there, use the range-safe Torch reduction.
         if not self._decoded_weight_fits(x.dtype):
+            if input_scale is None and x2.ndim == 2 and x2.shape[0] >= _WIDE_PREFILL_MIN_ROWS:
+                out = self._forward_wide_tiled(x2, out_shape)
+                if out is not None:
+                    return out
             if self._should_use_streaming(x2):
                 return self._forward_streaming(x2, out_shape)
             return self._forward_dequantized(x2, out_shape, input_scale)
