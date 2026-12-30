@@ -101,7 +101,14 @@ def factor_dims(n: int) -> Tuple[int, int]:
     return best
 
 
-def kron_right(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
+def kron_right(
+    x: torch.Tensor,
+    left: torch.Tensor,
+    right: torch.Tensor,
+    *,
+    scale: Optional[torch.Tensor] = None,
+    out_dtype: Optional[torch.dtype] = None,
+) -> torch.Tensor:
     """Compute ``x @ kron(left, right)`` for row-vector layouts.
 
     For ``x`` with last dimension ``r * s``, this is
@@ -127,14 +134,29 @@ def kron_right(x: torch.Tensor, left: torch.Tensor, right: torch.Tensor) -> torc
             raise FlatQuantError(f"FlatQuant kron_right {name} must be floating point.")
         if not bool(torch.isfinite(tensor).all()):
             raise FlatQuantError(f"FlatQuant kron_right {name} contains non-finite values.")
+    output_dtype = x.dtype if out_dtype is None else out_dtype
+    if scale is not None:
+        if not torch.is_tensor(scale) or not scale.is_floating_point():
+            raise FlatQuantError("FlatQuant kron_right scale must be a floating tensor.")
+        if scale.ndim != 1 or int(scale.shape[0]) != int(x.shape[-1]):
+            raise FlatQuantError(
+                f"FlatQuant kron_right scale must have {int(x.shape[-1])} entries, got {tuple(scale.shape)}."
+            )
+        if not bool(torch.isfinite(scale).all()):
+            raise FlatQuantError("FlatQuant kron_right scale contains non-finite values.")
     work = x.to(dtype=torch.float32)
+    if scale is not None:
+        if work is x or work.data_ptr() == x.data_ptr():
+            work = work.clone()
+        work.mul_(scale.to(device=work.device, dtype=torch.float32))
     left_work = left.to(device=work.device, dtype=torch.float32)
     right_work = right.to(device=work.device, dtype=torch.float32)
     lead = work.shape[:-1]
     matrices = work.reshape(-1, rows, cols)
     projected = torch.matmul(left_work.transpose(-1, -2), matrices)
+    del work, matrices, x
     projected = torch.matmul(projected, right_work)
-    return projected.reshape(*lead, rows * cols).to(dtype=x.dtype)
+    return projected.reshape(*lead, rows * cols).to(dtype=output_dtype)
 
 
 def cayley_orthogonal(skew: torch.Tensor) -> torch.Tensor:
@@ -388,6 +410,29 @@ def _quantize_activation_rows(
     return codes * scale
 
 
+def _quantize_activation_rows_inplace(
+    rows: torch.Tensor,
+    a_bits: int,
+    low_factor: Optional[torch.Tensor],
+    up_factor: Optional[torch.Tensor],
+    *,
+    tile_elements: int = 1 << 20,
+) -> torch.Tensor:
+    """Quantize owned FP32 activation rows in bounded row chunks in place."""
+
+    if rows.ndim != 2:
+        raise FlatQuantError("FlatQuant activation rows must be two-dimensional.")
+    columns = int(rows.shape[-1])
+    if columns <= 0:
+        raise FlatQuantError("FlatQuant activation rows must have a positive last dimension.")
+    rows_per_chunk = max(1, int(tile_elements) // max(1, columns))
+    for start in range(0, int(rows.shape[0]), rows_per_chunk):
+        stop = min(start + rows_per_chunk, int(rows.shape[0]))
+        chunk = rows[start:stop]
+        chunk.copy_(_quantize_activation_rows(chunk, a_bits, low_factor, up_factor))
+    return rows
+
+
 def fake_quant_weight(
     weight: torch.Tensor,
     *,
@@ -464,7 +509,6 @@ def fake_quant_activation(
         ste=True,
     )
     return quantized.reshape(x.shape).to(dtype=x.dtype)
-
 
 
 # ---------------------------------------------------------------------------

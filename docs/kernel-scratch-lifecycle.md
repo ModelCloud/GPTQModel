@@ -14903,6 +14903,118 @@ the single-chunk result by a few output ULPs while staying inside the FP64
 oracle tolerance.  Quantized payloads, delta planes and salience scores remain
 bitwise identical.
 
+## FlatQuant codec and forward scratch
+
+FlatQuant's packed codec and portable inference forward previously held
+whole-projection planes beside the packed payload.  The pre-change forward
+(`gptqmodel/nn_modules/qlinear/flatquant.py:478`) copied the activation to
+FP32, scaled it into a second full plane, ran the Kronecker transform through
+two more full planes, quantized activations through full normalized/code/output
+planes, accumulated output tiles in a list, concatenated them into an FP32
+plane, and then cast the concatenation.  The codec
+(`gptqmodel/quantization/flatquant_codec.py:225`, `:288`, `:437`) widened
+packed row chunks to INT64 and materialized several full INT64 planes per
+chunk, and `dequantize_weight` (`flatquant.py:453`) concatenated decoded tiles
+into a second full weight plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane transform, activation and output scratch"]
+        X0["input rows"] --> W0["full FP32 work plane"]
+        W0 --> S0["full scaled plane"]
+        S0 --> K0["full Kronecker intermediate"]
+        K0 --> A0["full normalized, code and result planes"]
+        A0 --> T0["output tile list"]
+        T0 --> C0["full FP32 concatenation and cast"]
+        P0["packed code rows"] --> U0["full INT64 unpack planes"]
+        U0 --> D0["full decoded weight plane"]
+        E0["decoded tiles"] --> L0["full concatenated weight"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: owned activation and bounded row/output tiles"]
+        X1["input rows"] --> W1["owned FP32 work plane"]
+        W1 -->|"in-place channel scale"| S1["scaled work"]
+        S1 --> K1["first Kronecker matmul"]
+        K1 --> R1["release scaled work"]
+        R1 --> K2["second matmul"]
+        K2 --> A1["in-place activation row tiles"]
+        A1 --> O1["preallocated output dtype"]
+        P1["packed code rows"] --> U1["int32 row chunk"]
+        U1 --> D1["bounded decoded weight tile"]
+        D1 --> O1
+        O1 --> Y1["returned output"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Transform input | Separate full FP32 copy plus full scaled copy | One owned FP32 work plane scaled in place and released before the second matmul |
+| Activation quantization | Full normalized, rounded-code and result planes | One `2^20`-value row chunk in place in the FP32 transformed buffer |
+| Forward output | Per-tile FP32 list, full FP32 concatenation and final dtype cast | One preallocated output in the input dtype; bias added per tile in FP32 |
+| Codec pack/unpack | INT64 shifted, byte-buffer and unpacked planes per row chunk | INT32 row-chunk planes; decode consumes the INT32 chunk directly |
+| `dequantize_weight` | Tile list plus full concatenated FP32 weight | One preallocated decoded output filled tile by tile |
+
+The codec stream operations, activation quantization and output cast are
+bitwise identical to the previous full-plane path; the Kronecker matmul shapes
+and reduction order are unchanged.  No decoded weight, transformed activation
+or expanded payload plane is retained beyond the returned result.  The forward
+dtype contract and packed persistent storage are unchanged.
+
+Measured with [`scripts/bench_flatquant_scratch.py`](../scripts/bench_flatquant_scratch.py)
+on an NVIDIA GeForce RTX 4090 (48 GiB), torch 2.15.0+cu132, CUDA 13.2, Python
+3.14.4, GPU 0 (`CUDA_VISIBLE_DEVICES=0`), six alternating A/B rounds of three
+calls after warmup, on a shared host (load average about 14).  Peak is the live
+storage probe in MiB; latency is the alternating median in milliseconds.  The
+`bench_ab.py --self-check` noise floor was 3.0%; per-case noise is shown.
+
+| Case | Peak before | Peak after | Latency before | Latency after | Noise | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `encode_4096` | 140.57 MiB | 114.55 MiB | 59.435 ms | 59.377 ms | 3.0% | within noise |
+| `decode_4096` | 136.19 MiB | 90.17 MiB | 2.220 ms | 1.622 ms | 3.0% | 1.37x faster |
+| `forward_m1` | 56.27 MiB | 20.10 MiB | 2.856 ms | 2.424 ms | 3.0% | 1.18x faster |
+| `forward_m16` | 56.72 MiB | 20.45 MiB | 2.961 ms | 2.497 ms | 13.4% | 1.19x faster |
+| `forward_m512` | 71.74 MiB | 32.08 MiB | 2.905 ms | 2.641 ms | 8.0% | 1.10x faster |
+| `forward_m2048` | 128.08 MiB | 68.08 MiB | 4.963 ms | 4.464 ms | 3.0% | 1.11x faster |
+| `dequantize_4096` | 128.00 MiB | 84.03 MiB | 3.034 ms | 2.550 ms | 3.0% | 1.19x faster |
+
+CUDA `max_memory_allocated` deltas match the live peaks except for
+`forward_m2048`, where they are `136.17 -> 72.17 MiB`.  The model shape is a
+`4096 x 4096` projection with 4-bit codes, 4-bit activations, `group_size=128`,
+FP16 activations and FP32 bias.
+
+The regression suite is
+[`tests/test_flatquant_scratch_memory.py`](../tests/test_flatquant_scratch_memory.py).
+It pins CPU and CUDA peaks for codec and forward, compares forward outputs
+bit-for-bit with the pre-change full-plane path and an FP64 oracle across FP32,
+FP16 and BF16, forces multiple activation and decode tiles, checks decoded
+dtype variants, and checks tiled `dequantize_weight` against concatenation.
+On base `5c06f55a9` the four peak
+nodes fail at the intended assertions (2048 codec encode 74.4 MiB against 60
+MiB, forward `M=1` 56.1 MiB against 35 MiB; direct 4096 probes show decode at
+136.2 MiB); all 26 nodes pass on the branch.  The six affected FlatQuant test
+files report 191 passed with the same CPU/CUDA coverage and no hardware skips.
+
+```bash
+# Peak and A/B measurements (run in this tree with the base worktree available):
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python \
+  scripts/bench_flatquant_scratch.py --baseline-root /path/to/base-worktree \
+  --device cuda:0 --rounds 6 --iters 3
+
+# Targeted tests:
+PYTHONPATH=$PWD CUDA_VISIBLE_DEVICES=0 /root/venv/bin/python -m pytest -q \
+  tests/test_flatquant_scratch_memory.py tests/test_flatquant_codec.py \
+  tests/test_flatquant_kernel.py tests/test_flatquant_solver.py
+```
+
+Limitations: ROCm, MPS, CPU-only CI and other GPU architectures were not run.
+The host was shared, so latency is not a single-tenant benchmark.  Forward
+latency improved here, but the required outcome is the bounded peak; the
+quantized GEMM shapes are unchanged.  The benchmark script requires a base
+checkout path because it loads the pre-change modules in the same process.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -15237,3 +15349,11 @@ bitwise identical.
   decodes FP32 tiles for small decode batches and bounded activation chunks for
   prefill, writing the activation-dtype output directly.  No dense weight or
   FP32 output cache survives the call.
+- FlatQuant codec and forward scratch is bounded by row and output tiles:
+  stream packing/unpacking uses `int32` row chunks, decode writes one
+  preallocated plane, forward scales its owned FP32 activation in place and
+  releases it before the second Kronecker matmul, quantizes activations in
+  place in `2^20`-value row chunks, and writes output tiles directly into the
+  preallocated input dtype.  No decoded weight or activation scratch is
+  retained by the module; codec planes are returned outputs only, and forward
+  and codec outputs remain bitwise identical to the previous full-plane path.

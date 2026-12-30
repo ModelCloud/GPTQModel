@@ -203,7 +203,7 @@ compared only at the mathematical level.
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
 | Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only (`SUPPORTS_COMPILE_LEVEL = EAGER`). |
 | Devices | CPU, NVIDIA CUDA, and AMD ROCm through portable Torch. No CUDA/HIP/Triton kernel is added. |
-| Storage lifetime | The module retains only packed codes, scales, factors, channel scaling, activation clipping factors, and optional bias. Decoded weight tiles are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
+| Storage lifetime | The module retains only packed codes, scales, factors, channel scaling, activation clipping factors, and optional bias. Forward scales one owned FP32 activation plane in place, releases it before the second Kronecker matmul, quantizes activations in place in bounded row chunks, and fills one preallocated output in the input dtype from bounded decoded weight tiles. `dequantize_weight` and `effective_weight` are explicit export APIs. See [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch). |
 
 ## Configuration
 
@@ -279,3 +279,6 @@ it does not publish fixed quality or performance numbers.
 * `flatquant-v1` checkpoints are native to GPT-QModel and are not readable by
   Transformers, vLLM, or SGLang. Load them with `GPTQModel.load`; dense export
   is not provided.
+* Inference and codec scratch is call-local and bounded by row/output tiles;
+  outputs are bitwise identical to the previous full-plane path.  See
+  [FlatQuant codec and forward scratch](kernel-scratch-lifecycle.md#flatquant-codec-and-forward-scratch).
