@@ -208,6 +208,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [CLIP ViT-B/32](#clip-vit-b32) | `clip` |
+| [X-CLIP Base](#x-clip-base) | `xclip` |
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
@@ -1607,6 +1608,13 @@ prediction errors over those positions. Use dictionaries containing
 `pixel_values` and optional `noise` for calibration. GPTQ and AWQ pack the
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
+
+### X-CLIP Base
+
+Load [Microsoft X-CLIP Base](https://huggingface.co/microsoft/xclip-base-patch32/tree/a2e27a78a2b5d802e894b8a1ef14f3a8ce490963) with `model = GPTQModel.load("microsoft/xclip-base-patch32", device="cpu")`.
+Pass eight decoded RGB frames per video to `model.processor(videos=frames, return_tensors="pt")` and prompts to `model.tokenizer(prompts, padding=True, return_tensors="pt")`.
+Call `model.model(**video_inputs, **text_inputs).logits_per_video` with pixels cast to the model dtype.
+Use video inputs alone for calibration. GPTQ and plain AWQ pack 72 spatial projections. Temporal messages, video pooling, prompt adaptation and the text encoder stay dense.
 
 ### CLIP ViT-B/32
 
