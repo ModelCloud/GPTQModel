@@ -133,7 +133,10 @@ def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0
     keys = repeat_kv(key, module.kv_groups)
     if scaling is None:
         scaling = query.shape[-1] ** -0.5
-    scores = (query @ keys.transpose(-1, -2)) * scaling
+    if getattr(module, "divide_scaling", False):
+        scores = (query @ keys.transpose(-1, -2)) / module.scaling_divisor
+    else:
+        scores = (query @ keys.transpose(-1, -2)) * scaling
     if softcap is not None:
         scores = (scores / softcap).tanh() * softcap
     if attention_mask is not None:

@@ -142,3 +142,53 @@ def test_clap_fused_waveforms():
         np.random.set_state(state)
     assert actual.is_longer.tolist() == [[False], [True]]
     torch.testing.assert_close(actual.input_features, reference.input_features)
+
+
+def test_clap_defaults_to_eager_and_rejects_sdpa():
+    audio = {"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [2, 1, 1, 1],
+             "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": False, "projection_dim": 16}
+    text = {"vocab_size": 16, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
+            "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
+            "type_vocab_size": 1, "layer_norm_eps": 1e-12}
+    model = ClapModel(ClapConfig(audio_config=audio, text_config=text, projection_dim=16))
+    assert model.config._attn_implementation == "eager"
+    assert model.encoder.config._attn_implementation == "eager"
+    assert model.text_model.config._attn_implementation == "eager"
+    with pytest.raises(ValueError, match="does not support"):
+        ClapModel(ClapConfig(audio_config=audio, text_config=text, projection_dim=16,
+                             attn_implementation="sdpa"))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_clap_attention_matches_reference(dtype):
+    from transformers import ClapConfig as ReferenceConfig
+    from transformers import ClapModel as Reference
+
+    from gptqmodel.models.ports.clap.checkpoint import checkpoint_key
+
+    audio = {"patch_embeds_hidden_size": 8, "num_attention_heads": [1, 2, 4, 8], "depths": [2, 1, 1, 1],
+             "projection_hidden_size": 64, "hidden_size": 64, "enable_fusion": False, "projection_dim": 16}
+    text = {"vocab_size": 16, "num_hidden_layers": 1, "hidden_size": 32, "intermediate_size": 64,
+            "num_attention_heads": 4, "projection_hidden_size": 32, "projection_dim": 16,
+            "type_vocab_size": 1, "layer_norm_eps": 1e-12}
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(546)
+        reference = Reference(ReferenceConfig(audio_config=audio.copy(), text_config=text.copy(),
+                                              projection_dim=16)).eval()
+        model = ClapModel(ClapConfig(audio_config=audio, text_config=text, projection_dim=16)).eval()
+        inputs = {"input_ids": torch.tensor([[0, 3, 2, 1], [0, 4, 6, 2]]),
+                  "attention_mask": torch.tensor([[1, 1, 1, 0], [1, 1, 1, 1]]),
+                  "input_features": torch.randn(2, 1, 1001, 64) * 4}
+    mapped = {checkpoint_key(k): v for k, v in reference.state_dict().items()}
+    mapped.pop("text_model.embeddings.position_ids")
+    mapped.pop("text_model.embeddings.token_type_ids")
+    model.load_state_dict(mapped, strict=True)
+    reference = reference.to(dtype)
+    model = model.to(dtype)
+    inputs = {k: v.to(dtype) if v.is_floating_point() else v for k, v in inputs.items()}
+    expected = reference(**inputs)
+    actual = model(**inputs)
+    atol = 1e-5 if dtype == torch.float32 else 0.0
+    for name in ("audio_embeds", "text_embeds", "logits_per_audio", "logits_per_text"):
+        torch.testing.assert_close(actual[name], expected[name], atol=atol, rtol=0)
