@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure the utils Triton prescale and BitBLAS conversion scratch.
+"""Measure the CUDA prescale and BitBLAS conversion scratch.
 
 The BitBLAS runtime cannot load on every host (it needs the matching CUDA
 NVRTX libraries), so the conversion measurement uses stand-in modules that
@@ -26,11 +26,7 @@ from torch import nn
 
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
 from gptqmodel.utils import bitblas as bitblas_utils
-from gptqmodel.utils.fp8_lean_triton import (
-    TRITON_AVAILABLE,
-    _prescale_bf16_rows,
-    fp8_lean_prescale,
-)
+from gptqmodel.utils.fp8_prescale import _check, _kernel, _layout, driver, fp8_lean_prescale, supported
 
 
 MIB = 1024 * 1024
@@ -83,8 +79,8 @@ def _peak_cuda_bytes(fn):
 
 
 def _bench_prescale(device: torch.device):
-    if not TRITON_AVAILABLE or device.type != "cuda":
-        print("prescale: Triton CUDA unavailable")
+    if not torch.cuda.is_available() or not supported(device):
+        print("prescale: native CUDA unavailable")
         return
     for rows, features in PRESCALE_SHAPES:
         x = torch.randn((rows, features), dtype=torch.bfloat16, device=device)
@@ -103,18 +99,12 @@ def _bench_prescale(device: torch.device):
             torch.cuda.synchronize()
             samples.append(start.elapsed_time(end) / iterations)
         print(f"prescale {rows}x{features}: median {statistics.median(samples):.5f} ms")
+        _, kernel = _kernel(x.device, *_layout(x))
+        attrs = driver.CUfunction_attribute
+        local = _check(driver.cuFuncGetAttribute(attrs.CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, kernel))
+        regs = _check(driver.cuFuncGetAttribute(attrs.CU_FUNC_ATTRIBUTE_NUM_REGS, kernel))
+        print(f"per thread: {local} local bytes, {regs} registers")
         del x
-    metadata = []
-    for device_cache in _prescale_bf16_rows.device_caches.values():
-        for compiled in device_cache[0].values():
-            metadata.append(
-                {
-                    "regs": compiled.n_regs,
-                    "spills": compiled.n_spills,
-                    "warps": compiled.metadata.num_warps,
-                }
-            )
-    print(f"prescale kernels: {metadata}")
 
 
 class _SourceLayer(nn.Module):

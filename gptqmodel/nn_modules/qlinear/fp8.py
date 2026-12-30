@@ -32,7 +32,8 @@ from ...utils.fp8_block_triton import (
     fp8_block_gemv_payload_supported,
     triton_fp8_available,
 )
-from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported, fp8_lean_prescale
+from ...utils.fp8_lean_triton import fp8_lean_epilogue, fp8_lean_epilogue_supported
+from ...utils.fp8_prescale import fp8_lean_prescale
 from ...utils.host import to_cpu
 from ...utils.kernel import get_kernel_config
 from ...utils.logger import setup_logger

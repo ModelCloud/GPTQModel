@@ -69,3 +69,4 @@ include gptqmodel/utils/_xxh3_blocks.cpp
 recursive-include gptqmodel_torch *.cu *.cuh *.h
 include scripts/build_standalone_wheel.py
 include scripts/standalone-wheel.toml
+recursive-include gptqmodel_ext/fp8 *.cu

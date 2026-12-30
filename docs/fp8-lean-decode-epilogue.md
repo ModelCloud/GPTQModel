@@ -101,7 +101,7 @@ flowchart TD
     C -- "row or tensor, BF16 or range-safe FP16" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 reduction"]
     C -- "range-safe block" --> E["cast codes, in-place FP32-opmath divide,<br/>mm on .t()"]
     C -- "native cast not bit-exact, E8M0,<br/>autocast, zero scale, padded block,<br/>autograd, not range-safe" --> F["dequantize_weight<br/>reference path"]
-    D --> D1{"BF16, eager or captured, supported width and bias,<br/>Triton available"}
+    D --> D1{"BF16, eager or captured, supported width and bias,<br/>CUDA prescale and Triton epilogue available"}
     D1 -- "yes" --> P["fp8_lean_prescale<br/>shift high-magnitude rows"]
     P --> D2["one M-row FP32 GEMM"]
     D2 --> S["fp8_lean_epilogue<br/>restore, scale and add bias"]
@@ -132,12 +132,12 @@ flowchart TD
 | --- | --- |
 | Operation | `y = (x @ codes.T) / s` for inverse scales or `y = (x @ codes.T) * s` for multiplier scales, plus optional FP32 bias, rounded once to BF16. |
 | Regimes | Any `M` (decode `M=1` through large prefill); row and tensor scales; inverse and multiplier semantics; `K` from the layer's `in_features`. |
-| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with Triton available on CUDA or ROCm, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. |
+| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with NVIDIA SM80+, CUDA Python bindings, NVRTC and Triton, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. |
 | Layouts | The `[out, in]` FP8 codes use a call-local BF16 cast. Activations and codes accept arbitrary 2-D strides. Scale and bias may be per output feature or broadcast from one element. Output is contiguous BF16 `[M, out]`. |
 | Numerics | One FP32 GEMM. Shifted rows and near bias cancellation use FP64 restore, scale and bias arithmetic. The epilogue sums withheld small terms separately and recomputes nonfinite elements in FP64 before rounding to BF16. |
 | Determinism | The repair is element-local, without atomics. The same input, layout and device use the same reduction order. The FP64 repair and the FP32 GEMM can use different reduction orders. |
-| Arch coverage | CUDA and ROCm paths exercised; other accelerators keep the Torch fallback. |
-| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. The FP64 dot repair runs only in tiles containing exceptional elements or shifted rows with small terms at risk. The prescale launch widens to eight warps above 4096 elements and recomputes the small-term mask after its reductions, so the 32768-element lean width compiles with no register spills. |
+| Arch coverage | Native prescale tested on NVIDIA GB10. ROCm, older GPUs and installations without CUDA bindings use the Torch fallback. |
+| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. The FP64 dot repair runs only in tiles containing exceptional elements or shifted rows with small terms at risk. One CUDA block reduces each row on the current stream. Aligned 32768-wide rows use 128-bit loads and stores. Misaligned rows use scalar accesses. Non-unit column strides require a contiguous input copy. |
 | Runtime contract | No host sync or data-dependent Python branch; supports explicit CUDA-graph capture. `torch.compile` traces use the Torch fallback because the Triton launch is opaque to dynamo. |
 | Selectability | n/a; internal epilogue of `TorchFP8Linear`'s lean path. The Torch prescale path is the reference fallback when compiling or when Triton is unavailable. |
 
@@ -204,7 +204,7 @@ forwards re-read the packed payload and observe any mutation of it.
 | `tests/kernels/test_fp8_bf16_lean_10896.py::test_fp8_bf16_lean_path_is_fullgraph_compilable` | The compile-time Torch fallback traces as one graph and matches eager |
 | `scripts/benchmark_fp8_bf16_lean_10896.py` | Interleaved A/B and FP64-oracle check for M=1, 256 and 2048, with `--activation` for high-magnitude fixtures |
 | `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_matches_torch_oracle_bitwise` | The prescale output and restore vector match an independent Torch oracle bitwise for widths 1, 17, 4096, 14336 and 32768, including inf, NaN, signed zero and mixed-range rows |
-| `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_wide_row_has_no_register_spills` | The 32768-element prescale launch compiles with zero register spills and at least eight warps; fails on the pre-fix kernel with 60 (SM89) or 160 (SM120) spills |
+| `tests/kernels/test_fp8_lean_prescale_scratch.py::test_fp8_lean_prescale_wide_row_has_no_register_spills` | The CUDA driver reports zero local bytes per thread for an aligned 32768-element row |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_default_forward_is_w8a16` | Default W8A16 output matches the FP64 oracle at `rtol=atol=2e-3` |
 | `tests/test_fp8_native_cast_probe_5429.py` | The cast probe covers all 256 codes of all four FP8 formats, caches one verdict per device/dtype pair, stays unmeasured (and uncached) during capture/tracing, and the lean gate follows the verdict |
 | `tests/test_fp8_dequant_inplace.py` | The reference `_dequantize_native` arithmetic is unchanged |
@@ -222,3 +222,13 @@ ROCm moved from 0.322/0.449 ms to 0.078/0.109 ms. The independent FP64 oracle
 stayed exact in every cell.
 
 Introduced for issue #5146.
+
+
+### CUDA prescale timings
+
+On NVIDIA GB10, the native prescale reduced median latency in all 20 cases
+with 1, 16, 512, 2048 or 4096 rows and 4096, 11008, 14336 or 32768 features.
+CUDA events measured 50 calls per implementation after 10 warmups, alternating
+the launch order. At 4096 features a single row took 49.63 µs versus 57.81 µs
+for Triton. At 4096 × 32768 the difference was small (2242.78 versus
+2255.71 µs). These measurements exclude GEMM and the output epilogue.
