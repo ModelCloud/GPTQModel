@@ -62,6 +62,18 @@ def test_cached_prompts():
         c = m(image_embeddings=e, input_boxes=torch.tensor([[[2.0, 3.0, 36.0, 49.0]]]), multimask_output=False)
         assert c.pred_masks.shape == (1, 1, 1, 16, 16)
         assert not torch.equal(b.pred_masks, c.pred_masks.expand_as(b.pred_masks))
+        refined = m(
+            image_embeddings=e,
+            input_masks=c.pred_masks[:, 0],
+            input_points=points,
+            input_labels=torch.tensor([[[1], [0]]]),
+        )
+        assert refined.pred_masks.shape == a.pred_masks.shape
+        assert not torch.equal(refined.pred_masks, a.pred_masks)
+    with pytest.raises(ValueError, match="label"):
+        m(image_embeddings=e, input_points=points, input_labels=torch.ones(1, 1, 1))
+    with pytest.raises(ValueError, match="prompt counts"):
+        m(image_embeddings=e, input_points=points, input_boxes=torch.zeros(1, 1, 4))
     with pytest.raises(ValueError, match="square"):
         m(x[:, :, :32])
 

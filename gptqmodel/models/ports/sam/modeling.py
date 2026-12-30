@@ -215,5 +215,23 @@ class SamModel(TypedModelBase):
             image_embeddings = self.get_image_embeddings(pixel_values)
         axis = torch.arange(8, self.size, 16, device=image_embeddings.device)
         pos = self._encode(torch.stack(torch.meshgrid(axis, axis, indexing="xy"), -1)).reshape(1, -1, 256)
+        b = image_embeddings.shape[0]
+        if image_embeddings.shape != (b, 256, self.size // 16, self.size // 16):
+            raise ValueError("Expected SAM image embeddings on the stride-16 grid")
+        if input_points is not None and (
+            input_points.ndim != 4 or input_points.shape[0] != b or input_points.shape[-1] != 2
+        ):
+            raise ValueError("Expected points shaped [images, prompts, clicks, 2]")
+        if input_labels is not None and (input_points is None or input_labels.shape != input_points.shape[:-1]):
+            raise ValueError("Supply one label per point")
+        if input_boxes is not None:
+            if input_boxes.ndim != 3 or input_boxes.shape[0] != b or input_boxes.shape[-1] != 4:
+                raise ValueError("Expected boxes shaped [images, prompts, 4]")
+            if input_points is not None and input_points.shape[1] != input_boxes.shape[1]:
+                raise ValueError("Point sets and boxes must have matching prompt counts")
+        if input_masks is not None:
+            if input_masks.shape != (b, 1, self.size // 4, self.size // 4):
+                raise ValueError("Supply one stride-4 mask per image")
+            input_masks = input_masks.to(image_embeddings.dtype)
         sparse, dense = self.prompt_encoder(self._encode, input_points, input_labels, input_boxes, input_masks)
         return self.mask_decoder(image_embeddings + dense, pos, sparse, multimask_output)

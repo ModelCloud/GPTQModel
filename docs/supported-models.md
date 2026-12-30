@@ -1706,6 +1706,11 @@ padding and resize to the source image before thresholding at zero.
 For calibration, supply image batches. GPTQ and plain AWQ pack the fused
 QKV, output and two MLP projections in each of 12 vision blocks.
 The neck, prompt encoder and two-way mask decoder stay dense.
+For a more conservative starting point, use FP16 compute and group size 16
+with `dynamic={r"-:^encoder[.]layers[.][0-9][.]": {}}` on the quantization
+config. This packs only layers 10 and 11. Check binary mask overlap on
+your own prompts before packing all blocks. A small shift in logits can
+change many pixels near the threshold.
 
 ### ViTMatte Small
 
