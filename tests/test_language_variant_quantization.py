@@ -29,7 +29,7 @@ def _release_checkpoint(path, family):
         config.qk_rope_head_dim = 16
         config.v_head_dim = 16
         config.kv_lora_rank = 16
-    config.save(path)
+    config.save_pretrained(path)
     definition = MODEL_MAP[family]
     config = definition.loader.load_config(path)
     torch.manual_seed(12)
@@ -41,15 +41,15 @@ def _release_checkpoint(path, family):
     # separate routed experts and the original router and embedding names.
     # Param2's documented converter consumes the same layout; its index is gated.
     if family in {"param2moe", "sarvam_moe"}:
-        weights["model.word_embeddings.weight"] = weights.pop("model.embed_tokens.weight")
+        weights["model.word_embeddings.weight"] = weights.pop("model.token_embedding.weight")
         for idx in range(config.num_hidden_layers):
             prefix = f"model.layers.{idx}."
-            fused = [weights.pop(prefix + f"self_attn.{projection}_proj.weight") for projection in ("q", "k", "v")]
+            fused = [weights.pop(prefix + f"self_attn.{projection}.weight") for projection in ("q", "k", "v")]
             weights[prefix + "attention.query_key_value.weight"] = torch.cat(fused)
-            for saved, live in [("dense", "o_proj"), ("query_layernorm", "q_norm"), ("key_layernorm", "k_norm")]:
+            for saved, live in [("dense", "out"), ("query_layernorm", "q_norm"), ("key_layernorm", "k_norm")]:
                 weights[prefix + f"attention.{saved}.weight"] = weights.pop(prefix + f"self_attn.{live}.weight")
             if idx >= config.first_k_dense_replace:
-                weights[prefix + "mlp.gate.expert_bias"] = weights.pop(prefix + "mlp.gate.e_score_correction_bias")
+                weights[prefix + "mlp.gate.expert_bias"] = weights.pop(prefix + "mlp.router.e_score_correction_bias")
     save_file({k: v.clone().contiguous() for k, v in weights.items()}, path / "model.safetensors")
     save_tokenizer(path)
     return model
