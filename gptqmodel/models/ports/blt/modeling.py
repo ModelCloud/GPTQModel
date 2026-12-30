@@ -4,6 +4,7 @@
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 from gptqmodel_torch.attention import normalize_empty_attn_queries
 from gptqmodel_torch.blt_ops import (
@@ -185,8 +186,9 @@ class BltLocalEncoder(_Backbone):
     def forward(
         self, inputs_embeds, attention_mask, position_ids, encoder_attention_mask, num_patches, patch_ids, **kwargs
     ):
-        x = inputs_embeds
+        x = F.dropout(inputs_embeds, p=self.config.dropout, training=self.training)
         rope = self.rotary_emb(x, position_ids)
+        x = F.dropout(x, p=self.config.dropout, training=self.training)
         for i, layer in enumerate(self.layers):
             x = layer(x, attention_mask=attention_mask, position_embeddings=rope)
             if self.config.cross_attn_all_layers or i == len(self.layers) - 1:
@@ -211,6 +213,7 @@ class BltGlobalTransformer(_Backbone):
 
     def forward(self, inputs_embeds, attention_mask=None, position_ids=None, **kwargs):
         x = self.token_embedding_projection(inputs_embeds)
+        x = F.dropout(x, p=self.config.dropout, training=self.training)
         rope = self.rotary_emb(x, _positions(x) if position_ids is None else position_ids)
         mask = _causal(x) if attention_mask is None else attention_mask
         for layer in self.layers:
@@ -235,6 +238,7 @@ class BltLocalDecoder(_Backbone):
         x = inputs_embeds
         rope = self.rotary_emb(x, position_ids)
         patches = self.patch_embedding_projection(patch_embeds).reshape(x.shape[0], -1, x.shape[-1])
+        x = F.dropout(x, p=self.config.dropout, training=self.training)
         for i, layer in enumerate(self.layers):
             if self.config.cross_attn_all_layers or i == 0:
                 cross = self.cross_attn_layers[i if self.config.cross_attn_all_layers else 0]
