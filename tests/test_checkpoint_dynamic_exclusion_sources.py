@@ -461,16 +461,35 @@ def test_native_gptq_dynamic_first_match_includes_released_names(tmp_path):
     )
 
 
-def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint):
-    dynamic = {r"-:.*k_proj$": {}, r".*up_proj$": {"bits": 8}}
+@pytest.mark.parametrize("alternate_filename", [False, True])
+def test_quantize_applies_dynamic_rules_with_released_names(quantized_checkpoint, tmp_path, alternate_filename):
+    source = quantized_checkpoint.parent / "source"
+    if alternate_filename:
+        source = _copy_checkpoint(source, tmp_path / "source")
+        (source / "model.safetensors").rename(source / "pytorch_model.safetensors")
+
+    dynamic = {
+        r"-:.*k_proj$": {},
+        r"+:^model\.layers\.1\.mlp\.up$": {"bits": 4},
+        r".*up_proj$": {"bits": 8},
+        r"+:^model\.layers\.0\.mlp\.up$": {"bits": 4},
+    }
+    config = GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload_to_disk=False)
     model = GPTQModel.load(
-        str(quantized_checkpoint.parent / "source"),
-        quant=GPTQConfig(bits=4, group_size=_GROUP_SIZE, dynamic=dynamic, offload_to_disk=False),
-        device="cpu",
+        str(source), quant=config, device="cpu",
     )
     dataset = [{"input_ids": torch.arange(32)[None]}] * 4
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 
-    layer = model.model.model.layers[0]
-    assert not isinstance(layer.self_attn.k, BaseQuantLinear)
-    assert layer.mlp.up.bits == 8
+    def assert_module_policy(wrapped):
+        first, second = wrapped.model.model.layers
+        assert isinstance(first.self_attn.k, torch.nn.Linear)
+        assert first.mlp.up.bits == 8
+        assert second.mlp.up.bits == 4
+
+    assert_module_policy(model)
+    assert config.dynamic == dynamic
+
+    saved = tmp_path / "quantized"
+    model.save(str(saved))
+    assert_module_policy(GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH))

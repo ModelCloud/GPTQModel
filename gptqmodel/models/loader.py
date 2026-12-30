@@ -421,15 +421,23 @@ def _canonicalize_external_checkpoint_filters(owner, model, qcfg, checkpoint) ->
         qcfg.dynamic = {**additional_exclusions, **(qcfg.dynamic or {})}
 
 
-def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizing: bool = False) -> None:
+def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizing: bool = False):
     """Resolve dynamic module rules against checkpoint-owned runtime weights."""
 
     formats = (FORMAT.CPTC, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P)
     if not qcfg.dynamic or not (quantizing or qcfg.format in formats):
-        return
+        return qcfg
 
     from ..quantization.config import dynamic_matching_pattern
     from ..utils.model import _checkpoint_tensor_keys
+
+    if quantizing and os.path.isdir(checkpoint):
+        from ..weight_loader.loader import _checkpoint_directory_candidate
+
+        # Use the same single-file and index precedence as the weight loader.
+        checkpoint = _checkpoint_directory_candidate(checkpoint)
+        if checkpoint is None:
+            return qcfg
 
     runtime_modules = find_modules(model)
     source_modules = {
@@ -460,15 +468,20 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizi
             changes[runtime] = source_rule
 
     if not changes:
-        return
+        return qcfg
 
     if quantizing:
-        # Keep the user's rules for modules that are only created later.
-        qcfg.dynamic = {
+        resolved = {
             f"{'-' if rule.startswith('-:') else '+'}:^{pcre.escape(runtime)}$": qcfg.dynamic[rule]
             for runtime, rule in changes.items()
-        } | qcfg.dynamic
-        return
+        }
+        # The winning alias may have the same key as a later runtime rule.
+        # Keep all other rules, including rules for modules created later.
+        for pattern, rule in qcfg.dynamic.items():
+            resolved.setdefault(pattern, rule)
+        qcfg = copy.copy(qcfg)
+        qcfg.dynamic = resolved
+        return qcfg
 
     # Materialize the effective rule for each concrete owner so the same
     # decisions survive a re-save under canonical checkpoint names.
@@ -490,6 +503,7 @@ def _canonicalize_checkpoint_dynamic(owner, model, qcfg, checkpoint, *, quantizi
         else:
             converted[f"+:{pattern}"] = rule
     qcfg.dynamic = converted
+    return qcfg
 
 
 def _native_quantized_loader_enabled(policy: Optional[KernelConfig] = None) -> bool:

@@ -3648,7 +3648,7 @@ class BaseQModel(nn.Module):
         if not self.quantized and self.model_local_path:
             from .loader import _canonicalize_checkpoint_dynamic
 
-            _canonicalize_checkpoint_dynamic(
+            self.quantize_config = _canonicalize_checkpoint_dynamic(
                 type(self), self.model, self.quantize_config, self.model_local_path, quantizing=True
             )
         vram_devices = _quantize_vram_devices(self.quantize_config)
