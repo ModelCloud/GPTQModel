@@ -14,6 +14,13 @@ def checkpoint_key(name):
             .replace(".bn.", ".norm.")
             .replace(".m.", ".blocks.")
         )
+    if name.startswith("segmentation_head."):
+        return (
+            name.replace(".query_features_block.norm_in.", ".query_layernorm.")
+            .replace(".query_features_block.layers.0.", ".mlp.up.")
+            .replace(".query_features_block.layers.2.", ".mlp.down.")
+            .replace(".norm.", ".input_layernorm.")
+        )
     name = name.removeprefix("transformer.")
     for src, dst in (
         ("self_attn.in_proj_", "self_attn.fused_qkv."),

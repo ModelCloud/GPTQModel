@@ -233,7 +233,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](#rf-detr-nano) | `rf_detr` |
+| [RF-DETR Nano](#rf-detr-nano), [RF-DETR Seg Nano](#rf-detr-seg-nano) | `rf_detr` |
 | [LW-DETR Tiny](#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50), [DETR panoptic](#detr-panoptic) | `detr` |
@@ -1918,6 +1918,30 @@ flowchart LR
     Encoder --> Decoder[Content and spatial cross-attention]
     Decoder --> Scores[Independent class scores]
     Decoder --> Boxes[Boxes relative to reference points]
+```
+
+### RF-DETR Seg Nano
+
+Load [Roboflow RF-DETR Seg Nano](https://huggingface.co/Roboflow/rf-detr-seg-nano/tree/472badbc863609789ce1f69311244c670bdfd2b9)
+with the [RF-DETR Nano](#rf-detr-nano) workflow. The processor rescales RGB values
+before resizing to 312 × 312. The checkpoint architecture selects the instance
+mask head. GPTQ and plain AWQ pack the same 72 backbone projections as detection.
+The four spatial blocks and query projection stay dense.
+
+For each image, `pred_masks` holds 100 raw 78 × 78 mask logits in query order.
+Select queries using `output.logits.sigmoid().amax(-1)`, then bilinearly
+resize their masks to the original height and width and threshold at zero.
+The box postprocessor sorts detections independently, so keep the query
+indices when pairing masks with boxes.
+
+```mermaid
+flowchart LR
+    A[Backbone features] --> B[Upsample and refine]
+    A --> C[Decoder queries]
+    C --> D[Class scores and boxes]
+    C --> E[Query projection]
+    E --> F[Per-query mask logits]
+    B --> F
 ```
 
 ### RF-DETR Nano

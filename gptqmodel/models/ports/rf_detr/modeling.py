@@ -203,6 +203,9 @@ class RfDetrForObjectDetection(DinoV2ModelBase):
         for block in self.decoder.layers:
             x = block(x, pos, memory, boxes, shape)
         x = self.decoder.final_layernorm(x)
+        return self._prediction(x, boxes, f)
+
+    def _prediction(self, x, boxes, features):
         return DFineDetectionOutput(
             logits=self.class_embed(x), pred_boxes=refine(boxes, self.bbox_embed(x)), last_hidden_state=x
         )

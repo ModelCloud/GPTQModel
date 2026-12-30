@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.rf_detr.checkpoint import checkpoint_key
 from .depth_anything import DepthAnythingQModel
@@ -16,3 +18,18 @@ class RfDetrQModel(DepthAnythingQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     modality = []
     lm_head = "class_embed"
+
+
+class RfDetrSegmentationQModel(RfDetrQModel):
+    loader = replace(
+        RfDetrQModel.loader,
+        model_class="gptqmodel.models.ports.rf_detr.segmentation.RfDetrForInstanceSegmentation",
+    )
+
+
+def rf_detr_definition(architectures):
+    if architectures and list(architectures) == ["RfDetrForInstanceSegmentation"]:
+        return RfDetrSegmentationQModel
+    if architectures and list(architectures) != ["RfDetrForObjectDetection"]:
+        raise ValueError("Unsupported RF-DETR architecture")
+    return RfDetrQModel

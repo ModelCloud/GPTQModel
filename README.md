@@ -57,6 +57,7 @@
   | Video features | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification), [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) |
   | Image classification | [DINOv2 Small](docs/supported-models.md#dinov2-small), [MiT-B0](docs/supported-models.md#mit-b0), [SwiftFormer L3](docs/supported-models.md#swiftformer-l3), [LeViT-128S](docs/supported-models.md#levit-128s), [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [Hiera Tiny](docs/supported-models.md#hiera-tiny), [ConvNeXt V2 Tiny](docs/supported-models.md#convnext-v2-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [FocalNet Tiny](docs/supported-models.md#focalnet-tiny), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
+  | Instance segmentation | [RF-DETR Seg Nano](docs/supported-models.md#rf-detr-seg-nano) |
   | Panoptic segmentation | [DETR panoptic](docs/supported-models.md#detr-panoptic) |
   | Semantic segmentation | [BEiT Base ADE20K](docs/supported-models.md#beit-base-ade20k), [DeepLabV3 MobileViT Small](docs/supported-models.md#deeplabv3-mobilevit-small), [DPT Large ADE20K](docs/supported-models.md#dpt-large-ade20k), [Mask2Former Swin Tiny](docs/supported-models.md#mask2former-swin-tiny), [MaskFormer Swin Tiny](docs/supported-models.md#maskformer-swin-tiny), [SegFormer B0](docs/supported-models.md#segformer-b0), [UperNet ConvNeXt Tiny](docs/supported-models.md#upernet-convnext-tiny) |
   | Human pose estimation | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple) |
@@ -707,7 +708,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Table Transformer](docs/supported-models.md#table-transformer) | `table-transformer` |
 | [Deformable DETR ResNet-50](docs/supported-models.md#deformable-detr-resnet-50) | `deformable_detr` |
 | [Conditional DETR ResNet-50](docs/supported-models.md#conditional-detr-resnet-50) | `conditional_detr` |
-| [RF-DETR Nano](docs/supported-models.md#rf-detr-nano) | `rf_detr` |
+| [RF-DETR Nano](docs/supported-models.md#rf-detr-nano), [RF-DETR Seg Nano](docs/supported-models.md#rf-detr-seg-nano) | `rf_detr` |
 | [LW-DETR Tiny](docs/supported-models.md#lw-detr-tiny) | `lw_detr` |
 | [DAB-DETR ResNet-50](docs/supported-models.md#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](docs/supported-models.md#detr-resnet-50), [DETR panoptic](docs/supported-models.md#detr-panoptic) | `detr` |

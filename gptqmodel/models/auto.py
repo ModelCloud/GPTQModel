@@ -493,7 +493,7 @@ from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
 from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrQModel  # noqa: E402
-from .definitions.rf_detr import RfDetrQModel  # noqa: E402
+from .definitions.rf_detr import RfDetrQModel, rf_detr_definition  # noqa: E402
 from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
@@ -1298,6 +1298,9 @@ def select_model_definition(model_type: str, config) -> type:
 
     if model_type == "segformer":
         return segformer_definition(getattr(config, "architectures", None))
+
+    if model_type == "rf_detr":
+        return rf_detr_definition(getattr(config, "architectures", None))
 
     if model_type == "detr":
         return detr_definition(getattr(config, "architectures", None))
