@@ -51,6 +51,7 @@ from ..quantization.config import (
     HessianConfig,
     QuantizeConfig,
     ResolvedModuleConfig,
+    _normalize_astro,
     _normalize_drq,
     _normalize_foem,
     _normalize_g2ptq,
@@ -178,6 +179,7 @@ def clone_gptq_config_for_module(
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
+        qcfg_clone.astro = _normalize_astro(resolved_cfg.get("astro", qcfg_clone.astro))
         qcfg_clone.qronos = _normalize_qronos(
             resolved_cfg.get("qronos", qcfg_clone.qronos)
         )
@@ -187,6 +189,7 @@ def clone_gptq_config_for_module(
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
+        qcfg_clone.validate_astro()
         qcfg_clone.validate_qronos()
         qcfg_clone.validate_drq()
         qcfg_clone.validate_rescomp()
@@ -1562,6 +1565,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "jointq"
         if qcfg.magr is not None:
             return "magr"
+        if qcfg.astro is not None:
+            return "astro"
         return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:

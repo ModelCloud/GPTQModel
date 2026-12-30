@@ -51,6 +51,7 @@ reference inventories, not a promise that every combination works on every devic
 | [ResComp](rescomp.md)     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
+| Astro (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [DRQ](drq.md) (GPTQ/AWQ post-quantization) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
@@ -115,6 +116,9 @@ writes the standard GPTQ tensors, and leaves `quant_method` unchanged. See
 MagR is also not a checkpoint format: it preprocesses weights before a GPTQ or
 RTN grid fit, writes the standard GPTQ tensors, and leaves `quant_method`
 unchanged. See [MagR](magr.md).
+Astro follows the same checkpoint contract: it preprocesses weights before a
+GPTQ or RTN grid fit, writes the standard GPTQ tensors, and leaves
+`quant_method` unchanged. See [Astro](astro.md).
 Qronos is not a checkpoint format either: it replaces the GPTQ first-column
 rounding with a cross-Gram first-code choice and damped tail solve, then
 writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired

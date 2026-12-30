@@ -38,7 +38,7 @@ These changes are on `main`. For a working 7.15 installation, start with the
   while keeping the original scales, zero points and packing format.
   The [CPU replay fix](https://github.com/ModelCloud/GPTQModel/pull/11213)
   combines repeated rows before the small singular-value calculation.
-- [MagR](../magr.md), [ResComp](../rescomp.md) and [QEP and LPCD](../onecompression-ptq.md)
+- [MagR](../magr.md), [Astro](../astro.md), [ResComp](../rescomp.md) and [QEP and LPCD](../onecompression-ptq.md)
   add preprocessing or error correction to compatible recipes. See
   [EXL3 solver settings](../exl3-solver-settings.md) for tuning the search.
 
