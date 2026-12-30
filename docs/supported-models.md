@@ -217,7 +217,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
-| [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
+| [ViTPose Base Simple](#vitpose-base-simple), [ViTPose++ Small](#vitpose-small) | `vitpose` |
 | [SAM ViT-B](#sam-vit-b) | `sam` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
@@ -1736,7 +1736,44 @@ device and dtype. Read `model(**inputs).heatmaps` in box order, with shape
 For GPTQ or plain AWQ, provide calibration rows with one prepared crop
 `[1, 3, 256, 192]` per row. The 72 encoder projections are eligible for packing.
 The padded patch convolution and the simple heatmap decoder remain dense.
-The port covers single-expert inference without flip augmentation.
+This checkpoint uses a single expert without flip augmentation.
+
+### ViTPose++ Small
+
+[ViTPose++ Small](https://huggingface.co/usyd-community/vitpose-plus-small/tree/0c30b6534bb621af0162b481176742577264e36e)
+uses the same person boxes and crop processor as ViTPose Base Simple.
+Load with `model = GPTQModel.load("usyd-community/vitpose-plus-small")`.
+Supply one integer `dataset_index` per crop in both inference and calibration.
+For COCO, use `dataset_index = torch.zeros(len(pixel_values), dtype=torch.long, device=pixel_values.device)`.
+Read `model(pixel_values=pixel_values, dataset_index=dataset_index).heatmaps`
+in box order with shape `[persons, 17, 64, 48]`.
+
+Each encoder layer routes crops to one of six dataset experts (IDs 0 through 5).
+GPTQ and plain AWQ can pack the 72 shared attention and MLP projections.
+The dataset experts stay dense so calibration can cover a subset of IDs.
+The patch convolution and transposed convolution heatmap decoder also stay dense.
+
+| Operation | Base Simple | ViTPose++ Small |
+| --- | --- | --- |
+| Backbone | One shared MLP | Shared MLP plus a dataset-specific projection |
+| Crop routing | No ID required | One integer ID per crop |
+| Decoder | Bilinear interpolation | Two transposed convolutions |
+
+```mermaid
+flowchart TD
+    A[VitPoseForPoseEstimation] --> B{Six experts?}
+    B -->|No| C[Base Simple]
+    B -->|Yes| D{Valid dataset_index?}
+    D -->|No| E[ValueError]
+    D -->|Yes| F[PoseExpertLayer]
+    F --> G["mlp.down"]
+    F --> H["mlp.experts selected by dataset_index"]
+    G --> J[Concatenate and add residual]
+    H --> J
+    J --> K[PoseClassicHead after the last layer]
+    C --> L[Heatmaps]
+    K --> L
+```
 
 ### SAM ViT-B
 

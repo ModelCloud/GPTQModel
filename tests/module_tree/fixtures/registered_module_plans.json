@@ -1840,7 +1840,8 @@
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
-        ["mlp.down"]
+        ["mlp.down"],
+        ["mlp.experts.0:!", "mlp.experts.1:!", "mlp.experts.2:!", "mlp.experts.3:!", "mlp.experts.4:!", "mlp.experts.5:!"]
       ]
     },
     "DPTQModel/gptq": {
