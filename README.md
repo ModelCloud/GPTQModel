@@ -239,13 +239,13 @@ SqueezeLLM solver and Fisher calibration stream weight, Fisher, code and residua
 
 QQQ quantization reuses its working FP32 plane for the quantized output and SINQ bounds its Sinkhorn std, codebook and A-SINQ candidate scratch without changing outputs; see [QQQ and SINQ quantization scratch](docs/kernel-scratch-lifecycle.md#qqq-and-sinq-quantization-scratch).
 
-AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, bounds solver FP64 and greedy-search planes, and writes bounded decode tiles into one output; see [AQLM quantization scratch](docs/kernel-scratch-lifecycle.md#aqlm-quantization-scratch).
+AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, bounds solver FP64 and greedy-search planes, and writes bounded decode tiles into one output; inference decode keeps the stored codebook dtype on accelerators, releases each selected plane, and stages large forward outputs in two-tile batches; see [AQLM quantization scratch](docs/kernel-scratch-lifecycle.md#aqlm-quantization-scratch) and [AQLM and GPTVQ inference scratch](docs/kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch).
 
 RPTQ packs and unpacks codes, decodes linear weight tiles, fake-quantizes owned activation planes, and stages solver permutation, decode and FP64 scoring in bounded row chunks; see [RPTQ scratch lifecycle](docs/kernel-scratch-lifecycle.md#rptq-scratch-lifecycle).
 
 TesseraQ quantization broadcasts per-group scale and zero metadata over bounded group chunks, recomputes backward chunks from saved tensor references, uses CPU order statistics for hardening, and backpropagates processor training one sampled batch at a time; see [TesseraQ quantization scratch](docs/kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
 
-GPTVQ quantization reuses an owned Hessian, stores 4-bit indices as `uint8`, chunks selection, packing, decode and FP64 loss scratch, and keeps `GPTVQLinear` forward tiles on the direct decode path; see [GPTVQ quantization scratch](docs/kernel-scratch-lifecycle.md#gptvq-quantization-scratch).
+GPTVQ quantization reuses an owned Hessian, stores 4-bit indices as `uint8`, chunks selection, packing, decode and FP64 loss scratch; `GPTVQLinear` forward tiles share the bounded chunked decode path with separate index/value budgets and no second contiguous copy; see [GPTVQ quantization scratch](docs/kernel-scratch-lifecycle.md#gptvq-quantization-scratch) and [AQLM and GPTVQ inference scratch](docs/kernel-scratch-lifecycle.md#aqlm-and-gptvq-inference-scratch).
 
 GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; ResComp keeps its pre-quantization snapshot in the module dtype for FP16/BF16 modules and promotes it exactly at the per-column use site; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch) and [ResComp original-weight snapshot](docs/kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot).
 
