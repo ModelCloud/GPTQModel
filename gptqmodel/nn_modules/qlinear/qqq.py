@@ -77,7 +77,12 @@ def _compiled_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 @_compiled_quant.register_fake
 def _compiled_quant_fake(x):
-    return torch.empty_like(x, dtype=torch.int8), x.new_empty((*x.shape[:-1], 1), dtype=torch.float32)
+    # The real op always returns contiguous INT8 codes, even for a strided
+    # input, so the fake must not preserve the input's strides.
+    return (
+        x.new_empty(x.shape, dtype=torch.int8),
+        x.new_empty((*x.shape[:-1], 1), dtype=torch.float32),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -886,18 +891,17 @@ class QQQLinear(GroupedQuantLinear):
 
     # activation int8 quantization
     def dynamic_quant(self, x: torch.Tensor):
-        if (x.device.type == "cuda" and x.is_contiguous() and 0 < x.shape[-1] <= 32768
+        if (x.device.type == "cuda" and x.ndim and 0 < x.shape[-1] <= 32768
                 and x.dtype in QQQ_ACTIVATION_DTYPES):
             if dynamo_is_compiling():
                 return _compiled_quant(x)
             quantizer = _qqq_gpu_quantizer()
             if quantizer is not None:
                 return quantizer(x)
-        # The element-wise fallback preserves the input's memory format, so a
-        # column-strided activation (``x.t()`` of a ``[K, M]`` buffer) comes back
-        # column-major. ``qqq_gemm`` reads the operand row-major with no stride
-        # argument, so hand it a packed INT8 buffer (#4740). The copy is int8,
-        # i.e. a quarter of the fp16 operand it replaces.
+        # The native kernel reads 1-D/2-D strided views directly and always
+        # returns contiguous INT8 codes.  When it is unavailable, the portable
+        # helper also returns a packed contiguous buffer, because ``qqq_gemm``
+        # reads the operand row-major with no stride argument (#4740).
         #
         # GSQ calibration calls the same helper, so the Hessian and cross moment
         # describe the codes and FP32 scale this path produces rather than a

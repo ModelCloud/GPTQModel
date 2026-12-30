@@ -100,6 +100,27 @@ def _devices():
     return ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
+def _peak_bytes(fn, x, device):
+    with torch.inference_mode():
+        fn(x)
+        if device == "cuda":
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
+            baseline = torch.cuda.memory_allocated()
+            out = fn(x)
+            torch.cuda.synchronize()
+            peak = torch.cuda.max_memory_allocated() - baseline
+            del out
+        else:
+            probe = _LiveBytesProbe(ignore=(x,))
+            with probe:
+                out = fn(x)
+            peak = probe.peak
+            del out
+    return peak
+
+
 @pytest.mark.parametrize("device", _devices())
 def test_qqq_activation_fallback_bounds_fp32_scratch(device):
     """A 4096x4096 BF16 prefill must not pin a full FP32 activation plane."""
@@ -132,6 +153,35 @@ def test_qqq_activation_fallback_bounds_fp32_scratch(device):
 
 
 @pytest.mark.parametrize("device", _devices())
+def test_qqq_activation_direct_work_plane_bounds_scratch(device):
+    """The direct path reuses one FP32 work plane instead of full-size temporaries."""
+
+    # 1024 x 4096 is exactly the 4M-element direct-path boundary.
+    rows, width = 1024, 4096
+    x = torch.randn(rows, width, dtype=torch.bfloat16, device=device)
+    with torch.inference_mode():
+        peak = _peak_bytes(qqq_activation_quantize, x, device)
+
+    # The pre-fix direct expression peaked at 48 MiB on both CPU and CUDA.
+    assert peak < 32 * MIB, f"peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_qqq_activation_noncontiguous_leading_shape_bounds_scratch(device):
+    """A large strided N-D activation must not pin full FP32 planes."""
+
+    base = torch.randn(1025, 2, 4096, dtype=torch.bfloat16, device=device)
+    x = base.permute(1, 0, 2)  # [2, 1025, 4096], non-contiguous, 8.4M elements
+    with torch.inference_mode():
+        peak = _peak_bytes(qqq_activation_quantize, x, device)
+
+    # The pre-fix direct path held several full 33.6 MiB FP32 planes (96 MiB
+    # peak).  The bounded path copies the input dtype once and uses one
+    # 16 MiB FP32 chunk plus the INT8 output (~40 MiB).
+    assert peak < 64 * MIB, f"peak {peak / MIB:.1f} MiB"
+
+
+@pytest.mark.parametrize("device", _devices())
 @pytest.mark.parametrize(
     "dtype", [torch.float16, torch.bfloat16, torch.float32]
 )
@@ -149,6 +199,26 @@ def test_qqq_activation_chunked_matches_full_plane_oracle(device, dtype):
     assert torch.equal(x, before), "input activation was mutated"
     assert codes.dtype is torch.int8 and codes.is_contiguous()
     assert scale.dtype is torch.float32 and scale.shape == (1025, 1)
+    assert _bit_equal(codes, expected_codes)
+    assert _bit_equal(scale, expected_scale)
+
+
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize(
+    "dtype", [torch.float16, torch.bfloat16, torch.float32]
+)
+def test_qqq_activation_small_noncontiguous_matches_full_plane_oracle(device, dtype):
+    # 2 x 513 x 2048 = 2.1M elements, inside the direct path.
+    base = torch.randn(513, 2, 2048, dtype=dtype, device=device)
+    x = base.permute(1, 0, 2)
+    assert not x.is_contiguous()
+    expected_codes, expected_scale = _full_plane_oracle(x)
+    before = x.clone()
+
+    codes, scale = qqq_activation_quantize(x)
+
+    assert torch.equal(x, before), "input activation was mutated"
+    assert codes.dtype is torch.int8 and codes.is_contiguous()
     assert _bit_equal(codes, expected_codes)
     assert _bit_equal(scale, expected_scale)
 

@@ -844,13 +844,14 @@ clamping.  A 4096 x 4096 BF16 prefill therefore held 192 MiB of scratch on both
 CPU and the non-contiguous CUDA fallback.
 
 The deployed grid is row-local.  Activations whose FP32 plane would exceed
-4,194,304 elements (16 MiB) are now processed in row chunks of that size: each
-chunk is widened into a fresh FP32 buffer, normalized in place, and copied into
-the preallocated INT8 output; the chunk is released before the next one.
-Smaller activations keep the direct expression so their allocation profile and
-latency are unchanged.  The threshold is independent of the caller's dtype or
-device, and the output codes and scales are bitwise equal to the full-plane
-formula.
+4,194,304 elements (16 MiB) are processed in row chunks of that size: one
+reusable FP32 work plane is filled from the next row slice, normalized in
+place, and copied into the preallocated INT8 output.  Smaller activations use
+the same single work plane for the whole activation, and larger
+non-contiguous N-D activations first take one input-dtype contiguous copy so
+the FP32 plane stays bounded.  The threshold is independent of the caller's
+dtype or device, and the output codes and scales are bitwise equal to the
+full-plane formula.
 
 ```mermaid
 flowchart TD
@@ -864,10 +865,10 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    subgraph NEW["After: row-chunked FP32 scratch"]
+    subgraph NEW["After: one bounded FP32 work plane"]
         F["activation x"] --> G["slice next row chunk"]
-        G --> H["chunk.to(float32, copy=True)"]
-        H --> I["per-row amax and scale"]
+        G --> H["copy chunk into reusable FP32 plane"]
+        H --> I["per-row max magnitude without abs plane"]
         I --> J["div_, round_, clamp_ in place"]
         J --> K["copy codes and scale into outputs"]
         K --> L{"more rows?"}
@@ -884,22 +885,110 @@ of 20 calls after warmup.
 
 | Device | Shape (rows x width) | Dtype | Peak before (MiB) | Peak after (MiB) | Saved (MiB) | Median before (ms) | Median after (ms) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| CUDA | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 0.774 | 0.378 |
-| CUDA | 8192 x 4096 | BF16 | 384.03 | 64.04 | 319.99 | 1.688 | 0.735 |
-| CPU | 4096 x 4096 | BF16 | 192.02 | 48.02 | 144.00 | 55.641 | 14.339 |
+| CUDA | 4096 x 4096 | BF16 | 192.02 | 32.04 | 159.98 | 0.774 | 0.326 |
+| CUDA | 8192 x 4096 | BF16 | 384.03 | 48.05 | 335.98 | 1.688 | 0.645 |
+| CPU | 4096 x 4096 | BF16 | 192.02 | 32.04 | 159.98 | 55.641 | 4.603 |
 
 The module-level non-contiguous prefill path (`QQQTorchLinear`, 8192 x 4096
-BF16, `out_features=128`) likewise dropped from 384.03 MiB to 96.04 MiB peak
-delta and from 1.875 ms to 1.313 ms median in the same environment; the extra
-32 MiB is the preallocated INT8 activation operand consumed by the fused GEMM.
-At 4096 rows the same layer dropped from 224.02 MiB to 80.02 MiB and from
-0.900 ms to 0.675 ms.
-The small 512 x 4096 BF16 fallback (`out_features=14336`) stays at 32.00 MiB
-and 0.858 ms versus 32.00 MiB and 0.871 ms before.  The helper was also faster
-at every measured size (for example 14.339 ms vs 55.641 ms on CPU).
+BF16, `out_features=128`) routes its strided 2-D input to the native quantizer
+(see below).  Its peak delta fell from 384.03 MiB before the portable chunking
+round, and 96.04 MiB after it, to 34.03 MiB; median latency fell from 1.875 ms
+to 0.619 ms.  At 4096 rows the same layer went from 224.02 MiB / 0.900 ms to
+17.02 MiB / 0.324 ms.
+The small 512 x 4096 BF16 fallback (`out_features=14336`) stays at 16.00 MiB
+and 0.778 ms versus 16.00 MiB and 0.779 ms before.  The helper was also faster
+at every measured size (for example 4.603 ms vs 55.641 ms on CPU).
 `tests/test_qqq_activation_scratch.py` pins the bounded CPU and CUDA peaks,
 bitwise equality with the full-plane formula, non-mutation of a FP32 input and
 empty-row/zero-width handling.
+
+## QQQ native activation quantization scratch
+
+`qqq_cuda.dynamic_quant` used to call `x.contiguous()` before launching
+`cutlass_qqq_quantize`.  Any strided 2-D activation view therefore allocated an
+input-sized copy beside the INT8 codes: 24 MiB for a 2048 x 4096 BF16 padded
+row view (16 MiB copy plus 8 MiB codes), or 40 MiB for FP32.  The kernel now
+reads the caller's row and column strides for 1-D and 2-D views and writes
+contiguous INT8 codes; only higher-rank non-contiguous views take one
+input-dtype copy.  `QQQLinear.dynamic_quant` routes supported strided CUDA
+views to this native path, and the compiled custom-op fake advertises the
+contiguous codes the real op returns.
+
+`w4a_cuda.fp8_pack` is the other consumer of `activation.cu`; it launches the
+shared kernel with contiguous row strides (`row_stride = width`, `col_stride =
+1`), so the W4A path keeps its existing layout while the source stays shared.
+
+The portable `qqq_activation_quantize` fallback is also bounded on non-contiguous
+N-D inputs: after the chunking change above it takes one input-dtype contiguous
+copy instead of materializing several full-size FP32 planes.  The row maximum
+uses `vector_norm(..., inf)` on CUDA and two native reductions elsewhere; both
+forms are bitwise equal to `abs().amax()` without allocating an absolute-value
+plane.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full input copy and full FP32 planes"]
+        A["strided 2-D input"] --> B["x.contiguous()<br/>input-sized copy"]
+        B --> C["cutlass_qqq_quantize<br/>contiguous rows"]
+        C --> D["contiguous INT8 codes + scales"]
+        E["non-contiguous N-D input"] --> F["x.float()<br/>full FP32 plane"]
+        F --> G["wide.abs() + amax<br/>full FP32 temporary"]
+        G --> H["divide, round, clamp<br/>more full FP32 planes"]
+        H --> I["INT8 codes + FP32 scales"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: direct strides and one bounded work plane"]
+        A["strided 1-D or 2-D input"] --> B{"rows have uniform stride?"}
+        B -- "Yes: 1-D or 2-D" --> C["cutlass_qqq_quantize reads<br/>row_stride and col_stride"]
+        B -- "No: higher-rank view" --> D["one input-dtype contiguous copy"]
+        D --> E["cutlass_qqq_quantize reads contiguous rows"]
+        C --> F["contiguous INT8 codes + FP32 scales"]
+        E --> F
+        G["portable input x"] --> H{"rows x width <= 4M?"}
+        H -- Yes --> I["one contiguous FP32 work plane"]
+        H -- No --> J{"ND and non-contiguous?"}
+        J -- Yes --> K["one input-dtype contiguous copy"]
+        J -- No --> L["row view of x"]
+        K --> M["reusable 16 MiB FP32 work chunk"]
+        L --> M
+        M --> N["per-row max, divide, round, clamp in place"]
+        I --> N
+        N --> O["INT8 codes + FP32 scales"]
+    end
+```
+
+Measured with `scripts/bench_qqq_native_activation_scratch.py` on an idle RTX
+4090 (SM89, torch 2.15.0+cu132) and the host CPU with 8 threads.  CUDA peaks are
+`torch.cuda.max_memory_allocated` deltas around one call; CPU peaks are
+`TorchDispatchMode` live-storage maxima.  Latency is the median of 60 GPU calls
+(CUDA events) or 20 CPU calls after five warmups, BF16 input.  Native scenarios
+use `qqq_cuda.dynamic_quant`; portable scenarios use
+`qqq_activation_quantize`.
+
+| Path | Shape | Layout | Device | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| native decode M=1 | 1 x 4096 | contiguous | CUDA | 0.00 | 0.00 | 0.017 | 0.018 |
+| native decode M=16 | 16 x 4096 | contiguous | CUDA | 0.06 | 0.06 | 0.017 | 0.018 |
+| native prefill M=512 | 512 x 4096 | contiguous | CUDA | 2.00 | 2.00 | 0.017 | 0.018 |
+| native prefill M=2048 | 2048 x 4096 | contiguous | CUDA | 8.01 | 8.01 | 0.020 | 0.022 |
+| native padded rows | 2048 x 4096 | row stride | CUDA | 24.01 | 8.01 | 0.028 | 0.022 |
+| native column stride | 2048 x 4096 | column stride | CUDA | 24.01 | 8.01 | 0.027 | 0.026 |
+| portable direct | 1024 x 4096 | contiguous | CUDA | 48.00 | 20.01 | 0.096 | 0.092 |
+| portable prefill | 4096 x 4096 | contiguous | CUDA | 48.02 | 32.04 | 0.366 | 0.324 |
+| portable strided N-D | 2 x 2048 x 4096 | permuted | CUDA | 192.02 | 64.04 | 0.812 | 0.379 |
+| portable direct | 1024 x 4096 | contiguous | CPU | 48.00 | 20.01 | 8.406 | 0.284 |
+| portable prefill | 4096 x 4096 | contiguous | CPU | 48.02 | 32.04 | 12.431 | 4.337 |
+| portable strided N-D | 2 x 2048 x 4096 | permuted | CPU | 192.02 | 64.04 | 53.907 | 11.191 |
+
+The 2048 x 4096 padded-row and column-stride peaks drop from the 16 MiB input
+copy plus 8 MiB codes to the 8 MiB codes alone; contiguous layouts were already
+output-only and keep their peaks.  The portable N-D path removes two full-size
+FP32 planes and keeps the same bitwise codes and scales.  The regression tests
+are [`tests/kernels/test_qqq_native_activation_scratch.py`](../tests/kernels/test_qqq_native_activation_scratch.py)
+and the added cases in [`tests/test_qqq_activation_scratch.py`](../tests/test_qqq_activation_scratch.py).
 
 ## QQQ Torch fallback weight plane
 

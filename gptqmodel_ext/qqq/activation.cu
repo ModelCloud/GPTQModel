@@ -24,8 +24,11 @@ __device__ float read_value(Scalar x) {
 #endif
 
 extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
-    const Scalar* x, signed char* codes, float* scales, int width) {
-    long long base = (long long)blockIdx.x * width;
+    const Scalar* x, signed char* codes, float* scales, int width,
+    long long row_stride, long long col_stride) {
+    // Input may be a strided view; output codes are always row-major contiguous.
+    long long in_base = (long long)blockIdx.x * row_stride;
+    long long out_base = (long long)blockIdx.x * width;
     int lane = threadIdx.x % 32;
     int warp = threadIdx.x / 32;
     unsigned peak = 0;
@@ -37,7 +40,13 @@ extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
     for (int i = 0; i < ITEMS; i += VEC) {
         int col = threadIdx.x * VEC + i * THREADS;
         Input input = {};
-        if (col < width) input = *(const Input*)(x + base + col);
+        if (col < width) {
+#if VEC == 1
+            input.v[0] = x[in_base + (long long)col * col_stride];
+#else
+            input = *(const Input*)(x + in_base + col);
+#endif
+        }
         #pragma unroll
         for (int j = 0; j < VEC; ++j) {
             values[i + j] = read_value(input.v[j]);
@@ -80,7 +89,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) cutlass_qqq_quantize(
                 result.v[j] = __float2int_rn(fminf(127.f, fmaxf(-128.f, value)));
             }
 #endif
-            *(Output*)(codes + base + col) = result;
+            *(Output*)(codes + out_base + col) = result;
         }
     }
 }
