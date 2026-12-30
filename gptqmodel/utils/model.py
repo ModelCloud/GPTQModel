@@ -33,6 +33,7 @@ from torch.nn.modules.conv import _ConvNd
 
 from gptqmodel_torch.layout import is_transformers_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
+from gptqmodel_torch.projection_bias import ProjectionBias
 
 from ..adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
 from ..exllamav3.trellis import EXL3_CODEBOOK_MARKERS
@@ -942,7 +943,8 @@ def create_quant_module(
     else:
         raise NotImplementedError(f"Unsupported module {submodule}")
 
-    bias = submodule.bias is not None if hasattr(submodule, "bias") else False
+    projection_bias = ProjectionBias.resolve(submodule)
+    bias = projection_bias is ProjectionBias.REQUIRED
 
     if resolved_module_config is not None and resolved_module_config.module_name != name:
         raise ValueError("resolved module config does not match quantized module name")
@@ -1026,6 +1028,7 @@ def create_quant_module(
         bias_dtype=bias_dtype,
         **tmp_init_kwargs,
     )
+    new_layer.projection_bias = projection_bias
     new_layer.device = ori_layer_device
     if format == FORMAT.VPTQ:
         # Conv1D stores [in, out] in a dense checkpoint. Keep that layout
