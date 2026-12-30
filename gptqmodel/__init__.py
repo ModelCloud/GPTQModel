@@ -523,6 +523,7 @@ from .quantization import (
     NormType,
     NVFP4Config,
     OmniQuantConfig,
+    OSAQConfig,
     OstQuantConfig,
     OWQConfig,
     ParoConfig,

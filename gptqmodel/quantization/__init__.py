@@ -38,6 +38,7 @@ from .config import (
                      GPTVQConfig,
                      EBSSConfig,
                      DRQConfig,
+                     OSAQConfig,
                      EXL3Config,
                      FeedConfig,
                      Fallback,

@@ -63,6 +63,7 @@ from .gar import (
 from .gsq_scalar import gsq_enabled_for, refine_gptq_scalar
 from .magr import magr_preprocess, resolve_magr_alpha
 from .npu_linalg import npu_inverse_cholesky_factor
+from .osaq import osaq_preprocess
 from .quantizer import (
     HF_OPTIMUM,
     SCALE_STORAGE_FLOOR,
@@ -1457,6 +1458,7 @@ class GPTQ:
         drq_cfg = getattr(self.qcfg, "drq", None)
         self._drq_capture: Optional[DRQCapture] = None
         self.drq_diagnostics: Optional[Dict[str, Any]] = None
+        self.osaq_diagnostics: Optional[Dict[str, Any]] = None
         if (
             drq_cfg is not None
             and not isinstance(self.module, nn.Embedding)
@@ -1657,6 +1659,78 @@ class GPTQ:
             work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
             device=cfg.device,
         )
+
+    def _osaq_preprocess_weight(self, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        """Preprocess the working weight with OSAQ, or return None without energy."""
+
+        cfg = getattr(self.qcfg, "osaq", None)
+        if cfg is None:
+            return None
+        self._validate_osaq_order()
+        if self.H is None or not bool(torch.count_nonzero(self.H)):
+            log.warn(
+                "OSAQ: Module `%s` -> Hessian has no calibration energy; skipping OSAQ preprocessing.",
+                self.name,
+            )
+            self._record_osaq_skipped()
+            return None
+        result = osaq_preprocess(
+            weight,
+            self.H,
+            gamma=cfg.gamma,
+            temperature=cfg.temperature,
+            mu1=cfg.mu1,
+            mu2=cfg.mu2,
+            work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
+            device=cfg.device,
+            hessian_scale=0.5,
+            return_aux=False,
+        )
+        self.osaq_diagnostics = {
+            "k": int(result.k),
+            "total_energy": float(result.total_energy),
+            "selected_energy": float(result.selected_energy),
+            "energy_fraction": float(result.energy_fraction),
+            "max_residual": float(result.max_residual),
+            "skipped": bool(result.skipped),
+        }
+        if result.skipped:
+            log.warn(
+                "OSAQ: Module `%s` -> spectrum has no usable energy; skipping OSAQ preprocessing.",
+                self.name,
+            )
+            del result
+            return None
+        corrected = result.weight
+        del result
+        return corrected
+
+    def _validate_osaq_order(self) -> None:
+        """OSAQ requires the natural column order and non-static groups."""
+
+        if getattr(self.qcfg, "osaq", None) is None:
+            return
+        if (
+            getattr(self.qcfg, "desc_act", False)
+            or getattr(self.qcfg, "act_group_aware", False)
+            or getattr(self.qcfg, "static_groups", False)
+        ):
+            raise ValueError(
+                "GPTQ: `osaq` requires natural column order (`desc_act=False`, "
+                "`act_group_aware=False`) and `static_groups=False`."
+            )
+
+    def _record_osaq_skipped(self) -> None:
+        """Record OSAQ diagnostics when preprocessing has no usable Hessian."""
+
+        self.osaq_diagnostics = {
+            "k": 0,
+            "total_energy": 0.0,
+            "selected_energy": 0.0,
+            "energy_fraction": 0.0,
+            "max_residual": 0.0,
+            "skipped": True,
+        }
 
     def prepare_block_grid(
         self,
@@ -4258,6 +4332,11 @@ class GPTQ:
             self,
             blocksize=128,
     ):
+        osaq_cfg = getattr(self.qcfg, "osaq", None)
+        if osaq_cfg is not None:
+            self._validate_osaq_order()
+            if isinstance(self.module, nn.Embedding):
+                raise ValueError("GPTQ: `osaq` does not support embedding quantization.")
         if isinstance(self.module, nn.Embedding):
             return self._quantize_embedding(blocksize=blocksize)
 
@@ -4327,19 +4406,44 @@ class GPTQ:
                 else None
             )
             preprocessed_weight = None
-            if magr_cfg is not None and magr_cfg.alpha != 0.0 and not zero_samples:
-                # MagR needs the full calibrated Hessian before the fallback
-                # grid fit; the ordinary fallback path drops the partials to
-                # save memory, so finalize first when preprocessing is active.
+            need_magr = (
+                magr_cfg is not None
+                and magr_cfg.alpha != 0.0
+                and not zero_samples
+            )
+            need_astro = (
+                astro_cfg is not None
+                and astro_cfg.beta != 0.0
+                and not zero_samples
+            )
+            need_osaq = osaq_cfg is not None and not zero_samples
+            if need_magr or need_astro or need_osaq:
+                # Preprocessors read the full calibrated Hessian before the
+                # fallback grid fit; the ordinary fallback path drops the
+                # partials to save memory, so finalize first when active.
                 self.finalize_hessian(target_device=fallback_device)
                 self._release_deferred_hessian_sources()
-                preprocessed_weight = self._magr_preprocess_weight(self.clone_module(device=self.H.device))
-            elif astro_cfg is not None and astro_cfg.beta != 0.0 and not zero_samples:
-                # Astro likewise needs the full calibrated Hessian before the
-                # fallback grid fit and the ordinary fallback drops partials.
-                self.finalize_hessian(target_device=fallback_device)
-                self._release_deferred_hessian_sources()
-                preprocessed_weight = self._astro_preprocess_weight(self.clone_module(device=self.H.device))
+                source_weight = self.clone_module(device=self.H.device)
+                if need_magr:
+                    preprocessed_weight = self._magr_preprocess_weight(source_weight)
+                elif need_astro:
+                    preprocessed_weight = self._astro_preprocess_weight(source_weight)
+                if need_osaq:
+                    osaq_source = (
+                        source_weight if preprocessed_weight is None else preprocessed_weight
+                    )
+                    osaq_weight = self._osaq_preprocess_weight(osaq_source)
+                    if osaq_weight is not None:
+                        if (
+                            preprocessed_weight is not None
+                            and preprocessed_weight is not source_weight
+                        ):
+                            del preprocessed_weight
+                        preprocessed_weight = osaq_weight
+                    del osaq_weight
+                del source_weight
+            elif osaq_cfg is not None and zero_samples:
+                self._record_osaq_skipped()
             with self.lock:
                 self._device_hessian_partials.clear()
                 self._device_hessian_partial_ready.clear()
@@ -4407,6 +4511,21 @@ class GPTQ:
                 weight_from_module = weight_from_module and astro_weight is W
                 W = astro_weight
             del astro_weight
+            if use_rtn:
+                return self._fallback_quantize(
+                    FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
+                )
+
+        if osaq_cfg is not None:
+            osaq_weight = self._osaq_preprocess_weight(W)
+            # A zero spectrum cannot be corrected, and the RTN solver must not
+            # invert the Hessian at all.
+            use_rtn = osaq_weight is None or osaq_cfg.solver == "rtn"
+            if osaq_weight is not None:
+                # A CPU block retry must start from the preprocessed weight.
+                weight_from_module = False
+                W = osaq_weight
+            del osaq_weight
             if use_rtn:
                 return self._fallback_quantize(
                     FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
@@ -4572,12 +4691,29 @@ class GPTQ:
         static_group_of_column = _static_group_of_column(static_group_perm, self.qcfg.group_size)
 
         if use_hessian:
+            osaq_damp_override = (
+                0.01
+                if osaq_cfg is not None
+                and osaq_cfg.solver == "gptq"
+                and not self.qcfg.mock_quantization
+                else None
+            )
+            inverse_kwargs = (
+                {"damp_percent_override": osaq_damp_override}
+                if osaq_damp_override is not None
+                else {}
+            )
             try:
                 ordering = "desc_act" if self.qcfg.desc_act else (
                     "act_group_aware" if self.qcfg.act_group_aware else "natural"
                 )
                 cache = self._shared_hessian_cache
-                if cache is None or self._shared_hessian_cache_disabled:
+                if osaq_damp_override is not None:
+                    # OSAQ uses its own fixed compensation damping, so a
+                    # shared factor computed with qcfg.damp_percent is invalid.
+                    self._disable_shared_hessian_cache()
+                    Hinv, damp = self.hessian_inverse(self.H, **inverse_kwargs)
+                elif cache is None or self._shared_hessian_cache_disabled:
                     Hinv, damp = self.hessian_inverse(self.H)
                 else:
                     def _compute_shared_inverse():
@@ -4609,7 +4745,7 @@ class GPTQ:
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
                 self._disable_shared_hessian_cache()
-                Hinv, damp = self.hessian_inverse(self.H)
+                Hinv, damp = self.hessian_inverse(self.H, **inverse_kwargs)
         else:
             Hinv, damp = None, 0.0
 

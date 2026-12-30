@@ -330,6 +330,21 @@ A module can retain its original codes. Check [compatible formats and
 settings](drq.md#supported-scope) before adding other options. DRQ requires
 calibration and cannot be combined with GSQ or activation ordering.
 
+### Preprocess outliers with OSAQ
+
+OSAQ is an opt-in preprocessing stage for calibrated GPTQ or AWQ. It adds a
+low-curvature correction to a working copy of each linear weight before the
+selected solver chooses codes, then keeps the existing checkpoint format and
+kernels. Enable it with
+`GPTQConfig(bits=4, group_size=128, desc_act=False, act_group_aware=False, osaq=True)`
+or `AWQConfig(bits=4, group_size=128, osaq=True)`. The GPTQ path also accepts
+`OSAQConfig(solver="rtn")` for a Hessian-free grid fit after the correction.
+
+OSAQ requires calibration activations and cannot be combined with other solver
+refinements, GSQ, MoEQuant calibration, mock quantization, W4A activation
+streams, or activation ordering. See [OSAQ](osaq.md) for the objective,
+compatibility rules and stored-byte behavior.
+
 ### RTN W4A16 without calibration
 
 ```python

@@ -183,6 +183,7 @@ META_FIELD_JOINTQ_ENABLED = "jointq"
 META_FIELD_MAGR_ENABLED = "magr"
 META_FIELD_ASTRO_ENABLED = "astro"
 META_FIELD_QRONOS_ENABLED = "qronos"
+META_FIELD_OSAQ_ENABLED = "osaq"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
 # and kept its coefficient/device in these sibling keys. 5.x replaced the
@@ -3717,6 +3718,106 @@ class AstroConfig:
 
 
 @dataclass
+class OSAQConfig:
+    r"""Configuration for OSAQ outlier self-absorption preprocessing.
+
+    OSAQ (arXiv:2605.04738v2) applies an additive correction in the
+    lowest-curvature eigenspace of the calibration Hessian before the
+    configured GPTQ/RTN solver runs.  It keeps the base checkpoint layout and
+    is recorded under ``meta.osaq``.
+    """
+
+    gamma: float = 1e-4
+    temperature: float = 0.1
+    mu1: float = 1e-3
+    mu2: float = 1e-3
+    dtype: str = "float64"
+    device: Union[str, torch.device] = field(default="auto")
+    solver: str = "gptq"
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.osaq`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "gamma": self.gamma,
+            "temperature": self.temperature,
+            "mu1": self.mu1,
+            "mu2": self.mu2,
+            "dtype": self.dtype,
+            "device": device if isinstance(device, str) else str(device),
+            "solver": self.solver,
+        }
+
+    def __post_init__(self):
+        self.gamma = _validate_finite_float(
+            "OSAQConfig", "gamma", self.gamma, minimum=0.0
+        )
+        if not 0.0 < self.gamma < 1.0:
+            raise ValueError(
+                f"OSAQConfig: `gamma` must be in (0, 1), got {self.gamma!r}."
+            )
+        self.temperature = _validate_finite_float(
+            "OSAQConfig", "temperature", self.temperature, minimum=0.0
+        )
+        if self.temperature <= 0.0:
+            raise ValueError(
+                "OSAQConfig: `temperature` must be greater than 0, got "
+                f"{self.temperature!r}."
+            )
+        self.mu1 = _validate_finite_float(
+            "OSAQConfig", "mu1", self.mu1, minimum=0.0
+        )
+        if self.mu1 <= 0.0:
+            raise ValueError(
+                f"OSAQConfig: `mu1` must be greater than 0, got {self.mu1!r}."
+            )
+        self.mu2 = _validate_finite_float(
+            "OSAQConfig", "mu2", self.mu2, minimum=0.0
+        )
+        if self.mu2 <= 0.0:
+            raise ValueError(
+                f"OSAQConfig: `mu2` must be greater than 0, got {self.mu2!r}."
+            )
+        if self.dtype not in ("float32", "float64"):
+            raise ValueError(
+                "OSAQConfig: `dtype` must be `float32` or `float64`, got "
+                f"{self.dtype!r}."
+            )
+        if self.solver not in ("gptq", "rtn"):
+            raise ValueError(
+                "OSAQConfig: `solver` must be `gptq` or `rtn`, got "
+                f"{self.solver!r}."
+            )
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError(
+                    "OSAQConfig: `device` must be a non-empty string or torch.device."
+                )
+        elif not isinstance(self.device, torch.device):
+            raise ValueError(
+                "OSAQConfig: `device` must be a string or torch.device."
+            )
+
+
+def _normalize_osaq(
+    osaq: Optional[Union[OSAQConfig, Dict[str, Any], bool]],
+) -> Optional[OSAQConfig]:
+    """Normalize the nested ``osaq`` option."""
+
+    if osaq is None:
+        return None
+    if isinstance(osaq, bool):
+        return OSAQConfig() if osaq else None
+    if isinstance(osaq, dict):
+        return OSAQConfig(**osaq)
+    if not isinstance(osaq, OSAQConfig):
+        raise ValueError("QuantizeConfig: `osaq` must be an OSAQConfig, dict, boolean, or None.")
+    osaq.__post_init__()
+    return osaq
+
+
+@dataclass
 class DRQConfig:
     r"""Configuration for distributionally robust code refinement.
 
@@ -6210,6 +6311,8 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     act_group_aware = resolved_cfg.get("act_group_aware", None)
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
+        if hasattr(config, "_act_group_aware_explicit"):
+            config._act_group_aware_explicit = True
     activation_bits = resolved_cfg.get("activation_bits", None)
     if activation_bits is not None and hasattr(config, "activation_bits"):
         config.activation_bits = activation_bits
@@ -6288,6 +6391,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
+        "osaq": _normalize_osaq,
         "gptaq": _normalize_gptaq,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
@@ -6303,7 +6407,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr", "astro", "qronos", "drq"):
+            if canonical in ("gsq", "jointq", "magr", "astro", "qronos", "drq", "osaq"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -6328,6 +6432,8 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         if normalizer is not None:
             setattr(config, canonical, normalizer(value))
             continue
+        if canonical == "act_group_aware":
+            config._act_group_aware_explicit = True
         setattr(config, canonical, value)
 
 
@@ -7023,6 +7129,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "astro": _normalize_astro,
+        "osaq": _normalize_osaq,
         "qronos": _normalize_qronos,
         "drq": _normalize_drq,
         "rescomp": _normalize_rescomp,
@@ -7583,6 +7690,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "jointq",
     "magr",
     "astro",
+    "osaq",
     "qronos",
     "drq",
     "moequant",
@@ -8998,6 +9106,18 @@ _UNAPPLIED_OPTION_RULES = (
     ),
 )
 
+_UNAPPLIED_OPTION_RULES = _UNAPPLIED_OPTION_RULES + tuple(
+    (
+        method,
+        "osaq",
+        lambda value: value not in (None, False),
+        "OSAQ preprocessing is applied only by GPTQ and AWQ; "
+        "remove `osaq` or use a GPTQ/AWQ config.",
+    )
+    for method in METHOD
+    if method not in (METHOD.GPTQ, METHOD.AWQ)
+)
+
 
 def _unapplied_options(method: METHOD, get: Callable[[str], Any]) -> List[Tuple[str, str]]:
     """Return ``(key, remedy)`` for every option ``get`` reports that ``method`` ignores."""
@@ -9070,6 +9190,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("astro") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.astro` requires method `gptq` with calibration.")
+    if layer_dict.get("osaq") not in (None, False):
+        if method not in (METHOD.GPTQ, METHOD.AWQ) or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.osaq` requires method `gptq` or `awq`.")
     if layer_dict.get("qronos") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
@@ -10014,7 +10137,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                         key: value
                         for key, value in layer_dict.items()
                         if value is not None
-                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "astro", "qronos", "drq")
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "astro", "qronos", "drq", "osaq")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -10560,6 +10683,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["magr"] = _normalize_magr(normalized["magr"])
         if isinstance(normalized.get("astro"), bool):
             normalized["astro"] = _normalize_astro(normalized["astro"])
+        if isinstance(normalized.get("osaq"), bool):
+            normalized["osaq"] = _normalize_osaq(normalized["osaq"])
         if isinstance(normalized.get("qronos"), bool):
             normalized["qronos"] = _normalize_qronos(normalized["qronos"])
         if isinstance(normalized.get("drq"), bool):
@@ -10948,6 +11073,7 @@ class GPTQConfig(PreProcessorConfig):
     jointq: Optional[JointQConfig] = field(default=None)
     magr: Optional[MagRConfig] = field(default=None)
     astro: Optional[AstroConfig] = field(default=None)
+    osaq: Optional[OSAQConfig] = field(default=None)
     qronos: Optional[QronosConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
@@ -10967,6 +11093,12 @@ class GPTQConfig(PreProcessorConfig):
     def __post_init__(self):
         desc_act_user_value = self.desc_act
         act_group_aware_user_value = self.act_group_aware
+        if not hasattr(self, "_act_group_aware_explicit"):
+            # Distinguish an explicitly requested `act_group_aware=True` from
+            # the GPTQ default.  OSAQ fixes the input-column order, so its
+            # default must disable activation-group reordering; an explicit
+            # request is still rejected below.
+            self._act_group_aware_explicit = act_group_aware_user_value is not None
         super().__post_init__()
 
         if self.damp_percent is None:
@@ -11010,6 +11142,7 @@ class GPTQConfig(PreProcessorConfig):
         self.jointq = _normalize_jointq(self.jointq)
         self.magr = _normalize_magr(self.magr)
         self.astro = _normalize_astro(self.astro)
+        self.osaq = _normalize_osaq(self.osaq)
         self.qronos = _normalize_qronos(self.qronos)
         self.drq = _normalize_drq(self.drq)
         self.moequant = _normalize_moequant(self.moequant)
@@ -11023,6 +11156,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_jointq()
         self.validate_magr()
         self.validate_astro()
+        self.validate_osaq()
         self.validate_qronos()
         self.validate_drq()
         self._validate_moequant()
@@ -11033,6 +11167,7 @@ class GPTQConfig(PreProcessorConfig):
         if act_group_aware_user_value is None:
             self.act_group_aware = (
                 self.method == METHOD.GPTQ
+                and self.osaq is None
                 and not (
                     self.magr is not None
                     and self.magr.solver == "rtn"
@@ -11196,6 +11331,61 @@ class GPTQConfig(PreProcessorConfig):
             if self.act_group_aware:
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `act_group_aware=True`.")
 
+    def validate_osaq(self) -> None:
+        """Reject configurations the OSAQ preprocessor cannot honor."""
+
+        if self.osaq is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `osaq` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("astro", self.astro),
+            ("qronos", self.qronos),
+            ("rescomp", self.rescomp),
+            ("drq", self.drq),
+            ("moequant", self.moequant),
+            ("feed", self.feed),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `osaq` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `osaq` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `osaq` is incompatible with mock quantization.")
+        if self.activation is not None:
+            raise ValueError("GPTQConfig: `osaq` does not support the W4A activation stream.")
+        if self.desc_act:
+            raise ValueError(
+                "GPTQConfig: `osaq` requires natural input-column order; "
+                "`desc_act=True` is not supported."
+            )
+        if self.static_groups:
+            raise ValueError(
+                "GPTQConfig: `osaq` requires natural input-column order; "
+                "`static_groups=True` is not supported."
+            )
+        if self.act_group_aware:
+            if getattr(self, "_act_group_aware_explicit", True):
+                raise ValueError(
+                    "GPTQConfig: `osaq` requires natural input-column order; "
+                    "`act_group_aware=True` is not supported."
+                )
+            # A per-module `dynamic` rule enabled OSAQ after the run-level
+            # config had already resolved its default `act_group_aware=True`.
+            # Turn the inherited default off instead of rejecting the rule.
+            self.act_group_aware = False
+
     def validate_qronos(self) -> None:
         """Reject configurations the Qronos solver cannot honor.
 
@@ -11250,6 +11440,7 @@ class GPTQConfig(PreProcessorConfig):
             )
         for name, value in (
             ("magr", self.magr),
+            ("osaq", self.osaq),
             ("gptaq", self.gptaq),
             ("qep", self.qep),
             ("lpcd", self.lpcd),
@@ -11550,6 +11741,8 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["magr"] = self.magr.meta_payload()
         if self.astro is not None:
             meta_payload["astro"] = self.astro.meta_payload()
+        if self.osaq is not None:
+            meta_payload["osaq"] = self.osaq.meta_payload()
         if self.qronos is not None:
             meta_payload["qronos"] = self.qronos.meta_payload()
         if self.drq is not None:
@@ -12741,6 +12934,7 @@ class AWQConfig(PreProcessorConfig):
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
+    osaq: Optional[OSAQConfig] = field(default=None)
     # HF Transformers and vLLM AutoAWQ only skip modules listed here. GPT-QModel
     # expresses the same exclusions as `-:` rules in `dynamic`, so the writer
     # mirrors them into this key for a checkpoint those loaders can consume.
@@ -12797,6 +12991,7 @@ class AWQConfig(PreProcessorConfig):
                 raise ValueError("AWQConfig: choose staged gsq_training or per-linear gsq")
         self.moequant = _normalize_moequant(self.moequant)
         self.drq = _normalize_drq(self.drq)
+        self.osaq = _normalize_osaq(self.osaq)
         if self.moequant is not None:
             if self.moequant.agq:
                 raise ValueError(
@@ -12808,9 +13003,11 @@ class AWQConfig(PreProcessorConfig):
             ):
                 raise ValueError("AWQConfig: `moequant` cannot be combined with GSQ.")
         self.validate_drq()
+        self.validate_osaq()
         for pattern, overrides in (self.dynamic or {}).items():
             if not pattern.startswith("-:") and isinstance(overrides, Mapping):
                 self.validate_drq(overrides)
+                self.validate_osaq(overrides)
         self._awq_declared_dynamic = self._derived_declared_exclusions()
         self._awq_post_init_done = True
 
@@ -12858,6 +13055,36 @@ class AWQConfig(PreProcessorConfig):
 
         if format_code is not FORMAT.GEMM and bits != 4:
             raise ValueError(f"AWQConfig: `drq` requires 4-bit weights with FORMAT.{format_code.name}.")
+
+    def validate_osaq(self, overrides: Optional[Mapping] = None) -> None:
+        """Reject unsupported OSAQ combinations on the effective AWQ config."""
+
+        overrides = overrides or {}
+
+        def effective(name):
+            return overrides.get(name, getattr(self, name, None))
+
+        if effective("osaq") in (None, False):
+            return
+        if self.method != METHOD.AWQ:
+            raise ValueError(
+                f"AWQConfig: `osaq` requires method `awq`; got `{self.method.value}`."
+            )
+        if effective("drq") not in (None, False):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with `drq`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with GSQ.")
+        if effective("moequant") not in (None, False):
+            raise ValueError("AWQConfig: `osaq` cannot be combined with `moequant`.")
+        for name in ("desc_act", "static_groups", "act_group_aware"):
+            if effective(name):
+                raise ValueError(f"AWQConfig: `osaq` does not support `{name}=True`.")
+        if effective("mock_quantization"):
+            raise ValueError("AWQConfig: `osaq` is incompatible with mock quantization.")
+        if effective("activation") is not None:
+            raise ValueError("AWQConfig: `osaq` cannot use the W4A activation stream.")
 
     def __setattr__(self, name, value):
         super().__setattr__(name, value)
@@ -13015,6 +13242,8 @@ class AWQConfig(PreProcessorConfig):
         )
         if self.drq is not None:
             meta_payload["drq"] = self.drq.meta_payload()
+        if self.osaq is not None:
+            meta_payload["osaq"] = self.osaq.meta_payload()
 
 
 # Per-module `dynamic` keys Paro's grouped scopes (`compute_block`, `layer`)
