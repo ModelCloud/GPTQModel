@@ -33,7 +33,7 @@ import torch
 import torch.nn as nn
 
 import gptqmodel.nn_modules.qlinear.fp8 as fp8_module
-from gptqmodel.utils import fp8_block_triton
+from gptqmodel.utils import fp8_block_cuda, fp8_block_triton
 from tests.fp8_test_utils import install_fp8_payload, pack_fp8_module
 
 
@@ -167,14 +167,14 @@ def test_block_decode_and_portable_decode_agree():
     with torch.inference_mode():
         accelerated = module(x)
         # The same payload through the portable cast/scale path, by making the
-        # Triton decode unavailable for one call only.
-        original = fp8_module.triton_fp8_available
-        fp8_module.triton_fp8_available = lambda *args, **kwargs: False
+        # accelerated decode unavailable for one call only.
+        original = module._native_dequant_disabled
+        module._native_dequant_disabled = True
         try:
             module._fp8_block_plan_key = None
             reference = module(x)
         finally:
-            fp8_module.triton_fp8_available = original
+            module._native_dequant_disabled = original
             module._fp8_block_plan_key = None
 
     # The fused product accumulates a different reduction order, so compare at
@@ -220,7 +220,7 @@ def test_block_decode_keeps_no_decoded_weight_after_forward():
 
 @_DECODE_SKIP
 def test_block_decode_declines_unsupported_payloads(monkeypatch) -> None:
-    """Non-divisible, padded and non-Triton payloads keep the portable decode."""
+    """Non-divisible, padded and unsupported payloads keep the portable decode."""
 
     module = _block_kernel(in_features=512, out_features=512)
     x = torch.randn(4, module.in_features, device="cuda", dtype=torch.float16)
@@ -229,7 +229,7 @@ def test_block_decode_declines_unsupported_payloads(monkeypatch) -> None:
     with torch.inference_mode():
         assert module._block_decode_eligible(x_flat, fused=False)
 
-        monkeypatch.setattr(fp8_module, "triton_fp8_available", lambda *a, **k: False)
+        monkeypatch.setattr(fp8_block_cuda, "driver", None)
         module._fp8_block_plan_key = None
         assert not module._block_decode_eligible(x_flat, fused=False)
         module._fp8_block_plan_key = None
@@ -362,7 +362,6 @@ def test_block_decode_tiles_are_the_measured_ones() -> None:
     assert fp8_block_triton._gemv_tiles(1, 1024) == (16, 16, 2, 4)
     assert fp8_block_triton._gemv_tiles(16, 4096) == (16, 32, 4, 4)
     assert fp8_block_triton._gemv_tiles(64, 14336) == (64, 64, 4, 4)
-    assert fp8_block_triton._decode_tile(128, 128) == (32, 128)
 
 
 def _range_extreme_kernel(
@@ -566,3 +565,39 @@ def test_fp8_block_bf16_cancels_products_outside_fp32(rows):
     static_x.copy_(x)
     graph.replay()
     torch.testing.assert_close(captured, expected, atol=0, rtol=0)
+
+
+_NATIVE_SKIP = pytest.mark.skipif(
+    fp8_block_cuda.driver is None or not torch.cuda.is_available() or torch.version.hip is not None
+    or torch.cuda.get_device_capability() < (8, 9),
+    reason="Native E4M3 block decode requires SM89+ and CUDA bindings",
+)
+
+
+@_NATIVE_SKIP
+@pytest.mark.parametrize("fmt", [torch.float8_e4m3fn, torch.float8_e5m2])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("inverse", [True, False])
+@pytest.mark.parametrize("block,step", [((3, 7), 2), ((8, 128), 1)])
+def test_cuda_block_decode_exact(fmt, dtype, inverse, block, step):
+    h, w = block
+    with torch.cuda.stream(torch.cuda.Stream()):
+        # All byte patterns, including signed zeros, subnormals and NaNs.
+        raw = torch.arange(5 * h * 11 * w, device="cuda").byte().reshape(5 * h, 11 * w)
+        codes = raw.repeat_interleave(step, dim=1)[:, step - 1::step].view(fmt)
+        scale = torch.linspace(0.125, 3.5, 110, device="cuda").view(11, 10)[:, ::2].t()
+        expanded = scale.repeat_interleave(h, 0).repeat_interleave(w, 1)
+        expected = (codes.float() / expanded if inverse else codes.float() * expanded).to(dtype)
+        result = fp8_block_cuda.fp8_block_decode(codes, scale, block_size=block, inverse=inverse, dtype=dtype)
+        torch.testing.assert_close(result, expected, rtol=0, atol=0, equal_nan=True)
+        assert torch.equal(torch.signbit(result[expected == 0]), torch.signbit(expected[expected == 0]))
+
+
+@_NATIVE_SKIP
+def test_native_block_decode_without_triton(monkeypatch):
+    monkeypatch.setattr(fp8_block_triton, "TRITON_AVAILABLE", False)
+    module = _all_ones_block_kernel()
+    x = torch.ones((1, 128), dtype=torch.float16, device="cuda")
+    with torch.inference_mode():
+        assert module._block_decode_plan(x.device, x.dtype) == (True, False)
+        torch.testing.assert_close(module(x), torch.full_like(x, 128), rtol=0, atol=0)

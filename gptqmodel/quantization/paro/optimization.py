@@ -473,38 +473,16 @@ def _affine_chunked_torch_backward(
     return grad_weight, grad_scale
 
 
-@lru_cache(maxsize=1)
-def _get_triton_affine_kernels():
-    """Import the Triton affine-STE kernels lazily, or ``None`` when unusable.
+def _get_cuda_affine_kernels():
+    from .modules import ste
 
-    Importing Triton costs hundreds of milliseconds and is only worthwhile on the
-    training-time affine path, so the import is deferred until the first fused
-    call and cached for the process.
-    """
-    try:
-        from gptqmodel.quantization.paro.modules.triton import affine_ste
-    except Exception:
-        return None
-    if not affine_ste.affine_quant_dequant_ste_available():
-        return None
-    return affine_ste
+    return ste if ste.affine_quant_dequant_ste_available() else None
 
 
-@lru_cache(maxsize=1)
-def _get_triton_sym_kernels():
-    """Import the Triton symmetric-STE kernels lazily, or ``None`` when unusable.
+def _get_cuda_sym_kernels():
+    from .modules import ste
 
-    Importing Triton costs hundreds of milliseconds and is only worthwhile on the
-    training-time symmetric path, so the import is deferred until the first fused
-    call and cached for the process.
-    """
-    try:
-        from gptqmodel.quantization.paro.modules.triton import sym_ste
-    except Exception:
-        return None
-    if not sym_ste.sym_quant_dequant_ste_available():
-        return None
-    return sym_ste
+    return ste if ste.sym_quant_dequant_ste_available() else None
 
 
 def _affine_quant_dequant_ste_fused(
@@ -523,16 +501,8 @@ def _affine_quant_dequant_ste_fused(
     least one differentiable input. Everything else keeps the eager reference so
     no caller silently changes semantics.
 
-    On hosts with Triton the same arithmetic runs in one kernel per direction
-    instead of twenty launches. ``torch.compile`` keeps the pure-torch node: the
-    compiled large-tensor path already fuses this region, and Inductor is the
-    only tracer that has to agree with the graph.
-
-    Value-only callers -- the calibration loop evaluates the replayed model under
-    ``torch.no_grad()`` -- have no graph to fuse, but they still pay the composed
-    graph's ten launches per call. Those calls take the fused Triton forward
-    without its autograd node; the value is the same either way, and without
-    Triton the eager reference is already as cheap as the torch node's forward.
+    Eager CUDA replay can also use the fused forward without saving tensors.
+    Compiled graphs and hosts without CUDA bindings keep the Torch path.
     """
     if weight.device.type != "cuda" or weight.dtype != torch.float32:
         return None
@@ -549,7 +519,7 @@ def _affine_quant_dequant_ste_fused(
     if not grad_enabled or not differentiable:
         if grad_enabled or dynamo_is_compiling():
             return None
-        kernels = _get_triton_affine_kernels()
+        kernels = _get_cuda_affine_kernels()
         if kernels is None:
             return None
         return kernels.affine_quant_dequant_ste_forward(
@@ -561,7 +531,7 @@ def _affine_quant_dequant_ste_fused(
             group_size=group_size,
         )
     if not dynamo_is_compiling():
-        kernels = _get_triton_affine_kernels()
+        kernels = _get_cuda_affine_kernels()
         if kernels is not None:
             fused = kernels.affine_quant_dequant_ste(
                 weight,
@@ -591,16 +561,8 @@ def _sym_quant_dequant_ste_fused(
     with at least one differentiable input. Everything else keeps the eager
     reference so no caller silently changes semantics.
 
-    On hosts with Triton the same arithmetic runs in one kernel per direction
-    instead of fifteen launches. ``torch.compile`` keeps the pure-torch graph:
-    the compiled large-tensor path already fuses this region, and Inductor is the
-    only tracer that has to agree with the graph.
-
-    Value-only callers -- the calibration loop evaluates the replayed model under
-    ``torch.no_grad()`` -- have no graph to fuse, but they still pay the composed
-    graph's five launches per call. Those calls take the fused Triton forward
-    without its autograd node; the value is the same either way, and without
-    Triton the eager reference is already as cheap as the torch node's forward.
+    Eager CUDA replay can also use the fused forward without saving tensors.
+    Compiled graphs and hosts without CUDA bindings keep the Torch path.
     """
     if weight.device.type != "cuda" or weight.dtype != torch.float32:
         return None
@@ -619,7 +581,7 @@ def _sym_quant_dequant_ste_fused(
     if not grad_enabled or not differentiable:
         if grad_enabled or dynamo_is_compiling():
             return None
-        kernels = _get_triton_sym_kernels()
+        kernels = _get_cuda_sym_kernels()
         if kernels is None:
             return None
         return kernels.sym_quant_dequant_ste_forward(
@@ -630,7 +592,7 @@ def _sym_quant_dequant_ste_fused(
             group_size=group_size,
         )
     if not dynamo_is_compiling():
-        kernels = _get_triton_sym_kernels()
+        kernels = _get_cuda_sym_kernels()
         if kernels is not None:
             fused = kernels.sym_quant_dequant_ste(
                 weight,

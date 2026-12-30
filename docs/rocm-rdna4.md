@@ -179,10 +179,9 @@ the precedence rules and the before/after numbers.
 
 ### Paro Triton
 
-`ParoTritonLinear` now declares `DEVICE.ROCM` alongside `DEVICE.CUDA`,
-which resolves the contradiction with the HIP `libdevice` branch in
-`quantization/paro/modules/triton/sym_ste.py`. The decision is based on
-inspection, not hardware: the runtime GEMM/GEMV kernels use only portable
+`ParoTritonLinear` declares `DEVICE.ROCM` alongside `DEVICE.CUDA`. The
+inference kernels are independent of the CUDA STE calibration kernels. The
+ROCm decision is based on code inspection. The runtime GEMM/GEMV kernels use portable
 Triton (`tl.load`/`tl.store`, shifts, `tl.interleave`, `tl.dot`) with no
 CUDA-only intrinsic, inline PTX, or libdevice call, and the launch path uses
 `torch.cuda.device`, which HIP also provides.

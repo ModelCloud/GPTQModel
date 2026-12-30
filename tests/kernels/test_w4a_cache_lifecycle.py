@@ -141,9 +141,7 @@ def _decode_e2m1_planes(plane: torch.Tensor) -> torch.Tensor:
 
 
 # --------------------------------------------------------------------------
-# CPU kernel stand-ins. `w4a_triton` cannot be imported on a CPU-only host
-# (its Triton build lacks `mma_v2`), so the forward's lazy import is served a
-# stub module that implements the same documented math in Torch.
+# CPU kernel stand-ins for the same documented math in Torch.
 # --------------------------------------------------------------------------
 
 @pytest.fixture
@@ -793,11 +791,6 @@ def test_rocm_kernels_refuse_before_lowering(monkeypatch):
 # --------------------------------------------------------------------------
 
 def _fused_unpack():
-    """Import the Triton module lazily.
-
-    ``w4a_triton`` needs a Triton build with Gluon ``mma_v2``; importing it at
-    module scope would break the CPU-only storage tests on a build without it.
-    """
     from gptqmodel.nn_modules.qlinear.w4a_triton import unpack_int4_to_e4m3
     return unpack_int4_to_e4m3
 

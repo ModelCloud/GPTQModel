@@ -68,19 +68,20 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
 def test_distributions_do_not_request_triton():
     import tomllib
 
+    triton_packages = {"triton", "triton-windows", "pytorch-triton", "pytorch-triton-xpu", "pytorch-triton-rocm"}
     repo = Path(__file__).resolve().parents[1]
     for path in (repo / "pyproject.toml", repo / "scripts/standalone-wheel.toml"):
         config = tomllib.loads(path.read_text(encoding="utf-8"))
         project = config["project"]
         extras = project.get("optional-dependencies", {})
-        assert "triton" not in extras
+        assert triton_packages.isdisjoint(map(canonicalize_name, extras))
         requirements = [*project.get("dependencies", []), *config["build-system"]["requires"]]
         for group in extras.values():
             requirements.extend(group)
-        assert all(canonicalize_name(Requirement(r).name) != "triton" for r in requirements)
+        assert all(canonicalize_name(Requirement(r).name) not in triton_packages for r in requirements)
     for line in (repo / "requirements.txt").read_text(encoding="utf-8").splitlines():
         if line.strip() and not line.lstrip().startswith("#"):
-            assert canonicalize_name(Requirement(line).name) != "triton"
+            assert canonicalize_name(Requirement(line).name) not in triton_packages
 
 
 def test_core_import_and_inference_without_triton():
@@ -88,10 +89,18 @@ def test_core_import_and_inference_without_triton():
 import sys
 sys.modules["triton"] = None
 import torch
+from types import SimpleNamespace
 from gptqmodel import GPTQModel
+from gptqmodel.nn_modules.qlinear.bitsandbytes_cuda import dequantize_4bit
+from gptqmodel.nn_modules.qlinear.w4a_triton import fp8_pack, unpack_int4_to_e4m3
+from gptqmodel.utils.fp8_block_cuda import fp8_block_decode, fp8_block_decode_supported
 from gptqmodel_torch.qwen_delta import unit_lower_solve
 from gptqmodel.quantization.rotation.hadamard_utils import matmul_hadU_cuda
 
+state = SimpleNamespace(shape=(1, 2), dtype=torch.float32, code=torch.arange(16),
+                        blocksize=64, absmax=torch.tensor([2.]))
+torch.testing.assert_close(dequantize_4bit(torch.tensor([0x12], dtype=torch.uint8), state),
+                           torch.tensor([[2., 4.]]))
 system = torch.eye(16)
 rhs = torch.ones(16, 2)
 torch.testing.assert_close(unit_lower_solve(system, rhs), rhs)
@@ -100,5 +109,17 @@ if torch.cuda.is_available() and torch.version.hip is None:
     factor = torch.eye(2, device=x.device)
     y = matmul_hadU_cuda(x, factor, 2, portable=True)
     torch.testing.assert_close(y.view(2, 8)[:, 0], x.new_full((2,), 2))
+    if torch.cuda.get_device_capability() >= (8, 9):
+        q, scales = fp8_pack(x.half())
+        torch.testing.assert_close(q.float() * scales[:, None], x)
+        words = torch.full((1, 16), 0x11111111, device=x.device, dtype=torch.int32)
+        codes = torch.empty((8, 16), device=x.device, dtype=q.dtype)
+        unpack_int4_to_e4m3(words, codes)
+        torch.testing.assert_close(codes.float(), x.new_full(codes.shape, -7))
+        scale = x.new_full((1, 1), 2)
+        if fp8_block_decode_supported(codes, scale, fp8_format="float8_e4m3fn",
+                                      block_size=(8, 16), dtype=x.dtype):
+            decoded = fp8_block_decode(codes, scale, block_size=(8, 16), inverse=False, dtype=x.dtype)
+            torch.testing.assert_close(decoded, x.new_full(codes.shape, -14))
 """
     subprocess.run([sys.executable, "-c", script], check=True, cwd=Path(__file__).resolve().parents[1])
