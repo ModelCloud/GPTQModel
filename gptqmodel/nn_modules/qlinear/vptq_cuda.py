@@ -16,6 +16,7 @@ from ...utils.backend import BACKEND
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 from ._runtime_cache import tensor_cache_key
@@ -317,9 +318,7 @@ class VPTQCudaLinear(VPTQLinear):
                         del weight
                     out = torch.cat(tiles, dim=-1)
 
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 __all__ = ["VPTQCudaLinear"]

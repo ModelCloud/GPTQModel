@@ -18,6 +18,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.tetra_cuda_kernel import driver, tetra_cuda_forward, tetra_cuda_supported
 from ...utils.backend import BACKEND
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from .tetra_torch import TetraLinear
 
@@ -96,9 +97,7 @@ class TetraCudaLinear(TetraLinear):
                 self.out_features,
             )
         out = out.reshape(*x.shape[:-1], self.out_features)
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     def extra_repr(self) -> str:
         return (

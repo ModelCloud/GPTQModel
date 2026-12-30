@@ -22,6 +22,7 @@ from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     _wants_fp32_reduce,
@@ -594,10 +595,7 @@ class ParoTritonLinear(ParoLinear):
         plan = self._select_plan(self._classify_forward_kind(x, x_flat), rotated)
         out = self._run_plan(plan, rotated)
 
-        if self.adapter:
-            out = self.adapter.apply(x=adapter_input, out=out)
-
-        return out.reshape(original_shape)
+        return finish_adapter(adapter_input, out, self.adapter).reshape(original_shape)
 
 
 __all__ = ["ParoTritonLinear"]

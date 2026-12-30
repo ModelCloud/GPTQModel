@@ -19,6 +19,7 @@ from ...nn_modules.qlinear import GPTQQuantLinear, unpack_qzero_lanes
 from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.torch import dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._dequantize_model import dequantize_quantized_model
 from ._numerics import autocast_active
@@ -1373,18 +1374,13 @@ class TorchInt8Linear(GPTQQuantLinear):
         # Common decode path is 2D [M, K]. Skip reshape/out-shape overhead on this hot path.
         if x.dim() == 2:
             out = self._fused_op_forward(x, bias=self.bias)
-            if self.adapter:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            return finish_adapter(x, out, self.adapter)
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
 
         out = self._fused_op_forward(x, bias=self.bias).reshape(out_shape)
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     @torch.no_grad
     def _fused_op_forward(

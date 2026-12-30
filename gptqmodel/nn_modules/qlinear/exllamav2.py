@@ -27,6 +27,7 @@ from ...utils.exllamav2 import (
 from ...utils.host import to_cpu
 from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._g_idx import validate_g_idx_bounds
 from ._numerics import fp32_epilogue_context
@@ -454,10 +455,7 @@ class ExllamaV2Linear(GPTQQuantLinear):
             else:
                 out.add_(bias)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out.to(dtype=x_dtype)
+        return finish_adapter(x, out, self.adapter, output_dtype=x_dtype)
 
     def temp_dq_size(self):
         """Bytes of retained dense-weight scratch: zero by design.

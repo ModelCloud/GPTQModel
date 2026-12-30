@@ -50,6 +50,7 @@ from ..forward_dtype_lock import (  # noqa: F401 - re-exported
     _check_forward_dtype,
     require_no_forward,
 )
+from ._adapter_output import finish_flat_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales
 from ._fused_train_state import QZEROS_FORMAT_BUFFER, _materialize_snapshot_entry
@@ -1000,12 +1001,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 ).sum()
                 out = out + zero
         if self.adapter is not None:
-            flat = x.reshape(input_rows(x), self.in_features)
-            out_shape = out.shape
-            out = self.adapter.apply(
-                x=flat,
-                out=out.reshape(flat.shape[0], self.out_features),
-            ).reshape(out_shape)
+            out = finish_flat_adapter(x, out, self.adapter, input_rows(x))
         return out
 
     def smooth_block_size(self) -> int:

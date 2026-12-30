@@ -37,6 +37,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.torch import dynamo_is_compiling
 from . import BaseQuantLinear
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context, recover_nonfinite_cpu_linear
 
@@ -500,9 +501,7 @@ class TTBlockfloatLinear(_BlockfloatStorage, BaseQuantLinear):
             out = self._dense_linear(x, bias)
 
         out = out.to(out_dtype)
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out
+        return finish_adapter(x, out, self.adapter)
 
 
 class TTBlockfloatEmbedding(_BlockfloatStorage, nn.Module):

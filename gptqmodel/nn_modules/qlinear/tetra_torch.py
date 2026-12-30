@@ -21,6 +21,7 @@ from ...quantization.tetra_codec import (
 )
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context
@@ -608,9 +609,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             # dtype cast allocates the public output.
             x_main = None
             x_rot = None
-        if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
-        return out.to(dtype)
+        return finish_adapter(x, out, self.adapter, output_dtype=dtype)
 
     def extra_repr(self) -> str:
         return (

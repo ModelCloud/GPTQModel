@@ -38,6 +38,7 @@ from ...utils.paro import (
 from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling, dynamo_rejects_graph_breaks
 from . import detach_cpu_operand
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._fused_train_state import (
     bind_runtime_qzeros,
@@ -2001,10 +2002,7 @@ class ParoLinear(AwqTorchLinear):
         if out is None:
             out = self._forward_dense(rotated)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x_flat, out=out)
-
-        return out.reshape(original_shape)
+        return finish_adapter(x_flat, out, self.adapter).reshape(original_shape)
 
 
 __all__ = ["ParoLinear"]

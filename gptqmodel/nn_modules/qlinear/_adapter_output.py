@@ -44,6 +44,13 @@ def finish_adapter(x, out, adapter, *, output_dtype=None):
     return out
 
 
+def finish_flat_adapter(x, out, adapter, rows):
+    """Apply to explicit 2D views for empty batches and unmaterialized projections."""
+    flat = x.reshape(rows, x.shape[-1])
+    base = out.reshape(rows, out.shape[-1])
+    return finish_adapter(flat, base, adapter).reshape(out.shape)
+
+
 def finish_awq_output(x, out, adapter, input_dtype, *, pending_bias=None):
     """Round AWQ's base before applying the adapter to the original input.
 

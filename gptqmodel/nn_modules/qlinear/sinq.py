@@ -28,6 +28,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
+from ._adapter_output import finish_adapter
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
@@ -856,9 +857,7 @@ class SinqLinear(TorchLinear):
                 if bias is not None:
                     output = output + bias.to(device=output.device, dtype=compute_dtype)
                 output = output.to(x.dtype)
-            if self.adapter:
-                output = self.adapter.apply(x=x, out=output)
-            return output
+            return finish_adapter(x, output, self.adapter)
 
     def _should_use_streaming(self, x: torch.Tensor) -> bool:
         if self.codebook != "uniform" or self.sinq_scale.ndim != 1:

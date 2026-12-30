@@ -18,6 +18,7 @@ from ...quantization import FORMAT, METHOD
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
+from ._adapter_output import finish_adapter
 from ._compile_support import COMPILE_LEVEL
 from ._cpu_int4pack_layout import int4pack_decode_dtype, runtime_int4pack_dense_weight
 from ._dequantize_model import dequantize_quantized_model
@@ -697,10 +698,7 @@ class TorchAtenLinear(PackableQuantLinear):
             if dense_weight is None:
                 dense_weight = self._dense_weight_for_activation(x)
             out = self._dense_matmul(x, dense_weight, self.bias).reshape(out_shape)
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return finish_adapter(x, out, self.adapter)
 
     @torch.no_grad
     def _fused_op_forward(self, x):
