@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 PYTHON_VERSION = (3, 14, 10)
-REQUIRED_MODULES = ("torch", "gptqmodel", "triton", "torchao")
+REQUIRED_MODULES = ("torch", "gptqmodel", "torchao")
 
 
 def main() -> int:

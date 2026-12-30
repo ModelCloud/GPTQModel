@@ -44,7 +44,7 @@ __all__ = [
 
 
 #: Chunk sizes with a compiled kernel instantiation. Other power-of-two chunk
-#: sizes stay on the Triton or Torch solver.
+#: sizes use the Torch solver.
 CHUNK_SIZES = (16, 32, 64)
 
 #: Largest system the general triangular kernel instantiates. Smaller systems

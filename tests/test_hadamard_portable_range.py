@@ -165,3 +165,32 @@ def test_native_hadamard_graph_replay_handles_new_overflowing_inputs(monkeypatch
     graph.replay()
     expected = _walsh_oracle(x, 0.25).to(x.dtype)
     torch.testing.assert_close(actual.cpu(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("k,inner", [(3, 8), (12, 256), (43, 256)])
+def test_cuda_mixed_repair_matches_walsh(dtype, k, inner):
+    pytest.importorskip("cuda.bindings.nvrtc")
+    if torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 required")
+    from gptqmodel_torch.hadamard_cuda import repair_mixed_output
+
+    torch.manual_seed(23)
+    x = torch.randn(3, k, inner, dtype=dtype, device="cuda")
+    factor = torch.randn(k, k, dtype=dtype, device="cuda").T
+    scale = 1 / math.sqrt(k * inner)
+    reference = (factor.cpu().double() @ _walsh_oracle(x, scale)).to(dtype)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        out = torch.full_like(x, -3)
+        out[:, 0, :4] = torch.inf
+        out[:, -1, -1] = torch.nan
+        assert repair_mixed_output(x, factor, out, scale) is out
+    torch.cuda.current_stream().wait_stream(stream)
+    expected = torch.full_like(reference, -3)
+    expected[:, 0, :4] = reference[:, 0, :4]
+    expected[:, -1, -1] = reference[:, -1, -1]
+    torch.testing.assert_close(out.cpu(), expected)
+    assert repair_mixed_output(x, factor, out.transpose(1, 2), scale) is None

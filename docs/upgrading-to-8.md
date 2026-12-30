@@ -20,6 +20,20 @@ for LoRA interoperability or [Evalution](measurement.md) for task benchmarks.
 Check the [model table](supported-models.md) for your exact task, processor
 inputs and quantizable components, especially for speech and vision checkpoints.
 
+## Triton dependency removal
+
+Remove the `[triton]` extra from `gptqmodel` and `gptqmodel-torch` installs.
+Neither package declares a Triton dependency. PyTorch may still install
+Triton for its own compiler. The standalone runtime ships no Triton kernels.
+For gated delta models, replace `triangular_solver="triton"` with
+`triangular_solver="auto"`. See the [solver dispatch table](gated-delta-triangular-solve.md).
+
+The full package still has optional Triton backends where a faster CUDA
+replacement has yet to be verified for the supported formats and devices.
+For example, [MDBF](mdbf-triton-kernel.md) covers additional GPU families
+and [AWQ on ROCm](rocm-rdna4.md) has device-specific requirements.
+Use automatic selection unless you need a specific backend.
+
 ## Port an existing script
 
 | Task | 8.0 call or option |

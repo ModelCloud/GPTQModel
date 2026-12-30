@@ -129,9 +129,6 @@ gguf = [
     "numpy>=2.4.6; python_version < \"3.12\"",
     "numpy>=2.5.4; python_version >= \"3.12\"",
 ]
-triton = [
-    "triton>=3.8.0; python_version < \"3.15\"",
-]
 marlin-cuda12 = [
     "nvidia-cuda-runtime-cu12==12.9.79",
     "nvidia-cublas-cu12==12.9.2.10",

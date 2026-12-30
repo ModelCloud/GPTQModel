@@ -8,19 +8,14 @@ import threading
 from pathlib import Path
 
 import torch
-from cuda.bindings import driver, nvrtc
+from cuda.bindings import driver
+
+from ._nvrtc import _check, compile_cuda
 
 
 _COMPILE_LOCK = threading.Lock()
 _SOURCE = Path(__file__).with_name("csrc") / "paged_kv.cu"
 _TYPES = (ctypes.c_void_p,) * 7 + (ctypes.c_int, ctypes.c_int, ctypes.c_longlong, ctypes.c_float, ctypes.c_int)
-
-
-def _check(result):
-    status, *values = result
-    if int(status):
-        raise RuntimeError(f"Paged KV CUDA failure {status!r}")
-    return values[0] if values else None
 
 
 @functools.lru_cache(maxsize=None)
@@ -29,19 +24,7 @@ def _kernel(device, width, bf16, packed):
     flags = [f"-arch=sm_{major}{minor}", f"-DWIDTH={width}", f"-DBF16={int(bf16)}", f"-DPACKED={int(packed)}"]
     if packed:
         flags.append(f"--maxrregcount={40 if width == 64 else 52}")
-    program = _check(nvrtc.nvrtcCreateProgram(_SOURCE.read_bytes(), _SOURCE.name.encode(), 0, [], []))
-    try:
-        status, = nvrtc.nvrtcCompileProgram(program, len(flags), [flag.encode() for flag in flags])
-        if int(status):
-            log = bytearray(_check(nvrtc.nvrtcGetProgramLogSize(program)))
-            _check(nvrtc.nvrtcGetProgramLog(program, log))
-            raise RuntimeError(log.decode(errors="replace"))
-        binary = bytearray(_check(nvrtc.nvrtcGetCUBINSize(program)))
-        _check(nvrtc.nvrtcGetCUBIN(program, binary))
-    finally:
-        _check(nvrtc.nvrtcDestroyProgram(program))
-    module = _check(driver.cuModuleLoadData(bytes(binary)))
-    return module, _check(driver.cuModuleGetFunction(module, b"cutlass_paged_decode"))
+    return compile_cuda(_SOURCE, b"cutlass_paged_decode", flags)
 
 
 def decode(q, pages, length, scale, tables=None, layer=None):

@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 
-TRIANGULAR_SOLVERS = ("auto", "cuda", "triton", "torch")
+TRIANGULAR_SOLVERS = ("auto", "cuda", "torch")
 
 
 @functools.cache
@@ -23,30 +23,14 @@ def _cuda_unit_lower_solve():
     return unit_lower_solve_cuda
 
 
-@functools.cache
-def _triton_unit_lower_solve():
-    """Return the Triton solve module, or ``None`` when Triton is not installed."""
-
-    try:
-        from . import unit_lower_solve_triton
-    except ImportError:
-        return None
-    return unit_lower_solve_triton
-
-
 def unit_lower_solve(system, rhs, solver="auto"):
     """``solve_triangular(system, rhs, upper=False, unitriangular=True)`` for the chunk rule.
 
-    ``solver="auto"`` prefers the compiled CUDA/ROCm kernel in
-    ``unit_lower_solve_cuda`` for FP32 operands on NVIDIA or AMD GPUs with a
-    system of 16, 32 or 64 rows, then the Triton kernel in
-    ``unit_lower_solve_triton``, and ``torch.linalg.solve_triangular`` otherwise
-    (CPU, other dtypes or chunk sizes, a missing toolchain or Triton install, or
-    inside ``torch.compile``). ``"cuda"`` requires the compiled kernel,
-    ``"triton"`` requires Triton, and ``"torch"`` always uses
-    ``torch.linalg.solve_triangular``.
+    Auto uses the compiled CUDA/ROCm solver for eligible FP32 systems
+    with 16, 32 or 64 rows and Torch for all other inputs.
     """
-
+    if solver == "triton":
+        raise ValueError("solver='triton' was removed. Use 'auto', 'cuda' or 'torch'.")
     if solver not in TRIANGULAR_SOLVERS:
         raise ValueError(f"solver must be one of {TRIANGULAR_SOLVERS}, got {solver!r}")
     compiling = torch.compiler.is_compiling()
@@ -64,18 +48,6 @@ def unit_lower_solve(system, rhs, solver="auto"):
                 "solver='cuda' needs FP32 operands on one CUDA/ROCm device with a 16, 32 or 64 row "
                 "system and a buildable unit lower solve extension"
             )
-    if solver in ("auto", "triton"):
-        triton_solve = _triton_unit_lower_solve()
-        if solver == "triton":
-            if triton_solve is None:
-                raise RuntimeError("solver='triton' needs the triton package")
-            return triton_solve.unit_lower_solve(system, rhs)
-        if (
-            triton_solve is not None
-            and not compiling
-            and triton_solve.unit_lower_solve_supported(system, rhs)
-        ):
-            return triton_solve.unit_lower_solve(system, rhs)
     return torch.linalg.solve_triangular(system, rhs, upper=False, unitriangular=True)
 
 
