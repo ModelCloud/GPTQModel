@@ -59,6 +59,26 @@ The lifecycle diagrams, before/after table, and measured memory/latency are in
 The regression is `tests/test_allspark_scratch_memory.py`; the benchmark is
 `scripts/bench_allspark_native_scratch.py`.
 
+## ROCm W8A16 dispatch and scratch contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | W8A16 `A @ dequant(code, scale, zero)` with FP32 accumulation, optional bias added inside the FP32 epilogue, and a bounded dequantized-RHS rocBLAS fallback for large prefill |
+| Regimes | Native fused WMMA for `M <= 256` or `N <= 8192`, and for any bias whose dtype differs from the activation dtype; otherwise dense prefill fallback at `M > 256` and `N > 8192` |
+| Dispatch domain | Explicit `BACKEND.ALLSPARK`, GPTQ/AWQ 8-bit, RDNA4 `gfx1200`/`gfx1201` only; FP16/BF16 activations, K multiple of 16, N positive multiple of 16; group size -1/K or 32/64/128 dividing K |
+| Layouts | Packed `qweight_packed` is N128K16 uint8 `(N128, K)`; scales/zeros are group-major `(groups, N128)` or 1-D per-channel; checkpoint tensors remain the persistent source |
+| Numerics | FP32 accumulation and one cast to the activation dtype. Activation-dtype bias uses `torch.addmm` in the FP32 epilogue; a wider FP32 bias routes to the native fused epilogue so it is never narrowed or expanded to FP32 weights. The fallback dequantizes bounded output-column tiles into the activation dtype; each output column is computed once, so tiling changes only scratch layout. Independent FP64 oracle gate is 2e-3 relative/absolute plus one output-dtype ULP. |
+| Determinism | Fixed column-tile order from a cached minimum-count integer plan; repeated calls and tiled versus full-RHS paths are deterministic within the stated tolerance. |
+| Arch coverage | Compiled for `gfx1200`/`gfx1201`; measured in this change on `gfx1201` (AMD Radeon AI PRO R9700). `gfx1200` is compiled but not run here; CUDA AllSpark is a separate contract above. |
+| Resources | Fallback dequantized RHS is capped by `max_scratch_bytes` (default 48 MiB); 4096 x 11008 FP16 uses a 43 MiB tile plus a fixed ~80 MiB ROCm BLAS workspace. Wide FP32 bias uses no dense weight copy. No persistent dense/dequantized cache; one per-call tile at a time. |
+| Runtime contract | Same current stream, no host synchronization in the tile loop; selectable with the optional `max_scratch_bytes` argument (`1 << 40` restores the single full-RHS GEMM). |
+| Selectability | Explicit backend or the public `allspark_hip_gemm(..., max_scratch_bytes=...)` argument; no environment switches. |
+
+The lifecycle diagrams, before/after table, and measured memory/latency are in
+[AllSpark HIP scratch](kernel-scratch-lifecycle.md#allspark-hip-scratch).
+The regression is `tests/test_allspark_hip_scratch_memory.py`; the benchmark is
+`scripts/bench_allspark_hip_native_scratch.py`.
+
 ## Current flow
 
 ```mermaid

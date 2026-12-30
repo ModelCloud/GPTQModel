@@ -306,6 +306,116 @@ when a caller prefers that trade-off.  The regression is
 fail at 86.0 MiB and 43.0 MiB, while the bounded build reports 28.8 MiB and
 0.0 MiB.
 
+## AllSpark HIP scratch
+
+`AllSparkLinear.forward` and `AllSparkAwqLinear.forward` reach
+`allspark_hip_gemm` on AMD RDNA4 (`gfx1200`/`gfx1201`).  Small batches and
+narrow outputs run the native fused WMMA kernel.  Large prefills
+(`M > 256`, `N > 8192`) fall back to rocBLAS, which previously unpacked the
+whole `K x N` weight into a dense activation-dtype tensor before one GEMM.
+For a 4096 x 11008 FP16 layer that was 86 MiB of transient weight scratch,
+plus a fixed ~80 MiB ROCm BLAS workspace.  A bias stored wider than the
+activation dtype also widened both operands to FP32 for the GEMM, reaching
+347-1462 MiB of scratch on the same shapes.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-RHS unpack and FP32 wide-bias product"]
+        X1["A: M x K"] --> G1["allspark_hip_gemm"]
+        G1 --> C1{"M > 256 and N > 8192?"}
+        C1 -- No --> K1["native allspark_w8a16_gemm"]
+        C1 -- Yes --> R1["allspark_hip_unpack full RHS<br/>K x N activation dtype<br/>86 MiB at 4096 x 11008 FP16"]
+        R1 --> B1{"bias dtype differs from A?"}
+        B1 -- No --> M1["torch.matmul or torch.addmm"]
+        B1 -- Yes --> F1["cast A and RHS to FP32<br/>347-1462 MiB scratch"]
+        F1 --> F2["FP32 matmul + FP32 bias, cast to A dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded output-column tiles and native wide-bias epilogue"]
+        X2["A: M x K"] --> G2["allspark_hip_gemm"]
+        G2 --> V2{"valid budget, N and activation?"}
+        V2 -- No --> E2["TypeError / ValueError<br/>reject invalid arguments"]
+        V2 -- Yes --> C2{"M > 256 and N > 8192?"}
+        C2 -- No --> K2["native allspark_w8a16_gemm"]
+        C2 -- Yes --> W2{"bias dtype differs from A?"}
+        W2 -- Yes --> K2
+        W2 -- No --> P2["_fallback_tile_widths<br/>minimum-count DP within max_scratch_bytes<br/>default 48 MiB"]
+        P2 --> T2["allspark_hip_unpack with n_start, n_cols<br/>tile: K x cols activation dtype"]
+        T2 --> M2["torch.mm or torch.addmm into out columns"]
+        M2 --> D2{"more tiles?"}
+        D2 -- Yes --> T2
+        D2 -- No --> Y2["out: M x N activation dtype"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E2 failure
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Fallback dense weight | full `K * N * 2` = 86 MiB at 4096 x 11008 FP16 | one tile at a time, capped by `max_scratch_bytes` (default 48 MiB; 43 MiB at 4096 x 11008 FP16) |
+| GEMM calls | one `matmul`/`addmm` over all columns | one `mm`/`addmm` per output-column tile |
+| Bias wider than activation | `a.float()`, `w.float()`, FP32 matmul and FP32 add (347-1462 MiB scratch) | routed to the native fused MMA epilogue; no dense FP32 weight copy |
+| Unpack native API | `allspark_hip_unpack(..., group_size)` unpacked all `N` columns | optional `n_start`, `n_cols` unpack a 32-column-aligned slice; existing 5/6-argument callers still unpack all columns |
+| Persistent storage | none; full RHS freed after the call | none; one bounded tile freed each iteration, no dense cache |
+| Public API | `allspark_hip_gemm(...)` | optional `max_scratch_bytes` (default 48 MiB); `1 << 40` restores the single full-RHS tile |
+
+`allspark_hip_gemm` rejects a non-positive or non-multiple-of-16 `N`, a
+non-positive budget, and non-integer budgets before dispatch.  The tile plan
+is a minimum-count decomposition of `N` over rocBLAS-friendly widths
+(5504-column tiles for small and large batches, 3712-column tiles for mid
+batches), with any 16-column remainder placed last so every other tile starts
+at a multiple of 32.  The plan is cached only as a small tuple of integers.
+`cutlass_unpack_kernel` now takes a pair range and destination column range
+and writes a `K x n_cols` tile with stride `n_cols`; its `cutlass_` prefix and
+existing full-unpack behavior are unchanged.  `torch.mm`/`torch.addmm` writes
+directly into the output's column slice, so the tile stays alive only for one
+iteration.  A bias in the activation dtype still uses `torch.addmm`, which
+adds the bias inside the FP32 GEMM epilogue before the single output cast; a
+wide FP32 bias takes the native fused epilogue instead.
+
+Measured with `scripts/bench_allspark_hip_native_scratch.py` on an idle
+selected GPU on a shared host: AMD Radeon AI PRO R9700 (RDNA4, `gfx1201`),
+ROCm 7.16, torch 2.16.0.dev20261119+rocm10.1, FP16, K=4096, N=11008, median
+of three independent baseline/candidate process pairs, each the median of
+eight synchronized HIP-event batches of four calls.  Peak scratch is
+`torch.cuda.max_memory_allocated` minus the returned output.  ROCm `torch.mm`
+allocates a fixed ~80 MiB BLAS workspace independent of tile width, so the
+bounded rows include that workspace; the dequantized tile itself is at most
+43 MiB for the default budget at K=4096.
+
+| M | Bias | Scratch before (MiB) | Scratch after (MiB) | Before (ms) | After (ms) | Verdict |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 257 | none | 166.00 | 124.00 | 0.507 | 0.466 | bounded tile; faster |
+| 257 | fp16 | 166.00 | 124.00 | 0.470 | 0.489 | bounded tile; ~4% slower |
+| 257 | fp32 | 347.41 | 0.00 | 2.608 | 0.484 | native epilogue; 5.4x faster |
+| 1025 | none | 166.48 | 124.48 | 1.217 | 1.117 | bounded tile; faster |
+| 1025 | fp16 | 166.48 | 124.48 | 1.214 | 1.144 | bounded tile; faster |
+| 1025 | fp32 | 376.49 | 0.48 | 6.283 | 1.444 | native epilogue; 4.3x faster |
+| 4096 | none | 166.00 | 124.00 | 3.218 | 3.238 | bounded tile; ~1% slower |
+| 4096 | fp16 | 166.00 | 124.00 | 3.225 | 3.304 | bounded tile; ~2% slower |
+| 4096 | fp32 | 488.00 | 0.00 | 26.283 | 6.604 | native epilogue; 4.0x faster |
+| 16385 | none | 166.00 | 124.00 | 12.560 | 12.816 | bounded tile; ~2% slower |
+| 16385 | fp16 | 166.00 | 124.00 | 12.545 | 13.714 | bounded tile; ~9% slower |
+| 16385 | fp32 | 1462.08 | 0.00 | 80.612 | 32.120 | native epilogue; 2.5x faster |
+
+The two-tile no-bias and activation-dtype-bias paths reread `A` and issue two
+rocBLAS calls, which explains the small-batch and `M=16385` fp16-bias
+regressions above; the wide FP32 bias path is both much smaller and much
+faster because it avoids casting the activation and weight to FP32.  The
+`max_scratch_bytes=1 << 40` option restores the single full-RHS GEMM for
+callers that prefer the old latency profile.  The 80 MiB ROCm workspace is
+fixed by rocBLAS and does not shrink with narrower tiles.  The default
+48 MiB budget is the measured trade-off that keeps the 4096 x 11008 tile at
+43 MiB while allowing rocBLAS-friendly widths.  The regression is
+`tests/test_allspark_hip_scratch_memory.py`; on `origin/main` its two memory
+checks fail at 166.5 MiB (fallback) and 376.5 MiB (wide bias), while the
+bounded build reports 124.5 MiB and 0.5 MiB.  Hardware coverage here is
+`gfx1201` only; `gfx1200` is compiled but was not run, and CUDA AllSpark is
+covered separately by the CUDA section above.
+
 ## EXL3 kernel scratch
 
 `LinearEXL3.forward` reaches three writable buffers, and all three are consumed

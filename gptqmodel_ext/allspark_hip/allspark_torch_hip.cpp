@@ -41,7 +41,8 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
 
 void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
                                 void* B, int K, int N, int N32, int dtype,
-                                int group_size, void* stream);
+                                int group_size, int n_start, int n_cols,
+                                void* stream);
 }
 
 namespace {
@@ -301,21 +302,31 @@ torch::Tensor allspark_hip_unpack_dispatch(torch::Tensor b_qweight,
                                            torch::Tensor b_scales, int64_t n,
                                            int64_t k,
                                            std::optional<torch::Tensor> b_qzeros,
-                                           int64_t group_size) {
+                                           int64_t group_size,
+                                           int64_t n_start, int64_t n_cols) {
   const int gs = normalize_group_size(group_size, k);
   const int64_t groups = k / gs;
   check_packed(b_qweight, b_scales, b_qzeros, k, n, groups);
+  if (n_cols == -1) {
+    TORCH_CHECK(n_start == 0, "n_start must be 0 when unpacking all columns");
+    n_cols = n;
+  }
+  TORCH_CHECK(n_start >= 0 && n_start % 32 == 0,
+              "n_start must be a non-negative multiple of 32");
+  TORCH_CHECK(n_cols > 0 && n_start + n_cols <= n,
+              "n_cols must select a positive column range inside N");
   const c10::cuda::CUDAGuard device_guard_ = device_guard(b_qweight);
-  const int64_t N32 = b_qweight.numel() / k;
-  auto out = torch::empty({k, n}, b_scales.options());
+  auto out = torch::empty({k, n_cols}, b_scales.options());
   const void* bz = nullptr;
   if (b_qzeros.has_value()) {
     bz = b_qzeros->data_ptr();
   }
+  const int64_t N32 = b_qweight.numel() / k;
   allspark_hip_launch_unpack(b_qweight.data_ptr(), b_scales.data_ptr(), bz,
                              out.data_ptr(), static_cast<int>(k),
                              static_cast<int>(n), static_cast<int>(N32),
-                             dtype_code(b_scales), gs, current_stream());
+                             dtype_code(b_scales), gs, static_cast<int>(n_start),
+                             static_cast<int>(n_cols), current_stream());
   check_launch();
   return out;
 }
@@ -359,7 +370,7 @@ TORCH_LIBRARY(gptqmodel_allspark_hip, m) {
       "int n_32align, int group_size=-1) -> ()");
   m.def(
       "allspark_hip_unpack(Tensor b_qweight, Tensor b_scales, int n, int k, "
-      "Tensor? b_qzeros, int group_size=-1) -> Tensor");
+      "Tensor? b_qzeros, int group_size=-1, int n_start=0, int n_cols=-1) -> Tensor");
   m.def(
       "allspark_hip_gemm_f32(Tensor a, Tensor b_qweight, Tensor b_scales, int n, "
       "int sm_count, Tensor? b_qzeros, int group_size=-1) -> Tensor");
