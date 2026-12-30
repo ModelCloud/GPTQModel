@@ -15311,7 +15311,7 @@ It pins the `eora_compute_lora`, `EoraProcessor.process` and `Lora.apply` peak
 budgets, bitwise parity with the independent full-matrix EoRA reference for
 full-rank, rank-deficient and all-negative spectra, segment-storage reuse in
 `_finalize_eigen_scaling_matrix`, and forward/gradient parity for the unfolded
-scale path.  On base `819d3c919`, 4 tests fail at the intended peak or storage
+scale path.  On base `d72124854`, 4 tests fail at the intended peak or storage
 assertions and the 4 parity/control tests pass; all 8 pass on the branch.
 
 ```bash
