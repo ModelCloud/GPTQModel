@@ -42,3 +42,10 @@ launch. Bound the final page by its valid length. Accumulate softmax and
 rotations in FP32 and return the query dtype. Compare against FP32 attention
 on replayed rows with low-precision rounding tolerance. Other layouts,
 masked queries and prefill retain their existing paths.
+
+For 16-token CUDA K4V4 pages at these widths, each key or value slot owns
+one allocation. Store all heads' codes, then all packed means, BF16 steps
+and BF16 token scales in that order. Replay must view the same bytes.
+Pass two addresses per page and keep the allocation alive through decode.
+When tuning register use, check local memory for spills and compare retained
+allocator bytes separately from the logical payload in cache statistics.

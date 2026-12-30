@@ -246,3 +246,21 @@ def test_cuda_fused_pages(monkeypatch, dtype, width, packed):
     torch.cuda.current_stream().wait_stream(stream)
     tol = 0.002 if dtype == torch.float16 else 0.016
     torch.testing.assert_close(result.float(), torch.stack(expected), atol=tol, rtol=tol)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+@pytest.mark.parametrize("width", [64, 128])
+def test_cuda_k4v4_storage_matches_separate_fields(width):
+    torch.manual_seed(42)
+    data = torch.randn(3, 16, width, device="cuda", dtype=torch.bfloat16)
+    codec = PageCodec(PagedKVConfig(quantize=True), data.device)
+    # Asymmetric policies retain separate allocations. Their key uses
+    # the same four-bit encoding and provides an independent layout.
+    reference = PageCodec(PagedKVConfig(quantize=KVBitsConfig(4, 3)), data.device).pack(data, 0)
+    packed = codec.pack(data, 0)
+    assert reference.storage is None
+    assert packed.storage.nbytes == packed.nbytes == reference.nbytes
+    for actual, expected in zip(packed.fields, reference.fields, strict=True):
+        assert actual.untyped_storage().data_ptr() == packed.storage.data_ptr()
+        assert torch.equal(actual, expected)
+    assert torch.equal(packed.read(), reference.read())

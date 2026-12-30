@@ -53,15 +53,17 @@ __device__ void hadamard(float (&x)[N]) {
     for (int j = 0; j < N; ++j) x[j] *= rsqrtf(float(WIDTH));
 }
 
-__device__ float unpack(const void* const* p, const float* book, int h, int row, int d) {
-    const Byte* codes = (const Byte*)p[0] + row * (WIDTH / 2);
-    const Byte* mean = (const Byte*)p[1] + h * (WIDTH / 2);
+__device__ float unpack(const void* base, const float* book, int heads, int h, int row, int d) {
+    const Byte* codes = (const Byte*)base + row * (WIDTH / 2);
+    const Byte* means = (const Byte*)base + heads * 16 * (WIDTH / 2);
+    const Word* steps = (const Word*)(means + heads * (WIDTH / 2));
+    const Byte* mean = means + h * (WIDTH / 2);
     int i = d / 2, shift = (d % 2) * 4;
     // Tail-biting 10-bit window wraps within the current token.
     int pair = codes[i] | (codes[(i + 1) % (WIDTH / 2)] << 8);
     int level = ((mean[i] >> shift) & 15) - 8;
-    return book[(pair >> shift) & 1023] * bf(((const Word*)p[3])[row])
-           + level * bf(((const Word*)p[2])[h]);
+    return book[(pair >> shift) & 1023] * bf(steps[heads + row])
+           + level * bf(steps[h]);
 }
 
 extern "C" __global__ void cutlass_paged_decode(
@@ -90,32 +92,40 @@ extern "C" __global__ void cutlass_paged_decode(
             }
             hadamard(acc);
         }
-        const void* const* p = table + page * (PACKED ? 8 : 2);
+        const void* const* p = table + page * 2;
         for (int t = warp; t < (tail ? length : 16); t += Warps) {
             int row = h * 16 + t;
-            float dot = 0, values[N];
+            float dot = 0, dense_values[N];
             #pragma unroll
             for (int j = 0; j < N; ++j) {
                 int d = lane + j * 32;
                 float key;
                 if (PACKED && !tail) {
-                    key = unpack(p, book, h, row, d);
-                    values[j] = unpack(p + 4, book, h, row, d);
+                    key = unpack(p[0], book, gridDim.x / group, h, row, d);
                 } else {
                     key = load((tail ? k : (const Word*)p[0])[row * WIDTH + d]);
-                    values[j] = load((tail ? v : (const Word*)p[1])[row * WIDTH + d]);
+                    if (!PACKED) dense_values[j] = load((tail ? v : (const Word*)p[1])[row * WIDTH + d]);
                 }
                 dot += key * query[j];
             }
             #pragma unroll
             for (int delta = 16; delta; delta /= 2)
                 dot += __shfl_xor_sync(0xffffffff, dot, delta);
+            // Bound live ranges across the packed key, softmax and value stages.
+            if (PACKED) __syncwarp();
             float score = dot * factor, next = fmaxf(score, peak);
             float decay = __expf(peak - next), weight = __expf(score - next);
             mass = mass * decay + weight;
+            if (PACKED) __syncwarp();
             peak = next;
             #pragma unroll
-            for (int j = 0; j < N; ++j) acc[j] = acc[j] * decay + values[j] * weight;
+            for (int j = 0; j < N; ++j) {
+                int d = lane + j * 32;
+                float value = PACKED && !tail
+                    ? unpack(p[1], book, gridDim.x / group, h, row, d)
+                    : (PACKED ? load(v[row * WIDTH + d]) : dense_values[j]);
+                acc[j] = acc[j] * decay + value * weight;
+            }
         }
     }
     __shared__ float parts[Warps][WIDTH], peaks[Warps], masses[Warps];

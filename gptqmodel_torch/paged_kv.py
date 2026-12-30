@@ -73,6 +73,7 @@ class SealedRows:
     signs: torch.Tensor
     dtype: torch.dtype
     dense_bytes: int
+    storage: torch.Tensor | None = None
 
     def read(self):
         return replay_rows(*self.fields, self.bits, self.book, self.signs, self.dtype)
@@ -102,7 +103,16 @@ class PageCodec:
         bits = self.config.bits.value if slot else self.config.bits.key
         rows = _unrotate(tensor.float(), signs)
         fields = seal_rows(rows, rows.mean(-2, keepdim=True), bits, book)
-        return SealedRows(fields, bits, book, signs, tensor.dtype, tensor.nbytes)
+        storage = None
+        if (tensor.is_cuda and torch.version.hip is None and width in (64, 128)
+                and tensor.ndim == 3 and tensor.size(1) == 16 and self.config.bits == KVBitsConfig(4, 4)
+                and tensor.dtype in (torch.float16, torch.bfloat16)):
+            # One allocation per slot. Preserve the codec views for replay and
+            # expose a single base address to the CUDA page table.
+            storage = torch.cat([t.view(torch.uint8).reshape(-1) for t in fields])
+            chunks = storage.split([t.nbytes for t in fields])
+            fields = tuple(chunk.view(t.dtype).view_as(t) for chunk, t in zip(chunks, fields))
+        return SealedRows(fields, bits, book, signs, tensor.dtype, tensor.nbytes, storage)
 
 
 def read_rows(rows):

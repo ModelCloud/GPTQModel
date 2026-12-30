@@ -27,6 +27,8 @@ def _check(result):
 def _kernel(device, width, bf16, packed):
     major, minor = torch.cuda.get_device_capability(device)
     flags = [f"-arch=sm_{major}{minor}", f"-DWIDTH={width}", f"-DBF16={int(bf16)}", f"-DPACKED={int(packed)}"]
+    if packed and width == 128:
+        flags.append("--maxrregcount=52")
     program = _check(nvrtc.nvrtcCreateProgram(_SOURCE.read_bytes(), _SOURCE.name.encode(), 0, [], []))
     try:
         status, = nvrtc.nvrtcCompileProgram(program, len(flags), [flag.encode() for flag in flags])
@@ -63,8 +65,9 @@ def decode(q, pages, length, scale):
                 or any(t.device != q.device or t.dtype != torch.float32 or not t.is_contiguous()
                        for t in (signs, book))):
             return None
-        layout = (((heads, 16, width // 2), torch.uint8), ((heads, 1, width // 2), torch.uint8),
-                  ((heads, 1, 1), torch.bfloat16), ((heads, 16, 1), torch.bfloat16))
+        # Codes and mean each use one nibble per element. BF16 step
+        # and scales add one word per head and per token respectively.
+        slot_bytes = heads * 17 * (width // 2 + 2)
     pointers = []
     for i, pair in enumerate(pages):
         if len(pair) != 2:
@@ -73,12 +76,13 @@ def decode(q, pages, length, scale):
             if packed and i < len(pages) - 1:
                 if (not isinstance(x, SealedRows) or x.bits != 4 or x.book is not book
                         or x.signs is not signs or x.dtype != q.dtype
-                        or len(x.fields) != 4):
+                        or x.storage is None):
                     return None
-                if any(t.shape != shape or t.dtype != dtype or t.device != q.device or not t.is_contiguous()
-                       for t, (shape, dtype) in zip(x.fields, layout)):
+                data = x.storage
+                if (data.device != q.device or data.dtype != torch.uint8 or data.numel() != slot_bytes
+                        or not data.is_contiguous() or data.storage_offset() % 2):
                     return None
-                pointers.extend(t.data_ptr() for t in x.fields)
+                pointers.append(data.data_ptr())
             elif (not isinstance(x, torch.Tensor) or x.shape != (heads, 16, width)
                   or x.dtype != q.dtype or x.device != q.device or not x.is_contiguous()):
                 return None
