@@ -1608,12 +1608,18 @@ class TorchLinear(PackableQuantLinear):
             tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
         else:
             return 0
+        from ._packed_cuda import can_decode
+
         adapter = self.adapter
         if (
             self.bits == 4
             and self.pack_dtype == torch.int32
-            and self._triton_dequant_enabled
-            and self._can_use_triton_dequant()
+            and not self.training and not self.planar
+            and all(t is not None for t in (self.qweight, self.qzeros, self.scales, self.g_idx))
+            and (
+                can_decode(x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits)
+                or (self._triton_dequant_enabled and self._can_use_triton_dequant())
+            )
             and self.scales.dtype == x.dtype
             and self.g_idx.shape == (self.in_features,)
             and self.qweight.shape == (math.ceil(self.in_features / 8), self.out_features)
@@ -1638,6 +1644,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""
+        from ._packed_cuda import decode
         from .lora_cuda import lora16_into
 
         adapter = self.adapter
@@ -1647,17 +1654,13 @@ class TorchLinear(PackableQuantLinear):
             out = None
             for start in range(0, self.out_features, tile):
                 end = min(start + tile, self.out_features)
-                weights = triton_dequant(
-                    x.dtype,
-                    self.qweight,
-                    self.scales,
-                    self.qzeros,
-                    self.g_idx,
-                    self.bits,
-                    self.pack_dtype_bits,
-                    self.maxq,
-                    columns=None if tile == self.out_features else (start, end),
-                )
+                columns = None if tile == self.out_features else (start, end)
+                weights = decode(x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits, columns=columns)
+                if weights is None:
+                    weights = triton_dequant(
+                        x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx,
+                        self.bits, self.pack_dtype_bits, self.maxq, columns=columns,
+                    )
                 base = torch.mm(x, weights, out_dtype=torch.float32)
                 del weights
                 if out is None:

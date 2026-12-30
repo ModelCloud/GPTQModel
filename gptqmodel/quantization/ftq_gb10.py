@@ -7,7 +7,6 @@ import functools
 from pathlib import Path
 
 import torch
-import triton
 import triton.language as tl
 
 from ..utils.triton_jit import jit
@@ -33,13 +32,8 @@ def _reducer(device, dtype, bias, gated):
     ])
 
 
-@functools.lru_cache(maxsize=None)
-def _is_gb10(device: torch.device) -> bool:
-    return torch.cuda.get_device_capability(device) == (12, 1)
-
-
-def supported(device: torch.device) -> bool:
-    return device.type == "cuda" and torch.version.hip is None and _is_gb10(device)
+def _ceil_div(n, d):
+    return (n + d - 1) // d
 
 
 @jit
@@ -140,7 +134,7 @@ def search(tiles: torch.Tensor, rate: int, delta: float, lut: torch.Tensor) -> t
         delta,
         31 - (lut.shape[0].bit_length() - 1),
         lut.dtype == torch.int8,
-        1 << triton.cdiv(nc, 8),
+        1 << _ceil_div(nc, 8),
         16,
         enable_fp_fusion=False,
         num_warps=4 if nc > 32 else 2,
@@ -356,7 +350,7 @@ def project(
     nc, fine = _rate_layout(rate)
     maximum = max(groups) if groups is not None else tokens
     bm, bn, bk = (1, 16, 128) if maximum <= 4 else (16, 32, 32)
-    n_tiles = triton.cdiv(out_features, bn)
+    n_tiles = _ceil_div(out_features, bn)
     experts = len(groups) if groups is not None else 1
     projections = 2 if gated else 1
     if groups is not None:
@@ -370,13 +364,13 @@ def project(
         tasks = len(routes)
     else:
         plan = x
-        tasks = triton.cdiv(tokens, bm)
+        tasks = _ceil_div(tokens, bm)
     # Keep enough CTAs in flight on GB10's 48 SMs, then bound the split-output cost.
-    k_blocks = triton.cdiv(k, bk)
-    desired_splits = triton.cdiv(384 if bm == 1 else 192, tasks * n_tiles * projections)
+    k_blocks = _ceil_div(k, bk)
+    desired_splits = _ceil_div(384 if bm == 1 else 192, tasks * n_tiles * projections)
     splits = min(k_blocks, max(1, desired_splits), 16 if bm == 1 else 8)
-    k_tiles = triton.cdiv(k_blocks, splits)
-    splits = triton.cdiv(k_blocks, k_tiles)
+    k_tiles = _ceil_div(k_blocks, splits)
+    splits = _ceil_div(k_blocks, k_tiles)
     direct = splits == 1 and not gated
     result = torch.empty((tokens, out_features), device=x.device, dtype=output_dtype)
     partials = (
@@ -398,7 +392,7 @@ def project(
         tokens,
         k,
         out_features,
-        triton.cdiv(k, 16) * 16,
+        _ceil_div(k, 16) * 16,
         scales.shape[-1],
         experts,
         tasks,

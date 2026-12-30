@@ -314,122 +314,28 @@ if _TRITON_AVAILABLE:
                     corrected = acc + tl.load(bias_ptr + col).to(tl.float64)
                     tl.store(out_ptr + row * n + col, corrected.to(out_ptr.dtype.element_ty))
 
+    def _config(m, n, *, stages, warps):
+        return triton.Config({"BLOCK_SIZE_M": m, "BLOCK_SIZE_N": n}, num_stages=stages, num_warps=warps)
+
+
     _GGUF_TRITON_SMALL_CONFIGS = [
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
+        _config(8, 32, stages=2, warps=4),
+        _config(16, 32, stages=2, warps=4),
+        _config(16, 64, stages=2, warps=4),
     ]
 
     _GGUF_TRITON_LARGE_CONFIGS = [
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=2,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 8,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=4,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 16,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 16,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 32,
-            },
-            num_stages=2,
-            num_warps=4,
-        ),
-        triton.Config(
-            {
-                "BLOCK_SIZE_M": 32,
-                "BLOCK_SIZE_N": 64,
-            },
-            num_stages=2,
-            num_warps=8,
-        ),
+        _config(8, 16, stages=2, warps=2),
+        _config(8, 32, stages=2, warps=2),
+        _config(16, 16, stages=2, warps=2),
+        _config(16, 16, stages=4, warps=4),
+        _config(8, 32, stages=4, warps=4),
+        _config(16, 32, stages=2, warps=4),
+        _config(16, 32, stages=4, warps=4),
+        _config(16, 64, stages=2, warps=4),
+        _config(32, 16, stages=2, warps=4),
+        _config(32, 32, stages=2, warps=4),
+        _config(32, 64, stages=2, warps=8),
     ]
     _GGUF_TRITON_LARGE_NUM_BLOCKS = 16
 
@@ -950,6 +856,7 @@ def _launch(
     x: torch.Tensor,
     output: torch.Tensor,
     *args,
+    **fixed_config,
 ) -> torch.Tensor:
     if x.device.type != "cuda":
         raise RuntimeError("GGUF Triton fused matmul requires CUDA/ROCm tensors.")
@@ -966,30 +873,10 @@ def _launch(
     # by its placement must enter that device first or Triton raises
     # "Pointer argument cannot be accessed from Triton" while cuda:0 is current.
     with torch.cuda.device(x.device):
-        kernel[grid](*args)
-    return output
-
-
-def _launch_with_meta(
-    kernel: Callable,
-    x: torch.Tensor,
-    output: torch.Tensor,
-    *args,
-    **meta,
-) -> torch.Tensor:
-    if x.device.type != "cuda":
-        raise RuntimeError("GGUF Triton fused matmul requires CUDA/ROCm tensors.")
-    if x.shape[0] == 0 or output.shape[1] == 0:
-        return output
-
-    def grid(meta_args):
-        return (
-            triton.cdiv(x.shape[0], meta_args["BLOCK_SIZE_M"]),
-            triton.cdiv(output.shape[1], meta_args["BLOCK_SIZE_N"]),
-        )
-
-    with torch.cuda.device(x.device):
-        kernel[grid](*args, **meta)
+        if fixed_config:
+            kernel[grid(fixed_config)](*args, **fixed_config)
+        else:
+            kernel[grid](*args)
     return output
 
 
@@ -1516,7 +1403,7 @@ def _launch_q1_0_g128_u32_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_u32_fused_matmul_kernel_impl,
         x,
         output,
@@ -1555,7 +1442,7 @@ def _launch_q1_0_g128_u32_k2048_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_u32_k2048_fused_matmul_kernel_impl,
         x,
         output,
@@ -1593,7 +1480,7 @@ def _launch_q1_0_g128_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_fused_matmul_kernel_impl,
         x,
         output,
@@ -1632,7 +1519,7 @@ def _launch_q1_0_g128_k2048_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[1]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q1_0_g128_k2048_fused_matmul_kernel_impl,
         x,
         output,
@@ -1671,7 +1558,7 @@ def _launch_q4_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q4_k_fused_matmul_kernel_impl,
         x,
         output,
@@ -1717,7 +1604,7 @@ def _launch_q5_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q5_k_fused_matmul_kernel_impl,
         x,
         output,
@@ -1766,7 +1653,7 @@ def _launch_q6_k_fixed_matmul(
 ) -> torch.Tensor:
     output = torch.empty((x.shape[0], scale.shape[2]), device=x.device, dtype=output_dtype or x.dtype)
     bias_ptr, has_bias = _prepare_bias_arg(output, bias)
-    return _launch_with_meta(
+    return _launch(
         _gguf_q6_k_fused_matmul_kernel_impl,
         x,
         output,

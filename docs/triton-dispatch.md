@@ -406,3 +406,27 @@ flowchart TD
     N -->|Yes| O[CUDA trellis encoder]
     N -->|No| P[Existing fallback]
 ```
+
+## Rank-16 LoRA prefill and standalone encoding
+
+| Operation | Previous selection | Current selection |
+| --- | --- | --- |
+| Ada LoRA prefill | Required Triton for INT4 weights | CUDA reads full weights or column tiles directly. Unsupported inputs retain the previous fallback. |
+| SealKV standalone width 64 | CUDA through 2,048 rows when both backends are available | CUDA through 2,304 rows |
+| FTQ automatic selection | Imported the GB10 backend before checking capability | Checks for SM121 before loading the optional backend |
+
+```mermaid
+flowchart TD
+    A[TorchLinear._lora_prefill_tile] --> B{Tuned shape and range-safe FP16?}
+    B -->|No| C[Ordinary streaming or dense path]
+    B -->|Yes| D{_packed_cuda.can_decode}
+    D -->|Yes| E[CUDA packed decode]
+    D -->|No| F{Triton enabled and eligible?}
+    F -->|No| C
+    F -->|Yes| G[triton_dequant]
+    G --> H[FP32 product]
+    E --> H
+    H --> I[lora16_into]
+    E -. Launch failure .-> J[Raise CUDA error]
+    style J fill:#fcc,color:#111
+```

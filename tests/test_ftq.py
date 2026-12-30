@@ -1276,3 +1276,32 @@ def test_ftq_pack_original_accepts_exact_bias(bias_dtype):
 
     assert module.bias.dtype == torch.float32
     assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))
+
+
+def test_ftq_checks_cuda_ordinal_before_importing_triton(monkeypatch):
+    import builtins
+
+    from gptqmodel.nn_modules.qlinear import ftq
+
+    original = builtins.__import__
+    attempts = []
+
+    def without_gb10(name, globals=None, locals=None, fromlist=(), level=0):
+        if "ftq_gb10" in (fromlist or ()):
+            attempts.append(name)
+            raise ImportError("Triton unavailable")
+        return original(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (12, device.index))
+    monkeypatch.setattr(builtins, "__import__", without_gb10)
+    ftq._is_gb10.cache_clear()
+    try:
+        assert ftq._native_backend(torch.device("cuda:0"), "auto") is None
+        with pytest.raises(ValueError, match="GB10"):
+            ftq._native_backend(torch.device("cuda:0"), "gb10")
+        assert not attempts
+        assert ftq._native_backend(torch.device("cuda:1"), "auto") is None
+        assert len(attempts) == 1
+    finally:
+        ftq._is_gb10.cache_clear()
