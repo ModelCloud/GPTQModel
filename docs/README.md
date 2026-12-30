@@ -292,6 +292,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [ADMM-Q PairSwap gradient residual](kernel-scratch-lifecycle.md#pairswap-gradient-residual)
 - [Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch)
 - [Tetra CUDA strided-row staging scratch](kernel-scratch-lifecycle.md#tetra-cuda-strided-row-staging-scratch)
+- [TWLA column-feedback scratch](kernel-scratch-lifecycle.md#twla-column-feedback-scratch)
 - [Portable AWQ GEMV and GEMV_FAST decode scratch](kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch)
 - [Legacy AWQ GEMM dequantize-then-GEMM scratch](kernel-scratch-lifecycle.md#legacy-awq-gemm-dequantize-then-gemm-scratch)
 - [Marlin and AWQ-Marlin forward fallback scratch](kernel-scratch-lifecycle.md#marlin-and-awq-marlin-forward-fallback-scratch)
