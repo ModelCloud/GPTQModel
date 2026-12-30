@@ -188,6 +188,13 @@ coefficients and output dtype stay unchanged; see
 This recovery can cost more when many outputs overflow, and the usual CUDA
 path incurs one additional launch.
 
+The native launcher (`gptqmodel_ext/hadamard/hadamard.cpp`) allocates only the
+output plane. When a width is not vector-aligned it copies only the valid
+columns into the padded output buffer and the kernel zero-fills the tail, so no
+separate padded input staging survives the call. Row-strided views whose rows
+are not vector-aligned take element-wise loads instead of faulting. See
+[native fast Hadamard launcher staging](kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging).
+
 ## Placement after packed checkpoint load
 
 `_setup_rotation_online_had` derives the factor after packed placement. It

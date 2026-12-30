@@ -304,6 +304,8 @@ Rotation and Hadamard transforms use bounded butterfly scratch, row-tiled mixed-
 
 Mixed-width Hadamard repair runs in place on NVIDIA CUDA and tiles the non-native FP64 recovery while releasing the transformed plane early; see [mixed Hadamard repair scratch](docs/kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch).
 
+Native fast Hadamard transforms reuse the padded output buffer for unaligned widths and mask the tail inside the kernel; see [native fast Hadamard launcher staging](docs/kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging).
+
 
 ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 output instead of allocating a second full plane; see [ExLlamaV2 bias epilogue scratch](docs/kernel-scratch-lifecycle.md#exllamav2-and-exllamav2-awq-bias-epilogue).
 

@@ -8979,6 +8979,108 @@ The transient-memory, bitwise-parity and SM89 BF16 checks live in
 and the before/after harness is
 [`scripts/bench_hadamard_repair_scratch.py`](../scripts/bench_hadamard_repair_scratch.py).
 
+## Native fast Hadamard launcher staging
+
+The native `gptqmodel_hadamard` ops
+(`gptqmodel_ext/hadamard/hadamard.cpp` and
+`fast_hadamard_transform_cuda.cu`) previously padded every width that was not a
+multiple of 8 (plain) or `4 * K` (`12N`/`20N`/`28N`/`40N`) with
+`torch::nn::functional::pad`, allocated a second padded output with
+`empty_like`, and sliced the padded output back to the requested width. A
+non-aligned call therefore held a padded input copy and a padded output plane
+at once, and the returned tensor kept the padded storage. The kernel's vector
+loads also assumed every row base was aligned, so a row-strided view could
+raise `CUDA error: misaligned address`.
+
+The launcher now allocates only the output. When the width is already
+vector-aligned it allocates the exact contiguous shape. Otherwise it pads the
+row stride only to the kernel's vector width (8 elements for 16-bit plain, 4
+otherwise), copies only the valid columns into that same buffer when the input
+rows are not already aligned, and lets the kernel mask the tail as zeros. The
+kernel keeps vector loads and stores for full chunks and falls back to
+element-wise accesses for a partial tail or a misaligned row.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: padded input copy and padded output"]
+        X0["x: rows x W"] --> P0["pad to 8 or 4K<br/>alloc padded input, copy x"]
+        P0 --> K0["kernel: read padded input, write padded output"]
+        O0["empty_like padded input<br/>alloc padded output"] --> K0
+        K0 --> S0["slice to W and reshape"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: output buffer only"]
+        X1["x: rows x W"] --> Q1{"W vector-aligned?"}
+        Q1 -- "yes" --> K1["kernel reads x and writes exact output"]
+        Q1 -- "no" --> Q2{"input rows aligned?"}
+        Q2 -- "yes" --> K2["kernel reads x and writes padded output"]
+        Q2 -- "no" --> B1["allocate padded output<br/>copy valid columns into it"]
+        B1 --> K3["kernel masks tail as zeros<br/>and writes in place"]
+    end
+```
+
+| Area | Before | After |
+| --- | --- | --- |
+| Input staging | `torch::nn::functional::pad` allocated a padded input copy for every unaligned width | Copy only when input rows are not vector-aligned, into the padded output buffer; no second plane |
+| Output allocation | `empty_like` of the padded input; the sliced result retained padded storage | Exact contiguous output when vector-aligned; otherwise padded only to the vector width |
+| Peak extra | padded input + padded output (2x padded size) | one padded output buffer (or the exact output) |
+| Strided rows | Vector loads assumed every row base was aligned and could fault | Per-row alignment check; aligned rows keep vector access, others use element-wise accesses |
+| Kernel math | Padded zeros were loaded from the staging copy | The kernel zero-fills elements at and after the original width |
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Unnormalized Walsh-Hadamard transform over the last dimension, scaled by `scale`; `12N`/`20N`/`28N`/`40N` apply the matching order-K matrix and Walsh factor |
+| Regimes | Small-M decode (M = 1..16 rows) and large-M prefill (M = 512..8192 rows); widths up to 32768 for plain and 12288/20480/28672/40960 for the special ops |
+| Dispatch domain | CUDA only, FP16/BF16/FP32; the JIT `gptqmodel_hadamard` op; existing width limits and op names; `hadamard_align` selects 8 elements for 16-bit plain and 4 otherwise |
+| Layouts | Input is contiguous along the last dimension; output is exact contiguous for vector-aligned widths, otherwise the last-dimension slice of a row-padded buffer |
+| Numerics | Same float32 butterfly and scale multiply as before; bitwise identical to the previous padded path for every tested width and dtype; output dtype equals input dtype |
+| Determinism | No cross-row or cross-thread reduction order changes and no atomics |
+| Arch coverage | Run on NVIDIA RTX 4090 (sm_89); other CUDA architectures were not run here |
+| Resources | Kernel shared memory is unchanged (32 KB plain; 24/40/28/40 KB special). The launcher allocates at most one padded output buffer. The rare FP32/BF16 non-finite repair path keeps its existing 128-byte per-thread local frame and allocates no tensor workspace |
+| Runtime contract | Uses the current CUDA stream; copy and launch are on the same stream; no host sync; graph capture unchanged |
+| Selectability | No new backend or config field; existing `hadamard_op` names and rotation dispatch are unchanged |
+
+### Measured impact
+
+Measured on a shared host with an idle NVIDIA RTX 4090 (CUDA device 3,
+`nvidia-smi` GPU 4, 4 MiB used and 0% utilization at start), torch
+`2.15.0+cu132`, 6 interleaved rounds and 6 iterations per arm via
+`scripts/bench_hadamard_native_scratch.py --mode compare`. The baseline arm
+emulates the removed launcher in Python (pad, aligned op, slice), so its
+latency includes Python wrapper overhead; the decode speedups are upper bounds
+and the peaks match the unmodified base checkout.
+
+| Case | Peak before MiB | Peak after MiB | Latency before us | Latency after us | Noise / verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| decode FP16 W=4096 M=1 (aligned control) | 0.01 | 0.01 | 8.5 | 8.5 | 3.0%, within noise |
+| decode FP16 W=4096 M=16 (aligned control) | 0.12 | 0.12 | 11.1 | 11.1 | 3.0%, within noise |
+| prefill FP16 W=4096 M=2048 (aligned control) | 16.00 | 16.00 | 26.1 | 26.1 | 3.0%, within noise |
+| prefill FP16 W=4096 M=8192 (aligned control) | 64.00 | 64.00 | 148.7 | 148.4 | 3.0%, within noise |
+| decode FP16 W=4097 M=1 | 0.02 | 0.01 | 19.5 | 14.0 | 3.0%, 1.39x faster |
+| decode FP16 W=4097 M=16 | 0.25 | 0.13 | 19.6 | 14.0 | 16.7%, 1.40x faster |
+| prefill FP16 W=4097 M=512 | 8.02 | 4.01 | 27.1 | 24.3 | 3.0%, 1.11x faster |
+| prefill FP16 12N W=60 M=2048 | 0.75 | 0.23 | 19.6 | 10.3 | 3.0%, 1.91x faster |
+| prefill FP16 12N W=60 M=8192 | 3.00 | 0.94 | 26.2 | 17.7 | 3.0%, 1.48x faster |
+| prefill FP16 12N W=100 M=8192 | 4.50 | 1.56 | 31.1 | 20.1 | 9.8%, 1.55x faster |
+| prefill FP16 20N W=100 M=8192 | 5.00 | 1.56 | 39.2 | 30.5 | 3.0%, 1.29x faster |
+| decode FP16 12N W=100 M=16 | 0.01 | 0.00 | 27.2 | 11.5 | 3.0%, 2.36x faster |
+| decode FP16 20N W=100 M=16 | 0.01 | 0.00 | 19.5 | 9.2 | 3.0%, 2.12x faster |
+| decode FP32 W=100 M=16 | 0.01 | 0.01 | 19.6 | 8.3 | 3.0%, 2.35x faster |
+| prefill FP32 W=100 M=2048 | 1.62 | 0.78 | 19.6 | 8.7 | 3.0%, 2.26x faster |
+
+The aligned control rows call the same op in both arms and stay within the
+noise floor. The unaligned rows cut peak extra memory by half to two thirds
+and preserve bitwise parity. The transient-memory, padded-tail parity,
+FP64-oracle and strided-row regressions live in
+[`tests/test_hadamard_native_staging.py`](../tests/test_hadamard_native_staging.py);
+the before/after harness is
+[`scripts/bench_hadamard_native_scratch.py`](../scripts/bench_hadamard_native_scratch.py).
+
 ## ADMM-Q solve scratch
 
 `ADMMQ._admm_weight_solve` runs entirely during quantization. It retains no
@@ -12449,6 +12551,10 @@ contract and numerics are in [VPTQ CUDA dense decode tiling](vptq.md#cuda-dense-
 - Portable Hadamard transforms and weight norm folds keep the operand's forward
   dtype; grad-requiring Hadamard operands take the differentiable reference
   path instead of the bounded inference path.
+- Native fast Hadamard launchers allocate only the output plane; unaligned
+  widths reuse the padded output buffer for valid columns and the kernel
+  zero-fills the tail, while misaligned strided rows use element-wise
+  accesses. No padded input staging survives the call.
 - Qronos validation and first-column solves use bounded validation tiles and
   reuse output-sized buffers for full-width products; no full working-weight
   clone, Hessian cast, lower-triangle copy or full-size boolean mask is
