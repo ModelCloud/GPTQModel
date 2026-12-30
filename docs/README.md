@@ -131,6 +131,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
+- [AffineQuant equivalent affine transformation](affinequant.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)
 - [SpQR two-level affine and sparse outlier quantization](spqr.md)
 - [Torch compile fallback](torch-compile-fallback.md)

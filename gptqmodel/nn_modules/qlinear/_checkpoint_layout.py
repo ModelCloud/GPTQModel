@@ -465,6 +465,43 @@ def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the AffineQuant affine-transform module."""
+
+    from ...quantization.affinequant_codec import (
+        group_count,
+        packed_bytes,
+        packed_zero_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    sym = bool(module_config.get("sym", False))
+    groups = group_count(in_features, group_size)
+    rules = {
+        "aq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "aq_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "aq_inverse": TensorRule.fixed((in_features, in_features), (torch.float16,)),
+        "aq_shift": TensorRule.fixed((in_features,), (torch.float16,)),
+    }
+    if not sym:
+        rules["aq_zeros"] = TensorRule.fixed(
+            (out_features, packed_zero_bytes(groups, bits)),
+            (torch.uint8,),
+        )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    else:
+        rules["aq_bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def gptvq_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the GPTVQ 2D codebook module."""
 
@@ -720,6 +757,7 @@ __all__ = [
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",
+    "affinequant_tensor_rules",
     "cdquant_tensor_rules",
     "kronq_tensor_rules",
     "cptc_tensor_rules",

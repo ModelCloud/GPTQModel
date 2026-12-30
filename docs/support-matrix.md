@@ -38,6 +38,7 @@ reference inventories, not a promise that every combination works on every devic
 | [OWQ](owq.md)              | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
+| [AffineQuant](affinequant.md) | ✅       | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
 | [SpQR](spqr.md)            | ✅          | x | x | x | x             |
 | MACaQ (MXFP4 W4A4)        | ✅          | x | x | x | x             |
@@ -204,6 +205,7 @@ which can mix precisions inside a merged module.
 | `METHOD.OWQ` (`owq`) | `FORMAT.OWQ` (`owq`) | `BACKEND.OWQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.AFFINEQUANT` (`affinequant`) | `FORMAT.AFFINEQUANT` (`affinequant`) | `BACKEND.AFFINEQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SPQR` (`spqr`) | `FORMAT.SPQR` (`spqr`) | `BACKEND.SPQR_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GGUF` | `FORMAT.GGUF` | `BACKEND.GGUF_TRITON`, `BACKEND.GGUF_CPP_CUDA`, `BACKEND.GGUF_CPP_CPU`, `BACKEND.GGUF_TORCH` |

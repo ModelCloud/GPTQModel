@@ -113,6 +113,8 @@ class BACKEND(str, Enum):
     SQUEEZELLM_TORCH = "squeezellm_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
+    # AffineQuant equivalent affine-transform decoder
+    AFFINEQUANT_TORCH = "affinequant_torch"
     # RPTQ channel-cluster affine decoder
     RPTQ_TORCH = "rptq_torch"
     # GPTVQ 2D codebook decoder
@@ -246,6 +248,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,
+    },
+    "affinequant": {
+        BACKEND.TORCH: BACKEND.AFFINEQUANT_TORCH,
     },
     "rptq": {
         BACKEND.TORCH: BACKEND.RPTQ_TORCH,
