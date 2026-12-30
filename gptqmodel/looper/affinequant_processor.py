@@ -234,19 +234,21 @@ class AffineQuantProcessor(GPTQProcessor):
         attention_mask: Optional[torch.Tensor],
         position_ids: Optional[torch.Tensor],
         device: torch.device,
+        clone: bool = True,
     ) -> Dict[str, Any]:
+        prepare = _clone_to if clone else _move_value
         additional: Dict[str, Any] = {"use_cache": False}
         for key, value in (captured or {}).items():
             if key in _REPLAY_KWARG_BLOCKLIST or key in _REPLAY_MANAGED_KWARGS:
                 continue
-            additional[key] = _clone_to(value, device)
+            additional[key] = prepare(value, device)
         if attention_mask is not None:
-            additional["attention_mask"] = _clone_to(attention_mask, device)
+            additional["attention_mask"] = prepare(attention_mask, device)
         if position_ids is not None:
-            additional["position_ids"] = _clone_to(position_ids, device)
-        prepare = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
-        if callable(prepare):
-            additional = prepare(
+            additional["position_ids"] = prepare(position_ids, device)
+        prepare_kwargs = getattr(self.gptq_model, "prepare_layer_replay_kwargs", None)
+        if callable(prepare_kwargs):
+            additional = prepare_kwargs(
                 layer=block,
                 layer_input=layer_input,
                 additional_inputs=additional,
@@ -420,7 +422,6 @@ class AffineQuantProcessor(GPTQProcessor):
         clean_inputs = self._aq_clean_layer_inputs.get(layer_index)
         if clean_inputs is None:
             clean_inputs = inputs
-        clean_inputs = [[_clone_to(tensor, tensor.device) for tensor in batch] for batch in clean_inputs]
         device = _module_device(pristine)
 
         target_specs: List[AffineQuantTargetSpec] = []
@@ -480,6 +481,7 @@ class AffineQuantProcessor(GPTQProcessor):
                         else None
                     ),
                     device=device,
+                    clone=False,
                 )
             )
 
@@ -495,8 +497,8 @@ class AffineQuantProcessor(GPTQProcessor):
         trained = trainer.train(
             inputs=inputs,
             targets=targets_clean,
-            clean_inputs=clean_inputs,
-            clean_targets=targets_clean,
+            clean_inputs=clean_inputs if bool(getattr(qcfg, "aug_loss", False)) else None,
+            clean_targets=targets_clean if bool(getattr(qcfg, "aug_loss", False)) else None,
             batch_kwargs=batch_kwargs,
             epochs=int(getattr(qcfg, "epochs", 10)),
             aug_loss=bool(getattr(qcfg, "aug_loss", False)),
@@ -692,9 +694,7 @@ class AffineQuantProcessor(GPTQProcessor):
         if self.calculate_w_wq_diff:
             effective_weight = module.module._aq_replay.effective_weight().to(device=CPU)
             with self.lock:
-                module.state["w_wq_diff"] = weight.detach().to(
-                    dtype=torch.float32, device=CPU
-                ) - effective_weight
+                module.state["w_wq_diff"] = weight.detach().to(dtype=torch.float32, device=CPU) - effective_weight
                 module.state["wq"] = effective_weight.to(dtype=weight.dtype, copy=True)
         with self.lock:
             module.state["affinequant_result"] = result

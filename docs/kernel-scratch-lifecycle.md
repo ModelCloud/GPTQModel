@@ -13632,6 +13632,111 @@ commit the four memory tests fail (`fit` full-size planes, SQC row scratch, and
 the CPU/CUDA prefill forward plane checks); the six parity/oracle tests pass
 both before and after, pinning bitwise selection, packing and forward outputs.
 
+## AffineQuant codec, forward and trainer scratch
+
+AffineQuant's packed codec, portable inference forward and block trainer each
+materialized whole-projection planes that did not survive the call. The codec
+cast packed rows to `int64` and expanded per-group scales back to full
+`[rows, in_features]` planes; `AffineQuantLinear.forward` cast the entire
+`in_features x in_features` inverse to FP32, built `(x - shift) @ inverse` in
+one pass, accumulated output tiles in a list and concatenated them before the
+output cast; `fake_quantize_weight` materialized every full-width intermediate
+and the processor cloned clean inputs and replay kwargs before the trainer
+cloned them again.
+
+The current path keeps only bounded row or output-column tiles live and writes
+into preallocated results. `encode_weight` and `decode_weight` stream rows in
+`_CHUNK_ELEMENTS` slices, use `int32` stream unpacking, validate padding on the
+final byte only, and expand group metadata over a reshaped group view instead
+of a full column plane. `AffineQuantLinear.forward` casts the inverse in
+column chunks, transforms rows in bounded chunks, subtracts the shift in place
+on the FP32 activation copy, and fills one preallocated output in the input
+dtype. The trainer computes the group grid once, runs the straight-through
+quantizer in checkpointed row chunks, and reuses already prepared inputs and
+targets when the clean stream is the same object.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-projection transient planes"]
+        W0["weight [out, in]"] --> I0["full int64 packed stream"]
+        I0 --> S0["full scale-column plane"]
+        S0 --> D0["full decoded FP32 plane"]
+        X0["input [rows, in]"] --> T0["full FP32 work and shifted planes"]
+        T0 --> M0["full inverse FP32 cast"]
+        M0 --> R0["full transformed plane"]
+        R0 --> C0["per-tile output list"]
+        C0 --> K0["full concatenation and dtype cast"]
+        F0["fake quant"] --> Q0["all full-width intermediate planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded row and column tiles"]
+        W1["packed rows"] --> E1["encode row chunk"]
+        E1 --> G1["grid scales and zeros"]
+        G1 --> P1["packed codes and decoded slice"]
+        P1 --> O1["preallocated payload"]
+        P2["packed rows"] --> U1["unpack int32 row chunk"]
+        U1 --> G2["grouped reshape decode"]
+        G2 --> O2["preallocated decoded rows"]
+        X1["input rows"] --> T1["FP32 row chunk and in-place shift"]
+        T1 --> M1["inverse column tile"]
+        M1 --> R1["transformed row/column slice"]
+        R1 --> O3["preallocated output dtype"]
+        F1["fake-quant chunk"] --> B1["checkpointed straight-through"]
+        B1 --> O4["preallocated fake-quant output"]
+    end
+```
+
+| Area | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| Codec stream packing | Full `int64` shifted, low/high and buffer planes per stream chunk | `int32` chunk and buffer planes, high byte only for widths whose bit span crosses a byte |
+| Codec encode | Full `int16` codes plus full scale-column, code-cast and zero-column FP32 planes | Row chunks fill preallocated packed codes, scales, zero points and decoded output; group math runs over reshaped groups |
+| Codec decode | Full `int64` unpacked codes and full FP32 scale/zero column planes | Row-chunk `int32` unpack into grouped reshape, cast directly into the requested dtype |
+| `AffineQuantLinear.forward` | Full FP32 inverse cast, full shifted copy, full transformed plane, output chunk list and concatenated copy | Column-chunked inverse cast, row-chunked transform with in-place shift, preallocated output in the input dtype |
+| Fake quant | Full-width scaled, rounded, clamped, code and product planes | Grid bounds computed once; checkpointed row chunks fill one preallocated output |
+| Trainer inputs and kwargs | Processor cloned clean inputs and replay kwargs; trainer cloned them again | Clean inputs/targets reuse the trainer's prepared batches when identical; replay kwargs are cloned once by the trainer |
+
+The codec and quantization math are bitwise identical to the previous full-plane
+path, including fake-quant values and gradients across chunk boundaries. The
+inference transform uses bounded GEMM tiles for large projections, so large
+batch outputs are checked against an independent FP64 oracle within the
+inference tolerance rather than bitwise against the previous GEMM shape. The
+forward dtype contract, deterministic ordering and persistent packed storage are
+unchanged: no decoded weight or FP32 inverse plane is cached between calls.
+
+Measured with [`scripts/bench_affinequant_scratch.py`](../scripts/bench_affinequant_scratch.py)
+on an NVIDIA GeForce RTX 4090 (48 GiB), torch 2.15.0+cu132, CUDA 13.2, GPU 0,
+six alternating A/B rounds of three calls after warmup. `Peak` is the live
+storage probe in MiB; latency is the alternating median in milliseconds. The
+host was shared (other agents on other GPUs; load average about 28 during the
+final run), and the benchmark reported a 3% noise floor.
+
+| Case | Peak before (MiB) | Peak after (MiB) | Latency before (ms) | Latency after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| `encode_4096` | 299.48 | 101.93 | 10.264 | 3.203 |
+| `decode_4096` | 385.03 | 96.21 | 2.561 | 0.965 |
+| `forward_m1` | 116.21 | 32.05 | 3.963 | 3.913 |
+| `forward_m16` | 116.66 | 32.64 | 4.056 | 3.969 |
+| `forward_m4096` | 256.02 | 144.02 | 8.928 | 8.807 |
+| `fake_quant_4096` | 517.28 | 125.28 | 2.733 | 2.506 |
+| `trainer_2048` | 565.62 | 466.88 | 248.971 | 252.987 |
+
+The CUDA `max_memory_allocated` deltas were 116.21 -> 40.18 MiB at `M=1`,
+116.66 -> 40.77 MiB at `M=16`, 264.14 -> 152.14 MiB at `M=4096`, and
+565.59 -> 498.85 MiB for the trainer. Inference latency stayed within the
+shared-host noise floor at `M=1`, `M=16` and `M=4096`. The codec and fake
+quantizer are faster as well as smaller. The trainer's measurement window
+includes the AdamW step and remained within noise.
+
+The peak bounds and parity checks are in
+[`tests/test_affinequant_scratch_memory.py`](../tests/test_affinequant_scratch_memory.py).
+On the base commit the eight peak nodes fail at their peak assertions (for
+example 187.4 MiB encode, 116.2 MiB `M=1` forward, 129.3 MiB fake quant and
+141.6 MiB trainer against 70, 60, 90 and 130 MiB bounds); the parity nodes
+exercise the chunked path against the full formula and an FP64 oracle.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -13929,3 +14034,12 @@ both before and after, pinning bitwise selection, packing and forward outputs.
   once per tile and writes the activation-dtype output directly; no full FP32
   output or cast plane survives the call, and the forward dtype contract is
   unchanged.
+- AffineQuant codec, forward and trainer scratch is bounded by row and
+  output-column tiles: stream packing/unpacking uses `int32` row chunks,
+  encode/decode fill preallocated outputs from group-reshaped tiles, forward
+  casts the inverse in column tiles and fills one output in the input dtype,
+  and fake quantization computes the grid once and checkpoints bounded row
+  chunks.  The processor reuses trainer-prepared clean inputs/targets and
+  clones replay kwargs once.  No decoded weight or FP32 inverse plane survives
+  a call; codec and fake-quant outputs and gradients are bitwise identical to
+  the full-plane path, while large-batch forward is gated by an FP64 oracle.

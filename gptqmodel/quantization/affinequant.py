@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as _checkpoint
 
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from .affinequant_codec import SUPPORTED_BITS as _SUPPORTED_BITS
@@ -28,6 +29,7 @@ from .affinequant_codec import SUPPORTED_BITS as _SUPPORTED_BITS
 _INVERTIBLE_RESIDUAL = 1e-9
 _MIN_SCALE = 1e-5
 _MAX_SCALE = 1e4
+_CHUNK_ELEMENTS = 1 << 21
 
 
 class AffineQuantError(ValueError):
@@ -124,6 +126,14 @@ def _validate_tensor_weight(weight: Any, *, name: str = "weight") -> torch.Tenso
 
 
 def _ensure_finite_tensor(tensor: torch.Tensor, *, name: str) -> None:
+    if tensor.ndim == 2:
+        rows, columns = int(tensor.shape[0]), int(tensor.shape[1])
+        rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+        for start_row in range(0, rows, rows_per_chunk):
+            stop_row = min(start_row + rows_per_chunk, rows)
+            if not bool(torch.isfinite(tensor[start_row:stop_row]).all()):
+                raise AffineQuantError(f"AffineQuant {name} contains non-finite values.")
+        return
     if not bool(torch.isfinite(tensor).all()):
         raise AffineQuantError(f"AffineQuant {name} contains non-finite values.")
 
@@ -228,9 +238,18 @@ def _grid_params(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Build per-group scales and integer zero points on ``work``'s dtype."""
 
-    low_scaled, high_scaled = _grid_bounds(
-        work, group_size=group_size, low_factor=low_factor, up_factor=up_factor
-    )
+    low_scaled, high_scaled = _grid_bounds(work, group_size=group_size, low_factor=low_factor, up_factor=up_factor)
+    return _grid_params_from_bounds(low_scaled, high_scaled, bits=bits, sym=sym)
+
+
+def _grid_params_from_bounds(
+    low_scaled: torch.Tensor,
+    high_scaled: torch.Tensor,
+    *,
+    bits: int,
+    sym: bool,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Build per-group scales and integer zero points from clipped bounds."""
 
     maxq = float((1 << bits) - 1)
     if sym:
@@ -537,25 +556,93 @@ def fit_group_grid(
         raise AffineQuantError(f"sym must be a bool, got {sym!r}.")
     _ensure_finite_tensor(weight, name="weight")
 
-    work = weight.detach().to(dtype=torch.float64)
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    groups = _group_count(columns, group_size)
+    scale_out = torch.empty((rows, groups), dtype=torch.float32, device=weight.device)
+    zero_out = torch.empty((rows, groups), dtype=torch.float32, device=weight.device)
+    decoded_out = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
     with torch.no_grad():
-        scale, zero = _grid_params(work, bits=bits, group_size=group_size, sym=sym)
-        decoded = _quantize_with_grid(
-            work,
-            scale,
-            zero,
-            bits=bits,
-            group_size=group_size,
-            learn=False,
-        )
-    scale = scale.to(dtype=torch.float32).detach()
-    zero = zero.to(dtype=torch.float32).detach()
-    decoded = decoded.to(dtype=torch.float32).detach()
-    if not (
-        bool(torch.isfinite(scale).all()) and bool(torch.isfinite(zero).all()) and bool(torch.isfinite(decoded).all())
-    ):
-        raise AffineQuantError("AffineQuant grid does not fit in float32.")
-    return scale, zero, decoded
+        for start_row in range(0, rows, rows_per_chunk):
+            stop_row = min(start_row + rows_per_chunk, rows)
+            work = weight[start_row:stop_row].detach().to(dtype=torch.float64)
+            scale, zero = _grid_params(work, bits=bits, group_size=group_size, sym=sym)
+            decoded = _quantize_with_grid(
+                work,
+                scale,
+                zero,
+                bits=bits,
+                group_size=group_size,
+                learn=False,
+            )
+            scale = scale.to(dtype=torch.float32)
+            zero = zero.to(dtype=torch.float32)
+            decoded = decoded.to(dtype=torch.float32)
+            if not (
+                bool(torch.isfinite(scale).all())
+                and bool(torch.isfinite(zero).all())
+                and bool(torch.isfinite(decoded).all())
+            ):
+                raise AffineQuantError("AffineQuant grid does not fit in float32.")
+            scale_out[start_row:stop_row] = scale
+            zero_out[start_row:stop_row] = zero
+            decoded_out[start_row:stop_row] = decoded
+            del work, scale, zero, decoded
+    return scale_out.detach(), zero_out.detach(), decoded_out.detach()
+
+
+def _fake_quantize_chunk(
+    work: torch.Tensor,
+    scale_groups: torch.Tensor,
+    zero_groups: torch.Tensor,
+    bits: int,
+    group_size: int,
+) -> torch.Tensor:
+    return _quantize_with_grid(
+        work,
+        scale_groups,
+        zero_groups,
+        bits=bits,
+        group_size=group_size,
+        learn=True,
+    )
+
+
+def _weight_group_bounds(
+    weight: torch.Tensor,
+    *,
+    group_size: int,
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compute per-row group bounds in bounded row chunks."""
+
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    groups = _group_count(columns, group_size)
+    raw_min = torch.empty((rows, groups), dtype=dtype, device=weight.device)
+    raw_max = torch.empty((rows, groups), dtype=dtype, device=weight.device)
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    with torch.no_grad():
+        for start_row in range(0, rows, rows_per_chunk):
+            stop_row = min(start_row + rows_per_chunk, rows)
+            work = weight[start_row:stop_row].to(dtype=dtype)
+            low, high = _group_min_max(work, group_size)
+            raw_min[start_row:stop_row] = low
+            raw_max[start_row:stop_row] = high
+    return raw_min, raw_max
+
+
+def _scaled_bounds(
+    raw_min: torch.Tensor,
+    raw_max: torch.Tensor,
+    *,
+    low_factor: Optional[torch.Tensor],
+    up_factor: Optional[torch.Tensor],
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    grid_min = raw_min.detach()
+    grid_max = raw_max.detach()
+    low_scaled = grid_min * torch.sigmoid(low_factor) if low_factor is not None else grid_min
+    high_scaled = grid_max * torch.sigmoid(up_factor) if up_factor is not None else grid_max
+    return low_scaled, high_scaled
 
 
 def fake_quantize_weight(
@@ -578,27 +665,58 @@ def fake_quantize_weight(
 
     output_dtype = weight.dtype
     work_dtype = torch.float64 if output_dtype == torch.float64 else torch.float32
-    work = weight.to(dtype=work_dtype)
-    if not bool(torch.isfinite(work).all()):
-        raise AffineQuantError("AffineQuant weight overflows the working precision.")
-
-    scale, zero = _grid_params(
-        work,
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    device = weight.device
+    groups = _group_count(columns, group_size)
+    raw_min, raw_max = _weight_group_bounds(weight, group_size=group_size, dtype=work_dtype)
+    low_full = (
+        _prepare_factor(low_factor, (rows, groups), dtype=work_dtype, device=device, name="low_factor")
+        if low_factor is not None
+        else None
+    )
+    up_full = (
+        _prepare_factor(up_factor, (rows, groups), dtype=work_dtype, device=device, name="up_factor")
+        if up_factor is not None
+        else None
+    )
+    low_scaled, high_scaled = _scaled_bounds(
+        raw_min,
+        raw_max,
+        low_factor=low_full,
+        up_factor=up_full,
+    )
+    scale_groups, zero_groups = _grid_params_from_bounds(
+        low_scaled,
+        high_scaled,
         bits=bits,
-        group_size=group_size,
         sym=sym,
-        low_factor=low_factor,
-        up_factor=up_factor,
     )
-    decoded = _quantize_with_grid(
-        work,
-        scale,
-        zero,
-        bits=bits,
-        group_size=group_size,
-        learn=True,
-    )
-    return decoded.to(dtype=output_dtype)
+    del raw_min, raw_max, low_scaled, high_scaled
+    result = torch.empty((rows, columns), dtype=output_dtype, device=device)
+    needs_grad = torch.is_grad_enabled() and (weight.requires_grad or scale_groups.requires_grad)
+    rows_per_chunk = max(1, _CHUNK_ELEMENTS // max(1, columns))
+    for start_row in range(0, rows, rows_per_chunk):
+        stop_row = min(start_row + rows_per_chunk, rows)
+        work = weight[start_row:stop_row].to(dtype=work_dtype)
+        if not bool(torch.isfinite(work).all()):
+            raise AffineQuantError("AffineQuant weight overflows the working precision.")
+        scale_slice = scale_groups[start_row:stop_row]
+        zero_slice = zero_groups[start_row:stop_row]
+        if needs_grad:
+            decoded = _checkpoint(
+                _fake_quantize_chunk,
+                work,
+                scale_slice,
+                zero_slice,
+                bits,
+                group_size,
+                use_reentrant=False,
+            )
+        else:
+            decoded = _fake_quantize_chunk(work, scale_slice, zero_slice, bits, group_size)
+        result[start_row:stop_row] = decoded.to(dtype=output_dtype)
+        del work, scale_slice, zero_slice, decoded
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1106,8 +1224,14 @@ class AffineQuantBlockTrainer:
         clean_input_batches = None
         clean_target_batches = None
         if use_aug:
-            clean_input_batches = self._prepare_inputs(clean_inputs, name="clean_inputs")
-            clean_target_batches = self._prepare_inputs(clean_targets, name="clean_targets", target=True)
+            clean_input_batches = (
+                input_batches if clean_inputs is inputs else self._prepare_inputs(clean_inputs, name="clean_inputs")
+            )
+            clean_target_batches = (
+                target_batches
+                if clean_targets is targets
+                else self._prepare_inputs(clean_targets, name="clean_targets", target=True)
+            )
             if len(clean_input_batches) != len(input_batches) or len(clean_target_batches) != len(input_batches):
                 raise AffineQuantError("AffineQuant clean inputs/targets must match inputs length.")
         kwargs_list = self._normalize_kwargs(batch_kwargs, len(input_batches))
