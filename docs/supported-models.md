@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SigLIP Base](#siglip-base) | `siglip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
+| [CLAP](#clap) | `clap` |
 | [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [SigLIP2 Base NaFlex](#siglip2-base-naflex) | `siglip2` |
 | [ViT Base](#vit-image-classification) | `vit` |
@@ -1628,6 +1629,24 @@ projections in each of the 12 vision blocks. The pooling attention, text tower,
 patch and position embeddings, norms, and similarity parameters remain dense.
 This entry covers the paired SiglipModel checkpoint.
 
+
+### CLAP
+
+Use [LAION CLAP HTSAT unfused](https://huggingface.co/laion/clap-htsat-unfused/tree/8fa0f1c6d0433df6e97c127f64b2a1d6c0dcda8a)
+to compare audio clips with text. Load with
+`model = GPTQModel.load("laion/clap-htsat-unfused", convert_bin=True, device="cpu")`
+to convert the legacy PyTorch archive once with DataShoal. Pass mono
+48 kHz waveforms of up to ten seconds to
+`inputs = model.processor(audio=clips, sampling_rate=48000, text=prompts)`.
+Tokenicer prepares the text. The audio processor repeats whole clips and
+pads the remainder with silence. Read `model.model(**inputs).logits_per_audio`
+for one row per clip and one column per prompt. Split longer recordings
+before processing. Fused checkpoints are unsupported.
+
+Calibrate with audio-only rows from `dict(model.processor(audio=clip, sampling_rate=48000))`.
+GPTQ and plain AWQ pack 12 attention and feed-forward projections in the
+last audio stage. The earlier stages, text encoder, projection heads and
+normalization layers stay dense. AWQ folds no scales.
 
 ### Chinese CLIP
 

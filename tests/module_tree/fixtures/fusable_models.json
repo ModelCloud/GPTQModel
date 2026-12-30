@@ -260,6 +260,10 @@
       "definition": "SiglipQModel",
       "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "clap": {
+      "definition": "ClapQModel",
+      "reason": "CLAP has no qualified fusion profile for the windowed audio encoder."
+    },
     "chinese_clip": {
       "definition": "ChineseCLIPQModel",
       "reason": "ChineseCLIP has no qualified fusion profile for the bidirectional vision encoder."

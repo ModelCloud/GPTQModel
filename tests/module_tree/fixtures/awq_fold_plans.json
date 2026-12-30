@@ -988,6 +988,16 @@
       }
     }
   },
+  "clap": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clap/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "beit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/beit/config.json"},
