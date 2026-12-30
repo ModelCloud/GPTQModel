@@ -752,6 +752,52 @@ def owq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def quik_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the QUIK mixed-precision module."""
+
+    from ...quantization.quik_codec import QUIK_ACTIVATION_BITS, QUIK_BITS, packed_words
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    if bits not in QUIK_BITS:
+        raise ValueError(f"unsupported QUIK checkpoint bits: {bits!r}")
+    options = module_config.get("options") or {}
+    kept_columns = options.get(
+        "kept_columns", module_config.get("kept_columns", 0)
+    )
+    kept_columns = 0 if kept_columns is None else int(kept_columns)
+    if kept_columns < 0 or kept_columns > in_features:
+        raise ValueError("QUIK kept columns must lie in [0, in_features].")
+    activation_bits = int(
+        options.get(
+            "activation_bits",
+            module_config.get("activation_bits", QUIK_ACTIVATION_BITS[1]),
+        )
+    )
+    if activation_bits not in QUIK_ACTIVATION_BITS:
+        raise ValueError(f"unsupported QUIK activation bits: {activation_bits!r}")
+    storage_dtypes = (torch.float16, torch.bfloat16, torch.float32)
+    low_columns = in_features - kept_columns
+    rules = {
+        "quik_qweight": TensorRule.bounded(
+            ((out_features, out_features), (0, packed_words(low_columns, bits))),
+            (torch.int32,),
+        ),
+        "quik_scales": TensorRule.fixed((out_features,), storage_dtypes),
+        "quik_kept_weight": TensorRule.bounded(
+            ((out_features, out_features), (0, kept_columns)),
+            storage_dtypes,
+        ),
+        "quik_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "quik_inv_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "quik_rows_sum": TensorRule.fixed((out_features,), storage_dtypes),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), storage_dtypes)
+    return rules
+
+
 def aaac_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the AAAC dual-codebook module."""
 
@@ -816,6 +862,7 @@ __all__ = [
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
     "owq_tensor_rules",
+    "quik_tensor_rules",
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",

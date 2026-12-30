@@ -24,6 +24,7 @@
 * **AQLM** by Vage Egiazarian, Andrei Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, and Dan Alistarh introduced additive vector quantization for extreme LLM compression. GPT-QModel implements the method clean-room from the paper and the published Hugging Face container layout. [Paper](https://arxiv.org/abs/2401.06118v4) · [Reference implementation](https://github.com/Vahe1994/AQLM) · [AQLM guide](aqlm.md)
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [Reference implementation](https://github.com/xvyaward/owq) · [OWQ guide](owq.md)
+* **QUIK** by Elias Frantar, Roberto L. Castro, Jiale Chen, Torsten Hoefler, and Dan Alistarh introduced mixed-precision weight quantization with full-precision activation-sensitive columns, GPTQ-style error feedback, and static row-sum correction for 4-bit activations. GPT-QModel independently implements the method from the paper and defines its own `quik-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2310.09259v2) · [Reference implementation](https://github.com/IST-DASLab/QUIK) · [QUIK guide](quik.md)
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
 * **SpQR** by Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh introduced a sparse-quantized representation for near-lossless LLM weight compression. GPT-QModel independently implements the method and defines its own `spqr-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2306.03078) · [Reference implementation](https://github.com/Vahe1994/SpQR) · [SpQR guide](spqr.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
@@ -124,6 +125,15 @@
   booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
   year={2024},
   url={https://arxiv.org/abs/2306.02272}
+}
+
+# QUIK
+@inproceedings{frantar2024quik,
+  title={{QUIK}: Towards End-to-End 4-Bit Inference on Generative Large Language Models},
+  author={Frantar, Elias and Castro, Roberto L. and Chen, Jiale and Hoefler, Torsten and Alistarh, Dan},
+  booktitle={Proceedings of the 41st International Conference on Machine Learning},
+  year={2024},
+  url={https://arxiv.org/abs/2310.09259}
 }
 
 # SqueezeLLM

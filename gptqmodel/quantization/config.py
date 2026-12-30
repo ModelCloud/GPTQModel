@@ -60,6 +60,7 @@ from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
 from .owq_codec import OWQ_BITS, OWQ_LAYOUT_VERSION
+from .quik_codec import QUIK_ACTIVATION_BITS, QUIK_BITS, QUIK_LAYOUT_VERSION
 from .recast_codec import (
     RECAST_LAYOUT_VERSION,
     recast_mode_for,
@@ -234,6 +235,8 @@ class FORMAT(str, Enum):
     KRONQ = "kronq"
     # OWQ outlier-aware mixed precision layout (owq-v1).
     OWQ = "owq"
+    # QUIK mixed-precision body plus full-precision outlier columns (quik-v1).
+    QUIK = "quik"
     # SqueezeLLM non-uniform per-row codebooks with sparse residuals
     # (layout squeezellm-v1).
     SQUEEZELLM = "squeezellm"
@@ -332,6 +335,8 @@ class METHOD(str, Enum):
     KRONQ = "kronq"
     # OWQ: outlier-aware mixed precision with high-precision weak columns.
     OWQ = "owq"
+    # QUIK: symmetric low-bit body plus full-precision outlier columns.
+    QUIK = "quik"
     # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
@@ -458,6 +463,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.KRONQ: (2, 4),
     # OWQ stores 3/4-bit row grids plus high-precision weak columns.
     METHOD.OWQ: (3, 4),
+    # QUIK stores 4/8-bit symmetric row grids plus full-precision columns.
+    METHOD.QUIK: (4, 8),
     # SqueezeLLM stores 3/4-bit per-row codebook indices.
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
@@ -1653,6 +1660,8 @@ def resolve_quant_format(
         return FORMAT.KRONQ
     if method == METHOD.SQUEEZELLM:
         return FORMAT.SQUEEZELLM
+    if method == METHOD.QUIK:
+        return FORMAT.QUIK
     if method == METHOD.RECAST:
         return FORMAT.RECAST
     if method == METHOD.AFFINEQUANT:
@@ -4224,6 +4233,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.OWQ: {
         FORMAT.OWQ,
     },
+    METHOD.QUIK: {
+        FORMAT.QUIK,
+    },
     METHOD.SQUEEZELLM: {
         FORMAT.SQUEEZELLM,
     },
@@ -4336,6 +4348,9 @@ KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 OWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.OWQ,
 )
+QUIK_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.QUIK,
+)
 
 SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.SQUEEZELLM,
@@ -4424,6 +4439,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.OWQ: METHOD.OWQ,
+    FORMAT.QUIK: METHOD.QUIK,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.AFFINEQUANT: METHOD.AFFINEQUANT,
@@ -6346,6 +6362,14 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         config.weak_columns = resolved_cfg.get("weak_columns")
         if hasattr(config, "target_bpw"):
             config.target_bpw = None
+    if hasattr(config, "kept_columns"):
+        kept_columns = resolved_cfg.get("kept_columns", None)
+        if kept_columns is not None:
+            config.kept_columns = kept_columns
+    if hasattr(config, "keep_ratio"):
+        keep_ratio = resolved_cfg.get("keep_ratio", None)
+        if keep_ratio is not None:
+            config.keep_ratio = float(keep_ratio)
     if hasattr(config, "target_bpw") and resolved_cfg.get("target_bpw", None) is not None:
         config.target_bpw = float(resolved_cfg.get("target_bpw"))
         if hasattr(config, "weak_columns"):
@@ -7324,6 +7348,7 @@ def _default_damp_percent(method: METHOD) -> float:
         METHOD.GPTVQ,
         METHOD.TESSERAQ,
         METHOD.OWQ,
+        METHOD.QUIK,
         METHOD.SPQR,
     ):
         # The ADMM split is insensitive to the damping floor once the
@@ -7358,6 +7383,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.RECAST,
         METHOD.AFFINEQUANT,
         METHOD.OWQ,
+        METHOD.QUIK,
         METHOD.GPTVQ,
         METHOD.SPQR,
     ):
@@ -8051,6 +8077,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.CDQUANT,
         METHOD.KRONQ,
         METHOD.OWQ,
+        METHOD.QUIK,
         METHOD.SQUEEZELLM,
         METHOD.RECAST,
         METHOD.AFFINEQUANT,
@@ -15626,6 +15653,232 @@ class OWQConfig(GPTQConfig):
         return kwargs
 
 
+QUIK_VALID_BITS: Tuple[int, ...] = tuple(QUIK_BITS)
+QUIK_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(QUIK_ACTIVATION_BITS)
+
+
+@dataclass
+class QuikConfig(GPTQConfig):
+    """Configuration for QUIK mixed-precision weight and activation quantization.
+
+    QUIK keeps a selected subset of input columns in full precision and
+    quantizes the remaining columns with a symmetric low-bit grid.  The
+    full-precision columns absorb the GPTQ residual error.  Optional per-token
+    activation quantization is corrected with the stored static row sums.
+    """
+
+    method: METHOD = field(default=METHOD.QUIK)
+    format: FORMAT = field(default=FORMAT.QUIK)
+    bits: int = field(default=4, metadata={"choices": list(QUIK_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    kept_columns: Optional[int] = field(default=None)
+    keep_ratio: float = field(default=0.0625)
+    activation_bits: int = field(
+        default=16, metadata={"choices": list(QUIK_VALID_ACTIVATION_BITS)}
+    )
+    layout_version: str = field(default=QUIK_LAYOUT_VERSION)
+
+    _METHOD = METHOD.QUIK
+    _EXPORT_FORMATS = QUIK_EXPORT_FORMATS
+    _FACTORY_FORMATS = QUIK_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "kept_columns",
+        "keep_ratio",
+        "activation_bits",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"QuikConfig: `bits` must be one of {list(QUIK_VALID_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in QUIK_VALID_BITS:
+            raise ValueError(
+                f"QuikConfig: `bits` must be one of {list(QUIK_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("QuikConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("QuikConfig: QUIK uses symmetric weight grids; `sym` must be False.")
+        if isinstance(self.group_size, bool) or self.group_size != -1:
+            raise ValueError("QuikConfig: only ungrouped (`group_size=-1`) QUIK is supported.")
+        if self.layout_version != QUIK_LAYOUT_VERSION:
+            raise ValueError(
+                f"QuikConfig: `layout_version` must be {QUIK_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if (
+            isinstance(self.activation_bits, bool)
+            or not isinstance(self.activation_bits, int)
+            or self.activation_bits not in QUIK_VALID_ACTIVATION_BITS
+        ):
+            raise ValueError(
+                f"QuikConfig: `activation_bits` must be one of "
+                f"{list(QUIK_VALID_ACTIVATION_BITS)}, got {self.activation_bits!r}."
+            )
+        if self.kept_columns is not None:
+            if (
+                isinstance(self.kept_columns, bool)
+                or not isinstance(self.kept_columns, int)
+                or self.kept_columns < 0
+            ):
+                raise ValueError(
+                    "QuikConfig: `kept_columns` must be a non-negative integer or None."
+                )
+        if (
+            isinstance(self.keep_ratio, bool)
+            or not isinstance(self.keep_ratio, (int, float))
+            or not math.isfinite(float(self.keep_ratio))
+            or not 0.0 <= float(self.keep_ratio) <= 1.0
+        ):
+            raise ValueError(
+                "QuikConfig: `keep_ratio` must be a finite number in [0, 1]."
+            )
+        self.keep_ratio = float(self.keep_ratio)
+
+        incompatible = {
+            "gptaq": self.gptaq,
+            "qep": self.qep,
+            "lpcd": self.lpcd,
+            "foem": self.foem,
+            "rescomp": self.rescomp,
+            "g2ptq": self.g2ptq,
+            "jointq": self.jointq,
+            "magr": self.magr,
+            "qronos": self.qronos,
+            "drq": self.drq,
+            "moequant": self.moequant,
+            "gsq": self.gsq,
+            "gsq_training": self.gsq_training,
+            "activation": self.activation,
+            "preprocessors": self.preprocessors,
+            "adapter": self.adapter,
+        }
+        requested = [
+            name
+            for name, value in incompatible.items()
+            if value not in (None, False, [])
+            and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))
+        ]
+        if requested:
+            raise ValueError(
+                "QuikConfig: unsupported option(s) for QUIK: "
+                + ", ".join(f"`{name}`" for name in requested)
+                + "."
+            )
+        if self.mock_quantization:
+            raise ValueError("QuikConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError(
+                "QuikConfig: `static_groups` and `act_group_aware` are not supported."
+            )
+
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return QUIK_VALID_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "QuikConfig: "
+                f"`{field}` must be one of {list(QUIK_VALID_BITS)}, got {bits_value!r}."
+            )
+        if bits_value not in QUIK_VALID_BITS:
+            raise ValueError(
+                "QuikConfig: "
+                f"`{field}` must be one of {list(QUIK_VALID_BITS)}, got {bits_value!r}."
+            )
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        allowed = {
+            "bits",
+            "kept_columns",
+            "keep_ratio",
+            "activation_bits",
+            "fallback",
+        }
+        unsupported = sorted(key for key in layer_dict if key not in allowed)
+        if unsupported:
+            raise ValueError(
+                f"QuikConfig: dynamic overrides for layer {layer_name!r} do not support "
+                f"{unsupported}; allowed keys are {sorted(allowed)}."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+        if "kept_columns" in layer_dict and layer_dict["kept_columns"] is not None:
+            kept = layer_dict["kept_columns"]
+            if isinstance(kept, bool) or not isinstance(kept, int) or kept < 0:
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].kept_columns must be a "
+                    "non-negative integer or None."
+                )
+        if "keep_ratio" in layer_dict:
+            ratio = layer_dict["keep_ratio"]
+            if (
+                isinstance(ratio, bool)
+                or not isinstance(ratio, (int, float))
+                or not math.isfinite(float(ratio))
+                or not 0.0 <= float(ratio) <= 1.0
+            ):
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].keep_ratio must be a finite "
+                    "number in [0, 1]."
+                )
+            layer_dict["keep_ratio"] = float(ratio)
+        if "activation_bits" in layer_dict:
+            activation_bits = layer_dict["activation_bits"]
+            if (
+                isinstance(activation_bits, bool)
+                or not isinstance(activation_bits, int)
+                or activation_bits not in QUIK_VALID_ACTIVATION_BITS
+            ):
+                raise ValueError(
+                    f"QuikConfig: dynamic['{layer_name}'].activation_bits must be one of "
+                    f"{list(QUIK_VALID_ACTIVATION_BITS)}, got {activation_bits!r}."
+                )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "activation_bits": self.activation_bits,
+        }
+        if self.kept_columns is not None:
+            kwargs["kept_columns"] = self.kept_columns
+        else:
+            kwargs["keep_ratio"] = self.keep_ratio
+        return kwargs
+
+
 RPTQ_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(RPTQ_SUPPORTED_ACTIVATION_BITS)
 RPTQ_SOLVERS: Tuple[str, ...] = ("gptq", "rtn")
 RPTQ_HESSIAN_MODES: Tuple[str, ...] = ("full", "block")
@@ -18838,6 +19091,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
+    (METHOD.QUIK, FORMAT.QUIK, QuikConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, AffineQuantConfig),
@@ -18956,7 +19210,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, GPTVQConfig, SpQRConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, QuikConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, GPTVQConfig, SpQRConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

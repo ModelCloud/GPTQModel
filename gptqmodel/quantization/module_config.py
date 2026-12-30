@@ -251,6 +251,13 @@ def resolve_module_constructor_config(
         elif format == FORMAT.OWQ:
             if overrides.get("weak_columns") is not None:
                 options["weak_columns"] = int(overrides["weak_columns"])
+        elif format == FORMAT.QUIK:
+            if "kept_columns" in overrides and overrides["kept_columns"] is not None:
+                options["kept_columns"] = int(overrides["kept_columns"])
+            if "keep_ratio" in overrides and overrides["keep_ratio"] is not None:
+                options["keep_ratio"] = float(overrides["keep_ratio"])
+            if "activation_bits" in overrides:
+                options["activation_bits"] = int(overrides["activation_bits"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
             for key in (
                 "had_block", "activation_precision", "pre_mode", "pre_alpha",
@@ -360,6 +367,12 @@ def module_constructor_config(
         options = {
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
+    elif quant_type == "quik":
+        options = {
+            "kept_columns": int(getattr(module, "kept_columns", 0)),
+            "activation_bits": int(getattr(module, "activation_bits", 16)),
+            "layout_version": getattr(module, "layout_version", "quik-v1"),
         }
     elif quant_type == "rptq":
         options = {
