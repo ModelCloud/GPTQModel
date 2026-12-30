@@ -47,19 +47,132 @@ def mdbf_rank(rows, columns, target_bits, envelopes, paths):
     )
 
 
+#: Element budget for the sign-mask scratch used while decoding one factor.
+#: The amplitude plane itself is the output and must stay full-size.
+_SIGN_CHUNK_BYTES = 16 * 1024 * 1024
+_SIGN_CHUNK_MAX_ROWS = 1024
+#: Bit budget for one sign-packing scratch tile.
+_PACK_CHUNK_BITS = 1 << 20
+
+
+def _apply_packed_signs(amplitude, signs):
+    """Apply packed sign bits to ``amplitude`` in bounded row chunks."""
+
+    rows, rank = amplitude.shape
+    if rows == 0 or rank == 0:
+        return amplitude
+    chunk_rows = min(
+        _SIGN_CHUNK_MAX_ROWS,
+        max(1, _SIGN_CHUNK_BYTES // (rank * 4)),
+    )
+    shifts = torch.arange(8, dtype=torch.uint8, device=signs.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        start_bit = start * rank
+        stop_bit = stop * rank
+        packed = signs[start_bit // 8 : (stop_bit + 7) // 8]
+        bits = ((packed[:, None] >> shifts) & 1).flatten()
+        offset = start_bit % 8
+        negative = bits[offset : offset + (stop - start) * rank].view(stop - start, rank)
+        sign = negative.float()
+        sign.mul_(-2.0).add_(1.0)
+        amplitude[start:stop].mul_(sign)
+    return amplitude
+
+
+def _apply_negative_mask(amplitude, negative):
+    """Apply a boolean sign mask to ``amplitude`` in bounded row chunks."""
+
+    rows, width = amplitude.shape
+    if rows == 0 or width == 0:
+        return amplitude
+    chunk_rows = min(
+        _SIGN_CHUNK_MAX_ROWS,
+        max(1, _SIGN_CHUNK_BYTES // (width * 4)),
+    )
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        sign = negative[start:stop].to(torch.float32)
+        sign.mul_(-2.0).add_(1.0)
+        amplitude[start:stop].mul_(sign)
+    return amplitude
+
+
 def _pack_signs(negative):
-    bits = negative.flatten().to(torch.uint8)
-    bits = F.pad(bits, (0, -bits.numel() % 8))
-    shifts = torch.arange(8, dtype=torch.uint8, device=bits.device)
-    return (bits.reshape(-1, 8) << shifts).sum(dim=1, dtype=torch.int32).to(torch.uint8)
+    flat = negative.flatten()
+    total = flat.numel()
+    packed = torch.empty((total + 7) // 8, dtype=torch.uint8, device=flat.device)
+    if total == 0:
+        return packed
+    shifts = torch.arange(8, dtype=torch.uint8, device=flat.device)
+    chunk_bits = max(8, _PACK_CHUNK_BITS - _PACK_CHUNK_BITS % 8)
+    for start in range(0, total, chunk_bits):
+        stop = min(start + chunk_bits, total)
+        bits = flat[start:stop].to(torch.uint8)
+        if bits.numel() % 8:
+            bits = F.pad(bits, (0, 8 - bits.numel() % 8))
+        out_start = start // 8
+        packed[out_start : out_start + bits.numel() // 8] = (
+            (bits.reshape(-1, 8) << shifts).sum(dim=1, dtype=torch.int32).to(torch.uint8)
+        )
+    return packed
 
 
 def decode_factor(signs, rows, rank):
     """Unpack one factor into float32 in its original [side, inner rank] axes."""
-    shifts = torch.arange(8, dtype=torch.uint8, device=signs.device)
-    negative = ((signs[:, None] >> shifts) & 1).flatten()[:rows.shape[0] * rank.shape[0]]
     amplitude = rows.float() @ rank.float().T
-    return amplitude * (1.0 - 2.0 * negative.view_as(amplitude).float())
+    return _apply_packed_signs(amplitude, signs)
+
+
+def _orthonormal_basis(matrix):
+    """Orthonormalize the columns of a tall matrix without cuSOLVER QR."""
+
+    if matrix.shape[1] == 0:
+        return matrix
+    gram = matrix.T @ matrix
+    try:
+        lower = torch.linalg.cholesky(gram)
+        return torch.linalg.solve_triangular(lower, matrix.T, upper=False).T
+    except RuntimeError:
+        # A rank-deficient matrix has no Cholesky factor; keep the exact
+        # Householder fallback instead of emitting NaNs.
+        return torch.linalg.qr(matrix).Q
+
+
+def _gram_svd(matrix):
+    """Return ``(left, values, right^T)`` through the smaller Gram matrix.
+
+    Rectangular cuSOLVER SVD reserves a fixed ~192 MiB workspace on CUDA 13
+    even for tiny factors.  Eigen-decomposing the smaller Gram matrix keeps
+    the same singular subspaces without that allocation.
+    """
+
+    rows, columns = matrix.shape
+    if rows <= columns:
+        values_sq, left = torch.linalg.eigh(matrix @ matrix.T)
+        values_sq = values_sq.clamp_min(0.0)
+        values = values_sq.sqrt()
+        order = torch.arange(rows - 1, -1, -1, device=matrix.device)
+        values = values[order]
+        left = left[:, order]
+        inverse = torch.where(
+            values > 0, values, torch.ones_like(values)
+        ).reciprocal()
+        inverse = torch.where(values > 0, inverse, torch.zeros_like(values))
+        right = (matrix.T @ left) * inverse.unsqueeze(0)
+        return left, values, right.T
+    values_sq, right = torch.linalg.eigh(matrix.T @ matrix)
+    values_sq = values_sq.clamp_min(0.0)
+    values = values_sq.sqrt()
+    order = torch.arange(columns - 1, -1, -1, device=matrix.device)
+    values = values[order]
+    right = right[:, order]
+    inverse = torch.where(
+        values > 0, values, torch.ones_like(values)
+    ).reciprocal()
+    inverse = torch.where(values > 0, inverse, torch.zeros_like(values))
+    left = (matrix @ right) * inverse.unsqueeze(0)
+    return left, values, right.T
 
 
 def _truncated_svd(matrix, rank, generator):
@@ -73,10 +186,10 @@ def _truncated_svd(matrix, rank, generator):
             matrix.shape[1], width, generator=generator, dtype=matrix.dtype, device=matrix.device,
         )
         for _ in range(2):
-            basis = torch.linalg.qr(basis).Q
-            basis = matrix @ torch.linalg.qr(matrix.T @ basis).Q
-        basis = torch.linalg.qr(basis).Q
-        u, values, vh = torch.linalg.svd(basis.T @ matrix, full_matrices=False)
+            basis = _orthonormal_basis(basis)
+            basis = matrix @ _orthonormal_basis(matrix.T @ basis)
+        basis = _orthonormal_basis(basis)
+        u, values, vh = _gram_svd(basis.T @ matrix)
         u = basis @ u
     root = values[:rank].sqrt()
     return u[:, :rank] * root, vh[:rank, :].T * root
@@ -86,7 +199,8 @@ def _project(matrix, envelopes, generator):
     """MSVID projection onto a sign carrier with a truncated-SVD envelope."""
     left, right = _truncated_svd(matrix.abs(), envelopes, generator)
     negative = matrix < 0
-    projected = (left @ right.T) * (1.0 - 2.0 * negative.float())
+    projected = left @ right.T
+    _apply_negative_mask(projected, negative)
     return projected, (negative, left, right)
 
 
@@ -101,10 +215,16 @@ def _admm_update(matrix, fixed, current, config, generator):
     cross = matrix @ fixed
     dual = torch.zeros_like(current)
     for _ in range(config.admm_inner_iters):
-        relaxed = torch.cholesky_solve((cross + rho * (current - dual)).T, cholesky).T
-        current, parts = _project(relaxed + dual, config.envelope_rank, generator)
-        dual.add_(relaxed - current)
-        del relaxed
+        rhs = current - dual
+        rhs.mul_(rho).add_(cross)
+        relaxed = torch.cholesky_solve(rhs.T, cholesky).T
+        del rhs
+        projected_input = relaxed + dual
+        current, parts = _project(projected_input, config.envelope_rank, generator)
+        del projected_input
+        delta = relaxed - current
+        dual.add_(delta)
+        del delta, relaxed
     return current, parts
 
 

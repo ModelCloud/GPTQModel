@@ -8582,6 +8582,173 @@ Scratch contract:
   candidate for the `solve` callback; only the held-out scoring scratch is
   bounded here.
 
+## Residual quantizer encode and solver scratch
+
+This section covers the quantization-time helpers behind MDBF, MACaQ and
+A-SINQ.  It does not change inference kernels or public entry points.
+
+The MDBF encoder previously ran `torch.linalg.qr` and a rectangular
+`torch.linalg.svd` inside randomized subspace iteration.  On this CUDA 13 /
+cuSOLVER build the rectangular SVD reserves a large fixed workspace: encoding
+a `1024x2048` FP32 weight (8 MiB) peaked at 271.98 MiB on the base commit.  The
+encoder now orthonormalizes with Cholesky triangular solves (Householder QR
+remains the fallback for rank-deficient matrices), obtains the small singular
+subspace from the smaller Gram matrix with `eigh`, applies packed or boolean
+sign masks in bounded row chunks, packs sign bits in 1M-bit tiles, and reuses
+one ADMM input plane instead of materializing three.  Only the factor output
+planes remain full-size; no encoder scratch survives the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full QR, rectangular SVD and sign planes"]
+        W0["weight [N,K]"] --> R0["residual FP32 copy"]
+        R0 --> Q0["torch.linalg.qr x4"]
+        Q0 --> S0["rectangular torch.linalg.svd"]
+        S0 --> D0["decode_factor full sign mask and FP32 sign plane"]
+        D0 --> P0["_pack_signs full uint8 bit plane"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: Cholesky basis, Gram eigh and bounded sign tiles"]
+        W1["weight [N,K]"] --> R1["residual FP32 copy"]
+        R1 --> Q1["_orthonormal_basis: Cholesky solve, QR fallback"]
+        Q1 --> S1["_gram_svd: eigh on smaller Gram matrix"]
+        S1 --> D1["_apply_packed_signs / _apply_negative_mask row chunks"]
+        D1 --> P1["_pack_signs 1M-bit tiles"]
+    end
+```
+
+MACaQ's exponent screen, greedy flip sweep and FP64 reconstruction metric
+previously materialized full `[out, in]` FP32 candidate, dequantized and
+residual planes for each of the three offsets, a full-weight sweep plane for
+each greedy move, and full FP64 weight, delta and product planes for the
+metric.  The screen now walks bounded row tiles and derives the winning
+`scale_element` once from the winning exponent instead of carrying one full
+scale plane per candidate.  The flip sweep processes independent output-row
+tiles; each tile computes its own Hessian products and sweep planes, and the
+full-matrix sweep is no longer retained.  The reconstruction metric accumulates
+FP64 error and reference energies in bounded row chunks.  The pre-scaled
+weight is released before the Hessian rotation and the pre-scaled Hessian is
+released before the rotation result is copied.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: full-weight MACaQ planes"]
+        A0["weight"] --> B0["screen: 3 candidates x full index, scale, residual, delta planes"]
+        B0 --> C0["flip: full Hessian products and full delta planes"]
+        C0 --> D0["metric: full FP64 weight, delta and product planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: row-tiled MACaQ planes"]
+        A1["weight"] --> B1["screen row tiles: candidate tile, winning scale once"]
+        B1 --> C1["flip row tiles: per-tile Hessian products and delta planes"]
+        C1 --> D1["metric row chunks: FP64 error and reference energy"]
+    end
+```
+
+A-SINQ's proxy step score folded the full weight into a second FP32 plane,
+and its AWQ weight-mean helper copied the whole weight into FP32 before
+normalizing. Both now process row tiles: the proxy writes the full
+per-(row, group) maxima and minima (small metadata) from bounded folded
+tiles, preserving the score arithmetic, and the weight mean calls the existing
+`weight_mean` tiler over row chunks.  On CPU and MPS the half-precision
+weights are tiled too; CUDA FP16/BF16 weights keep `weight_mean`'s own
+FP64-accumulating tiler so the accumulation policy is unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD3["Before: full-weight A-SINQ planes"]
+        S0["weight"] --> F0["_candidate_step_error_tensor full folded plane"]
+        S0 --> W0["_awq_weight_mean full float copy and normalize"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW3["After: row-tiled A-SINQ planes"]
+        S1["weight"] --> F1["folded row tiles and small group extrema"]
+        S1 --> W1["weight_mean over row chunks"]
+    end
+```
+
+Scratch contract:
+
+- MDBF encode keeps only the returned factor planes; sign application uses at
+  most a 16 MiB FP32 sign plane per row chunk, sign packing uses 1M-bit tiles,
+  and the ADMM RHS reuses one input plane instead of three.
+- MACaQ screen and flip tiles use a 2M-element (8 MiB FP32) row budget; the
+  reconstruction metric chunks at 8 MiB of FP64 work; the pre-scaled weight,
+  pre-scaled Hessian and intermediate rotated Hessian are released as soon as
+  the rotation consumes them.
+- A-SINQ proxy folds at most 2M elements per row tile and retains only the
+  per-(row, group) maxima and minima; the weight-mean path passes row chunks
+  to `weight_mean`, preserving its CUDA FP16/BF16 FP64-accumulation policy.
+- No scratch survives the call, no persistent dense copy is introduced, and
+  the tile budgets are module constants rather than environment switches.
+
+### Measured impact
+
+Measured with [`scripts/bench_residual_quant_scratch.py`](../scripts/bench_residual_quant_scratch.py)
+on a free RTX 4090 (`CUDA_VISIBLE_DEVICES=1`, device `cuda:0`, torch
+2.15.0+cu132, Triton 3.9.0) and the same host's CPU with
+`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`.  The host was shared and its 1-minute
+load average was ~490 during the runs, so the single-threaded CPU medians
+carry run-to-run noise; the peak deltas repeated.  Peak is
+`torch.cuda.max_memory_allocated` delta on CUDA and the Torch dispatch live
+storage peak on CPU; latency is the median of 7 CUDA rounds and 3 CPU rounds
+after warmup.
+
+| Case (shape) | Device | Peak before | Peak after | Median before | Median after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| MDBF encode `1024x2048` rank 971 | CUDA | 271.98 MiB | 89.80 MiB | 75.03 ms | 23.78 ms |
+| MACaQ exponent screen `1024x4096` | CUDA | 146.63 MiB | 66.06 MiB | 1.67 ms | 2.67 ms |
+| MACaQ flip sweep `1024x4096`, 2 iters | CUDA | 252.08 MiB | 126.04 MiB | 4.69 ms | 4.77 ms |
+| MACaQ reconstruction metric `1024x4096` | CUDA | 256.00 MiB | 160.13 MiB | 55.31 ms | 55.29 ms |
+| A-SINQ proxy `2048x4096` | CUDA | 32.50 MiB | 8.56 MiB | 0.11 ms | 0.26 ms |
+| A-SINQ weight mean `2048x4096` | CUDA | 96.03 MiB | 8.08 MiB | 0.11 ms | 0.20 ms |
+| MDBF encode `1024x2048` rank 971 | CPU | 96.84 MiB | 89.25 MiB | 1902.29 ms | 1490.64 ms |
+| MACaQ exponent screen `1024x4096` | CPU | 132.62 MiB | 57.06 MiB | 436.75 ms | 358.93 ms |
+| MACaQ flip sweep `1024x4096`, 2 iters | CPU | 252.08 MiB | 126.04 MiB | 1532.03 ms | 1493.24 ms |
+| MACaQ reconstruction metric `1024x4096` | CPU | 256.00 MiB | 160.00 MiB | 1486.22 ms | 1513.48 ms |
+| A-SINQ proxy `2048x4096` | CPU | 32.50 MiB | 8.56 MiB | 4.95 ms | 2.76 ms |
+| A-SINQ weight mean `2048x4096` | CPU | 32.27 MiB | 8.08 MiB | 9.20 ms | 3.55 ms |
+
+The screen, sweep and A-SINQ tile budgets use 2M elements (8 MiB FP32) per
+working plane. The extra launches cost about 0.2 to 1 ms on CUDA for the
+smaller helpers, while the screen trades each candidate's full scale plane
+for a row-tiled loop and one final winning-scale materialization; the MDBF
+encode path is faster because it no longer allocates the cuSOLVER workspace.
+The CPU timings above are single-threaded and the shared-host load makes the
+median differences noisy; the peak deltas repeated.
+
+The regression suite is
+[tests/test_residual_quant_memory_scratch.py](../tests/test_residual_quant_memory_scratch.py).
+It pins the tiled output against independent references (including forced
+small-tile runs), MDBF decode/pack chunking and peak bounds, the Gram/QR
+basis helpers, the MDBF encode peak and determinism, the MACaQ screen, flip
+and metric peak bounds, and the A-SINQ proxy and weight-mean peak bounds
+(including CPU half-precision weight means). On the unmodified base commit,
+16 of the 32 tests fail at the peak assertions (for example CUDA MDBF encode
+`272.0 > 110` MiB, flip `252.1 > 140` MiB, decode `208.0 > 140` MiB,
+pack `104.0 > 24` MiB, A-SINQ proxy `32.5 > 12` MiB, CPU half-precision weight
+mean `32.3 > 12` MiB); the eight helper-parity tests for `_gram_svd` and
+`_orthonormal_basis` also fail only because those helpers are new. All 32
+pass after the change.
+
+Limitations: the CUDA cuSOLVER workspace behaviour is specific to this torch
+build; other builds may not show the same fixed allocation, and the Gram
+`eigh` path still allocates its own dense eigenvectors for large layers.  The
+MDBF encoder's singular vectors can differ in low bits from the previous
+Householder QR path, so checkpoint factor bytes are not bitwise identical to
+the previous encoder.  On `512x1024` and `1024x2048` FP32 fixtures the
+reconstructed relative error changed by at most `5.3e-6` (two seeds each),
+and the existing MDBF quality tests pass.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
