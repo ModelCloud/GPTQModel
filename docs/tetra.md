@@ -178,6 +178,9 @@ before the tail and bias epilogue, which updates the FP32 output in place, and
 the rotated activation is released before the final dtype cast. The transient
 scratch measurements and before/after diagrams are in
 [Tetra and LLVQ portable forward scratch](kernel-scratch-lifecycle.md#tetra-and-llvq-portable-forward-scratch).
+The portable word decoder and trellis encoder also bound their word-field,
+coordinate and candidate-path scratch; see
+[Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch).
 
 | Aspect (4,096 x 4,096 layer) | Before | After |
 | --- | ---: | ---: |

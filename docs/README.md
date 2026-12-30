@@ -277,6 +277,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [RTN row-streamed quantization scratch](kernel-scratch-lifecycle.md#rtn-row-streamed-quantization-scratch)
 - [ResComp original-weight snapshot](kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot)
 - [ADMM-Q PairSwap gradient residual](kernel-scratch-lifecycle.md#pairswap-gradient-residual)
+- [Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
 - [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)

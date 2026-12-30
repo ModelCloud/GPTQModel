@@ -39,14 +39,31 @@ WORD_BITS = 48
 WORD_MASK = (1 << WORD_BITS) - 1
 LABEL_MASK = (1 << LABEL_BITS) - 1
 
-# Rows per vectorized block in the canonical-point decode.  The block keeps
-# the ``[B, 3, 8]`` gather index tensors cache-resident; a single whole-vector
-# gather was slower on CPU at the sizes the runtime decodes.
-_DECODE_POINT_BLOCK = 1024
+# Rows per vectorized block in the canonical-point decode on CPU.  The block
+# keeps the ``[B, 3, 8]`` gather index tensors cache-resident while keeping
+# dispatch overhead low.
+_DECODE_POINT_BLOCK = 4096
+# Words per decode chunk.  Every decode stage computes word fields and
+# coordinates inside this bound, so a full-width layer does not materialize
+# full-size ``[N, 3, 8]`` and ``[N, 24]`` scratch beside the returned tensors.
+_DECODE_WORD_BLOCK = 262144
+# Words per weight-only decode chunk.  This path reuses the returned weight
+# tensor as its point buffer, so a smaller word bound keeps the coordinate
+# scratch below the full-vector baseline without extra output planes.
+_DECODE_WEIGHT_WORD_BLOCK = 65536
 # Maximum block rows evaluated together when the search grid is batched.
-# The section search materializes ``[rows, 128, 8]`` intermediates, so this
-# bounds the working set while still amortizing per-configuration dispatch.
+# The trellis join materializes ``[rows, state, branch]`` intermediates, so
+# this bounds the working set while still amortizing per-configuration
+# dispatch.
 _ENCODE_ROW_BUDGET = 16384
+# Blocks per outer encode chunk.  Together with ``_ENCODE_ROW_BUDGET`` this
+# keeps a single search call bounded even when a caller passes a full layer
+# of blocks.
+_ENCODE_BLOCK_BUDGET = 16384
+# Pattern bytes gathered together per section-cost pass.
+_SECTION_PATTERN_BLOCK = 16
+# Trellis states evaluated together by the middle-section join.
+_BEST_PATH_STATE_BLOCK = 8
 
 # QR generator of the (24, 12, 8) Golay code.  The parity bit is bit 23.
 GOLAY_GENERATOR = 0xC75
@@ -482,16 +499,71 @@ def _word_patterns_and_rows(
     c2 = branch & 0xFF
     s16 = (branch >> 8) & 63
     c3 = tables.suffixes[s16, fields["b3"]]
-
     row1 = tables.rows[r * CLASS_ROWS + fields["i1"]]
     mid = fields["i2"] < N0
     row2 = tables.rows[torch.where(mid, fields["i2"], 808 + fields["i2"])]
     r3 = p ^ r ^ (~mid).to(p.dtype)
     row3 = tables.rows[r3 * CLASS_ROWS + fields["i3"]]
-
     patterns = torch.stack((prefix, c2, c3), dim=1)
     rows = torch.stack((row1, row2, row3), dim=1)
-    return p, patterns, rows, fields["gain"]
+    return (
+        p.to(torch.int32),
+        patterns.to(torch.int32),
+        rows.to(torch.int32),
+        fields["gain"],
+    )
+
+
+def _gather_points(
+    target: torch.Tensor,
+    p: torch.Tensor,
+    patterns: torch.Tensor,
+    rows: torch.Tensor,
+    tables: TetraTables,
+    *,
+    dtype: torch.dtype,
+) -> None:
+    """Fill a canonical point block from int32 word fields."""
+
+    size = target.shape[0]
+    if size == 0:
+        return
+    coords = torch.arange(SECTION, dtype=torch.int32, device=target.device)
+    values = tables.values.to(dtype).reshape(-1)
+    if dtype == torch.float32 and target.device.type != "cpu":
+        # The weight-only and float-point paths reuse their target tensor as
+        # the output plane; one section at a time keeps the live index scratch
+        # small without changing the gather arithmetic.
+        for section in range(SECTIONS):
+            index = (patterns[:, section].unsqueeze(-1) >> coords) & 1
+            index.mul_(2)
+            index.add_(p.unsqueeze(-1))
+            index.mul_(SECTION)
+            ranks = (rows[:, section].unsqueeze(-1) >> (4 * coords)) & 0xF
+            index.add_(ranks)
+            del ranks
+            target.scatter_(
+                1,
+                tables.order[section * SECTION : (section + 1) * SECTION]
+                .unsqueeze(0)
+                .expand(size, -1),
+                values[index],
+            )
+        return
+    # Build the flat table index in place so only one ``[size, 3, 8]`` index
+    # tensor is live beside the gathered coordinates.
+    index = (patterns.unsqueeze(-1) >> coords) & 1
+    index.mul_(2)
+    index.add_(p.unsqueeze(-1).unsqueeze(-1))
+    index.mul_(SECTION)
+    ranks = (rows.unsqueeze(-1) >> (4 * coords)) & 0xF
+    index.add_(ranks)
+    del ranks
+    target.scatter_(
+        1,
+        tables.order.unsqueeze(0).expand(size, -1),
+        values[index].reshape(size, DIM),
+    )
 
 
 def _decode_points(
@@ -501,33 +573,126 @@ def _decode_points(
     """Return ``(points [N, 24] float32, gains [N])`` in canonical order.
 
     Every lattice coordinate is a small integer, so the float32 matrix is
-    exact.  The gather is vectorized over bounded row blocks: this keeps the
-    ``[B, 3, 8]`` index tensors cache-resident and avoids the three full-vector
-    passes of the former section loop.  The block size is tuned for CPU
-    inference, where the tiled runtime decode calls this function.
+    exact.  Word fields and coordinate gathers are evaluated in bounded word
+    blocks; the per-section gather avoids a full ``[N, 3, 8]`` int64 scratch
+    tensor.
     """
 
     count = words.numel()
     device = words.device
-    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
-    coords = torch.arange(SECTION, device=device, dtype=torch.int64)
-    values = tables.values.to(torch.float32).reshape(-1)
-    order = tables.order.reshape(-1)
     point = torch.empty((count, DIM), dtype=torch.float32, device=device)
-    for start in range(0, count, _DECODE_POINT_BLOCK):
-        end = min(start + _DECODE_POINT_BLOCK, count)
-        size = end - start
-        bits = (patterns[start:end].unsqueeze(-1) >> coords) & 1
-        ranks = (rows[start:end].unsqueeze(-1) >> (4 * coords)) & 0xF
-        index = (
-            (p[start:end].unsqueeze(-1).unsqueeze(-1) + 2 * bits) * SECTION + ranks
-        ).to(torch.int32)
-        point[start:end].scatter_(
-            1,
-            order.unsqueeze(0).expand(size, -1),
-            values[index].reshape(size, DIM),
+    gain = torch.empty((count,), dtype=torch.int64, device=device)
+    inner = _DECODE_POINT_BLOCK if device.type == "cpu" else _DECODE_WORD_BLOCK
+    for block_start in range(0, count, _DECODE_WORD_BLOCK):
+        block_end = min(block_start + _DECODE_WORD_BLOCK, count)
+        p, patterns, rows, block_gain = _word_patterns_and_rows(
+            words[block_start:block_end], tables
         )
+        gain[block_start:block_end] = block_gain
+        size = block_end - block_start
+        for start in range(0, size, inner):
+            end = min(start + inner, size)
+            _gather_points(
+                point[block_start + start : block_start + end],
+                p[start:end],
+                patterns[start:end],
+                rows[start:end],
+                tables,
+                dtype=torch.float32,
+            )
+        del p, patterns, rows, block_gain
     return point, gain
+
+
+def _decode_word_weights(
+    words: torch.Tensor,
+    row_scales: torch.Tensor,
+    gain_centroids: torch.Tensor,
+    tables: TetraTables,
+    *,
+    dtype: torch.dtype,
+    return_points: bool,
+    fused_scale: bool = False,
+) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+    """Decode ``[N]`` words in bounded word chunks.
+
+    The canonical point and weight arithmetic is evaluated per chunk with the
+    same operations and coordinate order as the whole-vector path, so the
+    returned values are bit-identical while the word-field and coordinate
+    scratch stay bounded by ``_DECODE_WORD_BLOCK``.
+    """
+
+    count = words.numel()
+    device = words.device
+    weights = torch.empty((count, DIM), dtype=dtype, device=device)
+    points = torch.empty((count, DIM), dtype=torch.int64, device=device) if return_points else None
+    inner = _DECODE_POINT_BLOCK if device.type == "cpu" else _DECODE_WORD_BLOCK
+    word_block = _DECODE_WORD_BLOCK if return_points else _DECODE_WEIGHT_WORD_BLOCK
+    if not return_points and device.type != "cpu":
+        inner = word_block
+    for block_start in range(0, count, word_block):
+        block_end = min(block_start + word_block, count)
+        size = block_end - block_start
+        p, patterns, rows, gain = _word_patterns_and_rows(
+            words[block_start:block_end], tables
+        )
+        if return_points:
+            for start in range(0, size, inner):
+                end = min(start + inner, size)
+                _gather_points(
+                    points[block_start + start : block_start + end],
+                    p[start:end],
+                    patterns[start:end],
+                    rows[start:end],
+                    tables,
+                    dtype=torch.int64,
+                )
+            point_f = points[block_start:block_end].to(dtype)
+            direct = False
+        elif dtype == torch.float32:
+            point_f = weights[block_start:block_end]
+            for start in range(0, size, inner):
+                end = min(start + inner, size)
+                _gather_points(
+                    point_f[start:end],
+                    p[start:end],
+                    patterns[start:end],
+                    rows[start:end],
+                    tables,
+                    dtype=torch.float32,
+                )
+            direct = True
+        else:
+            point_f = torch.empty((size, DIM), dtype=torch.float32, device=device)
+            for start in range(0, size, inner):
+                end = min(start + inner, size)
+                _gather_points(
+                    point_f[start:end],
+                    p[start:end],
+                    patterns[start:end],
+                    rows[start:end],
+                    tables,
+                    dtype=torch.float32,
+                )
+            point_f = point_f.to(dtype)
+            direct = False
+        norm_sq = point_f.square().sum(dim=1)
+        norm = torch.sqrt(norm_sq.clamp_min(1.0))
+        if fused_scale:
+            scale = (gain_centroids[gain] / norm) * row_scales[block_start:block_end]
+            scale = torch.where(norm_sq > 0, scale, torch.zeros_like(scale))
+            point_f.mul_(scale.unsqueeze(1))
+            if not direct:
+                weights[block_start:block_end] = point_f
+            del scale
+        else:
+            point_f.mul_((gain_centroids[gain] / norm).unsqueeze(1))
+            point_f.mul_(row_scales[block_start:block_end].unsqueeze(1))
+            point_f.mul_((norm_sq > 0).to(dtype).unsqueeze(1))
+            if not direct:
+                weights[block_start:block_end] = point_f
+        del p, patterns, rows, gain, point_f, norm_sq, norm
+    return weights, points
 
 
 def tetra_decode_words(
@@ -540,25 +705,9 @@ def tetra_decode_words(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Decode ``[N]`` words into ``(weights [N, 24], points [N, 24])``."""
 
-    device = words.device
-    p, patterns, rows, gain = _word_patterns_and_rows(words, tables)
-
-    coords = torch.arange(SECTION, device=device, dtype=torch.int64)
-    bits = (patterns.unsqueeze(-1) >> coords) & 1
-    offsets = p.unsqueeze(-1).unsqueeze(-1) + 2 * bits
-    ranks = (rows.unsqueeze(-1) >> (4 * coords)) & 0xF
-    point_trio = tables.values[offsets, ranks].reshape(-1, DIM)
-
-    point = torch.empty_like(point_trio)
-    point.scatter_(1, tables.order.unsqueeze(0).expand(point_trio.shape[0], -1), point_trio)
-
-    point_f = point.to(dtype)
-    norm_sq = point_f.square().sum(dim=1)
-    norm = torch.sqrt(norm_sq.clamp_min(1.0))
-    # A block's norm may exceed float32 even when each decoded weight fits.
-    scaled_point = point_f * (gain_centroids[gain] / norm).unsqueeze(1)
-    weights = scaled_point * row_scales.unsqueeze(1)
-    weights = torch.where(norm_sq.unsqueeze(1) > 0, weights, 0.0)
+    weights, point = _decode_word_weights(
+        words, row_scales, gain_centroids, tables, dtype=dtype, return_points=True
+    )
     return weights, point
 
 
@@ -577,12 +726,16 @@ def tetra_decode_weights(
     one floating-point rounding step.
     """
 
-    point, gain = _decode_points(words, tables)
-    norm_sq = point.square().sum(dim=1)
-    norm = torch.sqrt(norm_sq.clamp_min(1.0))
-    scale = (gain_centroids[gain] / norm) * row_scales
-    scale = torch.where(norm_sq > 0, scale, torch.zeros_like(scale))
-    return point.mul_(scale.unsqueeze(1))
+    weights, _ = _decode_word_weights(
+        words,
+        row_scales,
+        gain_centroids,
+        tables,
+        dtype=torch.float32,
+        return_points=False,
+        fused_scale=True,
+    )
+    return weights
 
 
 def _nearest_rank(target: torch.Tensor, offset: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -639,16 +792,31 @@ def _section_costs(
     """
 
     device = target.device
+    num_blocks = target.shape[0]
     offsets = torch.arange(2, device=device).view(1, 2, 1)
     if torch.is_tensor(parity):
         parity = parity.reshape(-1, 1, 1)
     offsets = parity + 2 * offsets
     ranks, dist = _nearest_rank(target.unsqueeze(1), offsets)
-    index = tables.pattern_bits.unsqueeze(0).expand(target.shape[0], -1, -1)
-    distances = torch.gather(dist, 1, index)
-    ranks = torch.gather(ranks, 1, index)
-    class_bit = tables.rank_class[ranks]
-    return distances.sum(dim=-1), class_bit.sum(dim=-1) & 1
+    pattern_bits = tables.pattern_bits
+    pattern_count = pattern_bits.shape[0]
+    costs = torch.empty(
+        (num_blocks, pattern_count), dtype=dist.dtype, device=device
+    )
+    classes = torch.empty(
+        (num_blocks, pattern_count), dtype=torch.int64, device=device
+    )
+    # Bound the per-pattern gather scratch instead of materializing the full
+    # [rows, 128, 8] float and int64 tensors at once.  Every pattern keeps its
+    # own eight-coordinate sum, so the result is unchanged.
+    for start in range(0, pattern_count, _SECTION_PATTERN_BLOCK):
+        stop = min(start + _SECTION_PATTERN_BLOCK, pattern_count)
+        index = pattern_bits[start:stop].unsqueeze(0).expand(num_blocks, -1, -1)
+        distances = torch.gather(dist, 1, index)
+        costs[:, start:stop] = distances.sum(dim=-1)
+        rank_bits = torch.gather(ranks, 1, index)
+        classes[:, start:stop] = tables.rank_class[rank_bits].sum(dim=-1) & 1
+    return costs, classes
 
 
 def _gather_pattern(costs: torch.Tensor, patterns: torch.Tensor, tables: TetraTables) -> torch.Tensor:
@@ -684,71 +852,85 @@ def _build_end_entries(
     return torch.stack(values, dim=1), torch.stack(bytes_out, dim=1), torch.stack(indices_out, dim=1)
 
 
-def _build_mid_entries(
-    costs: torch.Tensor,
-    classes: torch.Tensor,
-    branches: torch.Tensor,
-    tables: TetraTables,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Cost per ``(delta, state, branch)`` for the middle section."""
-
-    byte = branches & 0xFF
-    next_state = (branches >> 8) & 63
-    gathered = _gather_pattern(costs, byte, tables)
-    gathered_class = _gather_pattern(classes, byte, tables)
-    values = []
-    for delta in range(2):
-        values.append(gathered.masked_fill(gathered_class != delta, torch.inf))
-    return torch.stack(values, dim=1), byte, next_state
-
-
 def _best_path(
     e1: torch.Tensor,
-    e2: torch.Tensor,
     e3: torch.Tensor,
     e1_byte: torch.Tensor,
-    e2_byte: torch.Tensor,
     e3_byte: torch.Tensor,
-    next_state: torch.Tensor,
+    mid_costs: torch.Tensor,
+    mid_classes: torch.Tensor,
+    branches: torch.Tensor,
     parity: int | torch.Tensor,
+    tables: TetraTables,
 ) -> Tuple[torch.Tensor, ...]:
-    """Join the three sections and return the cheapest path."""
+    """Join the three sections and return the cheapest path.
+
+    The middle section and the path join are evaluated in state blocks.  Each
+    block's local minimum is compared against the running best by flattened
+    index, so equal-cost paths keep the first path in the original
+    ``(r, delta, state, branch)`` order without materializing all
+    ``[rows, 2, 2, 64, 16]`` candidates at once.
+    """
 
     num_blocks = e1.shape[0]
+    device = e1.device
     if not torch.is_tensor(parity):
-        parity = torch.full((num_blocks,), parity, dtype=torch.int64, device=e1.device)
-    costs = []
-    for r in range(2):
-        for delta in range(2):
-            r3 = parity ^ r ^ delta
-            e3_selected = torch.gather(
-                e3, 1, r3.view(-1, 1, 1).expand(num_blocks, 1, e3.shape[-1])
-            ).squeeze(1)
-            e3_selected = torch.gather(
-                e3_selected.unsqueeze(-1).expand(-1, -1, 16),
-                1,
-                next_state.reshape(1, -1, 16).expand(num_blocks, -1, -1),
-            )
-            cost = e1[:, r, :].unsqueeze(-1) + e2[:, delta, :, :] + e3_selected
-            costs.append(cost)
-    stacked = torch.stack(costs, dim=1).reshape(num_blocks, 2, 2, 64, 16)
-    flat = stacked.reshape(num_blocks, -1)
-    values, indices = flat.min(dim=1)
+        parity = torch.full((num_blocks,), parity, dtype=torch.int64, device=device)
+    byte = branches & 0xFF
+    next_state = (branches >> 8) & 63
+    best_value = torch.full((num_blocks,), torch.inf, dtype=e1.dtype, device=device)
+    best_index = torch.full(
+        (num_blocks,), (1 << 62), dtype=torch.int64, device=device
+    )
+    for state_start in range(0, 64, _BEST_PATH_STATE_BLOCK):
+        state_stop = min(state_start + _BEST_PATH_STATE_BLOCK, 64)
+        block_byte = byte[state_start:state_stop]
+        block_next = next_state[state_start:state_stop]
+        block_cost = _gather_pattern(mid_costs, block_byte, tables)
+        block_class = _gather_pattern(mid_classes, block_byte, tables)
+        block_size = state_stop - state_start
+        for r in range(2):
+            e1_r = e1[:, r, state_start:state_stop].unsqueeze(-1)
+            for delta in range(2):
+                r3 = parity ^ r ^ delta
+                e3_r3 = torch.gather(
+                    e3, 1, r3.view(-1, 1, 1).expand(num_blocks, 1, 64)
+                ).squeeze(1)
+                e3_selected = torch.gather(
+                    e3_r3,
+                    1,
+                    block_next.reshape(1, -1).expand(num_blocks, -1),
+                ).reshape(num_blocks, block_size, 16)
+                middle = block_cost.masked_fill(block_class != delta, torch.inf)
+                cost = e1_r + middle + e3_selected
+                local_value, local_index = cost.reshape(
+                    num_blocks, block_size * 16
+                ).min(dim=1)
+                full_index = (
+                    r * (2 * 64 * 16)
+                    + delta * (64 * 16)
+                    + state_start * 16
+                    + local_index
+                )
+                better = (local_value < best_value) | (
+                    (local_value == best_value) & (full_index < best_index)
+                )
+                best_value = torch.where(better, local_value, best_value)
+                best_index = torch.where(better, full_index, best_index)
 
-    r = indices // (2 * 64 * 16)
-    rem = indices % (2 * 64 * 16)
+    r = best_index // (2 * 64 * 16)
+    rem = best_index % (2 * 64 * 16)
     delta = rem // (64 * 16)
     rem = rem % (64 * 16)
     state = rem // 16
     branch = rem % 16
     r3 = parity ^ r ^ delta
     s16 = next_state[state, branch]
-
-    rows = torch.arange(num_blocks, device=e1.device)
+    rows = torch.arange(num_blocks, device=device)
     byte1 = e1_byte[rows, r, state]
-    byte2 = e2_byte.reshape(-1)[state * 16 + branch]
+    byte2 = byte[state, branch]
     byte3 = e3_byte[rows, r3, s16]
-    return values, r, delta, state, branch, r3, s16, byte1, byte2, byte3
+    return best_value, r, delta, state, branch, r3, s16, byte1, byte2, byte3
 
 
 def _repair_ranks(
@@ -965,12 +1147,17 @@ def _encode_scale_parity(
         classes.append(cls)
 
     e1, e1_byte, _ = _build_end_entries(costs[0], classes[0], tables.prefixes, tables)
-    e2, e2_byte, next_state = _build_mid_entries(
-        costs[1], classes[1], tables.branches, tables
-    )
     e3, e3_byte, _ = _build_end_entries(costs[2], classes[2], tables.suffixes, tables)
     _, r, delta, state, branch, r3, s16, byte1, byte2, byte3 = _best_path(
-        e1, e2, e3, e1_byte, e2_byte, e3_byte, next_state, parity
+        e1,
+        e3,
+        e1_byte,
+        e3_byte,
+        costs[1],
+        classes[1],
+        tables.branches,
+        parity,
+        tables,
     )
 
     rank1, dist1 = _repair_ranks(
@@ -1076,52 +1263,66 @@ def tetra_encode_blocks(
             configs.append((search_scale, 0))
             configs.append((search_scale, 1))
 
-    max_configs = max(1, _ENCODE_ROW_BUDGET // max(1, num_blocks))
-    for start in range(0, len(configs), max_configs):
-        chunk = configs[start : start + max_configs]
-        count = len(chunk)
-        search_scales = torch.stack([config[0] for config in chunk], dim=0)
-        parities = torch.tensor(
-            [config[1] for config in chunk], dtype=torch.int64, device=device
-        ).repeat_interleave(num_blocks)
-        x_chunk = x.repeat(count, 1)
-        target = (x_chunk / search_scales.reshape(-1).unsqueeze(1))[
-            :, tables.order
-        ].reshape(count * num_blocks, SECTIONS, SECTION)
-        candidate = _encode_scale_parity(x_chunk, target, parities, tables)
-        gain_levels_chunk = gain_levels.repeat(count, 1)
-        gain = (candidate["t"].unsqueeze(1) - gain_levels_chunk).abs().argmin(dim=1)
-        word = _pack_word(
-            parity=candidate["parity"],
-            r=candidate["r"],
-            state=candidate["state"],
-            branch=candidate["branch"],
-            r3=candidate["r3"],
-            s16=candidate["s16"],
-            byte1=candidate["byte1"],
-            byte2=candidate["byte2"],
-            byte3=candidate["byte3"],
-            rank1=candidate["rank1"],
-            rank2=candidate["rank2"],
-            rank3=candidate["rank3"],
-            gain=gain,
-            tables=tables,
-        )
-        point_f = candidate["point"].to(torch.float32)
-        point_norm = torch.sqrt((point_f * point_f).sum(dim=1).clamp_min(1e-12))
-        strength = gain_levels_chunk.gather(1, gain.unsqueeze(1))
-        recon = point_f * (strength / point_norm.unsqueeze(1))
-        error = (recon - x_chunk).square().sum(dim=1)
+    for block_start in range(0, num_blocks, _ENCODE_BLOCK_BUDGET):
+        block_stop = min(block_start + _ENCODE_BLOCK_BUDGET, num_blocks)
+        block_count = block_stop - block_start
+        block_x = x[block_start:block_stop]
+        block_gain_levels = gain_levels[block_start:block_stop]
+        block_error = best_error[block_start:block_stop]
+        max_configs = max(1, _ENCODE_ROW_BUDGET // max(1, block_count))
+        for start in range(0, len(configs), max_configs):
+            chunk = configs[start : start + max_configs]
+            count = len(chunk)
+            search_scales = torch.stack(
+                [config[0][block_start:block_stop] for config in chunk], dim=0
+            )
+            parities = torch.tensor(
+                [config[1] for config in chunk], dtype=torch.int64, device=device
+            ).repeat_interleave(block_count)
+            x_chunk = block_x.repeat(count, 1)
+            target = (x_chunk / search_scales.reshape(-1).unsqueeze(1))[
+                :, tables.order
+            ].reshape(count * block_count, SECTIONS, SECTION)
+            candidate = _encode_scale_parity(x_chunk, target, parities, tables)
+            gain_levels_chunk = block_gain_levels.repeat(count, 1)
+            gain = (candidate["t"].unsqueeze(1) - gain_levels_chunk).abs().argmin(dim=1)
+            word = _pack_word(
+                parity=candidate["parity"],
+                r=candidate["r"],
+                state=candidate["state"],
+                branch=candidate["branch"],
+                r3=candidate["r3"],
+                s16=candidate["s16"],
+                byte1=candidate["byte1"],
+                byte2=candidate["byte2"],
+                byte3=candidate["byte3"],
+                rank1=candidate["rank1"],
+                rank2=candidate["rank2"],
+                rank3=candidate["rank3"],
+                gain=gain,
+                tables=tables,
+            )
+            point_f = candidate["point"].to(torch.float32)
+            point_norm = torch.sqrt((point_f * point_f).sum(dim=1).clamp_min(1e-12))
+            strength = gain_levels_chunk.gather(1, gain.unsqueeze(1))
+            recon = point_f * (strength / point_norm.unsqueeze(1))
+            error = (recon - x_chunk).square().sum(dim=1)
 
-        errors = error.reshape(count, num_blocks)
-        words = word.reshape(count, num_blocks)
-        points = candidate["point"].reshape(count, num_blocks, DIM)
-        gains = gain.reshape(count, num_blocks)
-        for index in range(count):
-            better = errors[index] < best_error
-            best_error = torch.where(better, errors[index], best_error)
-            best_point = _where(better, points[index], best_point)
-            best_gain = torch.where(better, gains[index], best_gain)
-            best_word = torch.where(better, words[index], best_word)
+            errors = error.reshape(count, block_count)
+            words = word.reshape(count, block_count)
+            points = candidate["point"].reshape(count, block_count, DIM)
+            gains = gain.reshape(count, block_count)
+            for index in range(count):
+                better = errors[index] < block_error
+                block_error = torch.where(better, errors[index], block_error)
+                best_point[block_start:block_stop] = _where(
+                    better, points[index], best_point[block_start:block_stop]
+                )
+                best_gain[block_start:block_stop] = torch.where(
+                    better, gains[index], best_gain[block_start:block_stop]
+                )
+                best_word[block_start:block_stop] = torch.where(
+                    better, words[index], best_word[block_start:block_stop]
+                )
 
     return best_word, best_point, best_gain

@@ -80,6 +80,8 @@ only full-size transient and is released after the processor replays it into
 the module. See [SqueezeLLM solver and Fisher calibration
 scratch](kernel-scratch-lifecycle.md#squeezellm-solver-and-fisher-calibration-scratch)
 for the before/after flow and measurements.
+Code packing, unpacking and payload validation use bounded output-row chunks;
+see [Tetra, LLVQ and SqueezeLLM codec scratch](kernel-scratch-lifecycle.md#tetra-llvq-and-squeezellm-codec-scratch).
 
 ## Checkpoint layout
 
