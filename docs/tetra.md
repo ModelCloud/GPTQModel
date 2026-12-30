@@ -184,7 +184,8 @@ The portable `_wht` rotation checks each block row's peak before the
 unnormalized butterfly. Ordinary rows keep the existing arithmetic bit for
 bit; rows whose peak could overflow the unnormalized sum use an exact
 power-of-two pre-scale and the matching post-scale, including on the
-functional autograd path.
+functional autograd path. Backward chooses the scale from each incoming
+gradient row.
 
 | Aspect (4,096 x 4,096 layer) | Before | After |
 | --- | ---: | ---: |

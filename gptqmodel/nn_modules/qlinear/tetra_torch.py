@@ -21,7 +21,8 @@ from ...quantization.tetra_codec import (
 )
 from ...utils.backend import BACKEND
 from ...utils.hadamard_numerics import (
-    butterfly_functional,
+    HadamardAutograd,
+    hadamard_functional,
     row_scales,
 )
 from . import WeightOnlyQuantLinear
@@ -42,14 +43,10 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     n = x.shape[-1]
     if n == 1:
         return x / math.sqrt(n)
-    # Autograd and Dynamo's tracing rules both need the functional graph.
-    if (torch.is_grad_enabled() and x.requires_grad) or torch.compiler.is_compiling():
-        flat = x.reshape(-1, n)
-        pre, post = row_scales(flat, n)
-        scaled = flat * pre.unsqueeze(1)
-        y = butterfly_functional(scaled, n)
-        y = (y / math.sqrt(n)) * post.unsqueeze(1)
-        return y.reshape(x.shape)
+    if torch.is_grad_enabled() and x.requires_grad:
+        return HadamardAutograd.apply(x, n, True)
+    if torch.compiler.is_compiling():
+        return hadamard_functional(x, n, True)
     source = x if x.is_contiguous() else x.contiguous()
     shape = source.shape
     flat = source.reshape(-1, n)

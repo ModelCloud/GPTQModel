@@ -38,23 +38,6 @@ def butterfly_inplace(rows: torch.Tensor, block: int) -> None:
         h *= 2
 
 
-def butterfly_functional(x: torch.Tensor, block: int) -> torch.Tensor:
-    """Functional unnormalized butterfly along a last dimension of ``block``."""
-
-    if x.numel() == 0:
-        return x
-    shape = x.shape
-    y = x.reshape(-1, block)
-    h = 1
-    while h < block:
-        y = y.reshape(y.shape[0], block // (2 * h), 2, h)
-        left = y[..., 0, :]
-        right = y[..., 1, :]
-        y = torch.stack((left + right, left - right), dim=-2).reshape(y.shape[0], block)
-        h *= 2
-    return y.reshape(shape)
-
-
 def row_scales(rows: torch.Tensor, block: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Return per-row ``(pre, post)`` power-of-two scales for ``rows[..., block]``.
 
@@ -68,6 +51,7 @@ def row_scales(rows: torch.Tensor, block: int) -> tuple[torch.Tensor, torch.Tens
         ones = torch.ones(leading, dtype=rows.dtype, device=rows.device)
         return ones, ones
 
+    rows = rows.detach()
     if rows.device.type in ("cpu", "cuda"):
         low, high = torch.aminmax(rows, dim=-1)
         peak = torch.maximum(-low, high)
@@ -85,7 +69,39 @@ def row_scales(rows: torch.Tensor, block: int) -> tuple[torch.Tensor, torch.Tens
     return pre, post
 
 
-def scale_rows(rows: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    """Broadcast per-row ``scale`` over the last (block) dimension of ``rows``."""
+def hadamard_functional(rows: torch.Tensor, block: int, divide: bool) -> torch.Tensor:
+    """Apply the normalized butterfly without writing into its input."""
 
-    return rows * scale.unsqueeze(-1)
+    pre, post = row_scales(rows, block)
+    y = rows * pre.unsqueeze(-1)
+    h = 1
+    while h < block:
+        step = y.reshape(*rows.shape[:-1], block // (2 * h), 2, h)
+        left = step[..., 0, :]
+        right = step[..., 1, :]
+        y = torch.stack((left + right, left - right), dim=-2).reshape(rows.shape)
+        h *= 2
+    # FITQ multiplies by the reciprocal, while Tetra divides by the norm.
+    norm = math.sqrt(block)
+    y = y / norm if divide else y * (1.0 / norm)
+    return y * post.unsqueeze(-1)
+
+
+class HadamardAutograd(torch.autograd.Function):
+    """The normalized Hadamard is its own adjoint."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(rows: torch.Tensor, block: int, divide: bool) -> torch.Tensor:
+        return hadamard_functional(rows, block, divide)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        _, ctx.block, ctx.divide = inputs
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        # The cotangent needs its own range check. Backpropagating through
+        # the primal's post-scale can overflow before reaching the butterfly.
+        return HadamardAutograd.apply(grad, ctx.block, ctx.divide), None, None

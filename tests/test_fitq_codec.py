@@ -216,3 +216,18 @@ def test_hadamard_blocks_extreme_rows_keep_autograd(block):
     (y * weight).sum().backward()
     expected = (weight.double() @ _dense_hadamard(block)) / math.sqrt(block)
     torch.testing.assert_close(x.grad.double(), expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("compiled", (False, True), ids=("eager", "compiled"))
+def test_hadamard_blocks_backward_uses_gradient_range(compiled):
+    block = 64
+    x = torch.stack((torch.ones(block), torch.full((block,), 2.0**123))).requires_grad_()
+    upstream = torch.full_like(x, 2.0**123)
+    expected = (upstream.double() @ _dense_hadamard(block) / math.sqrt(block)).float()
+    assert expected.isfinite().all()
+
+    rotate = codec.hadamard_blocks
+    if compiled:
+        rotate = torch.compile(rotate, backend="aot_eager", fullgraph=True)
+    (actual,) = torch.autograd.grad(rotate(x, block), x, upstream)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

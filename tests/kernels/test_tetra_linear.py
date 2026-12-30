@@ -835,6 +835,21 @@ def test_wht_extreme_rows_keep_autograd(dim):
     torch.testing.assert_close(x.grad.double(), expected, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.parametrize("compiled", (False, True), ids=("eager", "compiled"))
+def test_wht_backward_uses_gradient_range(compiled):
+    dim = 64
+    x = torch.stack((torch.ones(dim), torch.full((dim,), 2.0**123))).requires_grad_()
+    upstream = torch.full_like(x, 2.0**123)
+    expected = (upstream.double() @ _dense_hadamard(dim) / math.sqrt(dim)).float()
+    assert expected.isfinite().all()
+
+    rotate = _wht
+    if compiled:
+        rotate = torch.compile(rotate, backend="aot_eager", fullgraph=True)
+    (actual,) = torch.autograd.grad(rotate(x, inplace=True), x, upstream)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
 def test_tetra_forward_extreme_finite_activation_stays_finite(dtype):
     device = _device()
