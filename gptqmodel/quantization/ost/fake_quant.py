@@ -35,6 +35,8 @@ from ..quantizer import (
 
 
 SCALE_FLOOR = SCALE_STORAGE_FLOOR
+_FAKE_QUANT_CHUNK_ELEMENTS = 4 * 1024 * 1024
+_FAKE_QUANT_MSE_BUDGET_BYTES = 32 * 1024 * 1024
 
 
 def _fake_quant_flat(
@@ -102,43 +104,114 @@ def _fake_quant_groups(
     mse: float,
     grid_budget: int | None,
 ) -> torch.Tensor:
-    working = weight.float()
-    rows, columns = working.shape
+    rows, columns = weight.shape
     group_width = columns if group_size == -1 else min(group_size, columns)
     full_groups, tail_width = divmod(columns, group_width)
+    limits = FitLimits.for_dtype(weight.dtype)
+    solver_budget = grid_budget
+    if mse > 0.0:
+        budget = MSEConfig.resolve_budget_bytes(grid_budget, weight.device)
+        if grid_budget is None:
+            # The training grid search keeps its candidate workspace bounded
+            # without changing candidate order or the selected winner.
+            budget = min(budget, _FAKE_QUANT_MSE_BUDGET_BYTES)
+            solver_budget = budget
+
+    element_budget = _FAKE_QUANT_CHUNK_ELEMENTS
+    if not weight.is_contiguous() or weight.numel() <= element_budget:
+        # Small or strided inputs keep the previous column-chunk path: widen
+        # once, then split on the source strides so reductions keep their order.
+        working = weight.float()
+        groups_per_chunk = full_groups
+        if mse > 0.0:
+            candidate_count = int(MSE_SHRINK_GRID * MSE_SHRINK_MAXSHRINK)
+            group_bytes = rows * max(group_width, candidate_count) * working.element_size()
+            groups_per_chunk = max(1, min(full_groups, budget // group_bytes))
+            if 0 < working.stride(0) < working.stride(1):
+                # Keep the solver's column-major reduction order for these views.
+                groups_per_chunk = 1
+
+        full_chunks, remaining_groups = divmod(full_groups, groups_per_chunk)
+        chunk_widths = [groups_per_chunk * group_width] * full_chunks
+        if remaining_groups:
+            chunk_widths.append(remaining_groups * group_width)
+        if tail_width:
+            # Padding changes the reduction order of near-tied candidate scores.
+            chunk_widths.append(tail_width)
+
+        result = torch.empty_like(weight) if len(chunk_widths) > 1 else None
+        offset = 0
+        for chunk in working.split(chunk_widths, dim=1):
+            flat = chunk.reshape(-1, min(group_width, chunk.shape[1]))
+            fitted = _fake_quant_flat(
+                flat, bits=bits, mse=mse, grid_budget=solver_budget, limits=limits,
+            ).reshape(chunk.shape)
+            if result is None:
+                return fitted.to(weight.dtype)
+            end = offset + chunk.shape[1]
+            result[:, offset:end].copy_(fitted)
+            offset = end
+        return result
+
+    # Contiguous row-major weights are split by complete input groups and
+    # bounded rows.  Every row/group is independent, so the tile width does not
+    # change the fitted grid or the quantized result.
     groups_per_chunk = full_groups
     if mse > 0.0:
-        budget = MSEConfig.resolve_budget_bytes(grid_budget, working.device)
         candidate_count = int(MSE_SHRINK_GRID * MSE_SHRINK_MAXSHRINK)
         # Account for both a full candidate's residuals and the scale table.
         # A single input group is the minimum, as in the GPTQ solve.
-        group_bytes = rows * max(group_width, candidate_count) * working.element_size()
-        groups_per_chunk = max(1, min(full_groups, budget // group_bytes))
-        if 0 < working.stride(0) < working.stride(1):
-            # Keep the solver's column-major reduction order for these views.
-            groups_per_chunk = 1
+        work_bytes = torch.empty((), dtype=torch.float32).element_size()
+        group_bytes = rows * max(group_width, candidate_count) * work_bytes
+        groups_per_chunk = max(
+            1 if full_groups else 0,
+            min(full_groups, budget // max(group_bytes, 1)),
+        )
+    if element_budget is not None:
+        groups_per_chunk = max(
+            1 if full_groups else 0,
+            min(groups_per_chunk, element_budget // max(1, rows * group_width)),
+        )
 
-    full_chunks, remaining_groups = divmod(full_groups, groups_per_chunk)
-    chunk_widths = [groups_per_chunk * group_width] * full_chunks
-    if remaining_groups:
-        chunk_widths.append(remaining_groups * group_width)
-    if tail_width:
-        # Padding changes the reduction order of near-tied candidate scores.
-        chunk_widths.append(tail_width)
-
-    limits = FitLimits.for_dtype(weight.dtype)
-    result = torch.empty_like(weight) if len(chunk_widths) > 1 else None
+    column_chunks: list[tuple[int, int, int]] = []
     offset = 0
-    for chunk in working.split(chunk_widths, dim=1):
+    remaining_groups = full_groups
+    while remaining_groups:
+        groups = min(groups_per_chunk, remaining_groups)
+        width = groups * group_width
+        column_chunks.append((offset, offset + width, width))
+        offset += width
+        remaining_groups -= groups
+    if tail_width:
+        # The short tail keeps its actual width so its reduction order matches
+        # the solver's group fit.
+        column_chunks.append((offset, offset + tail_width, tail_width))
+
+    work_items: list[tuple[int, int, int, int]] = []
+    for column_start, column_end, column_width in column_chunks:
+        row_chunk = max(1, min(rows, element_budget // max(1, column_width)))
+        for row_start in range(0, rows, row_chunk):
+            work_items.append(
+                (row_start, min(rows, row_start + row_chunk), column_start, column_end)
+            )
+
+    def _fit_item(row_start: int, row_end: int, column_start: int, column_end: int) -> torch.Tensor:
+        chunk = weight[row_start:row_end, column_start:column_end].to(
+            dtype=torch.float32, memory_format=torch.contiguous_format
+        )
         flat = chunk.reshape(-1, min(group_width, chunk.shape[1]))
-        fitted = _fake_quant_flat(
-            flat, bits=bits, mse=mse, grid_budget=grid_budget, limits=limits,
+        return _fake_quant_flat(
+            flat, bits=bits, mse=mse, grid_budget=solver_budget, limits=limits,
         ).reshape(chunk.shape)
-        if result is None:
-            return fitted.to(weight.dtype)
-        end = offset + chunk.shape[1]
-        result[:, offset:end].copy_(fitted)
-        offset = end
+
+    if len(work_items) == 1:
+        row_start, row_end, column_start, column_end = work_items[0]
+        return _fit_item(row_start, row_end, column_start, column_end).to(weight.dtype)
+
+    result = torch.empty_like(weight)
+    for row_start, row_end, column_start, column_end in work_items:
+        fitted = _fit_item(row_start, row_end, column_start, column_end)
+        result[row_start:row_end, column_start:column_end].copy_(fitted)
     return result
 
 
@@ -189,7 +262,8 @@ def fake_quantize_weight(
     grid = _fake_quant_groups(
         detached, bits=bits, group_size=group_size, mse=mse, grid_budget=grid_budget,
     )
-    return grid + (weight - detached)
+    grid.add_(weight - detached)
+    return grid
 
 
 __all__ = ["SCALE_FLOOR", "fake_quantize_weight"]

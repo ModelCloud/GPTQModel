@@ -20,7 +20,11 @@ from ...utils.metal_linalg import qr as _metal_qr
 
 
 def _symmetrize(matrix: torch.Tensor) -> torch.Tensor:
-    return 0.5 * (matrix + matrix.transpose(-1, -2))
+    symmetric = torch.empty_like(matrix)
+    symmetric.copy_(matrix)
+    symmetric.add_(matrix.transpose(-1, -2))
+    symmetric.mul_(0.5)
+    return symmetric
 
 
 def project_stiefel(gradient: torch.Tensor, param: torch.Tensor) -> torch.Tensor:
@@ -36,7 +40,20 @@ def project_stiefel(gradient: torch.Tensor, param: torch.Tensor) -> torch.Tensor
             f"OSTQuant: gradient shape {tuple(gradient.shape)} does not match "
             f"parameter shape {tuple(param.shape)}."
         )
-    return gradient - torch.matmul(param, _symmetrize(torch.matmul(param.transpose(-1, -2), gradient)))
+    normal = torch.matmul(param.transpose(-1, -2), gradient)
+    symmetric = _symmetrize(normal)
+    del normal
+    projected = torch.matmul(param, symmetric)
+    del symmetric
+    projected.sub_(gradient).neg_()
+    return projected
+
+
+def _retract_qr_matrix(matrix: torch.Tensor) -> torch.Tensor:
+    q, r = _metal_qr(matrix, mode="reduced")
+    diagonal = torch.diagonal(r, dim1=-2, dim2=-1)
+    signs = torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
+    return q.mul_(signs.unsqueeze(-2))
 
 
 def retract_qr(param: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
@@ -47,10 +64,7 @@ def retract_qr(param: torch.Tensor, step: torch.Tensor) -> torch.Tensor:
     columns at random.
     """
 
-    q, r = _metal_qr(param + step, mode="reduced")
-    diagonal = torch.diagonal(r, dim1=-2, dim2=-1)
-    signs = torch.where(diagonal < 0, -torch.ones_like(diagonal), torch.ones_like(diagonal))
-    return q * signs.unsqueeze(-2)
+    return _retract_qr_matrix(param + step)
 
 
 def cosine_learning_rate(base: float, step: int, total: int) -> float:
@@ -120,14 +134,19 @@ class OstOptimizer:
                 if gradient is None:
                     continue
                 gradient = gradient.to(torch.float32)
-                tangent = project_stiefel(gradient, param.to(torch.float32))
+                param_work = param.to(torch.float32)
+                tangent = project_stiefel(gradient, param_work)
                 moment = self._orthogonal_m[index]
                 variance = self._orthogonal_v[index]
                 moment.mul_(self._beta1).add_(tangent, alpha=1.0 - self._beta1)
                 norm_sq = tangent.square().sum(dim=(-2, -1), keepdim=True)
                 variance.mul_(self._beta2).add_(norm_sq, alpha=1.0 - self._beta2)
-                update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
-                retracted = retract_qr(param.to(torch.float32), -rotation_lr * update)
+                denominator = variance / bias2
+                denominator.sqrt_().add_(self._eps)
+                update = moment / bias1
+                update.div_(denominator)
+                update.mul_(-rotation_lr).add_(param_work)
+                retracted = _retract_qr_matrix(update)
                 param.copy_(retracted.to(param.dtype))
                 moment.copy_(project_stiefel(moment, retracted))
 
@@ -141,8 +160,13 @@ class OstOptimizer:
                 variance = self._scaling_v[index]
                 moment.mul_(self._beta1).add_(gradient, alpha=1.0 - self._beta1)
                 variance.mul_(self._beta2).addcmul_(gradient, gradient, value=1.0 - self._beta2)
-                update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
-                param.add_(-scaling_lr * update.to(param.dtype))
+                denominator = variance / bias2
+                denominator.sqrt_().add_(self._eps)
+                update = moment / bias1
+                update.div_(denominator)
+                update = update.to(param.dtype)
+                update.mul_(-scaling_lr)
+                param.add_(update)
                 # The product S * (1/S) is the equivalence; a zero crossing
                 # would divide by zero during fusion.
                 param.clamp_(min=self._scaling_min)
@@ -156,7 +180,8 @@ class OstOptimizer:
             value = param.to(torch.float32)
             identity = torch.eye(value.shape[-1], dtype=value.dtype, device=value.device)
             product = torch.matmul(value.transpose(-1, -2), value)
-            error = max(error, float((product - identity).abs().max().item()))
+            product.sub_(identity).abs_()
+            error = max(error, float(product.max().item()))
         return error
 
 

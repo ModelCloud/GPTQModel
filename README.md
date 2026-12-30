@@ -260,6 +260,8 @@ QuantEase row-chunks its coordinate sweep and objective, reusing the output plan
 
 OmniQuant tiles fake-quant working planes into 4M-element row tiles with checkpointed backward recomputation and reuses cloned block and LET-fold storage; see [OmniQuant block-training scratch](docs/kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch).
 
+OSTQuant tiles fake-quant weights and outer embedding/head transforms at 4M elements, materializes one effective layer projection at a time, releases full teacher logits before the student forward, and reuses optimizer planes; see [OSTQuant training and fusion scratch](docs/kernel-scratch-lifecycle.md#ostquant-training-and-fusion-scratch) and [OSTQuant memory and scratch](docs/ostquant.md#memory-and-scratch).
+
 Qronos validates its inputs in bounded tiles and reuses output-sized buffers for the first-column tail products, keeping results bitwise identical while removing full weight clones, Hessian casts, lower-triangle copies and boolean masks; see [Qronos first-column scratch](docs/kernel-scratch-lifecycle.md#qronos-first-column-scratch) and [Qronos memory and scratch](docs/qronos.md#memory-and-scratch).
 
 OWQ unpacks packed codes in bounded int32 group chunks, reconstructs and decodes rows in bounded tiles, and tiles quantization grid fits, permutation gathers and final weight reconstruction; see [OWQ codec, forward and quantization scratch](docs/kernel-scratch-lifecycle.md#owq-codec-forward-and-quantization-scratch).
