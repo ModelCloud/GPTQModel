@@ -42,6 +42,7 @@
     "pvt_v2": "PvtV2QModel",
     "glpn": "GLPNQModel",
     "segformer": "SegformerQModel",
+    "rf_detr": "RfDetrQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "dinov2_with_registers": "Dinov2WithRegistersQModel",
@@ -1836,6 +1837,19 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "RfDetrQModel/gptq": {
+      "layers": ["backbone.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attn_scale:!"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
       ]
     },
     "DepthAnythingQModel/gptq": {

@@ -260,6 +260,10 @@
       "definition": "SegformerQModel",
       "reason": "The final SegFormer stage has no qualified fusion profile."
     },
+    "rf_detr": {
+      "definition": "RfDetrQModel",
+      "reason": "RF-DETR uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."

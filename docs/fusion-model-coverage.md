@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **480 registered model types**: **75 qualified** and **405 not
+accounts for all **481 registered model types**: **75 qualified** and **406 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -505,6 +505,7 @@ layout alone does not authorize it.
 | `refinedWebModel` | `RwgQModel` | Native Transformers 5 Falcon with historical RW config adaptation and a family-local eager ALiBi correction; fusion executor has not been qualified. |
 | `reformer` | `ReformerQModel` | Definition does not opt this model type into projection fusion. |
 | `rembert` | `RemBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rf_detr` | `RfDetrQModel` | RF-DETR uses bidirectional DINOv2 attention. Projection fusion remains unqualified. |
 | `ricursive` | `RicursiveQModel` | Package-owned Ricursive hybrid sliding/full attention with value residuals, gated attention and PeriNorm; fusion executor has not been qualified. |
 | `roberta` | `RobertaDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |
