@@ -23,6 +23,7 @@ from ...quantization.cptc import (
 from ...quantization.cptc_parity import decode_scale_codes, packed_scale_codes
 from ...quantization.cptc_yaqa import (
     TILE_COLUMNS,
+    _hadamard_owned,
     hadamard,
     quantize_calibrated_weight,
     rotate_matrix,
@@ -488,7 +489,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 # Fold the sign multiply into the owned FP32 copy before the
                 # butterfly instead of materializing a second full activation.
                 activations.mul_(signs)
-                activations = hadamard(activations)
+                activations = _hadamard_owned(activations)
             del signs
         else:
             activations = x
@@ -610,7 +611,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 if self.bias is not None:
                     output = output + self.bias.float().to(x.device)
             else:
-                output = hadamard(output.float(), transpose=True)
+                output = _hadamard_owned(output.float())
                 output.mul_(signs)
                 if self.bias is not None:
                     output.add_(self.bias.float().to(x.device))

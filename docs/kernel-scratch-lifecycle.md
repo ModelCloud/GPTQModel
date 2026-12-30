@@ -1850,6 +1850,67 @@ Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
 Encoder kernels are unchanged by that change.
 [Tests](../tests/kernels/test_cptc_fitq_scratch.py)
 
+## CPTC and FITQ CPU and Python residual scratch
+
+The CPU and portable Python paths still held whole-call transients that were
+independent of the output payload. The native FITQ CPU beam workspace stored a
+complete per-step error table for every step in the ring even though the beam
+consumes one step at a time. The Torch reference encoder evaluated every ring
+at once, the FITQ rotations cloned an owned plane before their butterflies,
+the CPTC no-carry argmin path ignored the encoder batch budget, and the CPTC
+YAQA CPU Hadamard cloned an owned activation or output plane before the
+ping-pong butterfly.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["FITQ CPU worker: StepCtx per ring step"] --> O2["reference encoder: all rings at once"]
+        O2 --> O3["FITQ rotation: clone before butterfly"]
+        O3 --> O4["CPTC argmin: all blocks in one FP32 plane"]
+        O4 --> O5["CPTC YAQA: clone owned activation and output"]
+    end
+    subgraph NEW["After"]
+        N1["FITQ CPU worker: one reusable StepCtx"] --> N2["reference encoder: 128 MiB ring chunks"]
+        N2 --> N3["FITQ rotation: in-place owned butterfly"]
+        N3 --> N4["CPTC argmin: 128 MiB block batches"]
+        N4 --> N5["CPTC YAQA: owned Hadamard consumes the plane"]
+    end
+```
+
+Each optimization is local and preserves the arithmetic order. The native
+FITQ workspace builds one `StepCtx` per beam step and reuses it for the second
+pass and path replay; the Torch reference encoder splits rings into independent
+chunks under a 128 MiB budget and concatenates their outputs; `rotate` and
+`unrotate` consume an owned contiguous plane in place; the CPTC no-carry
+argmin path sizes its batch from the FP32 error plane instead of the
+backpointer table; and the CPU YAQA Hadamard consumes the owned activation and
+output buffers without a clone. All outputs remain bit-identical.
+
+Measured on a shared x86-64 host (AMD Eng Sample 100-000001458-01, 320
+logical CPUs; 64 Torch threads unless noted). Peak is live Torch storage from
+a `TorchDispatchMode` probe, except the native FITQ workspace, which is the
+`VmHWM` delta. Latency is the median of same-process alternating runs unless
+noted; the host was shared with other jobs.
+
+| Path | Peak MiB before | Peak MiB after | Median ms before | Median ms after |
+| --- | ---: | ---: | ---: | ---: |
+| FITQ CPU encoder workspace, 128 rings, t4 keep=1024, 64 threads | 28.9 | 23.3 | 43.3 | 38.1 |
+| FITQ CPU encoder workspace, same shape, 206 threads | 55.9 | 44.9 | — | — |
+| FITQ Torch reference encoder, 16 rings, t4 keep=256 | 160.6 | 100.4 | 1959.5 | 1570.1 |
+| FITQ rotation, 1024 x 1024 | 14.1 | 10.1 | 6.09 | 4.32 |
+| CPTC argmin encoder, 4096 blocks x 256, depth 6 | 268.0 | 136.0 | 33.75 | 33.34 |
+| CPTC YAQA CPU Hadamard, 2048 x 2048 FP32 | 32.0 | 16.0 | 7.27 | 3.36 |
+| CPTC YAQA CPU forward, 2048 x 2048, M=2048 | 66.1 | 50.1 | within host noise | within host noise |
+
+The full-layer forward latency varied by more than 20% between identical
+shared-host runs, so the stable latency evidence is the isolated Hadamard row.
+Decode (M=1) and prefill (M=512) peaks at 2048 x 2048 are unchanged at 11.4
+MiB and 19.4 MiB; the M=2048 output rotation is where the clone copy previously
+set the 66.1 MiB peak. Reproduce with
+`CUDA_VISIBLE_DEVICES='' PYTHONPATH=. python scripts/benchmark_cptc_fitq_cpu_scratch.py`
+on the baseline and candidate trees.
+[Tests](../tests/kernels/test_cptc_fitq_cpu_scratch.py)
+
 ## CPTC and FITQ inference scratch
 
 The portable FITQ decoder materialized every tile's int64 bit windows, gather

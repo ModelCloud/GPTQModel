@@ -178,7 +178,9 @@ def test_cptc_yaqa_cpu_forward_bounds_activation_and_rotation_scratch():
         actual = layer(x)
 
     # The old path materialized a second FP32 activation, a full-size Hadamard
-    # intermediate and separate output rotation temporaries (~90 MiB).
-    assert probe.peak < 80 * MIB, f"CPTC YAQA forward held {probe.peak / MIB:.1f} MiB"
+    # intermediate and separate output rotation temporaries (~90 MiB). The
+    # remaining clone copies alone push this shape to 66 MiB; consuming the
+    # owned activation and output planes keeps it near 50 MiB.
+    assert probe.peak < 58 * MIB, f"CPTC YAQA forward held {probe.peak / MIB:.1f} MiB"
     assert actual.shape == (2048, 2048)
     assert actual.dtype == x.dtype
