@@ -35,12 +35,14 @@ class Cross(nn.Module):
         self.out = nn.Linear(d, d)
         self.eps = c.assign_eps
 
-    def forward(self, groups, patches, hard=False):
+    def forward(self, groups, patches, hard=False, routes=None):
         def heads(x):
             return x.unflatten(-1, (self.attn_heads, -1)).transpose(1, 2)
 
         q, k, v = heads(self.q(groups)), heads(self.k(patches)), heads(self.v(patches))
         scores = (q * q.size(-1) ** -0.5) @ k.transpose(-1, -2)
+        if routes is not None:
+            routes.append(scores.squeeze(1).softmax(1))
         if hard:
             weights = torch.zeros_like(scores).scatter_(-2, scores.argmax(-2, keepdim=True), 1.0)
             weights = weights / (weights.sum(-1, keepdim=True) + self.eps)
@@ -78,11 +80,11 @@ class Grouping(nn.Module):
         self.norm_new_x = norm(c)
         self.mlp_channels = CLIPMLP(c)
 
-    def forward(self, x, g):
+    def forward(self, x, g, routes=None):
         x = self.norm_x(x)
         base = self.norm_post_tokens(self.mlp_inter(self.norm_tokens(g)))
         refined = self.pre_assign_attn(base, x)
-        new = refined + self.assign(refined, x, hard=True)
+        new = refined + self.assign(refined, x, hard=True, routes=routes)
         return new + self.mlp_channels(self.norm_new_x(new))
 
 
@@ -101,7 +103,7 @@ class Stage(nn.Module):
         else:
             self.group_token = None
 
-    def forward(self, x, previous=None):
+    def forward(self, x, previous=None, routes=None):
         count = x.shape[1]
         if self.group_token is not None:
             g = self.group_token.expand(x.shape[0], -1, -1)
@@ -113,7 +115,7 @@ class Stage(nn.Module):
         if self.group_token is None:
             return x, None
         g = x[:, count:]
-        return self.downsample(x[:, :count], g), g
+        return self.downsample(x[:, :count], g, routes), g
 
 
 class Vision(nn.Module):
@@ -125,12 +127,13 @@ class Vision(nn.Module):
         self.stages = nn.ModuleList(Stage(c, i) for i in range(3))
         self.final_layernorm = norm(c)
 
-    def forward(self, pixels):
+    def forward(self, pixels, routes=None):
         x = self.input_layernorm(self.patch(pixels).flatten(2).transpose(1, 2)) + self.position
         g = None
         for stage in self.stages:
-            x, g = stage(x, g)
-        return self.final_layernorm(x).mean(1)
+            x, g = stage(x, g, routes)
+        x = self.final_layernorm(x)
+        return x.mean(1) if routes is None else x
 
 
 @dataclass
@@ -139,6 +142,7 @@ class GroupViTOutput(ModelOutput):
     logits_per_text: torch.Tensor | None = None
     image_embeds: torch.Tensor | None = None
     text_embeds: torch.Tensor | None = None
+    segmentation_logits: torch.Tensor | None = None
 
 
 class GroupViTModel(TypedModelBase):
@@ -162,15 +166,32 @@ class GroupViTModel(TypedModelBase):
         self.logit_scale = nn.Parameter(torch.tensor(config.logit_scale_init_value))
         self.post_init()
 
-    def forward(self, pixel_values, input_ids=None, attention_mask=None):
-        image = F.normalize(self.visual_projection(self.vision_model(pixel_values)), dim=-1)
+    def forward(self, pixel_values, input_ids=None, attention_mask=None, output_segmentation=False):
+        if output_segmentation and input_ids is None:
+            raise ValueError("Segmentation requires text prompts")
+        routes = [] if output_segmentation else None
+        tokens = self.vision_model(pixel_values, routes)
+        pooled = tokens.mean(1) if output_segmentation else tokens
+        image = F.normalize(self.visual_projection(pooled), dim=-1)
         if input_ids is None:
             return GroupViTOutput(image_embeds=image)
         text = F.normalize(
             self.text_projection(self.text_model(input_ids, attention_mask=attention_mask).pooler_output), dim=-1
         )
         logits = (text @ image.T) * self.logit_scale.exp()
-        return GroupViTOutput(logits.T, logits, image, text)
+        masks = None
+        if output_segmentation:
+            # Compose soft patch assignments while retaining hard routing for feature updates.
+            groups = F.normalize(self.visual_projection(tokens.flatten(0, 1)), dim=-1)
+            scale = self.logit_scale.exp()
+            scores = (groups @ text.T * scale).view(*tokens.shape[:2], -1)
+            patch = self.vision_model.patch.stride
+            size = pixel_values.shape[-2:]
+            grid = tuple(dim // stride for dim, stride in zip(size, patch))
+            weights = (routes[1] @ routes[0]).unflatten(-1, grid)
+            weights = F.interpolate(weights, size=size, mode="bilinear", align_corners=False)
+            masks = (scores.transpose(1, 2) @ weights.flatten(2)).unflatten(-1, size) * scale
+        return GroupViTOutput(logits.T, logits, image, text, masks)
 
     def get_input_embeddings(self):
         return self.text_model.get_input_embeddings()
