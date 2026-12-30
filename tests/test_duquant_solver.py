@@ -285,3 +285,7 @@ def test_calibration_sample_preserves_stream_positions_across_batches():
     expected = rows[::8]
     for task in tasks:
         torch.testing.assert_close(task._rows, expected)
+        task.free()
+        task.add_batch(rows[1:4])
+        torch.testing.assert_close(task._rows, rows[1:4])
+        assert task.nsamples == task.total_rows_seen == 3

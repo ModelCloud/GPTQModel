@@ -680,6 +680,10 @@ class DuQuant:
     def free(self) -> None:
         with self.lock:
             self._rows = torch.empty((0, self.columns), dtype=torch.float32, device="cpu")
+            self.total_rows_seen = 0
+            self.nsamples = 0
+            self._sample_stride = 1
+            self._ignored_row_weights = False
 
     @torch.no_grad()
     def add_batch(
