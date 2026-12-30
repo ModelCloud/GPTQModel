@@ -68,8 +68,8 @@ def test_round_nearest_even_boundaries():
         ([0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0], 0),
         # one-sided positive
         ([0.5, 1.0, 2.0, 0.0], None, None),
-        # constant positive: delta floor, z clamp, saturation
-        ([1.0, 1.0, 1.0, 1.0], [15, 15, 15, 15], -10000),
+        # constant positive: the zero-inclusive grid reaches the clipped endpoint
+        ([1.0, 1.0, 1.0, 1.0], [15, 15, 15, 15], 0),
         # saturation at both clamp endpoints
         ([-100.0, 0.0, 100.0, 0.0], None, None),
     ],
@@ -109,11 +109,21 @@ def test_activation_quant_all_zero_and_constant_behavior():
     codes, delta, zero = codec.quantize_activation(constants)
     decoded = codec.dequantize_activation(codes, delta, zero)
     assert torch.isfinite(decoded).all()
-    # One-sided constants are heavily distorted by the endpoint formula, but
-    # they must still use the documented clamp/floor path.
-    assert int(delta.min()) >= 0
-    assert zero.tolist() == [-10000, 10000]
+    assert zero.tolist() == [0, 15]
     assert codes.tolist() == [[15] * 8, [0] * 8]
+    torch.testing.assert_close(decoded, constants * 0.9, atol=5e-4, rtol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_one_sided_zero_point_overflow_refits_only_affected_rows(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    x = torch.tensor([[10.0, 10.01], [-10.0, -10.01], [10.0, 20.0], [-7.0, 8.0]], device=device)
+    codes, delta, zero = codec.quantize_activation(x, clip_ratio=1.0)
+    assert codes.tolist() == [[15, 15], [0, 0], [0, 15], [0, 15]]
+    assert zero.tolist() == [0, 15, -15, 7]
+    expected = torch.tensor([[10.01, 10.01], [-10.01, -10.01], [10.0, 20.0], [-7.0, 8.0]], device=device)
+    torch.testing.assert_close(codec.dequantize_activation(codes, delta, zero), expected, atol=0.01, rtol=0)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
@@ -158,14 +168,14 @@ def test_weight_encode_decode_roundtrip_and_validation():
 
 
 def test_delta_rounds_to_fp16_before_zero_point():
-    # A single value gives u-l = 0 so delta is the floor; verify the stored
-    # delta is the exact FP16 readback used to compute z and q.
-    x = torch.tensor([[0.123456789]], dtype=torch.float32)
-    codes, delta, zero = codec.quantize_activation(x)
+    # FP32 scale is slightly above 1/15. FP16 storage rounds below 1/15,
+    # moving the interior value from just below to just above a half step.
+    x = torch.tensor([[0.0, 0.3, 1.0]], dtype=torch.float32)
+    codes, delta, zero = codec.quantize_activation(x, clip_ratio=1.0)
     assert delta.dtype == torch.float16
-    assert float(delta[0]) == float(delta[0].to(torch.float32))
-    decoded = codec.dequantize_activation(codes, delta, zero)
-    assert decoded.shape == x.shape
+    assert float(delta[0]) == struct.unpack("<e", _fp16_bytes(1 / 15))[0]
+    assert zero.tolist() == [0]
+    assert codes.tolist() == [[0, 5, 15]]
 
 
 def test_payload_bytes_and_bpw_match_spec():

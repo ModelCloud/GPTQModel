@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from gptqmodel.quantization.duquant import (
+    DuQuant,
     _rotation_base,
     build_zigzag_permutation,
     compute_smoothing_scale,
@@ -242,3 +243,45 @@ def test_no_transform_path_allows_block_size_not_dividing_in_features():
     assert result.perm.tolist() == list(range(10))
     out = duquant_forward(activations, result)
     assert out.shape == (4, 8)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_fit_and_reference_forward_ignore_ambient_autocast(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
+    generator = torch.Generator().manual_seed(11748)
+    weight = torch.randn((8, 16), generator=generator).to(device)
+    activations = torch.randn((32, 16), generator=generator).to(device)
+    activations[0, 3] *= 30
+    settings = dict(block_size=8, max_rotation_steps=5)
+    expected = fit_duquant(weight, activations, **settings)
+    expected_weight = duquant_effective_weight(expected)
+    expected_output = duquant_forward(activations, expected)
+
+    with torch.autocast(device, dtype=torch.bfloat16):
+        actual = fit_duquant(weight, activations, **settings)
+        actual_weight = duquant_effective_weight(expected)
+        actual_output = duquant_forward(activations, expected)
+        assert torch.is_autocast_enabled(device)
+
+    for name in ("codes", "delta", "zero", "smooth_scale", "perm", "rotations"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=0, rtol=0)
+    torch.testing.assert_close(actual_weight, expected_weight, atol=0, rtol=0)
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+    assert actual.stats == expected.stats
+
+
+def test_calibration_sample_preserves_stream_positions_across_batches():
+    linear = torch.nn.Linear(4, 2)
+    rows = torch.arange(160, dtype=torch.float32).reshape(-1, 4)
+    tasks = [DuQuant(linear), DuQuant(linear)]
+    for task, batch_size in zip(tasks, (40, 5)):
+        task.MAX_CALIBRATION_ROWS = 8
+        for batch in rows.split(batch_size):
+            task.add_batch(batch)
+            assert task.nsamples <= 8
+        assert task.total_rows_seen == 40
+
+    expected = rows[::8]
+    for task in tasks:
+        torch.testing.assert_close(task._rows, expected)

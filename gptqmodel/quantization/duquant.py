@@ -22,6 +22,7 @@ import torch.nn as nn
 from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
+from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..utils.logger import setup_logger
 from . import duquant_codec as codec
 
@@ -96,10 +97,12 @@ def _validate_nonnegative_int(value, name: str) -> int:
     return int(value)
 
 
-def _validate_finite_2d(tensor: torch.Tensor, name: str, columns: Optional[int] = None):
+def _validate_finite_2d(
+    tensor: torch.Tensor, name: str, columns: Optional[int] = None, *, allow_empty_rows: bool = False
+):
     if not isinstance(tensor, torch.Tensor) or tensor.ndim != 2:
         raise ValueError(f"DuQuant {name} must be a two-dimensional tensor.")
-    if tensor.numel() == 0:
+    if tensor.shape[1] == 0 or (tensor.shape[0] == 0 and not allow_empty_rows):
         raise ValueError(f"DuQuant {name} must be non-empty.")
     if not tensor.is_floating_point():
         raise ValueError(f"DuQuant {name} must be floating point.")
@@ -120,28 +123,29 @@ def _rotation_base(block_size: int, seed: int) -> torch.Tensor:
             return cached
     dtype = torch.float32
     if block_size == 1:
-        base = torch.ones((1, 1), dtype=dtype)
+        base = torch.ones((1, 1), dtype=dtype, device="cpu")
     else:
-        eye = torch.eye(block_size, dtype=dtype)
-        v = torch.zeros(block_size, dtype=dtype)
+        eye = torch.eye(block_size, dtype=dtype, device="cpu")
+        v = torch.zeros(block_size, dtype=dtype, device="cpu")
         v[0] = 1.0
-        v = v - torch.full((block_size,), 1.0 / math.sqrt(block_size), dtype=dtype)
+        v = v - torch.full((block_size,), 1.0 / math.sqrt(block_size), dtype=dtype, device="cpu")
         denom = float(torch.dot(v, v))
         house = eye - (2.0 / denom) * torch.outer(v, v)
         # The Householder reflection above has a uniform first row of
         # +/-1/sqrt(B); verify the sign convention numerically.
         generator = torch.Generator(device="cpu")
         generator.manual_seed(int(seed))
-        random = torch.randn((block_size - 1, block_size - 1), generator=generator, dtype=dtype)
+        random = torch.randn((block_size - 1, block_size - 1), generator=generator, dtype=dtype, device="cpu")
         q, r = torch.linalg.qr(random)
         diag = torch.diagonal(r)
         signs = torch.where(diag >= 0, torch.ones_like(diag), -torch.ones_like(diag))
         q = q * signs.unsqueeze(0)
-        embedded = torch.eye(block_size, dtype=dtype)
+        embedded = torch.eye(block_size, dtype=dtype, device="cpu")
         embedded[1:, 1:] = q
         # Left-multiplying by the embedded random orthogonal block preserves
         # the Householder matrix's uniform first row.
-        base = embedded @ house
+        with fp32_epilogue_context("cpu"):
+            base = embedded @ house
     base = base.contiguous()
     with _BASE_LOCK:
         cached = _BASE_CACHE.get(key)
@@ -234,8 +238,9 @@ def search_rotation(
         order = torch.arange(block_size, device=device)
         order[0], order[exchange_id] = order[exchange_id].clone(), order[0].clone()
         step = base[order][:, order]
-        current = current @ step
-        accumulated = accumulated @ step
+        with fp32_epilogue_context(device.type):
+            current = current @ step
+            accumulated = accumulated @ step
         score = rotation_score(current, objective)
         scores.append(score)
         if score < best_score:
@@ -334,10 +339,11 @@ def apply_block_rotation(x: torch.Tensor, rotations: torch.Tensor, block_size: i
         raise ValueError(f"DuQuant rotations need 1 shared or {blocks} per-block matrices, got {rotations.shape[0]}.")
     shape = x.shape
     grouped = x.reshape(*shape[:-1], blocks, block_size)
-    if rotations.shape[0] == 1:
-        out = torch.matmul(grouped, rotations[0])
-    else:
-        out = torch.einsum("...ki,kij->...kj", grouped, rotations)
+    with fp32_epilogue_context(x.device.type):
+        if rotations.shape[0] == 1:
+            out = torch.matmul(grouped, rotations[0])
+        else:
+            out = torch.einsum("...ki,kij->...kj", grouped, rotations)
     return out.reshape(shape)
 
 
@@ -404,10 +410,12 @@ def fit_duquant(
     objective: str = "max_abs",
     exchange_index: str = "channel",
 ) -> DuQuantResult:
-    """Fit one DuQuant linear projection from its weight and calibration rows."""
+    """Fit a projection. An empty calibration matrix uses identity transforms."""
 
     weight = _validate_finite_2d(weight, "weight")
-    activations = _validate_finite_2d(activations, "activations", columns=int(weight.shape[1]))
+    activations = _validate_finite_2d(
+        activations, "activations", columns=int(weight.shape[1]), allow_empty_rows=True
+    )
     bits = codec.validate_bits(bits)
     activation_bits = codec.validate_activation_bits(activation_bits)
     block_size = codec.validate_block_size(block_size)
@@ -442,45 +450,24 @@ def fit_duquant(
     else:
         codec.validate_block_size(block_size)
     device = weight.device
-    work_weight = weight.detach().to(device=device, dtype=torch.float32)
-    work_act = activations.detach().to(device=device, dtype=torch.float32)
+    with fp32_epilogue_context(device.type):
+        work_weight = weight.detach().to(device=device, dtype=torch.float32)
+        work_act = activations.detach().to(device=device, dtype=torch.float32)
 
-    if smoothing:
-        smooth_fp16 = compute_smoothing_scale(work_weight, work_act, alpha=alpha)
-    else:
-        smooth_fp16 = torch.ones(in_features, dtype=torch.float16, device=device)
-    smooth = smooth_fp16.to(torch.float32)
-    weight_scaled = work_weight * smooth.unsqueeze(0)
-    act_scaled = work_act / smooth.unsqueeze(0)
+        has_calibration = work_act.shape[0] > 0
+        if smoothing and has_calibration:
+            smooth_fp16 = compute_smoothing_scale(work_weight, work_act, alpha=alpha)
+        else:
+            smooth_fp16 = torch.ones(in_features, dtype=torch.float16, device=device)
+        smooth = smooth_fp16.to(torch.float32)
+        weight_scaled = work_weight * smooth.unsqueeze(0)
+        act_scaled = work_act / smooth.unsqueeze(0)
 
-    rotations: Optional[torch.Tensor] = None
-    rotation_stage_1: Optional[torch.Tensor] = None
-    rotation_stage_2: Optional[torch.Tensor] = None
-    if rotation_enabled:
-        rotation_stage_1_fp16 = _fit_rotations(
-            act_scaled,
-            block_size,
-            max_steps=max_rotation_steps,
-            seed=rotation_seed,
-            shared_rotation=shared_rotation,
-            objective=objective,
-            exchange_index=exchange_index,
-        )
-        rotation_stage_1 = rotation_stage_1_fp16.to(torch.float32)
-        act_scaled = apply_block_rotation(act_scaled, rotation_stage_1, block_size)
-        weight_scaled = apply_block_rotation(weight_scaled, rotation_stage_1, block_size)
-
-    if permutation_rounds:
-        channel_peaks = act_scaled.abs().max(dim=0).values
-        perm = build_zigzag_permutation(channel_peaks, block_size)
-        act_scaled = act_scaled[:, perm.long()]
-        weight_scaled = weight_scaled[:, perm.long()]
-    else:
-        perm = torch.arange(in_features, dtype=torch.int32, device=device)
-
-    if rotation_enabled:
-        if permutation_rounds:
-            rotation_stage_2_fp16 = _fit_rotations(
+        rotations: Optional[torch.Tensor] = None
+        rotation_stage_1: Optional[torch.Tensor] = None
+        rotation_stage_2: Optional[torch.Tensor] = None
+        if rotation_enabled and has_calibration:
+            rotation_stage_1_fp16 = _fit_rotations(
                 act_scaled,
                 block_size,
                 max_steps=max_rotation_steps,
@@ -489,65 +476,100 @@ def fit_duquant(
                 objective=objective,
                 exchange_index=exchange_index,
             )
-            rotation_stage_2 = rotation_stage_2_fp16.to(torch.float32)
-            act_scaled = apply_block_rotation(act_scaled, rotation_stage_2, block_size)
-            weight_scaled = apply_block_rotation(weight_scaled, rotation_stage_2, block_size)
-            rotations = torch.stack((rotation_stage_1_fp16, rotation_stage_2_fp16), dim=0)
-        else:
-            rotations = rotation_stage_1_fp16.unsqueeze(0)
-    else:
-        rotations = torch.empty((0, 1, block_size, block_size), dtype=torch.float16, device=device)
+            rotation_stage_1 = rotation_stage_1_fp16.to(torch.float32)
+            act_scaled = apply_block_rotation(act_scaled, rotation_stage_1, block_size)
+            weight_scaled = apply_block_rotation(weight_scaled, rotation_stage_1, block_size)
 
-    if not bool(torch.isfinite(weight_scaled).all()) or not bool(torch.isfinite(act_scaled).all()):
-        raise ValueError("DuQuant transform produced non-finite values.")
-    codes, delta, zero = codec.encode_weight(weight_scaled, clip_ratio=clip_ratio_weight)
-    if perm.dtype != torch.int32:
-        perm = perm.to(torch.int32)
-    if smooth_fp16.dtype != torch.float16:
-        smooth_fp16 = smooth_fp16.to(torch.float16)
-    if rotations.dtype != torch.float16:
-        rotations = rotations.to(torch.float16)
-    result = DuQuantResult(
-        codes=codes,
-        delta=delta,
-        zero=zero,
-        smooth_scale=smooth_fp16,
-        perm=perm,
-        rotations=rotations,
-        in_features=in_features,
-        out_features=out_features,
-        bits=bits,
-        activation_bits=activation_bits,
-        block_size=block_size,
-        shared_rotation=shared_rotation,
-        layout_version=layout_version,
-        alpha=alpha,
-        clip_ratio_weight=clip_ratio_weight,
-        clip_ratio_activation=clip_ratio_activation,
-        max_rotation_steps=max_rotation_steps,
-        permutation_rounds=permutation_rounds,
-        rotation_seed=rotation_seed,
-        smoothing=smoothing,
-        bias=None,
-    )
-    # Calibration diagnostics.  Bound the output-error sample so large
-    # calibration sets stay cheap.
-    sample_rows = min(int(work_act.shape[0]), 128)
-    y_ref = work_act[:sample_rows] @ work_weight.T
-    y_hat = duquant_forward(work_act[:sample_rows], result)
-    denominator = float((y_ref**2).sum().item())
-    numerator = float(((y_hat - y_ref) ** 2).sum().item())
-    relative_error = numerator / denominator if denominator > 0 else float("inf")
-    effective = duquant_effective_weight(result)
-    weight_mse = float(torch.mean((effective - work_weight) ** 2).item())
-    result.stats.update(
-        {
-            "calibration_rows": int(work_act.shape[0]),
-            "relative_output_error": relative_error,
-            "weight_mse": weight_mse,
-            "loss": relative_error if math.isfinite(relative_error) else 0.0,
-        }
-    )
+        if permutation_rounds and has_calibration:
+            channel_peaks = act_scaled.abs().max(dim=0).values
+            perm = build_zigzag_permutation(channel_peaks, block_size)
+            act_scaled = act_scaled[:, perm.long()]
+            weight_scaled = weight_scaled[:, perm.long()]
+        else:
+            perm = torch.arange(in_features, dtype=torch.int32, device=device)
+
+        if rotation_enabled and has_calibration:
+            if permutation_rounds:
+                rotation_stage_2_fp16 = _fit_rotations(
+                    act_scaled,
+                    block_size,
+                    max_steps=max_rotation_steps,
+                    seed=rotation_seed,
+                    shared_rotation=shared_rotation,
+                    objective=objective,
+                    exchange_index=exchange_index,
+                )
+                rotation_stage_2 = rotation_stage_2_fp16.to(torch.float32)
+                act_scaled = apply_block_rotation(act_scaled, rotation_stage_2, block_size)
+                weight_scaled = apply_block_rotation(weight_scaled, rotation_stage_2, block_size)
+                rotations = torch.stack((rotation_stage_1_fp16, rotation_stage_2_fp16), dim=0)
+            else:
+                rotations = rotation_stage_1_fp16.unsqueeze(0)
+        else:
+            shape = codec.rotation_shape(
+                in_features,
+                block_size,
+                rotation=rotation_enabled,
+                permutation=bool(permutation_rounds),
+                shared_rotation=shared_rotation,
+            )
+            if rotation_enabled:
+                # The checkpoint loader gets the shape from the configured stages.
+                identity = torch.eye(block_size, dtype=torch.float16, device=device)
+                rotations = identity.expand(shape).contiguous()
+            else:
+                rotations = torch.empty(shape, dtype=torch.float16, device=device)
+
+        if not bool(torch.isfinite(weight_scaled).all()) or not bool(torch.isfinite(act_scaled).all()):
+            raise ValueError("DuQuant transform produced non-finite values.")
+        codes, delta, zero = codec.encode_weight(weight_scaled, clip_ratio=clip_ratio_weight)
+        if perm.dtype != torch.int32:
+            perm = perm.to(torch.int32)
+        if smooth_fp16.dtype != torch.float16:
+            smooth_fp16 = smooth_fp16.to(torch.float16)
+        if rotations.dtype != torch.float16:
+            rotations = rotations.to(torch.float16)
+        result = DuQuantResult(
+            codes=codes,
+            delta=delta,
+            zero=zero,
+            smooth_scale=smooth_fp16,
+            perm=perm,
+            rotations=rotations,
+            in_features=in_features,
+            out_features=out_features,
+            bits=bits,
+            activation_bits=activation_bits,
+            block_size=block_size,
+            shared_rotation=shared_rotation,
+            layout_version=layout_version,
+            alpha=alpha,
+            clip_ratio_weight=clip_ratio_weight,
+            clip_ratio_activation=clip_ratio_activation,
+            max_rotation_steps=max_rotation_steps,
+            permutation_rounds=permutation_rounds,
+            rotation_seed=rotation_seed,
+            smoothing=smoothing and has_calibration,
+            bias=None,
+        )
+        # Calibration diagnostics.  Bound the output-error sample so large
+        # calibration sets stay cheap.
+        sample_rows = min(int(work_act.shape[0]), 128)
+        y_ref = work_act[:sample_rows] @ work_weight.T
+        y_hat = duquant_forward(work_act[:sample_rows], result)
+        denominator = float((y_ref**2).sum().item())
+        numerator = float(((y_hat - y_ref) ** 2).sum().item())
+        relative_error = numerator / denominator if denominator > 0 else float("inf")
+        effective = duquant_effective_weight(result)
+        weight_mse = float(torch.mean((effective - work_weight) ** 2).item())
+        result.stats.update(
+            {
+                "calibration_rows": int(work_act.shape[0]),
+                "relative_output_error": relative_error,
+                "weight_mse": weight_mse,
+                "loss": relative_error if math.isfinite(relative_error) else 0.0,
+            }
+        )
     return result
 
 
@@ -588,7 +610,8 @@ def duquant_forward(
         result.zero.to(device=work.device),
         in_features=result.in_features,
     )
-    out = work @ weight.T
+    with fp32_epilogue_context(work.device.type):
+        out = work @ weight.T
     del weight
     effective_bias = bias if bias is not None else result.bias
     if effective_bias is not None:
@@ -641,6 +664,7 @@ class DuQuant:
         self.nsamples = 0
         self.fwd_counter = 0
         self.total_rows_seen = 0
+        self._sample_stride = 1
         self.lock = threading.Lock()
         self._rows = torch.empty((0, self.columns), dtype=torch.float32, device="cpu")
         self._ignored_row_weights = False
@@ -656,13 +680,6 @@ class DuQuant:
     def free(self) -> None:
         with self.lock:
             self._rows = torch.empty((0, self.columns), dtype=torch.float32, device="cpu")
-
-    @staticmethod
-    def _thin(rows: torch.Tensor, limit: int) -> torch.Tensor:
-        if rows.shape[0] <= limit:
-            return rows
-        stride = (rows.shape[0] + limit - 1) // limit
-        return rows[::stride][:limit].contiguous()
 
     @torch.no_grad()
     def add_batch(
@@ -681,19 +698,21 @@ class DuQuant:
             raise ValueError("DuQuant.add_batch input contains non-finite values.")
         if row_weights is not None and not bool(torch.isfinite(row_weights).all()):
             raise ValueError("DuQuant.add_batch row_weights must be finite.")
-        rows = inp.reshape(-1, self.columns).detach().to(device="cpu", dtype=torch.float32)
-        captured_rows = int(rows.shape[0])
-        rows = self._thin(rows, self.MAX_CALIBRATION_ROWS)
+        rows = inp.reshape(-1, self.columns).detach()
         with self.lock:
+            seen = self.total_rows_seen
+            self.total_rows_seen += rows.shape[0]
             self.fwd_counter += 1
-            self.total_rows_seen += captured_rows
             if row_weights is not None:
                 self._ignored_row_weights = True
-            if self._rows.shape[0] == 0:
-                self._rows = rows
-            else:
-                combined = torch.cat((self._rows, rows), dim=0)
-                self._rows = self._thin(combined, self.MAX_CALIBRATION_ROWS)
+            # Use the smallest power-of-two stride that fits the global row
+            # count. Existing samples remain a prefix of the new grid.
+            intervals = max(0, self.total_rows_seen - 1) // self.MAX_CALIBRATION_ROWS
+            stride = 1 << intervals.bit_length()
+            retained = self._rows[::stride // self._sample_stride]
+            self._sample_stride = stride
+            new_rows = rows[(-seen) % stride :: stride].to(device="cpu", dtype=torch.float32)
+            self._rows = torch.cat((retained, new_rows), dim=0)
             self.nsamples = int(self._rows.shape[0])
 
     def _layer_weight(self) -> torch.Tensor:
@@ -708,42 +727,24 @@ class DuQuant:
         weight = self._layer_weight().to(device=self.dev, dtype=torch.float32).contiguous()
         with self.lock:
             rows = self._rows.to(device=self.dev)
+        result = fit_duquant(
+            weight,
+            rows,
+            bits=int(self.qcfg.bits),
+            activation_bits=int(self.qcfg.activation_bits),
+            block_size=int(self.qcfg.block_size),
+            shared_rotation=bool(self.qcfg.shared_rotation),
+            max_rotation_steps=int(self.qcfg.max_rotation_steps),
+            permutation_rounds=int(self.qcfg.permutation_rounds),
+            alpha=float(self.qcfg.alpha),
+            clip_ratio_weight=float(self.qcfg.clip_ratio_weight),
+            clip_ratio_activation=float(self.qcfg.clip_ratio_activation),
+            rotation_seed=int(self.qcfg.rotation_seed),
+            smoothing=bool(self.qcfg.smoothing),
+            layout_version=str(self.qcfg.layout_version),
+        )
         if rows.shape[0] == 0:
-            rows = torch.zeros((1, self.columns), dtype=torch.float32, device=self.dev)
-            result = fit_duquant(
-                weight,
-                rows,
-                bits=int(self.qcfg.bits),
-                activation_bits=int(self.qcfg.activation_bits),
-                block_size=int(self.qcfg.block_size),
-                shared_rotation=bool(self.qcfg.shared_rotation),
-                max_rotation_steps=0,
-                permutation_rounds=0,
-                alpha=float(self.qcfg.alpha),
-                clip_ratio_weight=float(self.qcfg.clip_ratio_weight),
-                clip_ratio_activation=float(self.qcfg.clip_ratio_activation),
-                rotation_seed=int(self.qcfg.rotation_seed),
-                smoothing=False,
-                layout_version=str(self.qcfg.layout_version),
-            )
             result.stats["fallback"] = "no_calibration_rows"
-        else:
-            result = fit_duquant(
-                weight,
-                rows,
-                bits=int(self.qcfg.bits),
-                activation_bits=int(self.qcfg.activation_bits),
-                block_size=int(self.qcfg.block_size),
-                shared_rotation=bool(self.qcfg.shared_rotation),
-                max_rotation_steps=int(self.qcfg.max_rotation_steps),
-                permutation_rounds=int(self.qcfg.permutation_rounds),
-                alpha=float(self.qcfg.alpha),
-                clip_ratio_weight=float(self.qcfg.clip_ratio_weight),
-                clip_ratio_activation=float(self.qcfg.clip_ratio_activation),
-                rotation_seed=int(self.qcfg.rotation_seed),
-                smoothing=bool(self.qcfg.smoothing),
-                layout_version=str(self.qcfg.layout_version),
-            )
         if self._ignored_row_weights:
             result.stats["row_weights"] = "ignored_uniform"
         result.stats["nsamples"] = int(self.total_rows_seen)

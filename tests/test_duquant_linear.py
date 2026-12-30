@@ -116,6 +116,9 @@ def _oracle_forward(x, result, bias):
     high = clip * x.max(axis=1, keepdims=True)
     delta = np.clip((high - low) / 15.0, 1e-5, 1e4)
     delta = delta.astype(np.float16).astype(np.float64)
+    refit = (np.abs(low) > 1e4 * delta) & ((low > 0) | (high < 0))
+    delta[refit] = np.clip(np.maximum(high[refit], -low[refit]) / 15.0, 1e-5, 1e4).astype(np.float16)
+    low[refit] = np.minimum(low[refit], 0.0)
     zero = _rne_np(np.clip(-low / delta, -1e4, 1e4)).astype(np.int64)
     codes = np.clip(_rne_np(x / delta).astype(np.int64) + zero, 0, 15)
     x_hat = (codes - zero) * delta
@@ -179,12 +182,15 @@ def test_kernel_selection_declarations_and_tensor_rules():
     assert rules["bias"].accepts((128,), torch.float32)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
-def test_forward_matches_independent_fp64_oracle(dtype):
+def test_forward_matches_independent_fp64_oracle(dtype, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm required")
     linear, result = _case()
-    module = _module(result, linear, dtype=dtype)
+    module = _module(result, linear, dtype=dtype).to(device)
     torch.manual_seed(31)
-    x = torch.randn(7, result.in_features, dtype=dtype)
+    x = torch.randn(7, result.in_features, dtype=dtype).to(device)
     with torch.inference_mode():
         output = module(x)
     assert output.dtype == dtype
@@ -203,13 +209,9 @@ def test_effective_and_dequantized_weight_match_oracle():
     np.testing.assert_allclose(effective, _oracle_decoded_weight(result), rtol=1e-5, atol=1e-5)
     assert decoded.shape == (result.out_features, result.in_features)
     assert np.isfinite(decoded).all()
-    # The decoded transformed weight can be inverted back to the model frame.
-    np.testing.assert_allclose(
-        module.effective_weight().detach().cpu().numpy(),
-        effective,
-        rtol=0,
-        atol=0,
-    )
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        under_autocast = module.effective_weight().detach().numpy()
+    np.testing.assert_array_equal(under_autocast, effective)
 
 
 def test_empty_input_and_forward_dtype_lock():

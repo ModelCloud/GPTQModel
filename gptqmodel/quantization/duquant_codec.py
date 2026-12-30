@@ -108,12 +108,7 @@ def validate_clip_ratio(value, name: str) -> float:
 def round_nearest_even(values: torch.Tensor) -> torch.Tensor:
     """Round float32 values to integers with ties-to-even semantics."""
 
-    values = values.to(torch.float32)
-    lower = torch.floor(values)
-    fraction = values - lower
-    even = torch.remainder(lower, 2.0) == 0.0
-    up = torch.where(fraction > 0.5, True, torch.where(fraction < 0.5, False, ~even))
-    return torch.where(up, lower + 1.0, lower)
+    return torch.round(values.to(torch.float32))
 
 
 def packed_bytes(in_features: int) -> int:
@@ -261,10 +256,11 @@ def _validate_affine_inputs(x: torch.Tensor, clip_ratio: float) -> torch.Tensor:
         raise ValueError(f"DuQuant input must be two-dimensional, got {tuple(x.shape)}.")
     if x.shape[0] <= 0 or x.shape[1] <= 0:
         raise ValueError("DuQuant input must have positive dimensions.")
-    if not bool(torch.isfinite(x).all()):
-        raise ValueError("DuQuant input must be finite.")
+    work = x.to(torch.float32)
+    if not bool(torch.isfinite(work).all()):
+        raise ValueError("DuQuant input must be finite in float32.")
     validate_clip_ratio(clip_ratio, "clip_ratio")
-    return x.to(torch.float32)
+    return work
 
 
 def quantize_affine(x: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -275,6 +271,16 @@ def quantize_affine(x: torch.Tensor, clip_ratio: float) -> tuple[torch.Tensor, t
     high = clip_ratio * torch.amax(work, dim=-1)
     delta = torch.clamp((high - low) / 15.0, min=MIN_SCALE, max=MAX_SCALE)
     delta_fp16 = delta.to(torch.float16)
+    # A narrow one-sided span can require a zero outside the stored range.
+    # Include zero only for those rows, then encode against FP16 readback.
+    refit = (low.abs() > MAX_ZERO_POINT * delta_fp16.float()) & ((low > 0) | (high < 0))
+    refit_delta = torch.clamp(
+        torch.maximum(high, -low) / 15.0,
+        min=MIN_SCALE,
+        max=MAX_SCALE,
+    )
+    low = torch.where(refit, low.clamp_max(0), low)
+    delta_fp16 = torch.where(refit, refit_delta.to(torch.float16), delta_fp16)
     if not bool(torch.isfinite(delta_fp16).all()) or not bool((delta_fp16 > 0).all()):
         raise ValueError("DuQuant step size is not a finite positive float16 value.")
     delta_f32 = delta_fp16.to(torch.float32)

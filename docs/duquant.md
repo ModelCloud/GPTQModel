@@ -20,13 +20,14 @@ an input channel:
    FP16 and the stored read-back value is used for all transforms.
 2. Form `W_s = W * s` and `X_s = X / s`.
 3. Search a per-block (or shared) orthogonal rotation `R1` on `X_s`. Each
-   greedy step picks the block's largest activation channel `h`, exchanges it
-   with the first coordinate, and applies a seeded orthogonal base rotation.
-   The earliest prefix of `1..max_rotation_steps` minimizing the maximum
-   absolute activation is retained.
+   greedy step picks the block's largest activation channel `h` and conjugates
+   the seeded orthogonal base rotation by the swap of channel `h` and the first
+   coordinate. The earliest prefix of `0..max_rotation_steps` minimizing the
+   maximum absolute activation is retained. A zero-step prefix keeps the
+   identity when no candidate improves the peak.
 4. Compute each channel's peak after `R1`, sort channels descending with stable
    index tie-breaking, and distribute them into `K = in_features / block_size`
-   buckets in zigzag order `0, 1, ..., K-1, K-2, ..., 0`. The concatenated
+   buckets in zigzag order `0, 1, ..., K-1, K-1, ..., 1, 0, 0, ...`. The concatenated
    bucket indices define the permutation `p`.
 5. Apply `p` to the columns of the activation and weight, then search a second
    rotation `R2` on the permuted activation.
@@ -83,7 +84,9 @@ The checkpoint format is `duquant-v1`. Each projection owns:
 * `dq_delta`: `float16 [out]`, the stored step size. The grid computes
   `l = c * min(x)`, `u = c * max(x)`, `delta = clamp((u - l) / 15, 1e-5, 1e4)`,
   rounds `delta` to FP16, then uses the read-back value for the zero point and
-  codes.
+  codes. If a one-sided row would exceed the signed zero-point bound, it is
+  refit with the clipped interval extended to include zero. This also applies
+  to the per-token activation grid.
 * `dq_zero`: `int16 [out]`, `RNE(clamp(-l / delta, -1e4, 1e4))`.
 * `dq_smooth_scale`: `float16 [in]`.
 * `dq_perm`: `int32 [in]`.
@@ -114,28 +117,49 @@ with per-block rotations; bias adds 4N bytes.
 
 `DuQuantLinear` is a portable Torch module. Forward applies the activation
 transform and per-token quantization in FP32, decodes weight rows in bounded
-tiles, reduces in FP32, adds bias once, and returns the input dtype. It never
+tiles, reduces in FP32, adds bias once, and returns the input dtype using standard Torch floating-point matrix multiplication. It never
 retains a dense decoded weight across calls. The module locks its input dtype
 after the first forward. Empty inputs return an empty output with the original
 shape and dtype.
 
-The processor captures bounded activation rows on CPU, solves each projection
-independently, replays the packed projection through the rest of the model,
-and publishes the packed module when the layer finalizes. Each projection
-keeps at most 2048 calibration rows using deterministic thinning; supplied
-row weights are ignored uniformly and that choice is recorded in the solve
-statistics. Weighted `SinkTokenPolicy` calibration is rejected at processor
-construction because DuQuant does not weight calibration rows. Modules with no
-captured rows use a deterministic transform-free fallback and record that in
-their statistics.
+The processor samples up to 2048 calibration rows per projection on CPU. Its
+stride grows in powers of two with the cumulative row count. Given the same
+ordered stream, the sampled positions are independent of batch boundaries.
+Weighted `SinkTokenPolicy` calibration is rejected because DuQuant uses a
+uniform calibration objective. When no rows reach a projection, the processor
+encodes the original weight and records the fallback. Its stored smoothing,
+permutation and configured rotation stages are identities so the checkpoint
+has the expected shape on reload.
+
+```mermaid
+flowchart LR
+    A["DuQuant.add_batch"] --> B{"Rows reached projection?"}
+    B -->|Yes| C["fit_duquant learns smoothing, rotations and permutation"]
+    B -->|No| D["fit_duquant uses identity transforms"]
+    C --> E["DuQuantLinear.pack"]
+    D --> E
+    E --> F["Packed replay and layer finalization"]
+    F --> G["Save duquant-v1 and reload with GPTQModel.load"]
+```
+
+| Calibration | Previous payload | Current payload |
+| --- | --- | --- |
+| Observed rows | Sample positions depended on batch boundaries | Stride over cumulative row positions |
+| No observed rows | An empty rotation tensor could fail checkpoint reload | Identity tensors match the configured stages |
 
 ## Reference and limits
 
-The implementation follows the paper's equations and adds its own
-`duquant-v1` packed layout. It does not implement the optional learnable weight
-clipping (`+LWC`) path. The paper's reference code contains a token-index
-search variant and a range objective; those are exposed only as internal
-low-level options for tests and are not public config fields.
+The linear projection implementation uses the affine formula and block
+transforms from the [DuQuant paper](https://arxiv.org/abs/2406.01721v3).
+[The released reference](https://github.com/Hsu1023/DuQuant/tree/ed1dd6915dd569a7580f669579a3ed246ae0c4f5/quantize)
+uses fake quantization with different intermediate precision. GPT-QModel
+uses FP32 transforms with FP16 stored coefficients, includes identity in the
+greedy search, and fits a shared rotation over all stacked blocks when
+`shared_rotation=True`. The one-sided grid refit handles zero-point overflow
+without changing the packed layout. The layout and measured BPW describe
+GPT-QModel checkpoints. Scope is linear projections, with no optional
+learnable weight clipping or additional attention-matmul transforms. The
+reference's token-index search and range objective are low-level test options.
 
 `duquant-v1` checkpoints are native to GPT-QModel and are not readable by
 Transformers, vLLM, or SGLang. Load them with `GPTQModel.load`; dense export is

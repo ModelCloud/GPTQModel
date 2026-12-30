@@ -15,7 +15,8 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.looper.duquant_processor import DuQuantProcessor
 from gptqmodel.nn_modules.qlinear.duquant import DuQuantLinear
 from gptqmodel.quantization.config import DuQuantConfig
-from gptqmodel.quantization.duquant_codec import payload_bytes
+from gptqmodel.quantization.duquant import DuQuant
+from gptqmodel.quantization.duquant_codec import encode_weight, payload_bytes
 
 
 def _tiny_model_dir(tmp_path):
@@ -55,11 +56,14 @@ def _calibration():
 
 
 @pytest.mark.parametrize(
-    "device",
+    "device,unobserved",
     [
-        pytest.param("cpu", marks=pytest.mark.cpu),
+        pytest.param("cpu", False, marks=pytest.mark.cpu, id="cpu"),
+        pytest.param("cpu", True, marks=pytest.mark.cpu, id="cpu-unobserved"),
         pytest.param(
             "cuda:0",
+            False,
+            id="accelerator",
             marks=[
                 pytest.mark.gpu,
                 pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required"),
@@ -67,15 +71,26 @@ def _calibration():
         ),
     ],
 )
-def test_duquant_tiny_model_quantize_save_reload(tmp_path, device):
+def test_duquant_tiny_model_quantize_save_reload(tmp_path, monkeypatch, device, unobserved):
     dtype = torch.bfloat16 if device != "cpu" else torch.float32
     source_dir = _tiny_model_dir(tmp_path)
+    if unobserved:
+        with safe_open(source_dir / "model.safetensors", framework="pt") as source:
+            original_q_weight = source.get_tensor("model.layers.0.self_attn.q_proj.weight")
+        add_batch = DuQuant.add_batch
+
+        def skip_q_proj(self, *args, **kwargs):
+            if self.name != "self_attn.q":
+                add_batch(self, *args, **kwargs)
+
+        monkeypatch.setattr(DuQuant, "add_batch", skip_q_proj)
     qcfg = DuQuantConfig(
         block_size=8,
         shared_rotation=True,
         max_rotation_steps=4,
         permutation_rounds=1,
         rotation_seed=0,
+        offload_to_disk_path=str(tmp_path / "offload"),
         device=device,
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=dtype)
@@ -110,6 +125,18 @@ def test_duquant_tiny_model_quantize_save_reload(tmp_path, device):
     assert all(module.bits == 4 for module in modules.values())
     assert all(module.block_size == 8 for module in modules.values())
     assert all(module.shared_rotation for module in modules.values())
+    if unobserved:
+        q_proj = modules["model.layers.0.self_attn.q"]
+        for actual, expected in zip(
+            (q_proj.dq_codes, q_proj.dq_delta, q_proj.dq_zero),
+            encode_weight(original_q_weight, clip_ratio=qcfg.clip_ratio_weight),
+        ):
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        torch.testing.assert_close(q_proj.dq_smooth_scale, torch.ones_like(q_proj.dq_smooth_scale))
+        torch.testing.assert_close(q_proj.dq_perm, torch.arange(16, dtype=torch.int32))
+        identity = torch.eye(qcfg.block_size, dtype=torch.float16).expand_as(q_proj.dq_rotations)
+        assert q_proj.dq_rotations.shape[:2] == (2, 1)
+        torch.testing.assert_close(q_proj.dq_rotations, identity)
 
     checkpoint_path = output_dir / "model.safetensors"
     resave_dir = tmp_path / "resaved"
@@ -186,6 +213,7 @@ def test_duquant_failed_quantization_releases_packed_replay(tmp_path, monkeypatc
         max_rotation_steps=4,
         permutation_rounds=1,
         rotation_seed=0,
+        offload_to_disk_path=str(tmp_path / "offload"),
         device="cpu",
     )
     model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)

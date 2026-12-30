@@ -19,6 +19,7 @@ import torch.nn as nn
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
+from ...quantization.duquant import apply_block_rotation
 from ...quantization.duquant_codec import (
     DEFAULT_CLIP_RATIO_ACTIVATION,
     LAYOUT_VERSION,
@@ -587,16 +588,6 @@ class DuQuantLinear(WeightOnlyQuantLinear):
         )
         return decoded.to(dtype)
 
-    def _apply_block(self, x: torch.Tensor, rotation: torch.Tensor) -> torch.Tensor:
-        blocks = self.in_features // self.block_size
-        shape = x.shape
-        grouped = x.reshape(*shape[:-1], blocks, self.block_size)
-        if rotation.shape[0] == 1:
-            out = torch.matmul(grouped, rotation[0])
-        else:
-            out = torch.einsum("...ki,kij->...kj", grouped, rotation)
-        return out.reshape(shape)
-
     def effective_weight(self, dtype: Optional[torch.dtype | str] = None) -> torch.Tensor:
         if isinstance(dtype, str):
             dtype = getattr(torch, dtype)
@@ -605,11 +596,11 @@ class DuQuantLinear(WeightOnlyQuantLinear):
         weight = self.dequantize_weight(torch.float32)
         rotations = self.dq_rotations.to(torch.float32)
         if rotations.shape[0] >= 2:
-            weight = self._apply_block(weight, rotations[1].transpose(-1, -2))
+            weight = apply_block_rotation(weight, rotations[1].transpose(-1, -2), self.block_size)
         inverse = torch.argsort(self.dq_perm, stable=True)
         weight = weight[:, inverse.long()]
         if rotations.shape[0] >= 1:
-            weight = self._apply_block(weight, rotations[0].transpose(-1, -2))
+            weight = apply_block_rotation(weight, rotations[0].transpose(-1, -2), self.block_size)
         scale = self.dq_smooth_scale.to(torch.float32).unsqueeze(0)
         return (weight / scale).to(dtype)
 
@@ -634,10 +625,10 @@ class DuQuantLinear(WeightOnlyQuantLinear):
             flat = flat / scale.unsqueeze(0)
             rotations = self.dq_rotations.to(torch.float32)
             if rotations.shape[0] >= 1:
-                flat = self._apply_block(flat, rotations[0])
+                flat = apply_block_rotation(flat, rotations[0], self.block_size)
             flat = flat[:, self.dq_perm.long()]
             if rotations.shape[0] >= 2:
-                flat = self._apply_block(flat, rotations[1])
+                flat = apply_block_rotation(flat, rotations[1], self.block_size)
             codes, delta, zero = quantize_activation(flat, clip_ratio=self.clip_ratio_activation)
             del flat
             transformed = dequantize_activation(codes, delta, zero)
