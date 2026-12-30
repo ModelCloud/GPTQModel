@@ -30,15 +30,16 @@ class ViTEncoder(CLIPEncoder):
 
 class ViTBackbone(nn.Module):
     embedder_class = DinoV2Embeddings
+    encoder_class = ViTEncoder
 
     def __init__(self, config):
         super().__init__()
         self.embedder = self.embedder_class(config)
-        self.encoder = ViTEncoder(config)
+        self.encoder = self.encoder_class(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
-    def forward(self, pixels):
-        encoded = self.encoder(self.embedder(pixels))
+    def forward(self, pixels, **kwargs):
+        encoded = self.encoder(self.embedder(pixels), **kwargs)
         return self.final_layernorm(encoded.last_hidden_state)
 
 

@@ -1,2 +1,3 @@
-Native ViTPose Base Simple pose estimation.
+Native ViTPose Base Simple and ViTPose++ Small pose estimation.
 Checkpoint: https://huggingface.co/usyd-community/vitpose-base-simple/tree/a93ac0c67e0b7e2c55287d21d4c460c8f3c54d45
+Checkpoint: https://huggingface.co/usyd-community/vitpose-plus-small/tree/0c30b6534bb621af0162b481176742577264e36e

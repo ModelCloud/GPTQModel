@@ -8,6 +8,11 @@ from .vit import ViTQModel
 
 
 class VitPoseQModel(ViTQModel):
+    # Per-dataset projections can see no calibration rows. Only pack the shared MLP and attention.
+    module_tree = [*ViTQModel.module_tree[:-1], {
+        **ViTQModel.module_tree[-1],
+        "mlp.experts": tuple(f"{i}:!" for i in range(6)),
+    }]
     modality = [MODALITY.POSE_ESTIMATION]
     lm_head = "head"
     loader = LocalModelLoader(
@@ -18,3 +23,9 @@ class VitPoseQModel(ViTQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+
+    def finalize_input_capture_example(self, example):
+        # Input capture prepends a dimension to 1-D rows. Restore one expert ID per crop.
+        if "dataset_index" in example:
+            example["dataset_index"] = example["dataset_index"].squeeze(0)
+        return super().finalize_input_capture_example(example)
