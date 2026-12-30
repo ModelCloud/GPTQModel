@@ -5992,6 +5992,13 @@ class BaseQModel(nn.Module):
             forward_context=model_global_state_lock().reader,
         )
 
+    @functools.cached_property
+    def adapters(self):
+        """Named LoRA bindings for synchronous eager generation."""
+        from ..adapter.manager import AdapterManager
+
+        return AdapterManager(self.model)
+
     @_global_state_reader
     def generate(self, inputs=None, **kwargs):
         # Torch/XLA represents a slice as an in-place view update during graph
@@ -6013,7 +6020,8 @@ class BaseQModel(nn.Module):
             generate_context = torch.no_grad()
         else:
             generate_context = torch.inference_mode()
-        with generate_context:
+        scope = self.adapters.use(kwargs.pop("adapters")) if "adapters" in kwargs else nullcontext()
+        with generate_context, scope:
             # fix hf generate not applying correct pad token
             pad_token_id = kwargs.get("pad_token_id", None)
             if pad_token_id is None and self.tokenizer:

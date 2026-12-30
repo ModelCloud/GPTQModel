@@ -18,6 +18,7 @@ from torch.nn.modules.conv import _ConvNd
 from gptqmodel_torch.layout import is_transformers_conv1d
 
 from ...adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
+from ...adapter.manager import ScopedAdapter
 from ...models._const import DEVICE, PLATFORM, normalize_device
 from ...quantization import FORMAT, METHOD
 from ...quantization.quantizer import _scales_for_storage as _scales_for_storage
@@ -594,6 +595,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     # already-packed words (issue #4565). One process-wide lock is enough: the
     # transform runs once per module and avoids per-instance lock pickling.
     _cpu_transform_lock = threading.RLock()
+    adapter = ScopedAdapter()
 
     SUPPORTS_BACKENDS: List[BACKEND] = None
     # False for role-specific modules that are instantiated explicitly and
