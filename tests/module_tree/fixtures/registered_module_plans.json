@@ -40,6 +40,7 @@
     "clip": "CLIPQModel",
     "siglip": "SiglipQModel",
     "chinese_clip": "ChineseCLIPQModel",
+    "clap": "ClapQModel",
     "groupvit": "GroupViTQModel",
     "clipseg": "CLIPSegQModel",
     "siglip2": "Siglip2QModel",
@@ -1765,6 +1766,18 @@
       ]
     },
     "SwinQModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ClapQModel/gptq": {
       "layers": ["encoder.stages.3.layers"],
       "blocks": [
         ["input_layernorm:!"],
