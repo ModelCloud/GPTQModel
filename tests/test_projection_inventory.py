@@ -48,3 +48,21 @@ def test_quantized_snapshot_observes_real_first_forward_without_locking_dtype():
     assert after.explain("0").activation_dtype == "torch.float32"
     assert before.explain("0").activation_dtype is None
     assert json.loads(json.dumps(after.to_dict()))["0"]["kernel"] == "TorchLinear"
+
+
+def test_snapshot_reports_current_blockers_without_rebuilding_fusion():
+    from tests.module_tree.test_llama_fusion import _wrapper
+
+    model, _ = _wrapper()
+    group = model.fuse().groups[0]
+    path = group.decision.parent + "." + group.names[0]
+    before = model.execution_plan().explain(path)
+    assert before.fusion_blocker is None and before.fused_calls == 0
+    group.execute(torch.ones(1, group.modules[0].in_features, dtype=torch.float16))
+    group.parent.train()
+    packed = group.packed
+    blocked = model.execution_plan().explain(path)
+    assert blocked.fusion_blocker == "parent is training" and blocked.fused_calls == 1
+    assert group.packed is packed and before.fused_calls == 0
+    group.parent.eval()
+    assert model.execution_plan().explain(path).fusion_blocker is None

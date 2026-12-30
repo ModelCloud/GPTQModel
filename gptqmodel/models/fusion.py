@@ -769,6 +769,28 @@ class _FusionGroup:
             if state.retired and state.users == 0:
                 self._retire(state)
 
+    def snapshot_reason(self):
+        """Explain current module-level blockers without refreshing or leasing packed storage."""
+        with self._lock:
+            if self.parent.training:
+                return "parent is training"
+            if self.parent_forward is not self.native_forward:
+                return "parent forward changed"
+            if torch.nn.modules.module._global_forward_pre_hooks or torch.nn.modules.module._global_forward_hooks:
+                return "global forward hooks are installed"
+            if not self.active:
+                return "fusion group is inactive"
+            for name, module in zip(self.names, self.modules):
+                if self.parent._modules.get(name) is not module:
+                    return "projection was replaced"
+                if module.training:
+                    return "projection is training"
+                if "_adapter_binding" in vars(module):
+                    return "projection has a scoped adapter binding"
+                if module._forward_hooks or module._forward_pre_hooks or hasattr(module, "_hf_hook"):
+                    return "projection has runtime hooks"
+            return None
+
     def _refresh(self, activation_dtype=None):
         """Cold path: validate the live owners, rebuild operands and descriptors."""
         with self._lock:

@@ -26,6 +26,8 @@ class ProjectionExecution:
     rank: int | None
     fusion: str | None
     fusion_reason: str | None
+    fusion_blocker: str | None
+    fused_calls: int | None
 
 
 def _label(value):
@@ -37,7 +39,10 @@ class ExecutionPlan:
 
     def __init__(self, model, fusion=None):
         decisions = {}
+        runtime = {}
         if fusion is not None:
+            for group in getattr(fusion, "groups", ()):
+                runtime[id(group.decision)] = (group.snapshot_reason(), group.calls)
             for decision in fusion.decisions:
                 for path in decision.paths:
                     key = f"{decision.parent}.{path.rsplit('.', 1)[-1]}"
@@ -51,6 +56,7 @@ class ExecutionPlan:
             bias = getattr(module, "bias", None)
             adapter = getattr(module, "adapter", None)
             decision = decisions.get(path)
+            blocker, calls = runtime.get(id(decision), (None, None))
             self._entries[path] = ProjectionExecution(
                 path=path,
                 kernel=type(module).__name__,
@@ -66,6 +72,8 @@ class ExecutionPlan:
                 rank=getattr(adapter, "rank", None),
                 fusion=decision.family if decision is not None and decision.enabled else None,
                 fusion_reason=decision.reason if decision and decision.reason else None,
+                fusion_blocker=blocker,
+                fused_calls=calls,
             )
 
     def explain(self, path: str) -> ProjectionExecution:
