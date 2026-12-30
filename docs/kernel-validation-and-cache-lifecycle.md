@@ -145,6 +145,41 @@ changes. GGUF keeps at most eight CUDA plans in an LRU and closes an evicted
 plan immediately. These caches contain packed weights and execution metadata;
 they do not retain reconstructed dense weights.
 
+### Tiled Torch linear decoders
+
+OWQ, GPTVQ, SqueezeLLM, and RPTQ validate checkpoint tensors during pack,
+post-init, or the first nonempty forward after a state-dict load. Standalone
+decoders validate their inputs independently. The forward path works with one
+decoded output-row tile at a time.
+
+| Format | Before | Forward after validation |
+| --- | --- | --- |
+| OWQ | Each tile checked row scales and zero points and rebuilt bit indices. | `_get_unpack_plan` supplies the bit indices and zero nibbles are unpacked once per forward. The public `decode_owq_rows` still checks zero points and the selected scales. |
+| GPTVQ | Each tile sent its codebook back through the standalone decoder. | `_decoded_rows` scales the codebook tile and passes it to `_decode_gptvq_groups`. |
+| SqueezeLLM | Each tile read two CSR offsets from the device. | `_row_bounds_list` supplies host offsets and the residual count for each sparse tile. Layers without residuals skip the CSR lookup. |
+| RPTQ | Each forward rebuilt cluster indices and concatenated FP32 output tiles. | `_cluster_metadata` supplies cluster offsets and indices. Multi-tile forward applies bias in FP32 and copies each tile into the output dtype. Dynamic activation quantization checks finiteness once per forward. |
+
+```mermaid
+flowchart TD
+    A["pack, post-init, or first nonempty forward"] --> B["Validate packed payload"]
+    B -->|invalid| X["Raise validation error"]
+    B -->|valid| C["Prepare or reuse decode metadata"]
+    C --> D["Decode one output-row tile"]
+    D --> E["FP32 linear reduction and bias"]
+    E --> F["Write output and release decoded tile"]
+    F -->|more rows| D
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
+OWQ's unpack plan and RPTQ's column indices use a single cache entry per
+layer. Each device entry belongs to the stream that enqueued its construction.
+A caller on another stream rebuilds the device metadata on its own stream.
+RPTQ can carry the host offsets across that rebuild. RPTQ and SqueezeLLM key
+their offsets on the packed bounds tensor's identity and version. A state-dict
+load or device move clears the derived metadata. Module copies rebuild their
+device metadata on first use.
+
 ## Wide activation inputs
 
 Native EXL3 requires FP16 activations. `ExllamaV3Linear.forward` casts BF16 to

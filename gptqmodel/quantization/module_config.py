@@ -407,6 +407,19 @@ def module_constructor_config(
             "scale_type": module.scale_type,
             "layout_version": module.layout_version,
         }
+    elif quant_type == "duquant":
+        rotation_groups = getattr(module, "rotation_groups", None)
+        if rotation_groups is None:
+            rotations = getattr(module, "dq_rotations", None)
+            rotation_groups = int(rotations.shape[0]) if rotations is not None else 0
+        options = {
+            "activation_bits": int(module.activation_bits),
+            "block_size": int(module.block_size),
+            "shared_rotation": bool(module.shared_rotation),
+            "clip_ratio_activation": float(module.clip_ratio_activation),
+            "layout_version": module.layout_version,
+            "rotation_groups": int(rotation_groups),
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

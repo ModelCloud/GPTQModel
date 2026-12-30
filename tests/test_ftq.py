@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
-from gptqmodel.nn_modules.qlinear.ftq import _ROT_IN, _ROT_OUT, FTQModelLinear
+from gptqmodel.nn_modules.qlinear.ftq import _BANDS_PER_CHUNK, _ROT_IN, _ROT_OUT, FTQModelLinear
 from gptqmodel.quantization.ftq import (
     _builtin_lut,
     _canonical_fine_delta,
@@ -21,6 +21,7 @@ from gptqmodel.quantization.ftq import (
     _search_closed_path,
 )
 from gptqmodel.weight_loader import safe_open
+from tests.memory_measurement import MIB, measure_peak_memory
 
 
 def _zero_fine_payload(rate: int, device: str = "cpu") -> torch.Tensor:
@@ -1183,6 +1184,19 @@ def test_ftq_forward_peak_does_not_hold_padded_columns():
     assert peak < y.nbytes * 3 // 2
 
 
+def _setup_ftq_portable_matmul(rows, in_features, out_features, device):
+    # The portable forward projects one decoded row band at a time in FP32.
+    chunk_rows = min(16 * _BANDS_PER_CHUNK, out_features)
+    activation = torch.zeros((rows, in_features), dtype=torch.float32, device=device)
+    weight = torch.zeros((chunk_rows, in_features), dtype=torch.float32, device=device)
+    out = torch.empty((rows, chunk_rows), dtype=torch.float32, device=device)
+
+    def run():
+        torch.mm(activation, weight.T, out=out)
+
+    return run
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
 def test_ftq_rotated_forward_peak_does_not_hold_fp32_output_or_rotation_copies():
     device = "cuda"
@@ -1190,16 +1204,19 @@ def test_ftq_rotated_forward_peak_does_not_hold_fp32_output_or_rotation_copies()
     layer = _portable_ftq_layer(out_features, in_features, flags=_ROT_IN, device=device, bias=True)
     x = torch.ones(rows, in_features, dtype=torch.float16, device=device)
 
-    layer(x)
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    y = layer(x)
-    peak = torch.cuda.max_memory_allocated() - baseline
+    def validate(y):
+        assert y.shape == (rows, out_features)
+        assert y.dtype == torch.float16
+        assert y.untyped_storage().nbytes() == y.nbytes
 
-    assert y.shape == (rows, out_features)
-    assert y.dtype == torch.float16
-    assert peak < y.nbytes * 7, f"FTQ forward allocated {peak} incremental bytes"
+    report = measure_peak_memory(
+        lambda: layer(x),
+        validate=validate,
+        baseline_setup=lambda: _setup_ftq_portable_matmul(rows, in_features, out_features, device),
+        device=device,
+    )
+    allowance = 44 * MIB if torch.version.hip is not None else 68 * MIB
+    report.assert_within(allowance, label="FTQ rotated forward")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
@@ -1214,16 +1231,20 @@ def test_ftq_grouped_portable_peak_does_not_hold_concatenated_fp32_results():
     counts = (rows // 2, rows // 2)
     x = torch.ones(rows, in_features, dtype=torch.float16, device=device)
 
-    grouped(x, counts)
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    y = grouped(x, counts)
-    peak = torch.cuda.max_memory_allocated() - baseline
+    def validate(y):
+        assert y.shape == (rows, out_features)
+        assert y.dtype == torch.float16
+        assert y.untyped_storage().nbytes() == y.nbytes
 
-    assert y.shape == (rows, out_features)
-    assert y.dtype == torch.float16
-    assert peak < y.nbytes * 3, f"FTQ grouped forward allocated {peak} incremental bytes"
+    report = measure_peak_memory(
+        lambda: grouped(x, counts),
+        validate=validate,
+        baseline_setup=lambda: _setup_ftq_portable_matmul(
+            counts[0], in_features, out_features, device
+        ),
+        device=device,
+    )
+    report.assert_within(8 * MIB, label="FTQ grouped forward")
 
 
 @pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])

@@ -32,6 +32,7 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import squeezellm_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+from ._runtime_cache import tensor_cache_key
 
 
 class SqueezeLLMLinear(WeightOnlyQuantLinear):
@@ -295,7 +296,9 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def clear_weight_cache(self) -> None:
-        """SqueezeLLM keeps no decoded weight cache; nothing to clear."""
+        """SqueezeLLM keeps no decoded weight cache; drop row-bound metadata."""
+
+        self._row_bounds_cache = None
 
     # ------------------------------------------------------------------ packing
     def pack(self, linear: nn.Module = None, *, squeezellm_result=None, **kwargs):
@@ -378,6 +381,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
         self._packed_validated = False
+        self.clear_weight_cache()
         rules = squeezellm_tensor_rules(
             {
                 "in_features": self.in_features,
@@ -410,6 +414,8 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         )
 
     def _validate_loaded_state(self) -> None:
+        self._packed_validated = False
+        self.clear_weight_cache()
         if self.checkpoint_payload_is_meta():
             return
         validate_squeezellm_tensors(
@@ -444,7 +450,23 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
 
     # ------------------------------------------------------------------ decode
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
+    def _row_bounds_list(self) -> list[int]:
+        rows = self.squeezellm_rows
+        key = tensor_cache_key(rows)
+        cached = getattr(self, "_row_bounds_cache", None)
+        if cached is None or cached[0] != key:
+            cached = (key, rows.tolist())
+            self._row_bounds_cache = cached
+        return cached[1]
+
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+        row_bounds: Optional[list[int]] = None,
+    ) -> torch.Tensor:
+        if row_bounds is None and self.squeezellm_vals.numel() > 0:
+            row_bounds = self._row_bounds_list()
         return _decode_rows_validated(
             self.squeezellm_qweight,
             self.squeezellm_codebook,
@@ -455,6 +477,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
             stop,
             self.in_features,
             self.bits,
+            row_bounds=row_bounds,
         )
 
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
@@ -498,6 +521,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+        row_bounds = self._row_bounds_list() if self.squeezellm_vals.numel() > 0 else None
         with fp32_epilogue_context(x.device.type):
             flat = x.reshape(rows, self.in_features).to(torch.float32)
             bias = self.bias
@@ -518,7 +542,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
                 )
                 for start in range(0, self.out_features, rows_per_tile):
                     stop = min(start + rows_per_tile, self.out_features)
-                    weight = self._decoded_rows(start, stop)
+                    weight = self._decoded_rows(start, stop, row_bounds)
                     tile = torch.nn.functional.linear(flat, weight)
                     out[:, start:stop].copy_(tile)
                     del weight, tile

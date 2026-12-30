@@ -264,6 +264,16 @@ results below for that build.
 
 ## Manual findings
 
+### Stream-owned linear metadata must be rebuilt after a module copy
+
+An asynchronously built OWQ unpack plan or RPTQ column index is ready on
+its builder stream. Reusing it on another stream without an event can read
+unfinished data. Both layers keep a single stream-owned entry and rebuild
+the device tensors when the caller switches streams. Their copy state drops
+the cache so forward replicas never copy pending tensors or a stream object.
+The stream tests in `test_owq_linear.py` and `test_rptq.py` check warm reuse,
+rebuild on a second stream, and an independent replica forward.
+
 ### 1. `torch._C._broadcast_coalesced` hangs and tears on BOTH backends (2026-11-02)
 
 Confirmed broken on both vendors under `PYTHON_GIL=0`; do not treat this as a

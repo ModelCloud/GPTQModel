@@ -123,6 +123,13 @@ setattr(self, "num_kv_heads", 1)
     ]
 
 
+def test_cache_kv_head_vocabulary():
+    runtime = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/runtime"
+    for filename in ("cache.py", "generation_mixin.py", "distributed_parallel.py"):
+        source = (runtime / filename).read_text(encoding="utf-8")
+        assert not re.search(r"\b(?:layer_)?num_heads?\b", source), filename
+
+
 def test_kv_vocabulary():
     root = Path(__file__).resolve().parents[1]
     # Match entire identifiers, including quoted dict keys and dynamic attribute names.

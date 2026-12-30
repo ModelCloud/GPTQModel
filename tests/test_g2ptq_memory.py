@@ -18,6 +18,7 @@ from gptqmodel.quantization.g2ptq import (
     g2ptq_compensate,
     trust_region_beta,
 )
+from tests.memory_measurement import measure_peak_memory
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
@@ -322,16 +323,23 @@ def _build_solver(device, ordering):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("ordering", ["natural", "desc_act", "act_group_aware"])
-def test_g2ptq_solver_bounded_scratch_and_determinism(device, ordering):
-    task = _build_solver(device, ordering)
+def test_g2ptq_solver_bounded_scratch(device, ordering):
     if device == "cuda":
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        baseline = torch.cuda.memory_allocated()
-        first = task.quantize(blocksize=32)
-        torch.cuda.synchronize()
-        peak = torch.cuda.max_memory_allocated() - baseline
+        def setup():
+            task = _build_solver(device, ordering)
+            return lambda: task.quantize(blocksize=32)
+
+        report = measure_peak_memory(
+            setup=setup,
+            baseline_matmul_shapes=[
+                ((64, 512), (512, 512), torch.float32),
+                ((512, 512), (512, 512), torch.float32),
+            ],
+            device=device,
+        )
+        report.assert_within(4 * _MIB, label=f"G2PTQ solver {ordering}")
     else:
+        task = _build_solver(device, ordering)
         ignore_ptrs = {
             tensor.untyped_storage().data_ptr()
             for tensor in (
@@ -342,9 +350,15 @@ def test_g2ptq_solver_bounded_scratch_and_determinism(device, ordering):
             )
             if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
         }
-        first, peak = _measure(lambda: task.quantize(blocksize=32), ignore_ptrs=ignore_ptrs)
-    assert peak <= 12 * _MIB
+        _, peak = _measure(lambda: task.quantize(blocksize=32), ignore_ptrs=ignore_ptrs)
+        assert peak <= 12 * _MIB
 
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("ordering", ["natural", "desc_act", "act_group_aware"])
+def test_g2ptq_solver_is_deterministic(device, ordering):
+    task = _build_solver(device, ordering)
+    first = task.quantize(blocksize=32)
     second_task = _build_solver(device, ordering)
     second = second_task.quantize(blocksize=32)
     for first_value, second_value in zip(first[:4], second[:4]):

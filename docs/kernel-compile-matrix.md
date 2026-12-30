@@ -105,6 +105,7 @@ python -m tests.kernels.gen_compile_matrix
 | `CDQuantLinear` | `cdquant` | `EAGER` | `EAGER` | no | no | CDQuant decodes affine codes per tile inside forward. |
 | `CPTCLinear` | `cptc` | `EAGER` | `EAGER` | no | no | - |
 | `CPTCMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `DuQuantLinear` | `duquant` | `EAGER` | `EAGER` | no | no | DuQuant applies block rotations and per-token activation quantization in forward. |
 | `ExllamaV2Linear` | `exllamav2` | `EAGER` | `EAGER` | yes | no | - |
 | `FITQCpuLinear` | `fitq` | `EAGER` | `EAGER` | no | no | FITQ CPU decode is an opaque torch.ops call. |
 | `FITQCudaLinear` | `fitq` | `EAGER` | `EAGER` | no | no | FITQ native kernels are opaque torch.ops calls. |
