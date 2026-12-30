@@ -50,13 +50,13 @@ class PromptLayer(MatteLayer):
             index,
             grid_shape=tuple(size // c.patch_size for size in c.image_size),
         )
-        self.streams = 2 if index <= c.merge_index else 1
+        self.streams = 2 if index < c.merge_index else 1
         self.merge = index == c.merge_index
 
     def forward(self, hidden_states, feature_ensemble=False, **kwargs):
         if feature_ensemble and hidden_states.shape[0] > self.streams:
             # The upper grid belongs to the prompt. Pool only the query attention
-            # across examples, keeping image and mask streams independent.
+            # across examples, keeping image and mask streams separate until the merge layer.
             delta = self._attend(self.input_layernorm(hidden_states))
             prompt, query = delta.chunk(2, dim=1)
             groups = query.unflatten(0, (self.streams, -1))

@@ -128,6 +128,9 @@ def test_merge_pairs_the_same_example_across_streams():
         streams = torch.tensor([1.0, 3.0, 9.0, 17.0])[:, None, None, None].expand(-1, 4, 2, 32)
         merged = layer(streams)
         torch.testing.assert_close(merged[:, 0, 0, 0], torch.tensor([5.0, 10.0]))
+        layer.self_attn.register_forward_hook(lambda *args: streams)
+        pooled = layer(streams, feature_ensemble=True)
+        torch.testing.assert_close(pooled[:, 2, 0, 0], torch.tensor([12.5, 17.5]))
 
 
 def test_prompt_mask_preserves_binary_edges():
