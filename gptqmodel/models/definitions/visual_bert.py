@@ -35,3 +35,10 @@ class VisualBertReasoningQModel(VisualBertQModel):
         VisualBertQModel.loader,
         model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForVisualReasoning",
     )
+
+
+class VisualBertMultipleChoiceQModel(VisualBertQModel):
+    loader = replace(
+        VisualBertQModel.loader,
+        model_class="gptqmodel.models.ports.visual_bert.modeling.VisualBertForMultipleChoice",
+    )

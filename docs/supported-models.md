@@ -214,7 +214,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
-| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2) | `visual_bert` |
+| [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1762,6 +1762,33 @@ for two scores from the pooled first token. Calibrate with the same inputs.
 GPTQ and plain AWQ quantize 72 joint encoder projections. Embeddings, region
 projection, pooler and classifier stay dense. AWQ applies no scale folds.
 
+
+### VisualBERT VCR
+
+Load the [VisualBERT VCR safetensors revision](https://huggingface.co/uclanlp/visualbert-vcr/tree/dfd971a5c7594b89f6fd5af88cf63c54da582c2e)
+with `model = GPTQModel.load("uclanlp/visualbert-vcr", hub=HubConfig(revision="dfd971a5c7594b89f6fd5af88cf63c54da582c2e"))`.
+Supply BERT token IDs shaped `[batch, choices, tokens]` for each question
+and candidate answer, and precomputed region features shaped
+`[batch, choices, regions, 512]`. Include per-choice masks for padded inputs.
+Use `model.model(input_ids=ids, attention_mask=mask, token_type_ids=types, visual_embeds=regions, visual_attention_mask=valid).logits`
+to get one score per choice. Region extraction is external.
+
+| Architecture | Previous behavior | Current behavior |
+| --- | --- | --- |
+| `VisualBertForMultipleChoice` | The VQA head rejected the scalar classifier weights. | Each choice passes through the shared joint encoder and pooler, then the scalar classifier restores the batch and choice axes. |
+
+```mermaid
+flowchart LR
+    A[select_model_definition] -->|VisualBertForMultipleChoice| B[VisualBertMultipleChoiceQModel]
+    B --> C{Matching batch and choice axes?}
+    C -->|No| D[ValueError]
+    C -->|Yes| E[Flatten choices into batch]
+    E --> F[Joint encoder and pooler] --> G[One score per choice]
+```
+
+Calibrate with the same per-choice tensors. GPTQ and plain AWQ pack 72
+encoder projections. Embeddings, region projection, pooler and classifier
+stay dense. AWQ applies no scale folds.
 
 ### LXMERT VQA
 
