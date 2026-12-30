@@ -93,7 +93,10 @@ class BlipVisionEncoder(CLIPEncoder):
 class BlipVisionModel(TypedModelBase):
     config_class = BlipVisionConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     _can_record_outputs = {"hidden_states": BlipVisionLayer, "attentions": BlipVisionAttn}
 
     def __init__(self, config):
@@ -171,7 +174,10 @@ class BlipTextLayer(BlipMultimodalLayer):
 
 class BlipTextDecoder(TypedModelBase, GenerationMixin):
     config_class = BlipTextConfig
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     _tied_weights_keys = {"lm_head.weight": "embeddings.token_embedding.weight"}
     _can_record_outputs = {
         "hidden_states": BlipTextLayer,
@@ -266,7 +272,10 @@ class BlipForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = BlipConfig
     main_input_name = "pixel_values"
     supports_gradient_checkpointing = True
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     _no_split_modules = ["BlipVisionLayer", "BlipTextLayer"]
     question_encoder_class = None
     _tied_weights_keys = {"text_decoder.lm_head.weight": "text_decoder.embeddings.token_embedding.weight"}
@@ -377,7 +386,10 @@ class BlipRetrievalOutput(ModelOutput):
 class BlipForImageTextRetrieval(TypedModelBase):
     config_class = BlipConfig
     main_input_name = "pixel_values"
-    _supports_sdpa = True
+    _supports_sdpa = False
+    _supports_flash_attn = False
+    _supports_flex_attn = False
+    _supports_attention_backend = False
     _keys_to_ignore_on_load_unexpected = [r"^text_encoder\.embeddings\.position_ids$"]
 
     def __init__(self, config):
