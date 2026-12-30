@@ -133,6 +133,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [AffineQuant equivalent affine transformation](affinequant.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)
+- [AAAC adaptive two-codebook quantization](aaac.md)
 - [SpQR two-level affine and sparse outlier quantization](spqr.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)

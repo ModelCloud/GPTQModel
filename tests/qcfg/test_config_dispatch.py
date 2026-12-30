@@ -520,6 +520,7 @@ _FACTORY_CONTRACT = {
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
     "AffineQuantConfig": (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, (), None),
     "GPTVQConfig": (METHOD.GPTVQ, FORMAT.GPTVQ, (), None),
+    "AAACConfig": (METHOD.AAAC, FORMAT.AAAC, (), None),
     "SpQRConfig": (METHOD.SPQR, FORMAT.SPQR, (), None),
     "OmniQuantConfig": (
         METHOD.OMNIQUANT,
@@ -616,6 +617,7 @@ _DECLARED_CONTRACT = {
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
     "AffineQuantConfig": (METHOD.AFFINEQUANT, (FORMAT.AFFINEQUANT,), False, False, False),
     "GPTVQConfig": (METHOD.GPTVQ, (FORMAT.GPTVQ,), False, False, False),
+    "AAACConfig": (METHOD.AAAC, (FORMAT.AAAC,), False, False, False),
     "SpQRConfig": (METHOD.SPQR, (FORMAT.SPQR,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
@@ -704,6 +706,7 @@ _RESOLUTION_ORDER = (
     ("recast", "recast", "ReCastConfig"),
     ("affinequant", "affinequant", "AffineQuantConfig"),
     ("gptvq", "gptvq", "GPTVQConfig"),
+    ("aaac", "aaac", "AAACConfig"),
     ("spqr", "spqr", "SpQRConfig"),
     ("mdbf", "mdbf_v1", "MDBFConfig"),
     (None, "mxfp4_macaq", "MacaqConfig"),
@@ -771,6 +774,7 @@ _SUBCLASS_CONSTRUCTOR_KWARGS = {
     "FP8Config": {"format": "float8_e5m2"},
     "BitsAndBytesConfig": {"format": "nf4"},
     "GGUFConfig": {"bits": "q4_k_m"},
+    "AAACConfig": {"group_size": 16, "selection_group_size": 4, "outer_iters": 2, "inner_iters": 3},
     "SpQRConfig": {
         "outlier_relative_threshold": 0.5,
         "simplified_outliers": True,

@@ -46,6 +46,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | VPTQ | Vector-codebook indices plus codebooks | Floating-point model activations; effective bits per weight depend on vector and codebook sizes | Required |
 | [AQLM](aqlm.md) | Shared additive codebooks with 1, 2, or 3 nominal bits per weight; stored payload depends on the recipe and layer size | Floating-point activations; portable Torch decode | Required |
 | GPTVQ | 2D vector indices plus per-group codebooks | Floating-point model activations; 2.140625 stored bits per weight for the default layout | Required |
+| AAAC | Two shared 4-bit codebooks selected per activation-weighted group with per-group positive scales | FP16 or E4M3FN group scales, BF16 codebooks; about 4.5 stored bits per weight for 16-wide groups | Required |
 | [SpQR](spqr.md) | 3-bit two-level affine codes plus FP16 sparse outliers | FP16/BF16; portable Torch decode with FP32 accumulation | Required |
 | MACaQ | OCP MXFP4 (E2M1) with one E8M0 scale per 32 values | Native MXFP4 W4A4 (`tl.dot_scaled`) on CUDA; bf16 W4A16 on the portable Torch path | Required |
 | Experimental GPTQ W4A | Packed GPTQ INT4 | Explicit FP8 or NVFP4 activation policy for selected Llama decoder operations | Required for fresh quantization |

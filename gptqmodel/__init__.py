@@ -478,6 +478,7 @@ from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,
+    AAACConfig,
     ADMMQConfig,
     AffineQuantConfig,
     AQLMConfig,

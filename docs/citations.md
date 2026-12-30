@@ -27,6 +27,7 @@
 * **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
 * **SpQR** by Tim Dettmers, Ruslan Svirschevski, Vage Egiazarian, Denis Kuznedelev, Elias Frantar, Saleh Ashkboos, Alexander Borzunov, Torsten Hoefler, and Dan Alistarh introduced a sparse-quantized representation for near-lossless LLM weight compression. GPT-QModel independently implements the method and defines its own `spqr-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2306.03078) · [Reference implementation](https://github.com/Vahe1994/SpQR) · [SpQR guide](spqr.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
+* **AAAC** by Beshr IslamBouli and David Jin introduced activation-aware adaptive codebook quantization with two shared codebooks selected per weight group. GPT-QModel independently implements the published algorithm and defines its own `aaac-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2605.08692v2) · [GPT-QModel guide](aaac.md)
 * **AffineQuant** by Yuexiao Ma, Huixia Li, Xiawu Zheng, Feng Ling, Xuefeng Xiao, Rui Wang, Shilei Wen, Fei Chao, and Rongrong Ji introduced equivalent affine transformation quantization with a gradual mask for invertible transforms. GPT-QModel independently implements the published algorithm and its own `affinequant-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2403.12544v1) · [Reference implementation](https://github.com/bytedance/AffineQuant) · [GPT-QModel guide](affinequant.md)
 * **GPTVQ** by Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough introduced an extension of GPTQ to vector quantization of LLM weights. GPT-QModel independently implements the two-dimensional variant and defines its own `gptvq-d2-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2402.15319v2) · [Reference implementation](https://github.com/Qualcomm-AI-research/gptvq) · [GPT-QModel guide](gptvq.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
@@ -155,6 +156,17 @@
   archivePrefix = {arXiv},
   primaryClass  = {cs.AI},
   url           = {https://arxiv.org/abs/2612.19368}
+}
+
+# AAAC
+@misc{islambouli2026aaac,
+  title         = {{AAAC}: Activation-Aware Adaptive Codebooks for 4-bit {LLM} Weight Quantization},
+  author        = {IslamBouli, Beshr and Jin, David},
+  year          = {2026},
+  eprint        = {2605.08692},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2605.08692v2}
 }
 
 # AffineQuant

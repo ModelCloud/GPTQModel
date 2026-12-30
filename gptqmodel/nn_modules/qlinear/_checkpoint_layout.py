@@ -752,8 +752,56 @@ def owq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def aaac_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the AAAC dual-codebook module."""
+
+    from ...quantization.aaac_codec import (
+        AAAC_NUM_TABLES,
+        AAAC_TABLE_SIZE,
+        padded_in_features,
+        scale_bytes_for_group_size,
+        selection_bitmap_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = int(module_config.get("group_size", 128))
+    selection_group_size = int(module_config.get("selection_group_size", 16))
+    if selection_group_size <= 0 or group_size % selection_group_size:
+        raise ValueError(
+            "AAAC selection_group_size must be a positive divisor of group_size"
+        )
+    padded = padded_in_features(in_features, group_size)
+    scale_groups = padded // group_size
+    selection_groups = padded // selection_group_size
+    rules = {
+        "aaac_indices": TensorRule.fixed(
+            (out_features, padded // 2), (torch.uint8,)
+        ),
+        "aaac_scales": TensorRule.fixed(
+            (out_features, scale_groups, scale_bytes_for_group_size(group_size)),
+            (torch.uint8,),
+        ),
+        "aaac_tables": TensorRule.fixed(
+            (AAAC_NUM_TABLES, AAAC_TABLE_SIZE), (torch.bfloat16,)
+        ),
+    }
+    rules["aaac_selection"] = TensorRule.fixed(
+        (
+            selection_bitmap_bytes(out_features, selection_groups)
+            if selection_group_size < group_size
+            else 0,
+        ),
+        (torch.uint8,),
+    )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 __all__ = [
     "CPTC_BIAS_DTYPES",
+    "aaac_tensor_rules",
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",

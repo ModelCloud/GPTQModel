@@ -25,6 +25,7 @@ import pcre
 import pytest
 
 from gptqmodel.quantization.config import (
+    AAACConfig,
     ADMMQConfig,
     AffineQuantConfig,
     AWQConfig,
@@ -472,6 +473,9 @@ OPTION_MATRIX = [
     (ReCastConfig, "act_group_aware", True, False),
     (ReCastConfig, "damp_auto_increment", 0.01, 0.0),
     (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
+    (AAACConfig, "desc_act", True, False),
+    (AAACConfig, "sym", True, False),
+    (AAACConfig, "fallback", {"threshold": "1%"}, None),
     (AffineQuantConfig, "static_groups", True, False),
     (AffineQuantConfig, "act_group_aware", True, False),
     (AffineQuantConfig, "damp_auto_increment", 0.01, 0.0),
