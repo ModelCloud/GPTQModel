@@ -786,6 +786,8 @@ buffer, scaling, or phase plumbing.
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
 | `position_depth`, `position_kernel`, `position_groups` | Acoustic positional convolution count, kernel width in downsampled frames, and channel groups. |
 | `feature_norm_eps` | Epsilon in the waveform feature encoder normalization. The projected features and Transformer blocks use their own layer-normalization epsilon. |
+| `tdnn_dim`, `tdnn_kernel`, `tdnn_dilation` | Output widths, temporal tap counts and tap spacing in frames for each XVector time-delay layer. |
+| `xvector_output_dim` | Width of the speaker embedding and classification projection. |
 | `subsampler` | A speech encoder's temporal reduction stage. Speech2Text uses strided convolutions and gated linear units. SeamlessM4T v1 applies separate strided convolutions to the attention input and residual before summing them. The encoder mask counts retained frames after subsampling. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 

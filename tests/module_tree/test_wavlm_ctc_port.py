@@ -7,13 +7,16 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.wavlm import WavLMCTCQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel
+from gptqmodel.models.definitions.unispeech_sat import UniSpeechSatXVectorQModel
+from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMXVectorQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.unispeech_sat.configuration import UniSpeechSatConfig
+from gptqmodel.models.ports.unispeech_sat.modeling import UniSpeechSatForXVector
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
-from gptqmodel.models.ports.wavlm.modeling import WavLMForCTC
+from gptqmodel.models.ports.wavlm.modeling import WavLMForCTC, WavLMForXVector
 
 
 def test_released_base_ctc_checkpoint_inventory():
@@ -132,3 +135,114 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert output.sequences.shape == (2, 39)
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+def test_base_plus_speaker_checkpoint_inventory():
+    config = WavLMConfig(num_labels=1211, use_weighted_layer_sum=True)
+    with torch.device("meta"):
+        model = WavLMForXVector(config)
+    # Translated microsoft/wavlm-base-plus-sv tensor inventory at feb593a6.
+    shapes = {key: list(value.shape) for key, value in model.state_dict().items()}
+    assert len(shapes) == 266
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "5d57cba37c8e1fde40f642c836441886bffb238afe25841ea849f433e2e0e544"
+    )
+
+
+def test_unispeech_sat_base_plus_sv_inventory():
+    # Canonical names and shapes from microsoft/unispeech-sat-base-plus-sv at a492b4b.
+    with torch.device("meta"):
+        model = UniSpeechSatForXVector(UniSpeechSatConfig(use_weighted_layer_sum=True, num_labels=1211))
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == 229
+    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+    assert digest == "ffd569f51349cd8653a0082ce763a9a3d07564ac3ca7060d748270c0e5a03cb3"
+
+    plan = ModulePlan.from_tree(UniSpeechSatXVectorQModel.module_tree)
+    expected = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+    for layer in model.unispeech_sat.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert owners == expected | {"self_attn_layer_norm", "final_layernorm"}
+        assert {name for name in owners if plan.find(name).quantize} == expected
+        assert UniSpeechSatXVectorQModel.awq_fold_declarations(None, layer) == []
+
+
+@pytest.fixture(params=[WavLMForXVector, UniSpeechSatForXVector])
+def speaker_model(request):
+    return request.param
+
+
+def speaker_config(model_class, **kwargs):
+    options = settings(
+        architectures=[model_class.__name__], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
+        tdnn_dilation=(1, 2), xvector_output_dim=8, **kwargs,
+    )
+    if model_class is UniSpeechSatForXVector:
+        options.pop("num_buckets")
+        options.pop("max_bucket_distance")
+    return model_class.config_class(**options)
+
+
+@pytest.mark.parametrize("weighted", (False, True))
+@torch.no_grad()
+def test_speaker_vectors_match_explicit_dilated_windows(weighted, speaker_model):
+    with torch.random.fork_rng():
+        torch.manual_seed(4)
+        model = speaker_model(speaker_config(speaker_model, use_weighted_layer_sum=weighted)).eval()
+        if weighted:
+            model.layer_weights.copy_(torch.tensor([-1., 0., 1.]))
+    batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
+    result = model(**batch, output_hidden_states=True, labels=torch.tensor([1, 2]))
+    state = result.hidden_states[-1]
+    if weighted:
+        state = sum(w * h for w, h in zip(model.layer_weights.softmax(0), result.hidden_states, strict=True))
+    frames = model.projector(state)
+    for layer, offset in zip(model.tdnn, (1, 2), strict=True):
+        windows = torch.cat((frames[:, :-2 * offset], frames[:, offset:-offset], frames[:, 2 * offset:]), -1)
+        frames = layer.kernel(windows).relu()
+    # The acoustic frontend yields 39 and 24 frames. The TDNN emits 33,
+    # and the shorter utterance pools 24 - (3 - 1) - (3 - 1) frames.
+    stats = torch.stack([torch.cat((row.mean(0), row.std(0))) for row in (frames[0], frames[1, :20])])
+    expected = model.embedding_projection(stats)
+    torch.testing.assert_close(result.embeddings, expected)
+    torch.testing.assert_close(result.logits, model.classifier(expected))
+    assert torch.isfinite(result.loss)
+    with pytest.raises(ValueError, match="two time-delay frames"):
+        model(torch.ones(1, 33))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_speaker_round_trip(tmp_path, method, speaker_model):
+    config = speaker_config(speaker_model, use_weighted_layer_sum=True)
+    dense = speaker_model(config).eval()
+    definition = WavLMXVectorQModel if speaker_model is WavLMForXVector else UniSpeechSatXVectorQModel
+    weights = dense.state_dict()
+    for slot in ("weight", "bias"):
+        weights[f"feature_extractor.{slot}"] = weights.pop(f"embedding_projection.{slot}")
+    dense.save(tmp_path, state_dict=weights)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False).save(tmp_path)
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "backend": BACKEND.TORCH}
+    model = GPTQModel.load(tmp_path, quant=quant, **options)
+    assert type(model) is definition
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    path = tmp_path / "packed"
+    model.save(path)
+    restored = GPTQModel.load(path, device="cpu", **options)
+    assert type(restored) is definition
+    assert sum(hasattr(module, "qweight") for module in restored.model.modules()) == 12
+    for key, value in dense.state_dict().items():
+        if not key.startswith(f"{dense.base_model_prefix}."):
+            actual = restored.model.state_dict()[key]
+            torch.testing.assert_close(actual, value.to(actual), rtol=0, atol=0)
+    batch = restored.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(batch.input_values[0], waveforms()[0])
+    assert batch.attention_mask.sum(-1).tolist() == [161, 101]
+    batch.input_values = batch.input_values.bfloat16()
+    output = restored(**batch)
+    expected = model(**batch)
+    torch.testing.assert_close(output.logits, expected.logits, atol=0, rtol=0)
+    torch.testing.assert_close(output.embeddings, expected.embeddings, atol=0, rtol=0)
+    assert output.embeddings.shape == (2, 8)
+    assert torch.isfinite(output.embeddings).all()

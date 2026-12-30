@@ -169,7 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| UniSpeech-SAT CTC | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -298,7 +298,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc) | `wavlm` |
+| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -3366,6 +3366,43 @@ omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
 
+### UniSpeech-SAT XVector
+
+Load [Base Plus SV](https://huggingface.co/microsoft/unispeech-sat-base-plus-sv)
+with `GPTQModel.load("microsoft/unispeech-sat-base-plus-sv", convert_bin=True)`
+to cache the legacy weights as safetensors. Prepare mono waveforms with
+`model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`. The
+processor preserves sample amplitudes and returns a padding mask. It needs
+no transcript or tokenizer.
+
+Use `model(**inputs).embeddings` for one 512-dimensional vector per
+utterance. Compare vectors with cosine similarity. For GPTQ and plain AWQ,
+calibrate with waveform batches. Both methods pack 72 encoder projections
+and keep the waveform frontend, layer weighting, time-delay layers,
+statistics pooling and speaker head dense.
+
+<details>
+<summary>How UniSpeech-SAT selects the speaker or transcription head</summary>
+
+Previously `unispeech-sat` selected the CTC loader for every checkpoint.
+Both dense and packed loads now use the declared architecture to select
+the waveform processor and output head.
+
+```mermaid
+flowchart TD
+    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_sat_definition receives only UniSpeechSatForXVector?"}
+    B -->|Yes| C["UniSpeechSatXVectorQModel"]
+    C --> D["Wav2Vec2AudioProcessor and UniSpeechSatForXVector"]
+    B -->|No| E["UniSpeechSatCTCQModel"]
+    E --> F{"DecoderCheckpointLoader accepts the architecture?"}
+    F -->|Yes| G["UniSpeechSatProcessor and UniSpeechSatForCTC"]
+    F -->|No| H["Reject mismatched checkpoint"]
+    classDef error fill:#fee,color:#500,stroke:#b00
+    class H error
+```
+
+</details>
+
 ### Fun-ASR-Nano
 
 Transcribe 16 kHz mono waveforms with the published Fun-ASR-Nano-2512
@@ -3492,6 +3529,20 @@ waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
 linears per encoder block. The waveform frontend, position convolutions,
 shared relative position table, per-layer attention gates, and CTC head stay
 dense.
+
+### WavLM XVector
+
+Load [WavLM Base Plus SV](https://huggingface.co/microsoft/wavlm-base-plus-sv/tree/feb593a6c23c1cc3d9510425c29b0a14d2b07b1e)
+with `GPTQModel.load("microsoft/wavlm-base-plus-sv", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass 16 kHz mono waveforms to
+`model.processor(waveforms, sampling_rate=16000)` and keep the padding mask
+when batching clips of different lengths. Compare the 512-dimensional
+vectors in `model(**inputs).embeddings` with cosine similarity.
+
+For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
+the 72 attention and MLP projections in the acoustic encoder. The relative
+position gates, learned layer mixture, time-delay network, statistics
+pooling and speaker projections stay dense.
 
 ### Whisper
 

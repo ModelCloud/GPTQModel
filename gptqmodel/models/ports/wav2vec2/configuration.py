@@ -36,6 +36,10 @@ class Wav2Vec2Config(ModelingConfig):
     hidden_act: str = "gelu"
     layer_norm_eps: float = 1e-5
     layerdrop: float = 0.1
+    tdnn_dim: list[int] | tuple[int, ...] = (512, 512, 512, 512, 1500)
+    tdnn_kernel: list[int] | tuple[int, ...] = (5, 3, 3, 1, 1)
+    tdnn_dilation: list[int] | tuple[int, ...] = (1, 2, 3, 1, 1)
+    xvector_output_dim: int = 512
     initializer_range: float = 0.02
     num_conv_pos_embeddings: int = 128
     num_conv_pos_embedding_groups: int = 16

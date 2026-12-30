@@ -466,12 +466,12 @@ from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
 from .definitions.speecht5 import SpeechT5QModel  # noqa: E402
 from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
-from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
+from .definitions.unispeech_sat import UniSpeechSatCTCQModel, unispeech_sat_definition  # noqa: E402
 from .definitions.hubert import HubertCTCQModel, hubert_definition  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
 from .definitions.sew import SEWCTCQModel  # noqa: E402
 from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
-from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
+from .definitions.wavlm import WavLMCTCQModel, wavlm_definition  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel, wav2vec2_definition  # noqa: E402
 from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
 from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
@@ -1326,6 +1326,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "mobilevit":
         return mobilevit_definition(getattr(config, "architectures", None))
 
+    if model_type == "unispeech-sat":
+        return unispeech_sat_definition(getattr(config, "architectures", None))
     if model_type == "dpt":
         return dpt_definition(getattr(config, "architectures", None))
     if model_type == "data2vec-vision":
@@ -1339,6 +1341,8 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "marian":
         return marian_definition(getattr(config, "architectures", None))
 
+    if model_type == "wavlm":
+        return wavlm_definition(getattr(config, "architectures", None))
     if model_type == "whisper":
         return whisper_definition(getattr(config, "architectures", None))
 

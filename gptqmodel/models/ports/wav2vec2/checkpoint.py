@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Translate released acoustic CTC checkpoint keys."""
+"""Translate released waveform and speaker checkpoint keys."""
 
 
 _OWNERS = {
@@ -20,6 +20,8 @@ _OWNERS = {
 
 
 def checkpoint_key(name):
+    if name in {"feature_extractor.weight", "feature_extractor.bias"}:
+        return "embedding_projection." + name.rsplit(".", 1)[1]
     prefix = name.partition(".")[0]
     if name == f"{prefix}.masked_spec_embed":
         return f"{prefix}.mask_embedding.weight"
