@@ -97,7 +97,7 @@ def test_packed_matmul_forward_backward_and_tiles(monkeypatch, bits):
     from gptqmodel.nn_modules.triton_utils import dequant as backend
 
     def unexpected(*args, **kwargs):
-        pytest.fail("eligible packed product reached Triton")
+        pytest.fail("eligible forward product reached Triton")
 
     mask = (1 << bits) - 1
     codes = torch.randint(mask + 1, (128, 320), device="cuda")
@@ -109,9 +109,17 @@ def test_packed_matmul_forward_backward_and_tiles(monkeypatch, bits):
     args = weight, scales, packed, groups, bits, 32, mask
     dense = (codes - zeros[groups]) * scales[groups]
     x = torch.ones(3, 128, device="cuda", requires_grad=True)
+    original = backend.dequant
+    monkeypatch.setattr(backend, "dequant", unexpected)
     y = backend.QuantLinearFunction.apply(x, *args)
     torch.testing.assert_close(y, x @ dense, rtol=0, atol=0)
+    # Backward runs on an autograd worker and keeps the Triton decoder.
+    from unittest.mock import Mock
+
+    fallback = Mock(wraps=original)
+    monkeypatch.setattr(backend, "dequant", fallback)
     y.sum().backward()
+    fallback.assert_called_once()
     torch.testing.assert_close(x.grad, torch.ones_like(y) @ dense.t(), rtol=0, atol=0)
     monkeypatch.setattr(backend, "dequant", unexpected)
     with torch.no_grad():
