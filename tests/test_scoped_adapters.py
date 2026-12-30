@@ -13,6 +13,7 @@ from gptqmodel.adapter.adapter import Lora
 from gptqmodel.adapter.manager import AdapterManager
 from gptqmodel.models.base import BaseQModel
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
 
 def _linear(width=32, *, bias=False):
@@ -20,6 +21,17 @@ def _linear(width=32, *, bias=False):
     module.scales.fill_(1)
     module.qweight.zero_()
     module.qzeros.zero_()
+    return module.eval()
+
+
+def _awq_linear(width=32, *, bias=False):
+    module = AwqTorchLinear(bits=4, group_size=32, desc_act=False, sym=False,
+                            in_features=32, out_features=width, bias=bias,
+                            dtype=torch.float16, register_buffers=True)
+    module.scales.fill_(0.125)
+    module.qweight.fill_(0x22222222)
+    module.qzeros.fill_(0x11111111)
+    module.post_init()
     return module.eval()
 
 
@@ -101,8 +113,9 @@ def test_generate_scopes_loaded_peft_without_double_scaling(tmp_path):
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"))])
-def test_segmented_projection_matches_independent_requests_and_restores_scope(device):
-    model = torch.nn.Sequential(_linear()).to(device)
+@pytest.mark.parametrize("linear", [_linear, _awq_linear])
+def test_segmented_projection_matches_independent_requests_and_restores_scope(device, linear):
+    model = torch.nn.Sequential(linear()).to(device)
     manager = AdapterManager(model)
     for name, value in (("left", 1), ("right", -2)):
         manager.register(name, {"0": _lora(value)}, dtype=torch.float32)
@@ -317,9 +330,10 @@ def test_weighted_worker_pins_each_registration(device):
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"))])
+@pytest.mark.parametrize("linear", [_linear, _awq_linear])
 @pytest.mark.parametrize("family", ["gemma", "llama", "mistral", "qwen2", "qwen3"])
 @torch.no_grad()
-def test_mixed_lora_single_forward_and_independent_radix_roots(device, family):
+def test_mixed_lora_single_forward_and_independent_radix_roots(device, family, linear):
     from types import SimpleNamespace
 
     from gptqmodel.models.ports.native.gemma.modeling_gemma import GemmaConfig, GemmaForCausalLM
@@ -342,10 +356,10 @@ def test_mixed_lora_single_forward_and_independent_radix_roots(device, family):
     model = model_cls(config).eval()
     block = model.model.layers[0]
     # GQA has fewer KV channels, and Qwen2 also has a projection bias.
-    block.self_attn.v = _linear(16, bias=block.self_attn.v.bias is not None)
+    block.self_attn.v = linear(16, bias=block.self_attn.v.bias is not None)
     if block.self_attn.v.bias is not None:
         block.self_attn.v.bias.copy_(torch.linspace(-0.2, 0.2, 16))
-    block.mlp.down = _linear()
+    block.mlp.down = linear()
     model.to(device)
     manager = AdapterManager(model)
     wrapper = SimpleNamespace(model=model, forward=model, adapters=manager, kv_quant=None)
@@ -401,3 +415,18 @@ def test_mixed_adapter_opt_in_unverified_model_falls_back_to_registration_groups
     stats = engine.cache_stats()
     assert stats.text_forwards == len(calls)
     assert stats.mixed_adapter_forwards == stats.mixed_adapter_rows == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a GPU"))])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_awq_segmented_bias_rounds_before_lora(device, dtype):
+    layer = _awq_linear(bias=True).to(device)
+    # A base of four plus half an ULP rounds to four before the update.
+    layer.bias = torch.full((32,), 2 * torch.finfo(dtype).eps, device=device, dtype=torch.float32)
+    manager = AdapterManager(torch.nn.Sequential(layer))
+    manager.register("cancel", {"0": _lora(-0.125)}, dtype=dtype)
+    x = torch.ones(3, 32, dtype=dtype, device=device)
+    result = manager.project_segments("0", x, [(None, 1), ("cancel", 1), ({"cancel": 0.5}, 1)])
+    expected = x.new_tensor([4, 0, 2])[:, None].expand_as(x)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)

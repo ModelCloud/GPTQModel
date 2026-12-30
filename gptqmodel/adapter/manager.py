@@ -232,6 +232,7 @@ class AdapterManager:
         else:
             return frozenset()
         from ..nn_modules.qlinear.torch import TorchLinear
+        from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 
         if type(model) is not head or type(model.model) is not decoder:
             return frozenset()
@@ -249,7 +250,7 @@ class AdapterManager:
                     continue
                 for name in names:
                     target = getattr(owner, name, None)
-                    if type(target) is TorchLinear and not target.training and "forward" not in vars(target):
+                    if type(target) in (TorchLinear, AwqTorchLinear) and not target.training and "forward" not in vars(target):
                         allowed.add(target)
         # Shared projections may have an additional caller that reorders the rows.
         seen = set()
@@ -286,10 +287,12 @@ class AdapterManager:
     def project_segments(self, path: str, x: torch.Tensor, segments: Sequence[tuple[str | Mapping[str, float] | None, int]]):
         """Run one eager Torch projection on contiguous request rows with a shared base GEMM."""
         from ..nn_modules.qlinear.torch import TorchLinear
+        from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 
         module = self._model.get_submodule(path)
-        if type(module) is not TorchLinear or module.training or vars(module).get("_adapter_binding") is not self._binding:
-            raise ValueError("Segmented inference requires a registered TorchLinear in eval mode")
+        if (type(module) not in (TorchLinear, AwqTorchLinear) or module.training
+                or vars(module).get("_adapter_binding") is not self._binding):
+            raise ValueError("Segmented inference requires a registered TorchLinear or AwqTorchLinear in eval mode")
         if x.ndim != 2 or x.shape[1] != module.in_features:
             raise ValueError("Expected flattened [rows, in_features] activations")
         runs = []

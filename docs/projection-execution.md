@@ -66,7 +66,7 @@ requests by captured registration and keeps prefix pages separate. Unloading
 and registering the same name creates a new cache identity. Requests using
 different adapters normally execute in separate batches. On a resident
 native dense Gemma, Llama, Mistral, Qwen2 or Qwen3 decoder, `model.continuous_dispatch(group_adapters=True)` can
-share single-token forwards across eligible TorchLinear attention and MLP
+share single-token forwards across eligible Torch GPTQ and AWQ attention and MLP
 targets. The same option works with `model.continuous_batcher`. Ineligible
 requests keep separate execution.
 
@@ -79,9 +79,12 @@ for coefficient validation and cache identity.
 For a scheduler that already owns contiguous token rows, call
 `model.adapters.project_segments(path, x, [("finance", 3), (None, 1)])`
 before unloading the adapter. This lower-level inference helper accepts a
-registered TorchLinear in eval mode and a matrix with four rows in this example.
+registered TorchLinear or AwqTorchLinear in eval mode and a matrix with four rows in this example.
 It submits one base batch and applies updates to consecutive row slices. It
 coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
+AWQ rounds the biased base to the activation dtype before applying row updates.
+Torch GPTQ retains its wide base through adapter addition. Both return the
+activation dtype. Native and fused backend subclasses remain ineligible.
 
 ## Execution changes
 
@@ -190,7 +193,7 @@ These GB10 measurements do not exercise the SM89 or gfx1201 prefill kernels.
 ## Mixed adapter benchmark
 
 Run `python -m tests.benchmark_adapter_cohorts /path/to/checkpoint` with the
-same Llama checkpoint or a local dense Gemma, Mistral, Qwen2 or Qwen3 Torch GPTQ checkpoint.
+same Llama checkpoint or a local dense Gemma, Mistral, Qwen2 or Qwen3 Torch GPTQ or AWQ checkpoint.
 The benchmark reads `text_forwards`, `mixed_adapter_forwards` and
 `mixed_adapter_rows` from `dispatch.cache_stats()`. It checks that all
 four rows participate in every grouped step. The benchmark registers rank-eight and rank-16 updates
