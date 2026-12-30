@@ -92,11 +92,39 @@ def load_for_mixllm(model_path):
 
 | Runtime contract | MixLLM Torch |
 | --- | --- |
-| Operation | Decode W4 and W8 weight tiles in FP64, cast weights and activations to FP32, multiply, scatter output rows, add canonical bias in FP32, and cast to the input dtype. |
+| Operation | Decode W4 and W8 weight tiles, multiply in FP32, scatter output rows, add canonical bias in FP32, and cast to the input dtype. Forward decodes directly to FP32; other requested dtypes decode in FP64 and cast. |
 | Dispatch | `METHOD.MIXLLM` with `FORMAT.MIXLLM` selects `BACKEND.MIXLLM_TORCH` under AUTO or by explicit backend. CPU, CUDA and ROCm support FP16, BF16 and FP32 inputs. |
-| Shapes | All batch row counts use the same path for decode and prefill. The input width is a positive multiple of 128. The output width has unit alignment. Empty batches bypass decode. |
+| Shapes | Decode batches of at most 16 rows use one FP32 staging pass; larger prefill batches chunk activation and partial-output planes at 16M FP32 elements. The input width is a positive multiple of 128. The output width has unit alignment. Empty batches bypass decode. |
 | Layout | The row partitions above are used directly. Reshape accepts strided activations and the result follows the input batch dimensions. |
 | Numerics | Each decoded weight is an integer times an FP16 scale, which is exactly representable in FP32. Compare forward with a dense FP64 reference rounded to the input dtype within floating-point GEMM tolerance. |
 | Determinism | Row ties follow module and original row order. Each output row belongs to one partition and receives a single GEMM result. |
-| Resources | Eager inference with at most one output-row tile of decoded weights at a time. The tile targets `2**20` values with a minimum of one row. |
+| Resources | Eager inference decodes at most one output-row tile of `2**20` values at a time. Prefill keeps one 16M-element FP32 activation chunk and writes the activation-dtype output directly. Quantization processes 3M-element FP64 row chunks and calibration scoring processes 1M-element FP64 row chunks. |
 | Execution | Eager Torch on the current stream with packed state local to the layer's device. The first forward locks the input dtype. Autograd and graph capture are disabled for this path. |
+
+## Memory and scratch
+
+Quantization processes source rows in 3M-element FP64 chunks and writes the
+packed code, scale, zero and replay planes directly, so no full-layer FP64
+weight, decoded-row or selected-grid plane is materialized. The 4-bit clipping
+search reuses one FP64 trial plane per candidate ratio. `low_bit_delta` and
+`collect_mixllm_scores` likewise keep the full FP64 delta on the host and
+process row chunks of at most 3M elements and 1M elements respectively; the
+collector never materializes a full `[out_features, in_features]` weight
+gradient, delta copy or elementwise product.
+
+`MixLLMLinear.forward` keeps the original single-cast FP32 staging for decode
+batches of at most 16 rows. Larger prefill batches cast one activation chunk
+of at most 16M FP32 elements (64 MiB), decode weight tiles of at most `2**20`
+values, add the canonical FP32 bias gathered by original output-row index, and
+write the activation-dtype output directly. No dense weight, decoded tile or
+FP32 output plane survives the call, and no dense cache or environment switch
+is added. Quantized payloads and salience scores are bitwise identical to the
+full-plane path; large prefill chunks match the single-chunk and FP64-oracle
+results within floating GEMM tolerance.
+
+See [Kernel scratch lifecycle](kernel-scratch-lifecycle.md#mixllm-quantization-and-inference-scratch)
+for the old/new flow diagrams and measured impact.
+
+Scratch and parity coverage is in `tests/test_mixllm_memory.py`;
+`scripts/bench_mixllm_memory.py` measures quantization and forward peaks and
+latency against a baseline checkout.

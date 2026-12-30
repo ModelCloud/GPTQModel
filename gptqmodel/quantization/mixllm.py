@@ -18,9 +18,13 @@ from .mixllm_codec import HIGH_BITS, LAYOUT_ID, LOW_BITS, group_count
 
 
 _CLIP_RATIOS: Tuple[float, ...] = tuple(step / 100.0 for step in range(80, 101, 2))
-_FP16_MIN = 2.0 ** -24
+_FP16_MIN = 2.0**-24
 _FP16_MAX = 65504.0
-_ROW_CHUNK_ELEMENTS = 4 << 20
+_ROW_CHUNK_ELEMENTS = 3 << 20
+
+
+def _chunk_rows(columns: int) -> int:
+    return max(1, _ROW_CHUNK_ELEMENTS // max(1, columns))
 
 
 @dataclass
@@ -55,9 +59,7 @@ class MixLLMQuantResult:
 def _finite_positive_scale(scale: torch.Tensor) -> torch.Tensor:
     stored = scale.to(torch.float16)
     if not bool(torch.isfinite(stored).all()) or not bool((stored > 0).all()):
-        raise ValueError(
-            "MixLLM cannot store a finite positive FP16 scale for this weight group."
-        )
+        raise ValueError("MixLLM cannot store a finite positive FP16 scale for this weight group.")
     return stored
 
 
@@ -110,23 +112,20 @@ def quantize_w4_rows(
             torch.empty((0, groups), dtype=torch.uint8, device=weight.device),
             torch.empty((0, columns), dtype=torch.float64, device=weight.device),
         )
-    chunk_rows = max(1, _ROW_CHUNK_ELEMENTS // (groups * group_size))
-    codes, scales, zeros, decoded = [], [], [], []
+    chunk_rows = _chunk_rows(columns)
+    codes = torch.empty((rows, columns), dtype=torch.uint8, device=weight.device)
+    scales = torch.empty((rows, groups), dtype=torch.float16, device=weight.device)
+    zeros = torch.empty((rows, groups), dtype=torch.uint8, device=weight.device)
+    decoded = torch.empty((rows, columns), dtype=torch.float64, device=weight.device)
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
-        c, s, z, d = _quantize_w4_chunk(
-            weight[start:stop], group_size=group_size, clip_ratios=clip_ratios
-        )
-        codes.append(c)
-        scales.append(s)
-        zeros.append(z)
-        decoded.append(d)
-    return (
-        torch.cat(codes, dim=0),
-        torch.cat(scales, dim=0),
-        torch.cat(zeros, dim=0),
-        torch.cat(decoded, dim=0),
-    )
+        c, s, z, d = _quantize_w4_chunk(weight[start:stop], group_size=group_size, clip_ratios=clip_ratios)
+        codes[start:stop].copy_(c)
+        scales[start:stop].copy_(s)
+        zeros[start:stop].copy_(z)
+        decoded[start:stop].copy_(d)
+        del c, s, z, d
+    return codes, scales, zeros, decoded
 
 
 def _quantize_w4_chunk(
@@ -141,16 +140,23 @@ def _quantize_w4_chunk(
     min_val = grouped.amin(dim=-1)
     max_val = grouped.amax(dim=-1)
     best_mse = torch.full((rows, groups), float("inf"), dtype=torch.float64, device=weight.device)
-    best_ratio = torch.full((rows, groups), 1.0, dtype=torch.float64, device=weight.device)
     best_scale = None
     best_zero = None
     for ratio in clip_ratios:
         lo = min_val * ratio
         hi = max_val * ratio
         scale, zero = _w4_grid(lo, hi)
-        codes = ((grouped / scale.to(torch.float64).unsqueeze(-1)).round() + zero.unsqueeze(-1)).clamp(0.0, 15.0)
-        decoded = (codes - zero.unsqueeze(-1)) * scale.to(torch.float64).unsqueeze(-1)
-        mse = (decoded - grouped).square().mean(dim=-1)
+        scale64 = scale.to(torch.float64).unsqueeze(-1)
+        zero64 = zero.unsqueeze(-1)
+        trial = grouped / scale64
+        trial.round_()
+        trial.add_(zero64)
+        trial.clamp_(0.0, 15.0)
+        trial.sub_(zero64)
+        trial.mul_(scale64)
+        trial.sub_(grouped)
+        trial.square_()
+        mse = trial.mean(dim=-1)
         better = mse < best_mse
         if best_scale is None:
             best_scale = scale.clone()
@@ -158,16 +164,27 @@ def _quantize_w4_chunk(
         best_scale = torch.where(better, scale, best_scale)
         best_zero = torch.where(better, zero, best_zero)
         best_mse = torch.where(better, mse, best_mse)
-        best_ratio = torch.where(better, torch.full_like(best_ratio, ratio), best_ratio)
     # Fallback to unclipped (ratio=1) if it beats the clipped selection.
     scale_base, zero_base = _w4_grid(min_val, max_val)
-    codes_base = ((grouped / scale_base.to(torch.float64).unsqueeze(-1)).round() + zero_base.unsqueeze(-1)).clamp(0.0, 15.0)
-    decoded_base = (codes_base - zero_base.unsqueeze(-1)) * scale_base.to(torch.float64).unsqueeze(-1)
-    mse_base = (decoded_base - grouped).square().mean(dim=-1)
+    scale_base64 = scale_base.to(torch.float64).unsqueeze(-1)
+    zero_base64 = zero_base.unsqueeze(-1)
+    trial_base = grouped / scale_base64
+    trial_base.round_()
+    trial_base.add_(zero_base64)
+    trial_base.clamp_(0.0, 15.0)
+    trial_base.sub_(zero_base64)
+    trial_base.mul_(scale_base64)
+    trial_base.sub_(grouped)
+    trial_base.square_()
+    mse_base = trial_base.mean(dim=-1)
     use_base = mse_base <= best_mse
     scale = torch.where(use_base, scale_base, best_scale)
     zero = torch.where(use_base, zero_base, best_zero)
-    codes = ((grouped / scale.to(torch.float64).unsqueeze(-1)).round() + zero.unsqueeze(-1)).clamp(0.0, 15.0).to(torch.uint8)
+    codes = (
+        ((grouped / scale.to(torch.float64).unsqueeze(-1)).round() + zero.unsqueeze(-1))
+        .clamp(0.0, 15.0)
+        .to(torch.uint8)
+    )
     decoded = (codes.to(torch.float64) - zero.unsqueeze(-1)) * scale.to(torch.float64).unsqueeze(-1)
     return (
         codes.view(rows, columns),
@@ -194,19 +211,18 @@ def quantize_w8_rows(
             torch.empty((0, groups), dtype=torch.float16, device=weight.device),
             torch.empty((0, columns), dtype=torch.float64, device=weight.device),
         )
-    chunk_rows = max(1, _ROW_CHUNK_ELEMENTS // (groups * group_size))
-    codes, scales, decoded = [], [], []
+    chunk_rows = _chunk_rows(columns)
+    codes = torch.empty((rows, columns), dtype=torch.int8, device=weight.device)
+    scales = torch.empty((rows, groups), dtype=torch.float16, device=weight.device)
+    decoded = torch.empty((rows, columns), dtype=torch.float64, device=weight.device)
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
         c, s, d = _quantize_w8_chunk(weight[start:stop], group_size=group_size)
-        codes.append(c)
-        scales.append(s)
-        decoded.append(d)
-    return (
-        torch.cat(codes, dim=0),
-        torch.cat(scales, dim=0),
-        torch.cat(decoded, dim=0),
-    )
+        codes[start:stop].copy_(c)
+        scales[start:stop].copy_(s)
+        decoded[start:stop].copy_(d)
+        del c, s, d
+    return codes, scales, decoded
 
 
 def _quantize_w8_chunk(
@@ -234,13 +250,21 @@ def low_bit_delta(
     if bits != LOW_BITS:
         raise ValueError(f"MixLLM low_bit_delta requires {LOW_BITS}-bit rows, got {bits}.")
     rows, columns = weight.shape
-    grouped = weight.to(torch.float64).view(rows, group_count(columns, group_size), group_size)
-    min_val = grouped.amin(dim=-1)
-    max_val = grouped.amax(dim=-1)
-    scale, zero = _w4_grid(min_val, max_val)
-    codes = ((grouped / scale.to(torch.float64).unsqueeze(-1)).round() + zero.unsqueeze(-1)).clamp(0.0, 15.0)
-    decoded = (codes - zero.unsqueeze(-1)) * scale.to(torch.float64).unsqueeze(-1)
-    return (decoded - grouped).view(rows, columns)
+    groups = group_count(columns, group_size)
+    out = torch.empty((rows, columns), dtype=torch.float64, device=weight.device)
+    chunk_rows = _chunk_rows(columns)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        grouped = weight[start:stop].to(torch.float64).view(stop - start, groups, group_size)
+        min_val = grouped.amin(dim=-1)
+        max_val = grouped.amax(dim=-1)
+        scale, zero = _w4_grid(min_val, max_val)
+        codes = ((grouped / scale.to(torch.float64).unsqueeze(-1)).round() + zero.unsqueeze(-1)).clamp(0.0, 15.0)
+        decoded = (codes - zero.unsqueeze(-1)) * scale.to(torch.float64).unsqueeze(-1)
+        decoded.sub_(grouped)
+        out[start:stop].copy_(decoded.view(stop - start, columns))
+        del grouped, min_val, max_val, scale, zero, codes, decoded
+    return out
 
 
 class MixLLM:
@@ -289,44 +313,53 @@ class MixLLM:
     def quantize(self):
         if self.weight is None:
             raise RuntimeError("MixLLM task was already freed.")
-        weight = self.weight.to(torch.float64)
-        if not bool(torch.isfinite(weight).all()):
-            raise ValueError(f"MixLLM requires finite weights at `{self.module_name}`.")
+        source = self.weight
         high_set = set(self.high_rows)
         low_set = [row for row in range(self.out_features) if row not in high_set]
-        low_indices = torch.tensor(low_set, dtype=torch.int32, device=weight.device)
-        high_indices = torch.tensor(self.high_rows, dtype=torch.int32, device=weight.device)
+        device = source.device
+        groups = group_count(self.in_features, self.group_size)
+        low_indices = torch.tensor(low_set, dtype=torch.int32, device=device)
+        high_indices = torch.tensor(self.high_rows, dtype=torch.int32, device=device)
+        ratios = _CLIP_RATIOS if bool(getattr(self.qcfg, "use_clip", True)) else (1.0,)
+        chunk_rows = _chunk_rows(self.in_features)
+        low_codes = torch.empty((len(low_set), self.in_features), dtype=torch.uint8, device=device)
+        low_scales = torch.empty((len(low_set), groups), dtype=torch.float16, device=device)
+        low_zeros = torch.empty((len(low_set), groups), dtype=torch.uint8, device=device)
+        high_codes = torch.empty((len(self.high_rows), self.in_features), dtype=torch.int8, device=device)
+        high_scales = torch.empty((len(self.high_rows), groups), dtype=torch.float16, device=device)
+        quantized = torch.empty_like(source)
+
+        def fill_rows(indices, *, high):
+            count = int(indices.numel())
+            for start in range(0, count, chunk_rows):
+                stop = min(start + chunk_rows, count)
+                index_chunk = indices[start:stop].to(torch.long)
+                source_chunk = source.index_select(0, index_chunk)
+                if not bool(torch.isfinite(source_chunk).all()):
+                    raise ValueError(f"MixLLM requires finite weights at `{self.module_name}`.")
+                chunk = source_chunk.to(torch.float64)
+                del source_chunk
+                if high:
+                    codes, scales, decoded = _quantize_w8_chunk(chunk, group_size=self.group_size)
+                    high_scales[start:stop].copy_(scales)
+                    high_codes[start:stop].copy_(codes)
+                else:
+                    codes, scales, zeros, decoded = _quantize_w4_chunk(
+                        chunk, group_size=self.group_size, clip_ratios=ratios
+                    )
+                    low_scales[start:stop].copy_(scales)
+                    low_zeros[start:stop].copy_(zeros)
+                    low_codes[start:stop].copy_(codes)
+                replay_chunk = decoded.to(dtype=source.dtype)
+                if not bool(torch.isfinite(replay_chunk).all()):
+                    raise ValueError(f"MixLLM replay weight at `{self.module_name}` exceeds {source.dtype} range.")
+                quantized.index_copy_(0, index_chunk, replay_chunk)
+                del chunk, codes, scales, decoded, replay_chunk
+
         if low_indices.numel():
-            ratios = _CLIP_RATIOS if bool(getattr(self.qcfg, "use_clip", True)) else (1.0,)
-            low_codes, low_scales, low_zeros, low_decoded = quantize_w4_rows(
-                weight.index_select(0, low_indices.to(torch.long)),
-                group_size=self.group_size,
-                clip_ratios=ratios,
-            )
-        else:
-            groups = group_count(self.in_features, self.group_size)
-            low_codes = torch.empty((0, self.in_features), dtype=torch.uint8, device=weight.device)
-            low_scales = torch.empty((0, groups), dtype=torch.float16, device=weight.device)
-            low_zeros = torch.empty((0, groups), dtype=torch.uint8, device=weight.device)
-            low_decoded = torch.empty((0, self.in_features), dtype=torch.float64, device=weight.device)
+            fill_rows(low_indices, high=False)
         if high_indices.numel():
-            high_codes, high_scales, high_decoded = quantize_w8_rows(
-                weight.index_select(0, high_indices.to(torch.long)),
-                group_size=self.group_size,
-            )
-        else:
-            groups = group_count(self.in_features, self.group_size)
-            high_codes = torch.empty((0, self.in_features), dtype=torch.int8, device=weight.device)
-            high_scales = torch.empty((0, groups), dtype=torch.float16, device=weight.device)
-            high_decoded = torch.empty((0, self.in_features), dtype=torch.float64, device=weight.device)
-        decoded = torch.empty_like(weight)
-        if low_indices.numel():
-            decoded.index_copy_(0, low_indices.to(torch.long), low_decoded)
-        if high_indices.numel():
-            decoded.index_copy_(0, high_indices.to(torch.long), high_decoded)
-        quantized = decoded.to(dtype=self.weight.dtype)
-        if not bool(torch.isfinite(quantized).all()):
-            raise ValueError(f"MixLLM replay weight at `{self.module_name}` exceeds {self.weight.dtype} range.")
+            fill_rows(high_indices, high=True)
         result = MixLLMQuantResult(
             w4_codes=low_codes.cpu(),
             w4_scales=low_scales.cpu(),

@@ -30,13 +30,9 @@ def _validate_int(value, name: str) -> int:
 def group_count(in_features: int, group_size: int = 128) -> int:
     in_features = _validate_int(in_features, "in_features")
     if group_size not in SUPPORTED_GROUP_SIZES:
-        raise ValueError(
-            f"MixLLM group_size must be one of {SUPPORTED_GROUP_SIZES}, got {group_size!r}."
-        )
+        raise ValueError(f"MixLLM group_size must be one of {SUPPORTED_GROUP_SIZES}, got {group_size!r}.")
     if in_features % group_size != 0:
-        raise ValueError(
-            f"MixLLM in_features ({in_features}) must be divisible by group_size ({group_size})."
-        )
+        raise ValueError(f"MixLLM in_features ({in_features}) must be divisible by group_size ({group_size}).")
     return in_features // group_size
 
 
@@ -62,9 +58,7 @@ def packed_bytes(
     low_rows = int(low_rows)
     high_rows = int(high_rows)
     if low_rows < 0 or high_rows < 0 or low_rows + high_rows != out_features:
-        raise ValueError(
-            "MixLLM low_rows + high_rows must equal out_features and be non-negative."
-        )
+        raise ValueError("MixLLM low_rows + high_rows must equal out_features and be non-negative.")
     low = low_rows * (packed_w4_bytes(in_features) + groups * (2 + 1) + 4)
     high = high_rows * (in_features + groups * 2 + 4)
     return low + high
@@ -118,32 +112,45 @@ def unpack_w4_codes(packed: torch.Tensor, rows: int, columns: int) -> torch.Tens
     if packed.dtype != torch.uint8:
         raise ValueError(f"MixLLM packed W4 codes must be uint8, got {packed.dtype}.")
     if columns % 2 or packed.shape != (rows, columns // 2):
-        raise ValueError(
-            f"MixLLM packed W4 codes must have shape {(rows, columns // 2)}, "
-            f"got {tuple(packed.shape)}."
-        )
-    values = packed.to(torch.int64)
+        raise ValueError(f"MixLLM packed W4 codes must have shape {(rows, columns // 2)}, got {tuple(packed.shape)}.")
     out = torch.empty((rows, columns), dtype=torch.uint8, device=packed.device)
-    out[:, 0::2] = (values & 0x0F).to(torch.uint8)
-    out[:, 1::2] = ((values >> 4) & 0x0F).to(torch.uint8)
+    out[:, 0::2] = packed & 0x0F
+    out[:, 1::2] = (packed >> 4) & 0x0F
     return out
 
 
-def decode_w4_codes(codes: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor, group_size: int = 128) -> torch.Tensor:
-    """Decode packed 4-bit codes in FP64 using stored FP16 scales/uint8 zeros."""
+def decode_w4_codes(
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_size: int = 128,
+    *,
+    dtype: torch.dtype = torch.float64,
+) -> torch.Tensor:
+    """Decode 4-bit codes using stored FP16 scales/uint8 zeros."""
 
+    if dtype not in (torch.float32, torch.float64):
+        raise ValueError(f"MixLLM decode dtype must be float32 or float64, got {dtype}.")
     rows, columns = codes.shape
     groups = columns // group_size
-    values = codes.to(torch.float64).view(rows, groups, group_size)
-    decoded = (values - zeros.to(torch.float64).unsqueeze(-1)) * scales.to(torch.float64).unsqueeze(-1)
+    values = codes.to(dtype).view(rows, groups, group_size)
+    decoded = (values - zeros.to(dtype).unsqueeze(-1)) * scales.to(dtype).unsqueeze(-1)
     return decoded.view(rows, columns)
 
 
-def decode_w8_codes(codes: torch.Tensor, scales: torch.Tensor, group_size: int = 128) -> torch.Tensor:
+def decode_w8_codes(
+    codes: torch.Tensor,
+    scales: torch.Tensor,
+    group_size: int = 128,
+    *,
+    dtype: torch.dtype = torch.float64,
+) -> torch.Tensor:
+    if dtype not in (torch.float32, torch.float64):
+        raise ValueError(f"MixLLM decode dtype must be float32 or float64, got {dtype}.")
     rows, columns = codes.shape
     groups = columns // group_size
-    values = codes.to(torch.float64).view(rows, groups, group_size)
-    decoded = values * scales.to(torch.float64).unsqueeze(-1)
+    values = codes.to(dtype).view(rows, groups, group_size)
+    decoded = values * scales.to(dtype).unsqueeze(-1)
     return decoded.view(rows, columns)
 
 

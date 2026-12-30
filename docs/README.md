@@ -308,6 +308,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch)
 - [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch)
+- [MixLLM quantization and inference scratch](kernel-scratch-lifecycle.md#mixllm-quantization-and-inference-scratch)
 - [EXL3 prefill row tiles and reconstruct release](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release)
 - [EXL3 guarded prefill row tiles](kernel-scratch-lifecycle.md#exl3-guarded-prefill-row-tiles)
 - [EXL3 grouped routed-expert prefill chunks](kernel-scratch-lifecycle.md#exl3-grouped-routed-expert-prefill-chunks)
