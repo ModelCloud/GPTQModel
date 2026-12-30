@@ -191,10 +191,24 @@ def verify_tp_plan(expected_keys: list[str], tp_plan: dict[str, str] | None):
         logger.warning(f"The following layers were not sharded: {', '.join(unsharded_layers)}")
 
 
+def _kv_heads_are_sharded(tp_plan: dict[str, str]) -> bool:
+    """Split KV heads only when both projections remain local to the rank."""
+    for key, style in tp_plan.items():
+        parent, _, projection = key.rpartition(".")
+        if style != "colwise" or parent.rpartition(".")[-1] not in {"self_attn", "attn", "global_attn", "mixer"}:
+            continue
+        if projection in {"fused_qkv", "qkv_proj", "query_key_value"}:
+            return True
+        if projection in {"k", "k_proj"}:
+            value = "v" if projection == "k" else "v_proj"
+            if tp_plan.get(f"{parent}.{value}") == "colwise":
+                return True
+    return False
+
+
 def get_kv_heads_per_rank(tp_plan: dict[str, str], kv_heads: int | list[int], tp_size: int) -> int | list[int] | None:
     """Return the KV heads each rank holds under ``tp_plan``, or ``None`` if not evenly shardable."""
-    key_projections = ("k", "fused_qkv", "k_proj", "qkv_proj", "query_key_value")
-    if not any(key.rsplit(".", 1)[-1] in key_projections and style == "colwise" for key, style in tp_plan.items()):
+    if not _kv_heads_are_sharded(tp_plan):
         return kv_heads
     layer_heads = [kv_heads] if isinstance(kv_heads, int) else kv_heads
     if any(heads % tp_size for heads in layer_heads):
