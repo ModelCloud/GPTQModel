@@ -29,6 +29,7 @@ def _options():
         "text_config": dict(**shared, vocab_size=8, max_position_embeddings=16),
         "image_config": dict(**shared, image_size=48, patch_size=16),
         "projection_dim": 16,
+        "multimodal_config": dict(**shared),
     }
 
 
@@ -38,11 +39,11 @@ def test_flava_released_plan():
         model = FlavaModel(config)
     plan = ModulePlan.from_tree(FlavaQModel.module_tree)
     state = model.state_dict()
-    assert len(state) == 402
-    # Translated release header, restricted to paired scoring weights.
+    assert len(state) == 507
+    # Translated release header, including dense fusion weights.
     shapes = {k: list(v.shape) for k, v in state.items()}
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
-    assert digest == "2b9547a6c29164a9a87ee319584dc9fda17e554a995ac5358d072b58d4731acc"
+    assert digest == "9e2619a3997879e235735a424442ee4f47b51f035e406eb9dc2a1da1474499cd"
     for layer in model.image_model.encoder.layers:
         owners = {name.rpartition(".")[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
@@ -98,12 +99,21 @@ def test_flava_packed_reload(tmp_path, recipe):
         torch.testing.assert_close(logits.T, result.logits_per_text)
         torch.testing.assert_close(logits, working.model(**inputs).logits_per_image, atol=0, rtol=0)
         torch.testing.assert_close(result.text_embeds, dense(**inputs).text_embeds)
+        inputs["pixel_values"] = pixels.bfloat16().expand(2, -1, -1, -1)
+        reloaded = packed.model(**inputs, use_multimodal_encoder=True)
+        live = working.model(**inputs, use_multimodal_encoder=True)
+        assert reloaded.multimodal_embeddings.shape == (2, 15, 32)
+        assert reloaded.multimodal_embeddings.isfinite().all()
+        torch.testing.assert_close(reloaded.multimodal_embeddings, live.multimodal_embeddings, atol=0, rtol=0)
+        torch.testing.assert_close(
+            reloaded.multimodal_output.pooler_output, live.multimodal_output.pooler_output, atol=0, rtol=0,
+        )
 
 
 def test_flava_bidirectional_reference():
     oracle = pytest.importorskip("transformers")
     options = _options()
-    options["multimodal_config"] = options["image_config"].copy()
+    options["multimodal_config"]["use_cls_token"] = True
     reference = oracle.FlavaModel(oracle.FlavaConfig(**options)).eval()
     native = FlavaModel(FlavaConfig(**_options())).eval()
     mapped = {checkpoint_key(k): v for k, v in reference.state_dict().items()}
@@ -117,6 +127,35 @@ def test_flava_bidirectional_reference():
         result = native(pixel_values=pixels, input_ids=ids, attention_mask=mask)
         torch.testing.assert_close(result.image_embeds, torch.nn.functional.normalize(reference.image_projection(image)))
         torch.testing.assert_close(result.text_embeds, torch.nn.functional.normalize(reference.text_projection(text)))
+        pixels = torch.cat((pixels, pixels.flip(-1)))
+        paired = {"pixel_values": pixels, "input_ids": ids, "attention_mask": mask}
+        expected = reference(**paired)
+        fused = native(**paired, use_multimodal_encoder=True)
+        torch.testing.assert_close(fused.multimodal_embeddings, expected.multimodal_embeddings)
+        torch.testing.assert_close(fused.multimodal_output.pooler_output, expected.multimodal_output.pooler_output)
+        torch.testing.assert_close(fused.logits_per_image, native(**paired).logits_per_image)
+
+
+def test_flava_legacy_paired_export_rejects_fusion():
+    legacy = FlavaConfig.from_dict(dict(_options(), quantization_config={"bits": 4}))
+    model = FlavaModel(legacy).eval()
+    assert not any("multimodal_model" in name for name in model.state_dict())
+    with torch.inference_mode():
+        pixels = torch.randn(1, 3, 48, 48)
+        ids = torch.tensor([[2, 7, 3]])
+        assert model(pixels, ids).logits_per_image.shape == (1, 1)
+        with pytest.raises(ValueError, match="paired-only"):
+            model(pixels, ids, use_multimodal_encoder=True)
+
+
+def test_flava_fusion_requires_paired_batches():
+    model = FlavaModel(FlavaConfig(**_options())).eval()
+    pixels = torch.randn(1, 3, 48, 48)
+    ids = torch.tensor([[2, 5, 3], [2, 6, 3]])
+    with torch.inference_mode():
+        assert model(pixels, ids).logits_per_image.shape == (1, 2)
+        with pytest.raises(ValueError, match="one caption per image"):
+            model(pixels, ids, use_multimodal_encoder=True)
 
 
 def test_flava_defaults_to_eager_and_rejects_sdpa():
@@ -126,6 +165,7 @@ def test_flava_defaults_to_eager_and_rejects_sdpa():
     assert model.config._attn_implementation == "eager"
     assert model.config.image_config._attn_implementation == "eager"
     assert model.config.text_config._attn_implementation == "eager"
+    assert model.config.multimodal_config._attn_implementation == "eager"
     with pytest.raises(ValueError, match="does not support"):
         FlavaModel(FlavaConfig(**options, attn_implementation="sdpa"))
 
