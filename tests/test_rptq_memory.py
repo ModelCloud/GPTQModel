@@ -22,6 +22,7 @@ from gptqmodel.quantization.rptq_codec import (
     pack_codes,
     unpack_codes,
 )
+from tests.rptq_oracle import fp64_dynamic_activation_reference
 
 
 MIB = 1024 * 1024
@@ -140,26 +141,11 @@ def _reference_activation(values, perm, bounds, bits, dynamic, act_scales, act_z
     out = values.float()[:, perm.long()]
     if bits == 16:
         return out
+    if dynamic:
+        return fp64_dynamic_activation_reference(out, bounds, bits)
     bounds_list = bounds.tolist()
     lo = -(1 << (bits - 1))
     hi = (1 << (bits - 1)) - 1
-    if dynamic:
-        qmax = float(1 << bits)
-        midpoint = float(1 << (bits - 1))
-        for cluster in range(len(bounds_list) - 1):
-            start, stop = bounds_list[cluster], bounds_list[cluster + 1]
-            segment = out[:, start:stop]
-            low = segment.amin(dim=1, keepdim=True)
-            high = segment.amax(dim=1, keepdim=True)
-            constant = high == low
-            span_scale = (high - low) / qmax
-            offset_scale = (low + high).abs() * 0.5 / (10000.0 * 0.999)
-            safe_scale = low.abs().clamp(min=1e-4) / midpoint
-            scale = torch.where(constant, safe_scale, torch.maximum(span_scale, offset_scale)).clamp(min=1e-4, max=1e4)
-            zero = -torch.round((low + high) / (2.0 * scale))
-            codes = (torch.round(segment / scale) + zero).clamp(min=lo, max=hi)
-            out[:, start:stop] = scale * (codes - zero)
-        return out
     for cluster in range(len(bounds_list) - 1):
         start, stop = bounds_list[cluster], bounds_list[cluster + 1]
         scale = float(act_scales[cluster])
@@ -326,6 +312,8 @@ def test_linear_decode_and_forward_match_independent_oracle(device, activation_b
 
     generator = torch.Generator().manual_seed(919)
     x = torch.randn((5, columns), generator=generator).to(device)
+    if activation_dynamic:
+        x[0] *= 1e5
     fake_x = _reference_activation(x, perm, bounds, activation_bits, activation_dynamic, act_scales, act_zeros)
     expected = torch.nn.functional.linear(fake_x, expected_weight[:, perm.long()], module.bias)
     actual = module(x)

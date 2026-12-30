@@ -48,6 +48,12 @@ from .affinequant_codec import (
 )
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
+from .duquant_codec import (
+    LAYOUT_VERSION as DUQUANT_LAYOUT_VERSION,
+)
+from .duquant_codec import (
+    SUPPORTED_BITS as DUQUANT_SUPPORTED_BITS,
+)
 from .exl3_solver import (
     BestOf,
     GoldenSectionScaleSolverConfig,
@@ -67,6 +73,9 @@ from .flatquant_codec import (
 from .gptvq_codec import GPTVQ_LAYOUT_VERSION
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
+from .mixllm_codec import HIGH_BITS as MIXLLM_HIGH_BITS
+from .mixllm_codec import LAYOUT_ID as MIXLLM_LAYOUT_VERSION
+from .mixllm_codec import LOW_BITS as MIXLLM_LOW_BITS
 from .nvfp4 import _validate_half_window
 from .owq_codec import OWQ_BITS, OWQ_LAYOUT_VERSION
 from .quik_codec import (
@@ -249,6 +258,8 @@ class FORMAT(str, Enum):
     KRONQ = "kronq"
     # OWQ outlier-aware mixed precision layout (owq-v1).
     OWQ = "owq"
+    # MixLLM output-channel mixed precision (layout mixllm-v1).
+    MIXLLM = "mixllm"
     # QUIK mixed-precision body plus full-precision outlier columns (quik-v1).
     QUIK = "quik"
     # SqueezeLLM non-uniform per-row codebooks with sparse residuals
@@ -260,6 +271,8 @@ class FORMAT(str, Enum):
     AFFINEQUANT = "affinequant"
     # FlatQuant Kronecker-factored affine transform (layout flatquant-v1).
     FLATQUANT = "flatquant"
+    # DuQuant smoothing, block rotations and zigzag permutation (duquant-v1).
+    DUQUANT = "duquant"
     # RPTQ channel-cluster affine grid (layout rptq-cluster-v1).
     RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
@@ -353,6 +366,8 @@ class METHOD(str, Enum):
     KRONQ = "kronq"
     # OWQ: outlier-aware mixed precision with high-precision weak columns.
     OWQ = "owq"
+    # MixLLM: global output-channel mixed precision.
+    MIXLLM = "mixllm"
     # QUIK: symmetric low-bit body plus full-precision outlier columns.
     QUIK = "quik"
     # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
@@ -363,6 +378,8 @@ class METHOD(str, Enum):
     AFFINEQUANT = "affinequant"
     # FlatQuant: block-wise Kronecker-factored affine transform with clipping.
     FLATQUANT = "flatquant"
+    # DuQuant: smoothing, block rotations and zigzag permutation with W4A4.
+    DUQUANT = "duquant"
     # RPTQ: activation-range channel clustering with per-cluster affine grids.
     RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
@@ -485,6 +502,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.KRONQ: (2, 4),
     # OWQ stores 3/4-bit row grids plus high-precision weak columns.
     METHOD.OWQ: (3, 4),
+    # MixLLM low-bit rows are 4-bit; high rows are 8-bit.
+    METHOD.MIXLLM: (4,),
     # QUIK stores 4/8-bit symmetric row grids plus full-precision columns.
     METHOD.QUIK: (4, 8),
     # SqueezeLLM stores 3/4-bit per-row codebook indices.
@@ -495,6 +514,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.AFFINEQUANT: tuple(AFFINEQUANT_SUPPORTED_BITS),
     # FlatQuant stores 2/3/4/8-bit packed row-major group grids with FP16 scales.
     METHOD.FLATQUANT: tuple(FLATQUANT_SUPPORTED_BITS),
+    # DuQuant v1 stores 4-bit asymmetric codes and 4-bit per-token activations.
+    METHOD.DUQUANT: tuple(DUQUANT_SUPPORTED_BITS),
     # RPTQ stores packed signed codes with per-cluster FP16 scales and INT16 zeros.
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
@@ -1682,6 +1703,8 @@ def resolve_quant_format(
         return FORMAT.SINQ
     if method == METHOD.CDQUANT:
         return FORMAT.CDQUANT
+    if method == METHOD.MIXLLM:
+        return FORMAT.MIXLLM
     if method == METHOD.KRONQ:
         return FORMAT.KRONQ
     if method == METHOD.SQUEEZELLM:
@@ -1694,6 +1717,8 @@ def resolve_quant_format(
         return FORMAT.AFFINEQUANT
     if method == METHOD.FLATQUANT:
         return FORMAT.FLATQUANT
+    if method == METHOD.DUQUANT:
+        return FORMAT.DUQUANT
     if method == METHOD.RPTQ:
         return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
@@ -4263,6 +4288,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.OWQ: {
         FORMAT.OWQ,
     },
+    METHOD.MIXLLM: {
+        FORMAT.MIXLLM,
+    },
     METHOD.QUIK: {
         FORMAT.QUIK,
     },
@@ -4274,6 +4302,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     },
     METHOD.AFFINEQUANT: {
         FORMAT.AFFINEQUANT,
+    },
+    METHOD.DUQUANT: {
+        FORMAT.DUQUANT,
     },
     METHOD.FLATQUANT: {
         FORMAT.FLATQUANT,
@@ -4384,6 +4415,10 @@ KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 OWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.OWQ,
 )
+MIXLLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.MIXLLM,
+)
+
 QUIK_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.QUIK,
 )
@@ -4396,6 +4431,9 @@ RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 )
 AFFINEQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.AFFINEQUANT,
+)
+DUQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.DUQUANT,
 )
 FLATQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.FLATQUANT,
@@ -4481,11 +4519,13 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.OWQ: METHOD.OWQ,
+    FORMAT.MIXLLM: METHOD.MIXLLM,
     FORMAT.QUIK: METHOD.QUIK,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.AFFINEQUANT: METHOD.AFFINEQUANT,
     FORMAT.FLATQUANT: METHOD.FLATQUANT,
+    FORMAT.DUQUANT: METHOD.DUQUANT,
     FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.AAAC: METHOD.AAAC,
@@ -7393,6 +7433,7 @@ def _default_damp_percent(method: METHOD) -> float:
         METHOD.RECAST,
         METHOD.AFFINEQUANT,
         METHOD.FLATQUANT,
+        METHOD.DUQUANT,
         METHOD.RPTQ,
         METHOD.GPTVQ,
         METHOD.TESSERAQ,
@@ -7433,6 +7474,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.RECAST,
         METHOD.AFFINEQUANT,
         METHOD.FLATQUANT,
+        METHOD.DUQUANT,
         METHOD.OWQ,
         METHOD.QUIK,
         METHOD.GPTVQ,
@@ -8134,6 +8176,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.RECAST,
         METHOD.AFFINEQUANT,
         METHOD.FLATQUANT,
+        METHOD.DUQUANT,
         METHOD.GPTVQ,
         METHOD.AAAC,
         METHOD.SPQR,
@@ -8910,6 +8953,66 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "FlatQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "DuQuant fits one affine grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.DUQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "DuQuant has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.DUQUANT,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "DuQuant uses no Hessian damping grid; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "DuQuant does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "foem",
+        lambda value: value is not None,
+        "DuQuant does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "g2ptq",
+        lambda value: value is not None,
+        "DuQuant does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "jointq",
+        lambda value: value is not None,
+        "DuQuant does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "DuQuant does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "DuQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.DUQUANT,
+        "mock_quantization",
+        lambda value: value is True,
+        "DuQuant does not support mock quantization; remove `mock_quantization`.",
     ),
     (
         METHOD.KRONQ,
@@ -14714,6 +14817,103 @@ KRONQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 SQUEEZELLM_OUTLIER_MODES: Tuple[str, ...] = ("percent", "iqr")
 
 
+
+MIXLLM_VALID_LOW_BITS: Tuple[int, ...] = (MIXLLM_LOW_BITS,)
+MIXLLM_VALID_HIGH_BITS: Tuple[int, ...] = (MIXLLM_HIGH_BITS,)
+MIXLLM_VALID_GROUP_SIZES: Tuple[int, ...] = (128,)
+
+
+@dataclass
+class MixLLMConfig(GPTQConfig):
+    """Configuration for MixLLM global output-channel mixed precision.
+
+    The checkpoint layout ``mixllm-v1`` stores 4-bit asymmetric group codes for
+    low-salience output rows and 8-bit symmetric group codes for globally
+    selected high-salience rows.
+    """
+
+    method: METHOD = field(default=METHOD.MIXLLM)
+    format: FORMAT = field(default=FORMAT.MIXLLM)
+    bits: int = field(default=MIXLLM_LOW_BITS, metadata={"choices": list(MIXLLM_VALID_LOW_BITS)})
+    high_bits: int = field(default=MIXLLM_HIGH_BITS, metadata={"choices": list(MIXLLM_VALID_HIGH_BITS)})
+    high_percent: float = field(default=10.0)
+    group_size: int = field(default=128, metadata={"choices": list(MIXLLM_VALID_GROUP_SIZES)})
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    use_clip: bool = field(default=True)
+    layout_version: str = field(default=MIXLLM_LAYOUT_VERSION)
+
+    _METHOD = METHOD.MIXLLM
+    _EXPORT_FORMATS = MIXLLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = MIXLLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = ("high_bits", "high_percent", "use_clip", "layout_version")
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(f"{self.__class__.__name__}: `desc_act` must be a bool or None.")
+        if not isinstance(self.sym, bool):
+            raise TypeError(f"{self.__class__.__name__}: `sym` must be a bool.")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in MIXLLM_VALID_LOW_BITS:
+            raise ValueError(f"MixLLMConfig: `bits` must be {MIXLLM_VALID_LOW_BITS}, got {self.bits!r}.")
+        if isinstance(self.high_bits, bool) or not isinstance(self.high_bits, int) or self.high_bits not in MIXLLM_VALID_HIGH_BITS:
+            raise ValueError(f"MixLLMConfig: `high_bits` must be {MIXLLM_VALID_HIGH_BITS}, got {self.high_bits!r}.")
+        if bool(self.desc_act):
+            raise ValueError("MixLLMConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("MixLLMConfig: low-bit rows use asymmetric grids; `sym` must be False.")
+        if isinstance(self.group_size, bool) or self.group_size not in MIXLLM_VALID_GROUP_SIZES:
+            raise ValueError(
+                f"MixLLMConfig: `group_size` must be one of {MIXLLM_VALID_GROUP_SIZES}, got {self.group_size!r}."
+            )
+        if (
+            isinstance(self.high_percent, bool)
+            or not isinstance(self.high_percent, (int, float))
+            or not math.isfinite(float(self.high_percent))
+            or not 0.0 <= float(self.high_percent) <= 100.0
+        ):
+            raise ValueError("MixLLMConfig: `high_percent` must be in [0, 100].")
+        self.high_percent = float(self.high_percent)
+        if not isinstance(self.use_clip, bool):
+            raise TypeError("MixLLMConfig: `use_clip` must be a bool.")
+        if self.layout_version != MIXLLM_LAYOUT_VERSION:
+            raise ValueError(
+                f"MixLLMConfig: `layout_version` must be {MIXLLM_LAYOUT_VERSION!r}, got {self.layout_version!r}."
+            )
+        incompatible = {
+            "gptaq": self.gptaq, "qep": self.qep, "lpcd": self.lpcd, "foem": self.foem,
+            "rescomp": self.rescomp, "g2ptq": self.g2ptq, "jointq": self.jointq,
+            "magr": self.magr, "qronos": self.qronos, "drq": self.drq,
+            "moequant": self.moequant, "gsq": self.gsq, "gsq_training": self.gsq_training,
+            "activation": self.activation, "preprocessors": self.preprocessors, "adapter": self.adapter,
+        }
+        requested = [name for name, value in incompatible.items()
+                     if value not in (None, False, []) and not (name in ("gsq", "gsq_training") and not getattr(value, "enabled", False))]
+        if requested:
+            raise ValueError("MixLLMConfig: unsupported option(s) for MixLLM: " + ", ".join(f"`{name}`" for name in requested) + ".")
+        if self.mock_quantization:
+            raise ValueError("MixLLMConfig: `mock_quantization` is not supported.")
+        if bool(self.static_groups) or bool(self.act_group_aware):
+            raise ValueError("MixLLMConfig: `static_groups` and `act_group_aware` are not supported.")
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return MIXLLM_VALID_LOW_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int) or bits_value not in MIXLLM_VALID_LOW_BITS:
+            raise ValueError(f"MixLLMConfig: `{field}` must be {MIXLLM_VALID_LOW_BITS}, got {bits_value!r}.")
+        return bits_value
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "high_bits": self.high_bits,
+            "high_percent": self.high_percent,
+        }
+
 @dataclass
 class SqueezeLLMConfig(PreProcessorConfig):
     """Configuration for SqueezeLLM non-uniform weight quantization.
@@ -16575,6 +16775,182 @@ class AffineQuantConfig(GPTQConfig):
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {"kernel": resolve_kernel_config(self)}
+
+
+DUQUANT_VALID_BITS: Tuple[int, ...] = tuple(DUQUANT_SUPPORTED_BITS)
+
+
+@dataclass
+class DuQuantConfig(GPTQConfig):
+    """Configuration for DuQuant W4A4 quantization.
+
+    DuQuant smooths channel magnitudes, searches block rotations that spread
+    activation outliers, balances channel peaks with a zigzag permutation, and
+    encodes the transformed weight and per-token activations on asymmetric
+    four-bit affine grids.  The ``duquant-v1`` layout stores packed weight
+    codes, FP16 step sizes, INT16 zero points, the FP16 smoothing scale, the
+    INT32 permutation and FP16 block rotations.
+    """
+
+    method: METHOD = field(default=METHOD.DUQUANT)
+    format: FORMAT = field(default=FORMAT.DUQUANT)
+    bits: int = field(default=4, metadata={"choices": list(DUQUANT_VALID_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    activation_bits: int = field(default=4, metadata={"choices": [4]})
+    block_size: int = field(default=128)
+    max_rotation_steps: int = field(default=256)
+    permutation_rounds: int = field(default=1)
+    alpha: float = field(default=0.6)
+    clip_ratio_activation: float = field(default=0.9)
+    clip_ratio_weight: float = field(default=0.8)
+    rotation_seed: int = field(default=0)
+    shared_rotation: bool = field(default=False)
+    smoothing: bool = field(default=True)
+    layout_version: str = field(default=DUQUANT_LAYOUT_VERSION)
+
+    _METHOD = METHOD.DUQUANT
+    _EXPORT_FORMATS = DUQUANT_EXPORT_FORMATS
+    _FACTORY_FORMATS = DUQUANT_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "activation_bits",
+        "block_size",
+        "max_rotation_steps",
+        "permutation_rounds",
+        "alpha",
+        "clip_ratio_activation",
+        "clip_ratio_weight",
+        "rotation_seed",
+        "shared_rotation",
+        "smoothing",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        self._validate_bool_fields()
+        super().__post_init__()
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in DUQUANT_VALID_BITS:
+            raise ValueError(
+                f"DuQuantConfig: `bits` must be one of {list(DUQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.activation_bits, bool) or self.activation_bits != 4:
+            raise ValueError(
+                f"DuQuantConfig: `activation_bits` must be 4, got {self.activation_bits!r}."
+            )
+        if isinstance(self.group_size, bool) or self.group_size != -1:
+            raise ValueError(
+                f"DuQuantConfig: `group_size` must be -1, got {self.group_size!r}."
+            )
+        if self.desc_act not in (False, None):
+            raise ValueError("DuQuantConfig: `desc_act` must be False for DuQuant.")
+        if self.sym is not False:
+            raise ValueError("DuQuantConfig: `sym` must be False for DuQuant.")
+        for name, minimum in (
+            ("block_size", 1),
+            ("max_rotation_steps", 0),
+            ("rotation_seed", 0),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"DuQuantConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        if isinstance(self.permutation_rounds, bool) or not isinstance(
+            self.permutation_rounds, int
+        ):
+            raise TypeError(
+                "DuQuantConfig: `permutation_rounds` must be an integer, got "
+                f"{self.permutation_rounds!r}."
+            )
+        if self.permutation_rounds not in (0, 1):
+            raise ValueError(
+                f"DuQuantConfig: `permutation_rounds` must be 0 or 1, got {self.permutation_rounds!r}."
+            )
+        if self.permutation_rounds and self.max_rotation_steps == 0:
+            raise ValueError(
+                "DuQuantConfig: `permutation_rounds=1` requires `max_rotation_steps > 0`."
+            )
+        for name in ("alpha", "clip_ratio_activation", "clip_ratio_weight"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be a finite number, got {value!r}."
+                )
+            value = float(value)
+            if not math.isfinite(value):
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be finite, got {value!r}."
+                )
+            setattr(self, name, value)
+        if not 0.0 <= self.alpha <= 1.0:
+            raise ValueError(
+                f"DuQuantConfig: `alpha` must be in [0, 1], got {self.alpha!r}."
+            )
+        for name in ("clip_ratio_activation", "clip_ratio_weight"):
+            if not 0.0 < getattr(self, name) <= 1.0:
+                raise ValueError(
+                    f"DuQuantConfig: `{name}` must be in (0, 1], got {getattr(self, name)!r}."
+                )
+        if self.layout_version != DUQUANT_LAYOUT_VERSION:
+            raise ValueError(
+                f"DuQuantConfig: `layout_version` must be {DUQUANT_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "DuQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return DUQUANT_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        log.info(
+            "DuQuant uses 4-bit weight and activation codes. Stored bits per weight "
+            "depend on projection dimensions, rotation sharing and bias storage."
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"DuQuantConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"`bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        rotation_groups = (
+            (2 if self.permutation_rounds else 1) if self.max_rotation_steps > 0 else 0
+        )
+        return {
+            "kernel": resolve_kernel_config(self),
+            "layout_version": self.layout_version,
+            "block_size": self.block_size,
+            "shared_rotation": self.shared_rotation,
+            "activation_bits": self.activation_bits,
+            "clip_ratio_activation": self.clip_ratio_activation,
+            "rotation_groups": rotation_groups,
+        }
 
 
 FLATQUANT_VALID_BITS: Tuple[int, ...] = tuple(FLATQUANT_SUPPORTED_BITS)
@@ -19574,11 +19950,13 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
+    (METHOD.MIXLLM, FORMAT.MIXLLM, MixLLMConfig),
     (METHOD.QUIK, FORMAT.QUIK, QuikConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.AFFINEQUANT, FORMAT.AFFINEQUANT, AffineQuantConfig),
     (METHOD.FLATQUANT, FORMAT.FLATQUANT, FlatQuantConfig),
+    (METHOD.DUQUANT, FORMAT.DUQUANT, DuQuantConfig),
     (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
     (METHOD.AAAC, FORMAT.AAAC, AAACConfig),
     (METHOD.SPQR, FORMAT.SPQR, SpQRConfig),
@@ -19695,7 +20073,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, QuikConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, FlatQuantConfig, GPTVQConfig, SpQRConfig, SlimLLMConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, OWQConfig, MixLLMConfig, QuikConfig, SqueezeLLMConfig, ReCastConfig, AffineQuantConfig, FlatQuantConfig, DuQuantConfig, GPTVQConfig, SpQRConfig, SlimLLMConfig, FTQConfig, AAACConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

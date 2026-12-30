@@ -177,7 +177,7 @@ def _check_book(book, device):
 
 _ENCODE_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/encode.cu"
 _ENCODE_ARGS = (ctypes.c_void_p,) * 3
-_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 2048, 64: 2048, 128: 128, 256: 0}
+_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 4096, 64: 2048, 128: 512, 256: 0}
 
 
 @functools.cache
@@ -895,6 +895,28 @@ if tl is not None:
     def _maximum_propagating_nan(a, b):
         return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
 
+    @jit
+    def _quantized_mean(mean):
+        maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
+        step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
+        step_float = step.to(tl.float32)
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
+        )
+        codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+        return step, level * step_float, codes
+
     @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE", "NROWS"])
     def _center_encode_block(
         X, MEAN, NORMALIZED, PACKED_MEAN, STEP, SCALE, BOOK, BACK, OUT,
@@ -910,30 +932,13 @@ if tl is not None:
             out_row = row + OUT_ROW_BASE if OFFSET_OUTPUT else row
             out_head = head + OUT_HEAD_BASE if OFFSET_OUTPUT else head
             mean = tl.load(MEAN + head * D + col)
-            maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
-            step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
-            step = tl.where(
-                (maximum > 0.0) & (step.to(tl.float32) == 0.0),
-                9.183549615799121e-41,
-                step.to(tl.float32),
-            ).to(tl.bfloat16)
-            step_float = step.to(tl.float32)
-            denominator = tl.where(step_float == 0.0, 1.0, step_float)
-            level = tl.where(
-                step_float == 0.0,
-                0.0,
-                tl.clamp(
-                    libdevice.nearbyint(tl.div_rn(mean, denominator)),
-                    -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
-                ),
-            )
-            codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+            step, center, codes = _quantized_mean(mean)
             if row % T == 0:
                 lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
                 tl.store(PACKED_MEAN + out_head * (D // 2) + tl.arange(0, D // 2), lo | (hi << 4))
                 tl.store(STEP + out_head, step)
             offset = row.to(tl.int64) * D + col
-            residual = tl.load(X + offset) - level * step_float
+            residual = tl.load(X + offset) - center
             gain = _residual_gain(tl.max(tl.abs(residual), 0))
             normalized, rho = _normalized_residual(residual, gain, D, 0)
             scale = tl.div_rn(rho * 0.5, gain)
@@ -963,24 +968,7 @@ if tl is not None:
                 mean = tl.load(MEANK + head * D + col)
             else:
                 mean = tl.load(MEANV + head * D + col)
-            maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
-            step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
-            step = tl.where(
-                (maximum > 0.0) & (step.to(tl.float32) == 0.0),
-                9.183549615799121e-41,
-                step.to(tl.float32),
-            ).to(tl.bfloat16)
-            step_float = step.to(tl.float32)
-            denominator = tl.where(step_float == 0.0, 1.0, step_float)
-            level = tl.where(
-                step_float == 0.0,
-                0.0,
-                tl.clamp(
-                    libdevice.nearbyint(tl.div_rn(mean, denominator)),
-                    -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
-                ),
-            )
-            codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
+            step, center, codes = _quantized_mean(mean)
             if row % T == 0:
                 lo, hi = tl.split(tl.reshape(codes, (D // 2, 2)))
                 packed = lo | (hi << 4)
@@ -992,9 +980,9 @@ if tl is not None:
                     tl.store(STEPV + out_head, step)
             offset = row.to(tl.int64) * D + col
             if which == 0:
-                residual = tl.load(XK + offset) - level * step_float
+                residual = tl.load(XK + offset) - center
             else:
-                residual = tl.load(XV + offset) - level * step_float
+                residual = tl.load(XV + offset) - center
             gain = _residual_gain(tl.max(tl.abs(residual), 0))
             normalized, rho = _normalized_residual(residual, gain, D, 0)
             scale = tl.div_rn(rho * 0.5, gain)

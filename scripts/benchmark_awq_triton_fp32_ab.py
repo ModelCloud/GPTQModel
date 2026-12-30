@@ -8,18 +8,19 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from pathlib import Path
 import statistics
 import subprocess
 import time
 from dataclasses import dataclass
+from functools import cache, partial
+from pathlib import Path
 from typing import Any
 
 import torch
 from tabulate import tabulate
 
 from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
-from gptqmodel.quantization.awq.modules.triton.gemm import awq_dequantize_triton, awq_gemm_triton
+from gptqmodel.quantization.awq.modules.dequant import awq_dequantize
 from gptqmodel.quantization.awq.modules.triton.scheduler import (
     AwqTritonPlan,
     candidate_plans,
@@ -71,12 +72,19 @@ def _make_quant_buffers(case: BenchCase) -> dict[str, torch.Tensor]:
     }
 
 
+@cache
+def _fused_kernel():
+    from gptqmodel.quantization.awq.modules.triton.gemm import awq_gemm_triton
+
+    return awq_gemm_triton
+
+
 def _kernel(x: torch.Tensor, buffers: dict[str, torch.Tensor], plan: AwqTritonPlan):
     if plan.path == "dense":
-        weight = awq_dequantize_triton(buffers["qweight"], buffers["scales"], buffers["qzeros"])
+        weight = awq_dequantize(buffers["qweight"], buffers["scales"], buffers["qzeros"])
         result = torch.matmul(x, weight.to(x.dtype))
     else:
-        result = awq_gemm_triton(
+        result = _fused_kernel()(
             x, buffers["qweight"], buffers["scales"], buffers["qzeros"],
             fp32_accum=True, output_dtype=x.dtype, **plan.as_kwargs(),
         )
@@ -194,6 +202,7 @@ def _device_metadata(device: torch.device) -> dict[str, Any]:
 def run(device: torch.device, warmup: int = 5, iters: int = 20, limit: int | None = None,
         explicit_plan: AwqTritonPlan | None = None, sweep: bool = False,
         sweep_iters: int = 3, shard_index: int = 0, num_shards: int = 1) -> dict[str, Any]:
+    _fused_kernel()  # Keep import time out of first-launch measurements.
     clear_awq_triton_rules()
     torch.manual_seed(0)
     indexed_cases = list(enumerate(DEFAULT_CASES))
@@ -215,11 +224,9 @@ def run(device: torch.device, warmup: int = 5, iters: int = 20, limit: int | Non
             output_dtype=x.dtype, fp32_accum=True,
             explicit=explicit_plan,
         )
-        old_fn = lambda: _forward(x, buffers, old_plan)
-        new_fn = lambda: _scheduled_forward(x, buffers, case, explicit_plan)
+        old_fn = partial(_forward, x, buffers, old_plan)
         x2d = x.contiguous().reshape(case.M, case.K)
-        old_kernel = lambda: _kernel(x2d, buffers, old_plan)
-        new_kernel = lambda: _kernel(x2d, buffers, new_plan)
+        old_kernel = partial(_kernel, x2d, buffers, old_plan)
         # Record the old path's process-local first launch before a sweep can
         # compile shared specializations.
         old_first, old_warmup = _warmup(old_fn, device, warmup)
@@ -228,7 +235,7 @@ def run(device: torch.device, warmup: int = 5, iters: int = 20, limit: int | Non
             best_ms = float("inf")
             candidates, candidate_rejections = candidate_plans(case.M, case.N, case.K, case.group_size)
             for candidate in candidates:
-                candidate_fn = lambda candidate=candidate: _forward(x, buffers, candidate)
+                candidate_fn = partial(_forward, x, buffers, candidate)
                 try:
                     first_ms, _ = _warmup(candidate_fn, device, 1)
                     samples = [_one_ms(candidate_fn, device) for _ in range(max(1, sweep_iters))]
@@ -251,8 +258,8 @@ def run(device: torch.device, warmup: int = 5, iters: int = 20, limit: int | Non
                 compute_dtype=torch.float16, output_dtype=x.dtype,
                 fp32_accum=True,
             )
-            new_fn = lambda: _scheduled_forward(x, buffers, case)
-            new_kernel = lambda: _kernel(x2d, buffers, new_plan)
+        new_fn = partial(_scheduled_forward, x, buffers, case, explicit_plan)
+        new_kernel = partial(_kernel, x2d, buffers, new_plan)
         new_first_call, new_warmup = _warmup(new_fn, device, warmup)
         new_first = selected_sweep_first if selected_sweep_first is not None else new_first_call
         torch.cuda.reset_peak_memory_stats(device)
@@ -266,8 +273,8 @@ def run(device: torch.device, warmup: int = 5, iters: int = 20, limit: int | Non
         # Explicit takes precedence over mode in the selector. Always clear it
         # on the legacy side, and carry --candidate through the real module on
         # the selected side so its samples match ``selected_plan``.
-        old_module_fn = lambda: _module_forward(module, x, "legacy", None)
-        new_module_fn = lambda: _module_forward(module, x, "auto", explicit_plan)
+        old_module_fn = partial(_module_forward, module, x, "legacy", None)
+        new_module_fn = partial(_module_forward, module, x, "auto", explicit_plan)
         old_module_first, old_module_warmup = _warmup(old_module_fn, device, warmup)
         new_module_first, new_module_warmup = _warmup(new_module_fn, device, warmup)
         torch.cuda.reset_peak_memory_stats(device)
@@ -354,10 +361,7 @@ def main() -> int:
     args = parser.parse_args()
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for the AWQ Triton scheduler benchmark")
-    try:
-        import triton  # noqa: F401
-    except Exception as exc:
-        raise RuntimeError(f"Triton is required: {exc}") from exc
+    AwqGEMMTritonLinear.validate_once()
     if args.num_shards <= 0 or not 0 <= args.shard_index < args.num_shards:
         raise ValueError("--shard-index must be in [0, --num-shards)")
     explicit = None

@@ -331,6 +331,9 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.AffineQuantConfig(device=d), "cuda:0", False, False, BACKEND.AFFINEQUANT_TORCH),
     (lambda d: qconfig.FlatQuantConfig(device=d), "cpu", False, False, BACKEND.FLATQUANT_TORCH),
     (lambda d: qconfig.FlatQuantConfig(device=d), "cuda:0", False, False, BACKEND.FLATQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(device=d), "cpu", False, False, BACKEND.DUQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(device=d), "cuda:0", False, False, BACKEND.DUQUANT_TORCH),
+    (lambda d: qconfig.DuQuantConfig(device=d), "rocm", True, False, BACKEND.DUQUANT_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cpu", False, False, BACKEND.GPTVQ_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
     (lambda d: qconfig.AAACConfig(device=d), "cpu", False, False, BACKEND.AAAC_TORCH),
@@ -373,6 +376,7 @@ def test_default_pack_backend_rejects_non_gemm_awq_on_npu(monkeypatch):
         (lambda d: qconfig.ParoConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
         (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TRITON, BACKEND.GPTQ_TRITON),
         (lambda d: qconfig.SpQRConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.SPQR_TORCH),
+        (lambda d: qconfig.DuQuantConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.DUQUANT_TORCH),
     ],
 )
 def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, device, requested, expected):

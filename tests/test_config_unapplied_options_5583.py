@@ -31,6 +31,7 @@ from gptqmodel.quantization.config import (
     AWQConfig,
     BitsAndBytesConfig,
     CDQuantConfig,
+    DuQuantConfig,
     FITQConfig,
     FlatQuantConfig,
     GGUFConfig,
@@ -168,6 +169,66 @@ REJECTED = [
         lambda: FlatQuantConfig(gsq={"enabled": True}),
         "gsq",
         "remove `gsq`",
+    ),
+    (
+        "duquant-static-groups",
+        lambda: DuQuantConfig(static_groups=True),
+        "static_groups",
+        "static_groups=False",
+    ),
+    (
+        "duquant-act-group-aware",
+        lambda: DuQuantConfig(act_group_aware=True),
+        "act_group_aware",
+        "act_group_aware=False",
+    ),
+    (
+        "duquant-damp-auto-increment",
+        lambda: DuQuantConfig(damp_auto_increment=0.01),
+        "damp_auto_increment",
+        "damp_auto_increment=0",
+    ),
+    (
+        "duquant-gptaq",
+        lambda: DuQuantConfig(gptaq=True),
+        "gptaq",
+        "remove `gptaq`",
+    ),
+    (
+        "duquant-foem",
+        lambda: DuQuantConfig(foem=True),
+        "foem",
+        "remove `foem`",
+    ),
+    (
+        "duquant-g2ptq",
+        lambda: DuQuantConfig(g2ptq=True),
+        "g2ptq",
+        "remove `g2ptq`",
+    ),
+    (
+        "duquant-jointq",
+        lambda: DuQuantConfig(jointq=True),
+        "jointq",
+        "remove `jointq`",
+    ),
+    (
+        "moequant-duquant",
+        lambda: DuQuantConfig(moequant=True),
+        "moequant",
+        "remove `moequant`",
+    ),
+    (
+        "duquant-gsq",
+        lambda: DuQuantConfig(gsq={"enabled": True}),
+        "gsq",
+        "remove `gsq`",
+    ),
+    (
+        "duquant-mock-quantization",
+        lambda: DuQuantConfig(mock_quantization=True),
+        "mock_quantization",
+        "remove `mock_quantization`",
     ),
 ]
 
@@ -521,6 +582,14 @@ OPTION_MATRIX = [
     (FlatQuantConfig, "foem", True, None),
     (FlatQuantConfig, "g2ptq", True, None),
     (FlatQuantConfig, "gsq", {"enabled": True}, None),
+    (DuQuantConfig, "static_groups", True, False),
+    (DuQuantConfig, "act_group_aware", True, False),
+    (DuQuantConfig, "damp_auto_increment", 0.01, 0.0),
+    (DuQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (DuQuantConfig, "foem", True, None),
+    (DuQuantConfig, "g2ptq", True, None),
+    (DuQuantConfig, "gsq", {"enabled": True}, None),
+    (DuQuantConfig, "mock_quantization", True, False),
 ]
 
 

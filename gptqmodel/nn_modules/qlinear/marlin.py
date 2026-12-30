@@ -656,7 +656,7 @@ class MarlinLinear(GPTQQuantLinear):
     def _forward_checkpoint_scales(self, x: torch.Tensor) -> torch.Tensor:
         groups = self.g_idx
         if groups is None or groups.numel() == 0:
-            groups = torch.arange(self.in_features, device=x.device) // self.group_size
+            groups = torch.arange(self.in_features, device=x.device, dtype=torch.int32) // self.group_size
         # Keep the cheap architecture and row gate first: non-Ada families
         # run the legacy path without paying for tile eligibility checks.
         can_tile = (
@@ -679,84 +679,45 @@ class MarlinLinear(GPTQQuantLinear):
             tile_width = _marlin_fallback_tile_width(
                 self.in_features, self.out_features, self.pack_factor
             )
-            # The Triton decoder can address a column tile through the parent
-            # strides, so tiled fallback needs no contiguous slice copy.
-            # Require the packed layout the decoder's column path validates.
-            triton_column_tile = (
-                triton_dequant is None
-                or (
-                    self.bits in (2, 4, 8)
-                    and self.pack_dtype_bits == 32
-                    and tile_width % self.pack_factor == 0
-                    and self.qweight.shape
-                    == (
-                        (self.in_features + self.pack_factor - 1)
-                        // self.pack_factor,
-                        self.out_features,
-                    )
-                    and self.scales.shape[1] == self.out_features
-                    and (self.sym or self.qzeros.ndim == 2)
-                    and (
-                        self.sym
-                        or self.qzeros.shape
-                        == (
-                            self.scales.shape[0],
-                            self.out_features // self.pack_factor,
-                        )
-                    )
-                    and groups.ndim == 1
-                    and groups.numel() == self.in_features
-                    and self.qweight.is_contiguous()
-                    and self.scales.is_contiguous()
-                    and self.qzeros.is_contiguous()
-                    and groups.is_contiguous()
-                    and self.qweight.device
-                    == self.scales.device
-                    == self.qzeros.device
-                    == groups.device
-                    and max(
-                        self.in_features * tile_width,
-                        self.qweight.numel(),
-                        self.scales.numel(),
-                    )
-                    < 2**31
-                )
-            )
-            if triton_column_tile:
-                def weight_tile(start, stop):
-                    if triton_dequant is not None:
-                        return triton_dequant(
-                            torch.float32,
-                            self.qweight,
-                            self.scales,
-                            self.qzeros,
-                            groups,
-                            self.bits,
-                            self.pack_dtype_bits,
-                            self.maxq,
-                            implicit_zero=self.sym,
-                            columns=(start, stop),
-                        )
-                    return self._unpack_checkpoint_weight(
-                        groups, columns=(start, stop)
-                    )
 
-                return linear_wide_bias_tiled(
-                    x,
-                    weight_tile,
-                    self.out_features,
-                    self.bias,
-                    tile_width=tile_width,
-                    weight_dtype=torch.float32,
-                )
-        if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0):
-            weight = triton_dequant(
-                torch.float32, self.qweight, self.scales, self.qzeros, groups,
-                self.bits, self.pack_dtype_bits, self.maxq, implicit_zero=self.sym,
+            def weight_tile(start, stop):
+                return self._decode_checkpoint_weight(groups, (start, stop))
+
+            return linear_wide_bias_tiled(
+                x,
+                weight_tile,
+                self.out_features,
+                self.bias,
+                tile_width=tile_width,
+                weight_dtype=torch.float32,
             )
-        else:
-            weight = self._unpack_checkpoint_weight(groups)
+        weight = self._decode_checkpoint_weight(groups)
         return linear_wide_bias(x, weight.t(), self.bias)
+
+    def _decode_checkpoint_weight(self, groups, columns=None):
+        """Read full-width packed operands directly into a dense FP32 tile."""
+        from ._packed_cuda import decode
+
+        if self.pack_dtype_bits == 32 and self.bits in (4, 8) and not torch.compiler.is_compiling():
+            weight = decode(
+                torch.float32, self.qweight, self.scales, None if self.sym else self.qzeros,
+                groups, self.bits, columns=columns,
+            )
+            if weight is not None:
+                return weight
+        if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0) and (
+            columns is None or (
+                self.pack_dtype_bits == 32
+                and self.bits in (2, 4, 8)
+                and all(t.is_contiguous() and t.device == groups.device for t in (self.qweight, self.scales, self.qzeros))
+                and max(self.in_features * (columns[1] - columns[0]), self.qweight.numel(), self.scales.numel()) < 2**31
+            )
+        ):
+            return triton_dequant(
+                torch.float32, self.qweight, self.scales, self.qzeros, groups,
+                self.bits, self.pack_dtype_bits, self.maxq, implicit_zero=self.sym, columns=columns,
+            )
+        return self._unpack_checkpoint_weight(groups, columns=columns)
 
     def _unpack_checkpoint_weight(
         self, groups: torch.Tensor, columns=None

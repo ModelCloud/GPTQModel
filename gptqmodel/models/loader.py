@@ -4555,6 +4555,7 @@ def ModelLoader(cls):
             from ..nn_modules.qlinear.allspark import AllSparkLinear
             from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
             from ..nn_modules.qlinear.cdquant import CDQuantLinear
+            from ..nn_modules.qlinear.duquant import DuQuantLinear
             from ..nn_modules.qlinear.fitq import FITQLinear
             from ..nn_modules.qlinear.flatquant import FlatQuantLinear
             from ..nn_modules.qlinear.fp8 import TorchFP8Linear
@@ -4582,7 +4583,7 @@ def ModelLoader(cls):
                 if getattr(module, "bias", None) is not None and (
                     getattr(module, "weight_scale_inv", None) is not None
                     or hasattr(module, "gguf_tensor_qtype")
-                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
+                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear, AllSparkLinear, AllSparkAwqLinear))
                 ):
                     keep_in_fp32_modules.append(f"{prefix}bias")
                     is_gguf_linear = False
@@ -4590,7 +4591,7 @@ def ModelLoader(cls):
                         from ..nn_modules.qlinear.gguf import GGUFTorchLinear
 
                         is_gguf_linear = isinstance(module, GGUFTorchLinear)
-                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, GPTVQLinear,
+                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, AAACLinear, RPTQLinear, KronQLinear, SqueezeLLMLinear, SpQRLinear, SlimLLMLinear, ReCastLinear, AffineQuantLinear, FlatQuantLinear, DuQuantLinear, GPTVQLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
             load_weights(

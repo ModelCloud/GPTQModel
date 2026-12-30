@@ -24,6 +24,7 @@ from gptqmodel.quantization.omniquant import (
     fold_linear_parameters,
 )
 from gptqmodel.quantization.quantizer import finite_grid_steps
+from tests.memory_measurement import measure_peak_memory
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -581,56 +582,63 @@ def test_trainer_peak_bounded_cuda():
             up = self.mlp.up(normed2)
             return hidden + self.mlp.down(torch.nn.functional.silu(gate) * up)
 
-    torch.manual_seed(0)
-    device = torch.device("cuda")
-    hidden, mlp, seq = 1024, 2048, 32
-    block = _Block(hidden, mlp).to(device)
-    x = torch.randn(1, seq, hidden, device=device)
-    inputs = [[x], [x * 0.5]]
-    with torch.no_grad():
-        outputs = [[block(x)], [block(x * 0.5)]]
-    targets = {
-        path: {"bits": 4, "group_size": 128}
-        for path in (
-            "self_attn.q",
-            "self_attn.k",
-            "self_attn.v",
-            "self_attn.out",
-            "mlp.gate",
-            "mlp.up",
-            "mlp.down",
-        )
-    }
-    norm_groups = {
-        "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
-        "post_attn_layernorm": ("mlp.gate", "mlp.up"),
-    }
-    torch.cuda.synchronize()
-    torch.cuda.empty_cache()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
-    trainer = OmniQuantBlockTrainer(
-        block,
-        targets=targets,
-        norm_groups=norm_groups,
-        v_out=("self_attn.v", "self_attn.out"),
-        lwc=True,
-        let=False,
-        alpha=0.5,
-        group_size=128,
+    def setup():
+        torch.manual_seed(0)
+        device = torch.device("cuda")
+        hidden, mlp, seq = 1024, 2048, 32
+        block = _Block(hidden, mlp).to(device)
+        x = torch.randn(1, seq, hidden, device=device)
+        inputs = [[x], [x * 0.5]]
+        with torch.no_grad():
+            outputs = [[block(x)], [block(x * 0.5)]]
+        targets = {
+            path: {"bits": 4, "group_size": 128}
+            for path in (
+                "self_attn.q",
+                "self_attn.k",
+                "self_attn.v",
+                "self_attn.out",
+                "mlp.gate",
+                "mlp.up",
+                "mlp.down",
+            )
+        }
+        norm_groups = {
+            "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
+            "post_attn_layernorm": ("mlp.gate", "mlp.up"),
+        }
+
+        def run():
+            trainer = OmniQuantBlockTrainer(
+                block,
+                targets=targets,
+                norm_groups=norm_groups,
+                v_out=("self_attn.v", "self_attn.out"),
+                lwc=True,
+                let=False,
+                alpha=0.5,
+                group_size=128,
+            )
+            trainer.train(
+                inputs=inputs,
+                outputs=outputs,
+                epochs=1,
+                lwc_lr=1e-2,
+                let_lr=1e-2,
+                weight_decay=0.0,
+            )
+
+        return run
+
+    report = measure_peak_memory(
+        setup=setup,
+        baseline_matmul_shapes=[((32, 1024), (1024, 2048), torch.float32)],
+        device="cuda",
     )
-    trainer.train(
-        inputs=inputs,
-        outputs=outputs,
-        epochs=1,
-        lwc_lr=1e-2,
-        let_lr=1e-2,
-        weight_decay=0.0,
-    )
-    torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
-    # Full-plane autograd peaks near 211 MiB; tiled training stays under 190 MiB.
-    assert peak < 190 * MIB, f"trainer peak {peak / MIB:.1f} MiB"
+    # Full-plane autograd peaks near 211 MiB; tiled training stays below the
+    # backend-calibrated bound.
+    allowance = 120 * MIB if torch.version.hip is not None else 168 * MIB
+    report.assert_within(allowance, label="OmniQuant trainer")
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")

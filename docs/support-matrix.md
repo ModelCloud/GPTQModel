@@ -36,12 +36,14 @@ reference inventories, not a promise that every combination works on every devic
 | [RPTQ](rptq.md)            | ✅          | x | x | x | x             |
 | [KronQ](kronq.md)          | ✅          | x | x | x | x             |
 | [OWQ](owq.md)              | ✅          | x | x | x | x             |
+| [MixLLM](mixllm.md)        | ✅          | x | x | x | x             |
 | [QUIK](quik.md)            | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
 | [SliM-LLM](slim-llm.md)    | ✅          | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
 | [AffineQuant](affinequant.md) | ✅       | x | x | x | x             |
 | [FlatQuant](flatquant.md)  | ✅          | x | x | x | x             |
+| [DuQuant](duquant.md)      | ✅          | x | x | x | x             |
 | [GPTVQ](gptvq.md)          | ✅          | x | x | x | x             |
 | [AAAC](aaac.md)            | ✅          | x | x | x | x             |
 | [SpQR](spqr.md)            | ✅          | x | x | x | x             |
@@ -207,12 +209,14 @@ which can mix precisions inside a merged module.
 | `METHOD.RPTQ` (`rptq`) | `FORMAT.RPTQ` (`rptq`) | `BACKEND.RPTQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.KRONQ` (`kronq`) | `FORMAT.KRONQ` (`kronq`) | `BACKEND.KRONQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.OWQ` (`owq`) | `FORMAT.OWQ` (`owq`) | `BACKEND.OWQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.MIXLLM` (`mixllm`) | `FORMAT.MIXLLM` (`mixllm`) | `BACKEND.MIXLLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.QUIK` (`quik`) | `FORMAT.QUIK` (`quik`) | `BACKEND.QUIK_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SLIM_LLM` (`slim_llm`) | `FORMAT.SLIM_LLM` (`slim_llm`) | `BACKEND.SLIM_LLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.AFFINEQUANT` (`affinequant`) | `FORMAT.AFFINEQUANT` (`affinequant`) | `BACKEND.AFFINEQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.FLATQUANT` (`flatquant`) | `FORMAT.FLATQUANT` (`flatquant`) | `BACKEND.FLATQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.DUQUANT` (`duquant`) | `FORMAT.DUQUANT` (`duquant`) | `BACKEND.DUQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.GPTVQ` (`gptvq`) | `FORMAT.GPTVQ` (`gptvq`) | `BACKEND.GPTVQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.AAAC` (`aaac`) | `FORMAT.AAAC` (`aaac`) | `BACKEND.AAAC_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SPQR` (`spqr`) | `FORMAT.SPQR` (`spqr`) | `BACKEND.SPQR_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

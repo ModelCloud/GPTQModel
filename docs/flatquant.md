@@ -4,11 +4,18 @@ FlatQuant is a calibrated block-wise quantization method for decoder models.
 It learns an invertible Kronecker-factored transformation of the input
 channels together with learnable weight and activation clipping thresholds,
 then quantizes the transformed weights and, optionally, per-token
-activations. The implementation follows the published algorithm in
-[FlatQuant: Flatness Matters for LLM Quantization](https://arxiv.org/abs/2410.09426v4)
-and is clean-room: the paper and the public reference repository at commit
-`9d88ffcb7d2c6bda59fb5c44dad36adac101aadb1` (MIT) were read for algorithm and
-storage behavior, and no code was copied.
+activations.
+
+* [FlatQuant: Flatness Matters for LLM Quantization](https://arxiv.org/abs/2410.09426v4)
+  by Yuxuan Sun, Ruikang Liu, Haoli Bai, Han Bao, Kang Zhao, Yuening Li,
+  Jiaxin Hu, Xianzhi Yu, Lu Hou, Chun Yuan, Xin Jiang, Wulong Liu, and Jun Yao.
+  [Citation and BibTeX](citations.md#citations)
+* Reference implementation [ruikangliu/FlatQuant](https://github.com/ruikangliu/FlatQuant)
+  ([commit 9d88ffc](https://github.com/ruikangliu/FlatQuant/tree/9d88ffcb7d2c6bda59fb5c44dad36adc101aadb1), MIT).
+
+GPT-QModel independently implements the published algorithm. The reference
+repository was consulted for algorithm and storage behavior. No reference
+code was copied.
 
 ## Quantization flow
 

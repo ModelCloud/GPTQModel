@@ -49,6 +49,7 @@ from gptqmodel.measure import (
 )
 from gptqmodel.quantization.config import (
     AWQConfig,
+    DuQuantConfig,
     GPTQConfig,
     LPCDConfig,
     MDBFConfig,
@@ -82,6 +83,7 @@ ALL_CONFIGS = (
     "tesseraq4", "tesseraq2",
     "qep4", "lpcd4", "qep_lpcd4", *LPCD_PAIRS, "mdbf",
     "omniquant4", "omniquant3", "omniquant4_lwc", "omniquant4_let",
+    "duquant4", "duquant4_rtn",
 )
 
 
@@ -127,6 +129,9 @@ def _build_config(
     tesseraq_thresholds=(0.8, 0.65, 0.5, 0.43, 0.38, 0.34, 0.3, 0.27, 0.24, 0.21, 0.18, 0.15, 0.12, 0.10, 0.08, 0.06, 0.04, 0.02, 0.01, 0.005),
     tesseraq_iterations=250,
     tesseraq_batch_size=4,
+    duquant_steps=256,
+    duquant_shared_rotation=False,
+    duquant_block_size=128,
 ):
     common = {
         "bits": 4,
@@ -207,6 +212,30 @@ def _build_config(
                 offload_to_disk=False,
             ),
             BACKEND.AUTO,
+        )
+    if name in ("duquant4", "duquant4_rtn"):
+        rtn = name == "duquant4_rtn"
+        return (
+            DuQuantConfig(
+                bits=4,
+                activation_bits=4,
+                group_size=-1,
+                desc_act=False,
+                sym=False,
+                block_size=duquant_block_size,
+                max_rotation_steps=0 if rtn else duquant_steps,
+                permutation_rounds=0 if rtn else 1,
+                alpha=0.6,
+                clip_ratio_activation=0.9,
+                clip_ratio_weight=0.8,
+                rotation_seed=0,
+                shared_rotation=duquant_shared_rotation,
+                smoothing=not rtn,
+                device=device,
+                calibration_data_device=device,
+                offload_to_disk=False,
+            ),
+            BACKEND.DUQUANT_TORCH,
         )
     if name in ("sq4", "sq4_dense", "sq3", "sq3_dense", "sq4_iqr"):
         bits = 3 if name.startswith("sq3") else 4
@@ -302,6 +331,9 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
         omniquant_epochs=args.omniquant_epochs,
         omniquant_lwc_lr=args.omniquant_lwc_lr, omniquant_let_lr=args.omniquant_let_lr,
         omniquant_alpha=args.omniquant_alpha,
+        duquant_steps=args.duquant_steps,
+        duquant_shared_rotation=args.duquant_shared_rotation,
+        duquant_block_size=args.duquant_block_size,
     )
     torch.cuda.empty_cache()
     started = time.perf_counter()
@@ -409,6 +441,9 @@ def main() -> None:
     )
     parser.add_argument("--tesseraq-iterations", type=int, default=250)
     parser.add_argument("--tesseraq-batch-size", type=int, default=4)
+    parser.add_argument("--duquant-steps", type=int, default=256)
+    parser.add_argument("--duquant-shared-rotation", action="store_true")
+    parser.add_argument("--duquant-block-size", type=int, default=128)
     parser.add_argument("--calibration-text", type=Path, help="local calibration text instead of WikiText-2 train")
     parser.add_argument("--eval-text", type=Path, help="separate local evaluation text instead of WikiText-2 test")
     parser.add_argument("--calibration-tokens", type=int, default=2048)
