@@ -6,8 +6,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import create_bidirectional_mask
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -15,7 +13,9 @@ from ...runtime import (
     ImageClassifierOutput,
     can_return_tuple,
     capture_outputs,
+    create_bidirectional_mask,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..clip.modeling_clip import (
     CLIPMLP,
@@ -26,7 +26,7 @@ from ..clip.modeling_clip import (
     CLIPTextModelOutput,
     CLIPVisionModelOutput,
 )
-from ..clip.modeling_clip import eager_attn_forward
+from ..clip.modeling_clip import eager_attn_forward as eager_attn_forward
 from .configuration_siglip import SiglipConfig, SiglipTextConfig, SiglipVisionConfig
 
 
@@ -228,6 +228,9 @@ class SiglipVisionModel(SiglipModelBase):
 
 
 class SiglipModel(SiglipModelBase):
+    def get_input_embeddings(self):
+        return self.text_model.embeddings.token_embedding
+
     text_model_type = SiglipTextModel
     vision_model_type = SiglipVisionModel
     output_type = SiglipOutput
