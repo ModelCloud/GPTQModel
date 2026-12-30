@@ -350,3 +350,38 @@ def test_lora_pitched_prefill_tiles(width, offset, portable, monkeypatch):
         expected[:, cols] = (base.double() + projection.double() @ b[:, cols].double()).half()
         lora_cuda.lora16_into(base, projection, b[:, cols], out[:, cols])
         torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_rank16_prefill_replays_wide_reference_across_tile_boundaries(device):
+    """Untuned devices must finish every column through the generic path."""
+    from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
+
+    rows, inputs, outputs = 2048, 128, 1088
+    module = _torchlinear(1.0, device, inputs=inputs, outputs=outputs)
+    module.scales[:, -64:].mul_(0.5)
+    module.post_init()
+    # Each projection exceeds FP16 range. Distinct input rows, tile-specific
+    # corrections and a half-scale tail distinguish dropped or reused slices.
+    x = torch.full((rows, inputs), 512., device=device, dtype=torch.float16)
+    x[:, 0] += torch.arange(rows, device=device).remainder(23)
+    factors = (torch.arange(outputs, device=device) % 7 + 1).float() / -8
+    module.adapter = Lora(
+        rank=16,
+        lora_A=torch.ones((inputs, 16), device=device, dtype=x.dtype),
+        lora_B=(factors.half() / 16).expand(16, -1).contiguous(),
+    )
+    # All base weights and A entries equal one except for the final tile.
+    # A closed form avoids sharing any packing, decoder or GEMM code.
+    base = torch.ones(outputs, device=device, dtype=torch.float64)
+    base[-64:] = 0.5
+    expected = (x.double().sum(-1, keepdim=True) * (base + factors.double())).half()
+    with torch.inference_mode():
+        for tile in (512, 511):
+            module.enable_streaming(True, tile_cols=tile)
+            streaming = module._should_use_streaming(x)
+            assert streaming == x.is_cuda
+            if tile == 511 or not x.is_cuda or _fused_arch_key(x.device) not in ("sm_89", "gfx1201"):
+                assert module._lora_prefill_tile(x, streaming) == 0
+            actual = module(x.view(2, rows // 2, inputs))
+            torch.testing.assert_close(actual, expected.view(2, rows // 2, outputs), rtol=0, atol=0)
