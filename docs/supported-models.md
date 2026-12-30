@@ -1940,7 +1940,12 @@ The processor resizes all three inputs to 448 × 448. Pass the inputs to
 `model.model(**inputs)` in the model's dtype. The lower 448 rows of
 `pred_masks` contain the normalized query mask. The default embedding type
 is instance. Semantic prompts use `embedding_type="semantic"` on the model.
-Custom patch masks, feature ensembles and training are unsupported.
+To combine prompts for one query, pass `model.processor([query, query],
+    prompt_images=[first, second], prompt_masks=[mask1, mask2])` and call
+`model.model(**inputs, feature_ensemble=True)`. Repeat the query once per
+prompt. Each encoder layer averages the query attention across the batch
+while retaining separate prompt features. Custom patch masks and training
+are unsupported.
 
 Use one such tensor dictionary per calibration example. GPTQ and plain
 AWQ quantize the fused QKV, attention output and two MLP projections in
