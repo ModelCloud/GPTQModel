@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 import pytest
 import torch
 
@@ -164,6 +166,43 @@ def test_pack_validation_rejects_bad_payload_without_mutating_buffers():
         module.pack(linear=linear, quik_result=bad)
     for name, tensor in before.items():
         assert torch.equal(getattr(module, name), tensor)
+
+
+def test_pack_rejects_finite_inconsistent_rows_sum_before_copy():
+    dtype = torch.float32
+    linear, result = _quantized_result(dtype, activation_bits=4)
+    module = _module_for(result, linear, dtype)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    bad = replace(result, rows_sum=result.rows_sum + 1)
+    assert torch.isfinite(bad.rows_sum).all()
+    with pytest.raises(ValueError, match="rows_sum"):
+        module.pack(linear=linear, quik_result=bad)
+    for name, tensor in before.items():
+        assert torch.equal(getattr(module, name), tensor)
+
+
+def test_loaded_state_rejects_inconsistent_rows_sum_and_round_trips():
+    dtype = torch.float32
+    linear, result = _quantized_result(dtype, activation_bits=4)
+    module = _module_for(result, linear, dtype)
+    x = torch.randn(3, result.in_features, dtype=dtype)
+    with torch.inference_mode():
+        expected = module(x)
+    good_state = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+
+    bad_state = {name: tensor.clone() for name, tensor in good_state.items()}
+    bad_state["quik_rows_sum"] += 1
+    assert torch.isfinite(bad_state["quik_rows_sum"]).all()
+    module.load_state_dict(bad_state)
+    with pytest.raises(ValueError, match="rows_sum"):
+        module.validate_decode_range()
+    with pytest.raises(ValueError, match="rows_sum"):
+        module(x)
+
+    module.load_state_dict(good_state)
+    module.validate_decode_range()
+    with torch.inference_mode():
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
 
 
 def test_pack_preserves_canonical_bias_dtype():
