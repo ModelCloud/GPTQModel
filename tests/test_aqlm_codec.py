@@ -13,6 +13,7 @@ from gptqmodel.quantization.aqlm_codec import (
     aqlm_stored_bits_per_weight,
     code_container_dtype,
     codebook_bits_for_size,
+    codebook_size_for_bits,
     decode_aqlm_weight,
     pack_codebook_indices,
     unpack_codebook_indices,
@@ -172,3 +173,49 @@ def test_decode_empty_output_rows_and_quant_result_fields():
     )
     assert result.quantized_weight is None
     assert result.stats["bits"] == 8
+
+
+_INVALID_BITS = (8.9, 8.0, True, False, "8", 7, None)
+
+
+@pytest.mark.parametrize(
+    ("bits", "expected_size", "expected_dtype"),
+    ((8, 256, torch.int8), (12, 4096, torch.int16), (16, 65536, torch.int16)),
+)
+def test_bits_entrypoints_accept_exact_supported_ints(bits, expected_size, expected_dtype):
+    assert codebook_size_for_bits(bits) == expected_size
+    assert code_container_dtype(bits) == expected_dtype
+    sample = torch.tensor([0, 1, expected_size - 1], dtype=torch.int64)
+    packed = pack_codebook_indices(sample, bits)
+    assert packed.dtype == expected_dtype
+    assert torch.equal(unpack_codebook_indices(packed, bits), sample)
+
+
+@pytest.mark.parametrize("bad_bits", _INVALID_BITS)
+def test_codebook_size_for_bits_rejects_invalid_bits(bad_bits):
+    with pytest.raises(ValueError, match="codebook bits"):
+        codebook_size_for_bits(bad_bits)
+
+
+@pytest.mark.parametrize("bad_bits", _INVALID_BITS)
+def test_code_container_dtype_rejects_invalid_bits(bad_bits):
+    with pytest.raises(ValueError, match="codebook bits"):
+        code_container_dtype(bad_bits)
+
+
+@pytest.mark.parametrize("bad_bits", _INVALID_BITS)
+def test_pack_codebook_indices_rejects_invalid_bits_before_packing(bad_bits):
+    with pytest.raises(ValueError, match="codebook bits"):
+        pack_codebook_indices(torch.zeros(1, dtype=torch.int64), bad_bits)
+    # A non-tensor input would raise TypeError if packing logic were reached.
+    with pytest.raises(ValueError, match="codebook bits"):
+        pack_codebook_indices(object(), bad_bits)
+
+
+@pytest.mark.parametrize("bad_bits", _INVALID_BITS)
+def test_unpack_codebook_indices_rejects_invalid_bits_before_decoding(bad_bits):
+    with pytest.raises(ValueError, match="codebook bits"):
+        unpack_codebook_indices(torch.zeros(1, dtype=torch.int8), bad_bits)
+    # A non-tensor input would raise TypeError if decoding logic were reached.
+    with pytest.raises(ValueError, match="codebook bits"):
+        unpack_codebook_indices(object(), bad_bits)

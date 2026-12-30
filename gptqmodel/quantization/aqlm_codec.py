@@ -34,14 +34,14 @@ class AQLMQuantResult:
 
 
 def _validate_bits(bits: int) -> int:
-    if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_CODEBOOK_BITS:
+    if type(bits) is not int or bits not in SUPPORTED_CODEBOOK_BITS:
         raise ValueError(f"AQLM codebook bits must be one of {SUPPORTED_CODEBOOK_BITS}, got {bits!r}.")
     return bits
 
 
 def codebook_size_for_bits(bits: int) -> int:
     """Return ``K = 2**bits`` after validating the supported widths."""
-    return 1 << _validate_bits(int(bits))
+    return 1 << _validate_bits(bits)
 
 
 def codebook_bits_for_size(codebook_size: int) -> int:
@@ -60,7 +60,7 @@ def codebook_bits_for_size(codebook_size: int) -> int:
 
 def code_container_dtype(bits: int) -> torch.dtype:
     """Return the signed container dtype used by the AQLM checkpoint layout."""
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     return torch.int8 if bits <= 8 else torch.int16
 
 
@@ -71,7 +71,7 @@ def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
     of the unsigned range are stored as their two's-complement negative value,
     matching the published checkpoint convention.
     """
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     if not isinstance(indices, torch.Tensor):
         raise TypeError(f"indices must be a torch.Tensor, got {type(indices).__name__}")
     if indices.dtype == torch.bool or indices.is_floating_point() or indices.is_complex():
@@ -96,7 +96,7 @@ def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
 
 def unpack_codebook_indices(codes: torch.Tensor, bits: int) -> torch.Tensor:
     """Recover unsigned indices from a signed AQLM container."""
-    bits = _validate_bits(int(bits))
+    bits = _validate_bits(bits)
     expected = code_container_dtype(bits)
     if not isinstance(codes, torch.Tensor):
         raise TypeError(f"codes must be a torch.Tensor, got {type(codes).__name__}")
