@@ -4668,17 +4668,12 @@ under a 32 MiB FP32 weight budget and streams row chunks (24 MiB FP32 product
 target, at most four chunks) into the activation-dtype output.
 `AwqMarlinLinear` reconstructs each panel through the native CUDA `awq_dequantize` for
 eligible 4-bit inputs or `dequantize_gemm` for 8-bit and portable execution. `MarlinLinear`
-uses the Triton decoder's `columns=(start, stop)` path, which addresses a
-column tile through the parent row strides; the shared decoder already accepts
-2/4/8-bit packed words for 8/16/32-bit packing, and this change adds symmetric
-implicit-zero column tiles. Tiled GPTQ calls therefore create no contiguous
-slice copies or second slice planes. When the Triton decoder is unavailable,
-`_unpack_checkpoint_weight` reconstructs the tiled panel in 16 MiB row chunks
-instead of materializing full zero and scale planes; when the decoder is
-available but the packed buffers fail its column contract (non-contiguous
-operands, 64-bit packing, misaligned shapes, or a mismatched device), the
-legacy full-weight path runs. `_unpack_checkpoint_weight` also row-chunks the
-legacy full-weight path. The 8-bit AWQ-Marlin tile alignment uses
+decodes eligible INT4 and INT8 checkpoints with native CUDA. Both the full
+and tiled routes read the parent row strides and write only the requested FP32
+columns. Symmetric decoding uses the midpoint code directly. Unsupported
+layouts retain the Triton decoder where eligible. Otherwise
+`_unpack_checkpoint_weight` reconstructs panels in 16 MiB row chunks.
+The 8-bit AWQ-Marlin tile alignment uses
 `pack_factor = 32 // bits` for the word width and slicing instead of a
 hard-coded 8. Rows above 64, non-tileable broadcast biases, grad-enabled calls,
 and CUDA families other than Ada keep the legacy full-weight path; Blackwell
@@ -4703,7 +4698,7 @@ flowchart LR
         G1 -- "no" --> L1["legacy full-weight path"]
         G1 -- "yes" --> T1["output-column tile<br/>32 MiB weight budget"]
         Q1["packed qweight / qzeros / scales"] --> T1
-        T1 --> W1["FP32 weight tile<br/>Triton columns= or unpack rows"]
+        T1 --> W1["FP32 weight tile<br/>CUDA, Triton or unpack rows"]
         W1 --> P1["row chunk<br/>24 MiB product budget"]
         X1 --> P1
         P1 --> B1["add bias tile in place"]

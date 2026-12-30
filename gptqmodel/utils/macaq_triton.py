@@ -144,7 +144,13 @@ if TRITON_AVAILABLE:
                 + (abs_scaled >= 3.5) + (abs_scaled >= 5.0))
 
     @triton_jit
-    def _pack_e2m1_pairs(lo, hi, amax, RNE: tl.constexpr):
+    def _pack_e2m1_pairs(lo, hi, pk_ptr, sc_ptr, row, gid, K, stride_pr, stride_sr, RNE: tl.constexpr):
+        amax = tl.maximum(tl.max(tl.abs(lo), axis=1), tl.max(tl.abs(hi), axis=1))
+        # tl.max skips NaNs. Poison the whole block with E8M0 255 for
+        # either a NaN or an infinity, including after a fused rotation.
+        nonfinite = (tl.max(((lo != lo) | (hi != hi)).to(tl.int32), axis=1) > 0) | (
+            amax == float("inf")
+        )
         if RNE:
             # Extract floor(log2(amax)) exactly for normal FP32 peaks.
             # Subnormal peaks always clamp to the smallest E8M0 exponent.
@@ -171,7 +177,11 @@ if TRITON_AVAILABLE:
         code_hi = _e2m1_magnitude(abs_hi, RNE)
         nibble_lo = ((lo < 0).to(tl.int32) << 3) | code_lo
         nibble_hi = ((hi < 0).to(tl.int32) << 3) | code_hi
-        return (nibble_lo | (nibble_hi << 4)).to(tl.uint8), exponent
+        packed = (nibble_lo | (nibble_hi << 4)).to(tl.uint8)
+        pk_off = row * stride_pr + gid[:, None] * 16 + tl.arange(0, 16)[None, :]
+        tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
+        sc_byte = tl.where(nonfinite, 255.0, exponent + 127.0).to(tl.uint8)
+        tl.store(sc_ptr + row * stride_sr + gid, sc_byte, mask=gid < K // 32)
 
 
     @triton_jit
@@ -199,21 +209,7 @@ if TRITON_AVAILABLE:
             xh = xh.to(tl.bfloat16)
         xl = xl.to(tl.float32)
         xh = xh.to(tl.float32)
-        amax = tl.maximum(tl.max(tl.abs(xl), axis=1), tl.max(tl.abs(xh), axis=1))
-        # `tl.max` drops NaN, so a NaN block would keep a finite exponent and
-        # the NaN would fold into a plausible finite code. E8M0 0xFF is the
-        # format's NaN and the block-scaled GEMM consumes it as such. Inf has no
-        # E8M0 encoding either, so it takes the same path and the two paths stay
-        # consistent.
-        nonfinite = (tl.max(((xl != xl) | (xh != xh)).to(tl.int32), axis=1) > 0) | (
-            amax == float("inf")
-        )
-        packed, e = _pack_e2m1_pairs(xl, xh, amax, RNE)
-
-        pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
-        tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
-        sc_byte = tl.where(nonfinite, 255.0, e + 127.0).to(tl.uint8)
-        tl.store(sc_ptr + row * stride_sr + gid, sc_byte, mask=gid < K // 32)
+        _pack_e2m1_pairs(xl, xh, pk_ptr, sc_ptr, row, gid, K, stride_pr, stride_sr, RNE)
 
     @triton_jit
     def _rot_scale_quant_kernel(x_ptr, ps_ptr, bh_ptr, pk_ptr, sc_ptr, K,
@@ -233,21 +229,7 @@ if TRITON_AVAILABLE:
         r = tl.dot(xs, bh, out_dtype=tl.float32)
         r = r.to(tl.bfloat16).to(tl.float32)
         rl, rh = tl.split(tl.reshape(r, (BLOCK_G, 16, 2)))
-        amax = tl.maximum(tl.max(tl.abs(rl), axis=1), tl.max(tl.abs(rh), axis=1))
-        # Same poisoning as `_quant_mxfp4_kernel`: the rotation already spread a
-        # NaN/Inf input over its 32-value block, so test the rotated values.
-        nonfinite = (tl.max(((rl != rl) | (rh != rh)).to(tl.int32), axis=1) > 0) | (
-            amax == float("inf")
-        )
-        packed, e = _pack_e2m1_pairs(rl, rh, amax, RNE)
-        half = tl.arange(0, 16)
-        pk_off = row * stride_pr + gid[:, None] * 16 + half[None, :]
-        tl.store(pk_ptr + pk_off, packed, mask=gid[:, None] < K // 32)
-        tl.store(
-            sc_ptr + row * stride_sr + gid,
-            tl.where(nonfinite, 255.0, e + 127.0).to(tl.uint8),
-            mask=gid < K // 32,
-        )
+        _pack_e2m1_pairs(rl, rh, pk_ptr, sc_ptr, row, gid, K, stride_pr, stride_sr, RNE)
 
     @triton_jit
     def _dense_mx_gemm_kernel(

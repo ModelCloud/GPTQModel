@@ -23,6 +23,7 @@ import torch
 import triton
 import triton.language as tl
 
+from gptqmodel.quantization.awq.modules.triton.dequant import _awq_lanes, _awq_shifts
 from gptqmodel.quantization.paro.modules.dequant import SUPPORTED_GROUP_SIZES
 from gptqmodel.quantization.paro.modules.dequant import paro_dequantize as paro_dequantize_triton
 from gptqmodel.utils.arch import tuning_family
@@ -170,23 +171,18 @@ def paro_gemm_kernel(
     else:
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=c_ptr.type.element_ty)
 
-    reverse_order_tensor = ((tl.arange(0, 2) * 4)[None, :] + tl.arange(0, 4)[:, None]).reshape(8)
-    shifts = reverse_order_tensor * 4
-    shifts = tl.broadcast_to(shifts[None, :], (BLOCK_SIZE_K * (BLOCK_SIZE_N // 8), 8))
-    shifts = tl.reshape(shifts, (BLOCK_SIZE_K, BLOCK_SIZE_N))
+    shifts = _awq_shifts(BLOCK_SIZE_K, BLOCK_SIZE_N)
 
     # Rows are indexed in 64 bits. A long-context prefill can push
     # ``rows * in_features`` (A) or ``rows * out_features`` (C) past 2^31
     # elements, and an int32 row product wraps the address (issue #5096).
     offsets_am = pid_m.to(tl.int64) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     offsets_bn = pid_n * (BLOCK_SIZE_N // 8) + tl.arange(0, BLOCK_SIZE_N // 8)
-    offsets_zn = pid_n * (BLOCK_SIZE_N // 8) + tl.arange(0, BLOCK_SIZE_N // 8)
     offsets_sn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offsets_k = tl.arange(0, BLOCK_SIZE_K)
 
     masks_am = offsets_am < M
     masks_bn = offsets_bn < N // 8
-    masks_zn = offsets_zn < N // 8
     masks_sn = offsets_sn < N
 
     a_ptrs = a_ptr + K * offsets_am[:, None] + offsets_k[None, :]
@@ -199,18 +195,14 @@ def paro_gemm_kernel(
 
         masks_b = masks_k[:, None] & masks_bn[None, :]
         b = tl.load(b_ptrs, mask=masks_b, other=0)
-        b = tl.interleave(b, b)
-        b = tl.interleave(b, b)
-        b = tl.interleave(b, b)
+        b = _awq_lanes(b)
 
         offsets_szk = k * BLOCK_SIZE_K // group_size + tl.arange(0, 1)
-        offsets_z = (N // 8) * offsets_szk[:, None] + offsets_zn[None, :]
+        offsets_z = (N // 8) * offsets_szk[:, None] + offsets_bn[None, :]
         masks_zk = offsets_szk < K // group_size
-        masks_z = masks_zk[:, None] & masks_zn[None, :]
+        masks_z = masks_zk[:, None] & masks_bn[None, :]
         zeros = tl.load(zeros_ptr + offsets_z, mask=masks_z, other=0)
-        zeros = tl.interleave(zeros, zeros)
-        zeros = tl.interleave(zeros, zeros)
-        zeros = tl.interleave(zeros, zeros)
+        zeros = _awq_lanes(zeros)
         zeros = tl.broadcast_to(zeros, (BLOCK_SIZE_K, BLOCK_SIZE_N))
 
         offsets_s = N * offsets_szk[:, None] + offsets_sn[None, :]

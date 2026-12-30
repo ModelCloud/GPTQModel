@@ -14,9 +14,10 @@ __device__ unsigned unpack(const unsigned* p, int lane, int stride) {
 
 extern "C" __global__ void cutlass_gptq_decode(
     const unsigned* weights, const unsigned* zeros, const void* scales,
-    const int* groups, void* out, int rows, int cols, int num_groups) {
-    unsigned col = blockIdx.x * blockDim.x + threadIdx.x;
-    if (col >= cols) return;
+    const int* groups, void* out, int rows, int cols, int num_groups, int start, int width) {
+    unsigned offset = blockIdx.x * blockDim.x + threadIdx.x;
+    if (offset >= width) return;
+    unsigned col = start + offset;
     constexpr int lanes = BITS == 3 ? 32 : 32 / BITS;
     constexpr int mask = (1 << BITS) - 1;
     for (int base = blockIdx.y * lanes; base < rows; base += gridDim.y * lanes) {
@@ -36,10 +37,10 @@ extern "C" __global__ void cutlass_gptq_decode(
             unsigned lo = lane < 11 ? a : (lane < 22 ? b : c);
             unsigned hi = lane < 11 ? b : c;
             int w = __funnelshift_r(lo, hi, lane * 3) & 7;
-            int z = unpack(zeros + (group * (cols / 32) + col / 32) * 3, col % 32, 1);
+            int z = !zeros ? 4 : unpack(zeros + (group * (cols / 32) + col / 32) * 3, col % 32, 1);
 #else
             int w = (word >> (lane * BITS)) & mask;
-            int z = (zeros[group * (cols / lanes) + col / lanes] >> ((col % lanes) * BITS)) & mask;
+            int z = !zeros ? (1 << (BITS - 1)) : (zeros[group * (cols / lanes) + col / lanes] >> ((col % lanes) * BITS)) & mask;
 #endif
             int i = group * cols + col;
 #if SCALE == 0
@@ -51,7 +52,7 @@ extern "C" __global__ void cutlass_gptq_decode(
             float s = __uint_as_float(unsigned(((const unsigned short*)scales)[i]) << 16);
 #endif
             float value = (w - z) * s;
-            int dst = row * cols + col;
+            int dst = row * width + offset;
 #if OUTPUT == 0
             ((float*)out)[dst] = value;
 #else

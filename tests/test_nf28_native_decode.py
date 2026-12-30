@@ -57,3 +57,23 @@ def test_finish_repairs_only_unsafe_rows_and_preserves_reduction_order(use_bias)
     output = torch.empty_like(expected)
     _nf28_cuda.finish_small_prefill(x, planes, p, flags, bias, output)
     assert torch.equal(output, expected)
+
+
+@pytest.mark.parametrize("escapes_count", [0, 1, 4097, None])
+def test_plane_load_preserves_fraction_and_exponent_across_layouts(escapes_count):
+    pytest.importorskip("triton")
+    from gptqmodel_nfx._nf28_triton import decode_planes
+
+    # Exercise both nibbles of every tail byte with distinct FP32 fractions.
+    weight = (torch.arange(192 * 256, dtype=torch.int32) + 0x3F800000).view(torch.float32).view(192, 256)
+    if escapes_count is None:
+        weight[65, 129] = -(2.**-22)
+        packed, escapes, base = nf28.encode(weight.cuda(), 57)
+        planes = prepare_tiles(packed, escapes, base, *weight.shape)
+        assert planes.tag == -2
+    else:
+        weight.flatten()[:escapes_count] = -(2.**-22)
+        packed, escapes, base = nf28.encode(weight, 57)
+        host = prepare_nf28_planes(packed, escapes, base, *weight.shape)
+        planes = NF28Planes(*host.upload(torch.device("cuda")), host.tag, base, host.wmma_safe)
+    assert torch.equal(decode_planes(planes).view(torch.int32).cpu(), weight.view(torch.int32))
