@@ -4,8 +4,8 @@
 
 The implementation follows arXiv:2403.12544v1 (AffineQuant): an invertible
 affine transform ``A`` and channel translation ``delta`` are learned against
-the dense block output, using a gradual mask that keeps ``A`` diagonally
-dominant during training. Weights are quantized on an affine group grid after
+the dense block output, using a gradual mask to limit off-diagonal updates
+during training. Weights are quantized on an affine group grid after
 the transform and the inverse is applied to activations online. No author code
 is used.
 """
@@ -21,6 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from .affinequant_codec import SUPPORTED_BITS as _SUPPORTED_BITS
 
 
@@ -58,6 +59,7 @@ class AffineQuantTargetResult:
     transformed_weight: torch.Tensor
     folded_bias: Optional[torch.Tensor]
     stats: Dict[str, Any] = field(default_factory=dict)
+    clipping_bounds: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -187,17 +189,13 @@ def _prepare_factor(
         raise AffineQuantError(f"AffineQuant {name} shape {tuple(tensor.shape)} cannot broadcast to {shape}.") from exc
 
 
-def _grid_params(
+def _grid_bounds(
     work: torch.Tensor,
     *,
-    bits: int,
     group_size: int,
-    sym: bool,
     low_factor: Optional[torch.Tensor] = None,
     up_factor: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Build per-group scales and integer zero points on ``work``'s dtype."""
-
     rows, columns = work.shape
     groups = _group_count(columns, group_size)
     raw_min, raw_max = _group_min_max(work, group_size)
@@ -216,6 +214,23 @@ def _grid_params(
         high_scaled = grid_max * torch.sigmoid(factor)
     else:
         high_scaled = grid_max
+    return low_scaled, high_scaled
+
+
+def _grid_params(
+    work: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    sym: bool,
+    low_factor: Optional[torch.Tensor] = None,
+    up_factor: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Build per-group scales and integer zero points on ``work``'s dtype."""
+
+    low_scaled, high_scaled = _grid_bounds(
+        work, group_size=group_size, low_factor=low_factor, up_factor=up_factor
+    )
 
     maxq = float((1 << bits) - 1)
     if sym:
@@ -497,8 +512,9 @@ def fold_bias(bias: Optional[torch.Tensor], weight: torch.Tensor, shift: torch.T
         base = bias.to(dtype=dtype)
     else:
         base = None
-    extra = torch.matmul(shift.to(dtype=dtype), weight.to(dtype=dtype).transpose(0, 1))
-    return extra if base is None else base + extra
+    with fp32_epilogue_context(weight.device.type):
+        extra = torch.matmul(shift.to(dtype=dtype), weight.to(dtype=dtype).transpose(0, 1))
+        return extra if base is None else base + extra
 
 
 # ---------------------------------------------------------------------------
@@ -1030,7 +1046,7 @@ class AffineQuantBlockTrainer:
     ) -> Dict[str, AffineQuantTargetResult]:
         """Optimize all targets and return folded per-projection results."""
 
-        with torch.inference_mode(False):
+        with torch.inference_mode(False), fp32_epilogue_context(self._device.type):
             return self._train(
                 inputs=inputs,
                 targets=targets,
@@ -1178,6 +1194,14 @@ class AffineQuantBlockTrainer:
             if source_bias is not None:
                 source_bias = source_bias.detach().to(device=self._device, dtype=torch.float32)
             transformed_weight = transform_weight(source_weight, transform)
+            clipping_bounds = None
+            if spec.lwc:
+                clipping_bounds = _grid_bounds(
+                    transformed_weight,
+                    group_size=spec.group_size,
+                    low_factor=wrapper.low_factor.detach(),
+                    up_factor=wrapper.up_factor.detach(),
+                )
             shift = wrapper.shift.detach().to(dtype=torch.float32).clone()
             if source_bias is not None:
                 folded_bias = fold_bias(source_bias, source_weight, shift)
@@ -1199,6 +1223,7 @@ class AffineQuantBlockTrainer:
                 transformed_weight=transformed_weight.detach().clone(),
                 folded_bias=(folded_bias.detach().clone() if folded_bias is not None else None),
                 stats=diagnostics,
+                clipping_bounds=clipping_bounds,
             )
         return results
 

@@ -356,15 +356,13 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
             )
         if not bool(torch.isfinite(shift_fp16).all()):
             raise ValueError("AffineQuantLinear `" + self.name + "`: shift is not representable in float16.")
-        if result.bias is not None:
-            stored_bias = result.bias
-        else:
-            stored_bias = None
+        stored_bias = result.bias
         if stored_bias is not None:
             if tuple(stored_bias.shape) != (self.out_features,):
                 raise ValueError(f"AffineQuantLinear `{self.name}`: bias must have {self.out_features} entries.")
+            stored_bias = stored_bias.to(dtype=torch.float32)
             if not bool(torch.isfinite(stored_bias).all()):
-                raise ValueError(f"AffineQuantLinear `{self.name}`: bias must be finite.")
+                raise ValueError(f"AffineQuantLinear `{self.name}`: bias must be finite in float32.")
         if not hasattr(self, "aq_codes"):
             self._allocate_buffers(bias=self._has_bias)
         device = self.aq_codes.device
@@ -381,11 +379,11 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         self.aq_shift.data.copy_(shift_fp16.to(device=device))
         if getattr(self, "bias", None) is not None:
             if stored_bias is not None:
-                self.bias.data.copy_(stored_bias.to(device=device, dtype=torch.float32))
+                self.bias.data.copy_(stored_bias.to(device=device))
             else:
                 self.bias.data.zero_()
         elif stored_bias is not None:
-            self.aq_bias.data.copy_(stored_bias.to(device=device, dtype=torch.float32))
+            self.aq_bias.data.copy_(stored_bias.to(device=device))
         elif getattr(self, "aq_bias", None) is not None:
             self.aq_bias.data.zero_()
         self._packed_validated = False
@@ -471,8 +469,10 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         dtype = torch.float32 if dtype is None else dtype
         transformed = self.dequantize_weight(torch.float32)
         inverse = self.aq_inverse.to(torch.float32)
-        return (transformed @ inverse.T).to(dtype)
+        with fp32_epilogue_context(inverse.device.type):
+            return (transformed @ inverse.T).to(dtype)
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         empty = self.empty_linear_output(x)
         if empty is not None:

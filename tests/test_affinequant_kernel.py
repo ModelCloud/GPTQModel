@@ -50,8 +50,6 @@ def _payload(
         inverse=inverse,
         shift=shift,
         bias=folded,
-        decoded_weight=grid.decoded,
-        effective_weight=grid.decoded @ inverse.T,
         in_features=in_features,
         out_features=out_features,
         bits=bits,
@@ -163,7 +161,8 @@ def test_affinequant_forward_dtypes_and_shapes(device, dtype):
         module(torch.zeros((1, in_features), dtype=other, device=device))
 
 
-def test_affinequant_pack_rejects_unrepresentable_inverse_and_dtype_lock():
+@pytest.mark.parametrize("operand,storage_dtype", [("inverse", "float16"), ("bias", "float32")])
+def test_affinequant_pack_rejects_unrepresentable_operands(operand, storage_dtype):
     in_features, out_features, group_size = 8, 4, 4
     _, _, _, folded, result = _payload(
         bits=4,
@@ -173,7 +172,8 @@ def test_affinequant_pack_rejects_unrepresentable_inverse_and_dtype_lock():
         out_features=out_features,
         with_bias=False,
     )
-    result.inverse = torch.full((in_features, in_features), 1e5, dtype=torch.float32)
+    value = 1e5 if operand == "inverse" else 1e100
+    setattr(result, operand, torch.full_like(getattr(result, operand), value, dtype=torch.float64))
     module = AffineQuantLinear(
         bits=4,
         in_features=in_features,
@@ -187,11 +187,12 @@ def test_affinequant_pack_rejects_unrepresentable_inverse_and_dtype_lock():
         backend=BACKEND.AFFINEQUANT_TORCH,
         format=FORMAT.AFFINEQUANT,
     )
-    with pytest.raises(ValueError, match="float16"):
+    with pytest.raises(ValueError, match=storage_dtype):
         module.pack(linear=None, affinequant_result=result)
 
 
-def test_affinequant_forward_retains_no_decoded_weight():
+@pytest.mark.parametrize("tile_values", [16, 1 << 20])
+def test_affinequant_forward_retains_no_decoded_weight(tile_values):
     in_features, out_features, group_size = 16, 8, 8
     _, _, _, _, result = _payload(
         bits=4,
@@ -215,8 +216,11 @@ def test_affinequant_forward_retains_no_decoded_weight():
         format=FORMAT.AFFINEQUANT,
     )
     module.pack(linear=None, affinequant_result=result)
-    with torch.inference_mode():
-        module(torch.randn((3, in_features)))
+    module.DECODE_TILE_VALUES = tile_values
+    saved = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda tensor: saved.append(tensor) or tensor, lambda tensor: tensor):
+        module(torch.randn((3, in_features), requires_grad=True))
+    assert not saved
     keys = set(module.state_dict())
     assert keys == {
         "aq_codes",
@@ -257,7 +261,8 @@ def test_affinequant_effective_and_model_frame_weight():
     module.pack(linear=None, affinequant_result=result)
     inverse = result.inverse.to(torch.float16).float()
     expected = grid.decoded @ inverse.T
-    actual = module.effective_weight(torch.float32)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        actual = module.effective_weight(torch.float32)
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(
         module.model_frame_weight(dtype=torch.float32),

@@ -15369,8 +15369,8 @@ class AffineQuantConfig(GPTQConfig):
 
     AffineQuant (arXiv:2403.12544v1) learns an invertible input-channel affine
     transform and translation per projection against the unquantized decoder
-    block output, with a banded gradual mask that keeps the transform
-    invertible during optimization.  The checkpoint layout
+    block output. A banded gradual mask limits off-diagonal updates during
+    optimization, and the final inverse is validated before packing. The checkpoint layout
     ``affinequant-v1`` stores packed group codes, FP16 scales/zero points, the
     FP16 inverse transform and shift, and the folded FP32 bias.
     """
@@ -15524,6 +15524,12 @@ class AffineQuantConfig(GPTQConfig):
 
     def supported_bit_widths(self) -> Tuple[int, ...]:
         return AFFINEQUANT_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        log.info(
+            f"AffineQuant uses {self.bits}-bit codes. Stored bits per weight depend on projection "
+            "dimensions because each projection stores its own FP16 inverse."
+        )
 
     def _normalize_dynamic_layer_config(
         self,

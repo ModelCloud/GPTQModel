@@ -370,13 +370,15 @@ def encode_weight(
     bits: int,
     group_size,
     sym: bool,
+    clipping_bounds: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> AffineQuantGrid:
     """Encode ``weight`` ``[out_features, in_features]`` onto the FP16 grid.
 
     Scales are rounded to FP16 and read back before the zero points and codes
     are selected. Symmetric grids use the fixed zero point
     ``2**(bits - 1) - 1``; asymmetric grids use a zero-inclusive range and store
-    the rounded zero point in a separate packed stream.
+    the rounded zero point in a separate packed stream. The optional LWC
+    bounds set the grid; codes are selected from the original weight values.
     """
 
     bits = validate_bits(bits)
@@ -400,6 +402,12 @@ def encode_weight(
     columns = int(work.shape[1])
     widths = group_widths(columns, group_size)
     groups = len(widths)
+    if clipping_bounds is not None:
+        lower, upper = (bound.to(device=device, dtype=torch.float32) for bound in clipping_bounds)
+        if lower.shape != (rows, groups) or upper.shape != (rows, groups):
+            raise ValueError("AffineQuant clipping bounds must have shape [out_features, groups].")
+        if not bool((torch.isfinite(lower) & torch.isfinite(upper)).all()):
+            raise ValueError("AffineQuant clipping bounds must be finite.")
     max_code = (1 << bits) - 1
     zero_fixed = (1 << (bits - 1)) - 1
 
@@ -412,8 +420,12 @@ def encode_weight(
     start = 0
     for group_index, width in enumerate(widths):
         part = work[:, start : start + width]
+        if clipping_bounds is None:
+            low, high = part.amin(dim=1), part.amax(dim=1)
+        else:
+            low, high = lower[:, group_index], upper[:, group_index]
         if sym:
-            maxabs = part.abs().amax(dim=1)
+            maxabs = torch.maximum(low.abs(), high.abs())
             is_zero = maxabs == 0
             raw = torch.where(
                 is_zero,
@@ -422,17 +434,9 @@ def encode_weight(
             )
             stored, readback = _readback_fp16_scale(raw, f"group {group_index} scale")
             scales[:, group_index] = stored
-            group_codes = torch.round(part / readback.unsqueeze(1)).to(torch.int64) + zero_fixed
-            group_codes = group_codes.clamp(0, max_code)
+            offset = zero_fixed
         else:
-            low = torch.minimum(
-                part.amin(dim=1),
-                torch.zeros(rows, dtype=torch.float32, device=device),
-            )
-            high = torch.maximum(
-                part.amax(dim=1),
-                torch.zeros(rows, dtype=torch.float32, device=device),
-            )
+            low, high = low.clamp(max=0), high.clamp(min=0)
             span = high - low
             is_zero = span == 0
             raw = torch.where(
@@ -447,9 +451,8 @@ def encode_weight(
                 raise ValueError(f"AffineQuant zero point out of range for group {group_index}.")
             zero = zero_float.to(torch.int64)
             zeros_values[:, group_index] = zero
-            group_codes = (torch.round(part / readback.unsqueeze(1)).to(torch.int64) + zero.unsqueeze(1)).clamp(
-                0, max_code
-            )
+            offset = zero_float.unsqueeze(1)
+        group_codes = (torch.round(part / readback.unsqueeze(1)) + offset).clamp(0, max_code)
         codes[:, start : start + width] = group_codes.to(codes.dtype)
         start += width
 

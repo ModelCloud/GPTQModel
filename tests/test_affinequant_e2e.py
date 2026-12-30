@@ -12,6 +12,7 @@ import torch
 from safetensors import safe_open
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel.looper.affinequant_processor import AffineQuantProcessor
 from gptqmodel.nn_modules.qlinear.affinequant import AffineQuantLinear
 from gptqmodel.quantization.affinequant_codec import payload_bytes, stored_bpw
 from gptqmodel.quantization.config import AffineQuantConfig
@@ -20,7 +21,7 @@ from gptqmodel.quantization.config import AffineQuantConfig
 pytestmark = [pytest.mark.cpu]
 
 
-def _tiny_model_dir(tmp_path):
+def _tiny_model_dir(tmp_path, *, num_hidden_layers=1):
     from transformers import Qwen2Config, Qwen2ForCausalLM
 
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -28,7 +29,7 @@ def _tiny_model_dir(tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     config = Qwen2Config(
-        num_hidden_layers=1,
+        num_hidden_layers=num_hidden_layers,
         hidden_size=16,
         intermediate_size=32,
         num_attention_heads=2,
@@ -57,8 +58,64 @@ def _calibration():
 
 
 @pytest.mark.parametrize("sym", [False, True])
-def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym):
+def test_affinequant_checkpoint_keeps_lwc_bounds(tmp_path, sym):
     source_dir = _tiny_model_dir(tmp_path)
+    saved_scales = []
+    for lwc in (False, True):
+        qcfg = AffineQuantConfig(
+            group_size=8, sym=sym, epochs=0, lwc=lwc, use_shift=False, device="cpu"
+        )
+        model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+        model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+        output_dir = tmp_path / str(lwc)
+        model.save(str(output_dir))
+        with safe_open(output_dir / "model.safetensors", framework="pt") as checkpoint:
+            saved_scales.append(checkpoint.get_tensor("model.layers.0.self_attn.q.aq_scales").float())
+
+    # At zero optimizer steps the transform is shared, and both LWC logits
+    # equal 4. The only difference is sigmoid(4), before FP16 scale rounding.
+    unclipped, clipped = saved_scales
+    assert torch.all(clipped < unclipped)
+    torch.testing.assert_close(clipped, unclipped * torch.sigmoid(torch.tensor(4.0)), rtol=1e-3, atol=0)
+
+
+def test_affinequant_failed_quantization_releases_packed_replay(tmp_path, monkeypatch):
+    source_dir = _tiny_model_dir(tmp_path)
+    qcfg = AffineQuantConfig(group_size=8, epochs=0, device="cpu")
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    process = AffineQuantProcessor.process
+    captured = []
+
+    def fail_after_process(self, module, *args, **kwargs):
+        live = module.module
+        assert isinstance(live._aq_replay, AffineQuantLinear)
+        captured.append((live, live.weight.detach().clone()))
+        process(self, module, *args, **kwargs)
+        raise RuntimeError("injected failure after AffineQuant process")
+
+    monkeypatch.setattr(AffineQuantProcessor, "process", fail_after_process)
+    with pytest.raises(RuntimeError, match="injected failure"):
+        model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
+    assert captured
+    for live, original_weight in captured:
+        assert not hasattr(live, "_aq_replay")
+        torch.testing.assert_close(live.weight, original_weight, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("sym", [False, True])
+@pytest.mark.parametrize(
+    "quant_device,dtype",
+    [
+        ("cpu", torch.float32),
+        pytest.param(
+            "cuda:0",
+            torch.bfloat16,
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required"),
+        ),
+    ],
+)
+def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym, quant_device, dtype):
+    source_dir = _tiny_model_dir(tmp_path, num_hidden_layers=2)
     qcfg = AffineQuantConfig(
         bits=4,
         group_size=8,
@@ -69,9 +126,9 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym):
         use_shift=True,
         lwc=True,
         offload_to_disk=False,
-        device="cpu",
+        device=quant_device,
     )
-    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=dtype)
     model.quantize(
         CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
         backend=BACKEND.AFFINEQUANT_TORCH,
@@ -95,7 +152,7 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym):
     assert quantization["sym"] is sym
     assert quantization["layout_version"] == "affinequant-v1"
 
-    reloaded = GPTQModel.load(str(output_dir), dtype=torch.float32, device="cpu")
+    reloaded = GPTQModel.load(str(output_dir), dtype=dtype, device="cpu")
     modules = {
         name: module for name, module in reloaded.model.named_modules() if isinstance(module, AffineQuantLinear)
     }
@@ -103,6 +160,10 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym):
     assert {module.bits for module in modules.values()} == {4}
     assert {module.group_size for module in modules.values()} == {8}
     assert {module.sym for module in modules.values()} == {sym}
+    attention_inverse = modules["model.layers.0.self_attn.out"].aq_inverse
+    assert torch.count_nonzero(attention_inverse[:8, 8:]) == 0
+    assert torch.count_nonzero(attention_inverse[8:, :8]) == 0
+    assert torch.count_nonzero(attention_inverse[:8, :8].triu(diagonal=1)) > 0
 
     checkpoint_path = output_dir / "model.safetensors"
     resave_dir = tmp_path / "resaved"
@@ -167,6 +228,6 @@ def test_affinequant_tiny_model_quantize_save_reload(tmp_path, sym):
     with torch.inference_mode():
         after = reloaded.model(input_ids).logits.clone()
     torch.testing.assert_close(before, after, rtol=0, atol=0)
-    resaved_model = GPTQModel.load(str(resave_dir), dtype=torch.float32, device="cpu")
+    resaved_model = GPTQModel.load(str(resave_dir), dtype=dtype, device="cpu")
     with torch.inference_mode():
         torch.testing.assert_close(resaved_model.model(input_ids).logits, before, rtol=0, atol=0)

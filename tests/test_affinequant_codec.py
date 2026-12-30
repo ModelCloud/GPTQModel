@@ -278,6 +278,15 @@ def test_nonfinite_and_overflow_inputs_are_rejected():
             codec.encode_weight(weight, bits=4, group_size=-1, sym=False)
 
 
+@pytest.mark.parametrize("sym", [False, True])
+def test_positive_outlier_saturates_before_integer_conversion(sym):
+    grid = codec.encode_weight(torch.tensor([[0.0, 1e30]]), bits=4, group_size=-1, sym=sym)
+    codes = codec.unpack_codes(grid.codes, 1, 2, 4)
+    assert codes.tolist() == [[7 if sym else 0, 15]]
+    assert grid.decoded[0, 0] == 0
+    assert grid.decoded[0, 1] > 0
+
+
 def test_validate_tensors_accepts_valid_and_rejects_corruption():
     weight = torch.randn(4, 7, dtype=torch.float32)
     for sym in (True, False):

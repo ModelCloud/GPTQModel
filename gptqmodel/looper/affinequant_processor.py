@@ -126,8 +126,6 @@ class AffineQuantQuantResult:
     inverse: torch.Tensor
     shift: torch.Tensor
     bias: Optional[torch.Tensor]
-    decoded_weight: torch.Tensor
-    effective_weight: torch.Tensor
     in_features: int
     out_features: int
     bits: int
@@ -382,26 +380,17 @@ class AffineQuantProcessor(GPTQProcessor):
             peaks[path] = weight.detach().float().abs().amax(dim=0)
         return peaks
 
-    def _mask_block_size(self, relative_name: str, in_features: int, qcfg) -> Optional[int]:
-        configured = getattr(qcfg, "mask_block_size", None)
+    def _mask_block_size(self, block: nn.Module, relative_name: str, in_features: int, qcfg) -> Optional[int]:
+        configured = qcfg.mask_block_size
         if configured is not None:
-            return int(configured) if int(configured) > 0 else None
-        leaf = relative_name.rsplit(".", 1)[-1]
-        if leaf not in ("o_proj", "out_proj"):
+            return configured
+        parent, _, leaf = relative_name.rpartition(".")
+        if leaf != "out" or not {"self_attn", "cross_attn"}.intersection(parent.split(".")):
             return None
+        head_dim = getattr(block.get_submodule(parent), "head_dim", None)
         model_config = getattr(getattr(self.gptq_model, "model", None), "config", None)
-        head_dim = getattr(model_config, "head_dim", None)
-        if head_dim:
-            head_dim = int(head_dim)
-            if head_dim <= 0 or in_features % head_dim:
-                return None
-            return head_dim
-        hidden = getattr(model_config, "hidden_size", None)
-        heads = getattr(model_config, "num_attention_heads", None)
-        if not hidden or not heads or int(heads) <= 0 or int(hidden) % int(heads):
-            return None
-        head_dim = int(hidden) // int(heads)
-        if head_dim <= 0 or in_features % head_dim:
+        head_dim = head_dim or getattr(model_config, "head_dim", None)
+        if not head_dim or head_dim <= 0 or in_features % head_dim:
             return None
         return head_dim
 
@@ -451,7 +440,7 @@ class AffineQuantProcessor(GPTQProcessor):
                 use_matrix=bool(getattr(qcfg, "use_matrix", True)),
                 use_shift=bool(getattr(qcfg, "use_shift", True)),
                 lwc=bool(getattr(qcfg, "lwc", True)),
-                mask_block_size=self._mask_block_size(relative_name, in_features, qcfg),
+                mask_block_size=self._mask_block_size(pristine, relative_name, in_features, qcfg),
             )
             target_specs.append(spec)
             by_name[relative_name] = (named, task, relative_name)
@@ -517,6 +506,7 @@ class AffineQuantProcessor(GPTQProcessor):
             weight_decay=float(getattr(qcfg, "weight_decay", 0.0)),
         )
         train_seconds = time.perf_counter() - train_start
+        del trainer
 
         live_layer = state.get("layer")
         if live_layer is None:
@@ -524,20 +514,17 @@ class AffineQuantProcessor(GPTQProcessor):
 
         prepared: Dict[str, AffineQuantQuantResult] = {}
         for spec in target_specs:
-            named, task, relative_name = by_name[spec.name]
-            result: AffineQuantTargetResult = trained[relative_name]
+            relative_name = spec.name
+            result: AffineQuantTargetResult = trained.pop(relative_name)
             grid = encode_weight(
                 result.transformed_weight,
                 bits=spec.bits,
                 group_size=spec.group_size,
                 sym=spec.sym,
+                clipping_bounds=result.clipping_bounds,
             )
-            inverse_fp16 = result.inverse.to(torch.float16)
-            shift_fp16 = result.shift.to(torch.float16)
-            inverse = inverse_fp16.to(torch.float32)
-            shift = shift_fp16.to(torch.float32)
-            decoded = grid.decoded.to(torch.float32)
-            effective = (decoded @ inverse.T).to(torch.float32)
+            inverse = result.inverse
+            shift = result.shift.to(torch.float16)
             source = pristine.get_submodule(relative_name)
             source_weight = source.weight.detach().to(torch.float32)
             source_bias = getattr(source, "bias", None)
@@ -555,8 +542,8 @@ class AffineQuantProcessor(GPTQProcessor):
                 + grid.scales.numel() * 2
                 + (0 if grid.zeros_packed is None else grid.zeros_packed.numel())
                 + inverse.numel() * 2
-                + result.shift.numel() * 2
-                + (0 if folded_bias is None else folded_bias.numel() * 4)
+                + shift.numel() * 2
+                + grid.codes.shape[0] * 4
             )
             prepared[relative_name] = AffineQuantQuantResult(
                 codes=grid.codes,
@@ -565,15 +552,14 @@ class AffineQuantProcessor(GPTQProcessor):
                 inverse=inverse,
                 shift=shift,
                 bias=folded_bias,
-                decoded_weight=decoded,
-                effective_weight=effective,
-                in_features=int(decoded.shape[1]),
-                out_features=int(decoded.shape[0]),
+                in_features=source.in_features,
+                out_features=source.out_features,
                 bits=int(spec.bits),
                 group_size=int(spec.group_size),
                 sym=bool(spec.sym),
                 stats=stats,
             )
+            del grid, result
 
         for relative_name, result in prepared.items():
             named, task, _ = by_name[relative_name]
@@ -605,7 +591,7 @@ class AffineQuantProcessor(GPTQProcessor):
             bits=result.bits,
             in_features=result.in_features,
             out_features=result.out_features,
-            bias=result.bias is not None,
+            bias=live.bias is not None,
             group_size=result.group_size,
             desc_act=False,
             sym=result.sym,
@@ -704,11 +690,12 @@ class AffineQuantProcessor(GPTQProcessor):
         if weight is None:
             raise RuntimeError(f"AffineQuantProcessor: module `{module.full_name}` has no weight.")
         if self.calculate_w_wq_diff:
+            effective_weight = module.module._aq_replay.effective_weight().to(device=CPU)
             with self.lock:
                 module.state["w_wq_diff"] = weight.detach().to(
                     dtype=torch.float32, device=CPU
-                ) - result.effective_weight.detach().to(dtype=torch.float32, device=CPU)
-                module.state["wq"] = result.effective_weight.detach().to(dtype=weight.dtype, device=CPU).clone()
+                ) - effective_weight
+                module.state["wq"] = effective_weight.to(dtype=weight.dtype, copy=True)
         with self.lock:
             module.state["affinequant_result"] = result
         self.record_stat_row(
@@ -718,7 +705,6 @@ class AffineQuantProcessor(GPTQProcessor):
             damp="0.00000",
             duration=float(result.stats.get("duration", 0.0)),
         )
-        module.weight.data = result.effective_weight.to(device=weight.device, dtype=weight.dtype)
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
@@ -763,6 +749,8 @@ class AffineQuantProcessor(GPTQProcessor):
 
     def _release_run_data(self):
         with self._aq_lock:
+            for task in getattr(self, "tasks", {}).values():
+                self._remove_replay(task["module"])
             self._aq_clean_inputs = None
             self._aq_clean_layer_inputs.clear()
             self._aq_pristine.clear()

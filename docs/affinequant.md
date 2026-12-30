@@ -11,9 +11,9 @@ behavior, and no code was copied.
 
 ## Quantization flow
 
-The layer is `W = P^T` for PyTorch weight `P[out, in]`. For an invertible
-matrix `A[in, in]`, shift `delta[in]`, and bias `b[out]`, the transformed
-weight is `B = A W` (`P @ A^T` in PyTorch layout), and the forward output is
+For PyTorch weight `P[out, in]`, an invertible matrix `A[in, in]`, shift
+`delta[in]`, and bias `b[out]`, the transformed weight is `B = P @ A^T`.
+The forward output is
 
 ```
 z = (x - delta) @ A^-1
@@ -32,14 +32,15 @@ folded bias is added once after the output reduction.
    activation and weight channel peaks, `max(1e-5, a^alpha / w^(1-alpha))`.
    `use_matrix=False` keeps a diagonal transform; `use_shift` adds the learned
    translation.
-3. The transform is optimized with Adam against block output MSE. A gradual
-   band mask keeps the transform diagonal-dominant: it starts on the diagonal
-   and widens to the full band over `epochs`; off-band entries are multiplied by
-   `stability_factor`, diagonal entries stay `1`. Attention output projections
-   use a block-diagonal mask at head width when the model config exposes it.
+3. The transform is optimized with AdamW against block output MSE. A gradual
+   mask widens from the diagonal over `epochs`. Entries outside the band
+   stay zero. Enabled off-diagonal entries are multiplied by `stability_factor`,
+   and diagonal entries stay `1`. Attention output projections use one band
+   per head when the attention module or model config exposes the head width.
 4. Each forward during optimization applies the straight-through group grid to
    the transformed weight. `lwc=True` learns independent low/up clipping
-   factors per row and group.
+   factors per row and group. The packed grid uses the resulting clipping
+   bounds and selects codes after reading back the FP16 scales.
 5. After optimization, the final transform is inverted in FP64 and checked for
    finite values and infinity-norm residual `<= 1e-9`; singular or inaccurate
    transforms fail rather than silently damping. The transformed weight is
@@ -53,8 +54,8 @@ flowchart TD
     A[GPTQModel.quantize] --> B[Capture clean teacher and noisy prefix]
     B --> C[Initialize per-projection diagonal transform]
     C --> D[Optimize transform, shift and LWC with gradual mask]
-    D --> E[Invert transform in FP64 and validate residual]
-    E --> F[Encode transformed weight into affinequant-v1]
+    D --> E[Validate the FP64 inverse and compute final clipping bounds]
+    E --> F[Encode codes and metadata with FP16 scale read-back]
     F --> G[Replay block with packed projections]
     G --> H[Publish packed modules and save checkpoint]
 ```
@@ -90,7 +91,15 @@ inverse is `N * (P + 2 * G + (0 if sym else Z))` bytes. The inverse adds
 Stored bits per weight is `8 * total_bytes / (N * K)`; it includes padding in
 the final byte and all owned metadata, and excludes file headers and
 unquantized layers. The inverse transform is shared conceptually by the
-projection, not deduplicated across modules in this layout.
+projection. Each projection owns a separate inverse buffer in this layout.
+
+A square 4096 × 4096 projection with 4-bit asymmetric codes and groups of 128
+stores 42,295,296 bytes across 16,777,216 source weights, or 20.17 stored bits
+per weight. The per-projection inverse dominates that payload even with
+`use_matrix=False`, which trains a diagonal transform and stores its inverse
+in the same square buffer. The published inference procedure folds eligible
+transforms into neighboring operations. This layout applies its stored
+inverse during each forward.
 
 The reference repository and GPT-QModel use different packing containers and
 metadata layouts; `affinequant-v1` is not byte-compatible with the reference
