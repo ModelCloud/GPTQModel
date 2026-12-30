@@ -1176,6 +1176,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.wavlm.configuration.WavLMConfig": [
         "wavlm"
     ],
+    "gptqmodel.models.ports.xclip.modeling.XCLIPConfig": [
+        "xclip"
+    ],
     "gptqmodel.models.ports.xglm.XGLMConfig": [
         "xglm"
     ],

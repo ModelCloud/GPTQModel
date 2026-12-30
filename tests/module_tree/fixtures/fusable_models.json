@@ -256,6 +256,10 @@
       "definition": "CLIPQModel",
       "reason": "CLIP has no qualified fusion profile for the bidirectional vision encoder."
     },
+    "xclip": {
+      "definition": "XCLIPQModel",
+      "reason": "XCLIP has no qualified fusion profile for the bidirectional vision encoder."
+    },
     "siglip": {
       "definition": "SiglipQModel",
       "reason": "Siglip has no qualified fusion profile for the bidirectional vision encoder."
