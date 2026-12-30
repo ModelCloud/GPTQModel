@@ -8,6 +8,7 @@ from torch import nn
 from ..native.roberta.modeling_roberta import RobertaModel, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPoolingAndCrossAttentions,
+    QuestionAnsweringModelOutput,
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
@@ -57,4 +58,19 @@ class LayoutLMModel(RobertaModelBase):
         states = self.layoutlm.encoder(x, attention_mask=mask).last_hidden_state
         return BaseModelOutputWithPoolingAndCrossAttentions(
             last_hidden_state=states, pooler_output=self.layoutlm.pooler(states)
+        )
+
+
+class LayoutLMForQuestionAnswering(LayoutLMModel):
+    def __init__(self, config):
+        super().__init__(config)
+        self.qa_outputs = nn.Linear(config.hidden_size, 2)
+        self.post_init()
+
+    def forward(self, input_ids, bbox=None, attention_mask=None, token_type_ids=None, position_ids=None, **kwargs):
+        encoded = super().forward(input_ids, bbox, attention_mask, token_type_ids, position_ids, **kwargs)
+        start, end = self.qa_outputs(encoded.last_hidden_state).unbind(-1)
+        return QuestionAnsweringModelOutput(
+            start_logits=start.contiguous(), end_logits=end.contiguous(),
+            hidden_states=encoded.hidden_states, attentions=encoded.attentions,
         )

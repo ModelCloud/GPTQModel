@@ -213,7 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
-| [LayoutLM Base](#layoutlm-base) | `layoutlm` |
+| [LayoutLM Base and document QA](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [LayoutLMv3 Base](#layoutlmv3-base) | `layoutlmv3` |
@@ -1805,7 +1805,7 @@ stay dense. AWQ applies no scale folds.
 
 ### LayoutLM Base
 
-Load [Microsoft LayoutLM Base](https://huggingface.co/microsoft/layoutlm-base-uncased/tree/30e3cdd39c11f09757b0fcf7598533d05052acef)
+Load [Microsoft LayoutLM Base and document QA](https://huggingface.co/microsoft/layoutlm-base-uncased/tree/30e3cdd39c11f09757b0fcf7598533d05052acef)
 with `model = GPTQModel.load("microsoft/layoutlm-base-uncased", device="cpu")`.
 Pass `input_ids`, `attention_mask` and `bbox` to `model.model` for token features
 (`last_hidden_state`) and a document vector (`pooler_output`). Supply OCR boxes as
@@ -1816,8 +1816,16 @@ positions for special and padding tokens. Omitted boxes default to zeros.
 Use the same tensor dictionaries for calibration. GPTQ and plain AWQ pack
 the 72 attention and feed-forward projections across 12 bidirectional blocks.
 Token and spatial embeddings, normalization and pooling remain dense.
-This profile covers base embeddings only. It does not perform OCR or run
-fine-tuned classification heads.
+
+For extractive answers, load
+[Impira LayoutLM Document QA](https://huggingface.co/impira/layoutlm-document-qa/tree/beed3c4d02d86017ebca5bd0fdf210046b907aa6)
+with `model = GPTQModel.load("impira/layoutlm-document-qa", device="cpu")`.
+Use the checkpoint tokenizer for the question and document pair. Supply
+aligned boxes for the entire sequence, including question and separator
+tokens. Omit token type IDs since this checkpoint has a single segment.
+The dense answer head returns `start_logits` and `end_logits` per token.
+Choose a span within the document tokens, with the end at or after the
+start. Both profiles require external OCR and box alignment.
 
 ### LXMERT VQA
 
