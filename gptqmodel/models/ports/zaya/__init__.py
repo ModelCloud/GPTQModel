@@ -172,7 +172,9 @@ class ZayaRouter(nn.Module):
         self.router_mlp = ZayaRouterMLP(config)
         if idx:
             self.router_states_scale = nn.Parameter(torch.ones(config.router_hidden_size))
-        self.balancing_biases = nn.Buffer(torch.zeros(config.experts + 1))
+        biases = torch.zeros(config.experts + 1)
+        biases[-1] = -1.0
+        self.balancing_biases = nn.Buffer(biases)
         self.num_experts = config.experts
 
     def forward(self, x, previous):

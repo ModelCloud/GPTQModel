@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from gptqmodel.models._const import SUPPORTS_MODULE_TYPES
@@ -126,3 +127,21 @@ def test_zaya_registry_fixture_pins_router_paths():
     assert any(entry.startswith("mlp.router.router_") for entry in flattened)
     assert not any(entry.startswith("mlp.gate") for entry in flattened)
     assert fixture["cases"]["ZayaQModel/gptq"]["layers"] == ["model.layers"]
+
+
+def test_zaya_router_initializes_skip_expert_bias_to_minus_one():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    settings = {
+        "vocab_size": 64, "hidden_size": 32, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
+        "intermediate_size": 32, "moe_intermediate_size": 16, "num_experts": 4,
+        "num_experts_per_tok": 1, "router_hidden_size": 8, "cca_time0": 3, "cca_time1": 2,
+        "layer_types": ["hybrid_sliding", "hybrid"], "sliding_window": 4, "attention_bias": True,
+        "lm_head_bias": True, "max_position_embeddings": 64, "eos_token_id": 2,
+    }
+    reference = oracle.ZayaForCausalLM(oracle.ZayaConfig(**settings)).eval()
+    native = ZayaForCausalLM(ZayaConfig(**settings)).eval()
+    expected = torch.tensor([0.0, 0.0, 0.0, 0.0, -1.0])
+    for index in range(2):
+        torch.testing.assert_close(native.model.layers[index].mlp.router.balancing_biases, expected)
+        torch.testing.assert_close(reference.model.layers[index].mlp.gate.balancing_biases, expected)

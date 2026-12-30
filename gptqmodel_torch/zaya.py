@@ -122,7 +122,9 @@ class _Router(nn.Module):
         width, choices = config["router_hidden_size"], config["experts"] + 1
         self.down = FixedRowLinear(config["hidden_size"], width)
         self.router_mlp = _RouterMLP(config, width, choices)
-        self.register_buffer("balancing_biases", torch.zeros(choices))
+        biases = torch.zeros(choices)
+        biases[-1] = -1.0
+        self.register_buffer("balancing_biases", biases)
         if index:
             self.router_states_scale = nn.Parameter(torch.ones(width))
 
