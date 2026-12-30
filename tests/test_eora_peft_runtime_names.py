@@ -103,7 +103,7 @@ def test_peft_attaches_adapter_to_gptqmodel_load(quantized):
     with torch.inference_mode():
         base_logits = model(input_ids=input_ids).logits
 
-    peft_model = PeftModel.from_pretrained(model.model, adapter_dir)
+    peft_model = PeftModel.from_pretrained(model.model, adapter_dir, device_map={"": "cpu"})
     # PEFT injects in place, so the GPT-QModel wrapper now runs the adapter.
     assert peft_model.base_model.model is model.model
 
