@@ -26,11 +26,12 @@ from ..utils.torch import TORCH_GTE_210
 
 log = setup_logger()
 
+
 def eora_process_input(
-        input: Tensor,
-        name: str,
-        sample_size: int,
-        device: torch.device,
+    input: Tensor,
+    name: str,
+    sample_size: int,
+    device: torch.device,
 ) -> tuple[int, torch.Tensor, int]:
     """Prepare an unnormalized covariance contribution for EoRA.
 
@@ -54,13 +55,14 @@ def eora_process_input(
 
     return batch, contribution, token_count
 
+
 def eora_compute_lora(
-        w_wq_delta: Tensor, # need the w (original weight) and wq (quantized qweight) delta in float32
-        name: str,
-        eigen_scaling_diag_matrix: torch.Tensor,
-        rank: int,
-        dtype: torch.dtype,
-        device: torch.device,
+    w_wq_delta: Tensor,  # need the w (original weight) and wq (quantized qweight) delta in float32
+    name: str,
+    eigen_scaling_diag_matrix: torch.Tensor,
+    rank: int,
+    dtype: torch.dtype,
+    device: torch.device,
 ) -> tuple[Tensor, Tensor]:
     """Compute EoRA low-rank A/B from the original/quantized weight residual.
 
@@ -74,7 +76,7 @@ def eora_compute_lora(
     # The eigensolve runs in float64. MPS has no float64 tensors, so solve on
     # the CPU there and move the float32 scaling matrices back to `device`.
     eigh_device = torch.device("cpu") if torch.device(device).type == "mps" else device
-    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=eigh_device).to(dtype=torch.float64)
+    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=eigh_device, dtype=torch.float64)
 
     if IS_ROCM and not TORCH_GTE_210:
         # hip cannot resolve linalg ops
@@ -82,6 +84,9 @@ def eora_compute_lora(
         torch.backends.cuda.preferred_linalg_library(backend="magma")
 
     L, Q = linalg_dispatch("eigh", raw_scaling_diag_matrix)
+    # The eigensolve owns only `L` and `Q`; release its float64 input before
+    # the scaling matrices are materialized.
+    del raw_scaling_diag_matrix
 
     if not torch.isfinite(L).all():
         raise FloatingPointError(f"EoRA covariance eigensolve produced non-finite eigenvalues for `{name}`.")
@@ -111,12 +116,6 @@ def eora_compute_lora(
     invSqrtEigenvalues = torch.zeros_like(L)
     invSqrtEigenvalues[retained] = torch.rsqrt(L[retained])
 
-    scaling_diag_matrix = Q * sqrtEigenvalues.unsqueeze(0)
-    scaling_matrix_inv = invSqrtEigenvalues.unsqueeze(1) * Q.T
-
-    scaling_diag_matrix = scaling_diag_matrix.to(device=device, dtype=torch.float32)
-    scaling_matrix_inv = scaling_matrix_inv.to(device=device, dtype=torch.float32)
-
     # `eigh` returns ascending eigenvalues, so the discarded (zeroed) columns
     # are at the front of `scaling_diag_matrix`. NVPL LAPACK, which PyTorch
     # links on aarch64 (GB10), aborts inside `sgesdd` when a float32 input has
@@ -129,25 +128,56 @@ def eora_compute_lora(
     # slicing the zeroed columns is not closer to the float64 reference.
     retained_idx = torch.nonzero(retained, as_tuple=False).flatten()
     discarded_idx = torch.nonzero(~retained, as_tuple=False).flatten()
-    column_order = torch.cat((retained_idx, discarded_idx)).to(device=scaling_diag_matrix.device)
+    column_order = torch.cat((retained_idx, discarded_idx)).to(device=Q.device)
 
-    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix[:, column_order])
+    del L, retained, retained_idx, discarded_idx
+
+    # Materialize the two float32 scaling matrices directly in bounded column
+    # chunks. The previous code first built both matrices as full float64
+    # temporaries, cast each one while the float64 copy was still live, and
+    # then copied the entire diagonal matrix again to permute its columns.
+    # Each chunk computes the same float64 product and float32 cast as before,
+    # so the values are bit-identical without holding the full float64 planes.
+    height = Q.shape[0]
+    scaling_diag_matrix = torch.empty((height, height), dtype=torch.float32, device=device)
+    scaling_matrix_inv = torch.empty((height, height), dtype=torch.float32, device=device)
+    chunk_cols = max(
+        1,
+        min(
+            max(1, height // 4),
+            (1024 * 1024) // max(1, height * 8),
+        ),
+    )
+    for start in range(0, height, chunk_cols):
+        stop = min(height, start + chunk_cols)
+        columns = column_order[start:stop]
+        q_chunk = Q[:, columns]
+        scaling_matrix_inv[start:stop, :] = (invSqrtEigenvalues[columns].unsqueeze(1) * q_chunk.T).to(
+            device=device, dtype=torch.float32
+        )
+        q_chunk.mul_(sqrtEigenvalues[columns].unsqueeze(0))
+        scaling_diag_matrix[:, start:stop] = q_chunk.to(device=device, dtype=torch.float32)
+        del q_chunk
+
+    del Q, sqrtEigenvalues, invSqrtEigenvalues, column_order
+
+    delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix)
+    del scaling_diag_matrix
 
     U, S, V = _metal_svd(delta_scale, full_matrices=False)
+    del delta_scale
     lowrank_r = rank
     truc_s = S[:lowrank_r]
     truc_u = U[:, :lowrank_r]
-    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv[column_order, :])
+    truc_v = torch.matmul(V[:lowrank_r, :], scaling_matrix_inv)
+    del U, S, V, scaling_matrix_inv
     truc_sigma = torch.diag(truc_s)
 
     sqrtS = torch.sqrt(truc_sigma)
-    B = torch.matmul(truc_u, sqrtS).to(dtype=dtype) # default to float16, check if we should save to float32
-    A = torch.matmul(sqrtS, truc_v).to(dtype=dtype) # default to float16, check if we should save to float32
+    B = torch.matmul(truc_u, sqrtS).to(dtype=dtype)  # default to float16, check if we should save to float32
+    A = torch.matmul(sqrtS, truc_v).to(dtype=dtype)  # default to float16, check if we should save to float32
 
-
-    del L, Q, U, S, V,
-    del w_wq_delta, raw_scaling_diag_matrix, sqrtEigenvalues, scaling_diag_matrix, scaling_matrix_inv, delta_scale
-    del truc_s, truc_u, truc_v, truc_sigma, sqrtS
+    del w_wq_delta, truc_s, truc_u, truc_v, truc_sigma, sqrtS
 
     # revert linalg backend
     if IS_ROCM and not TORCH_GTE_210:

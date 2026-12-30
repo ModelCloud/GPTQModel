@@ -31,9 +31,7 @@ HF_ADAPTER_WEIGHT_KEY_PREFIX = "base_model.model."
 LORA_FOLD_COMPUTE_DTYPE = torch.float16
 
 
-def _cast_projection_preserving_range(
-    tensor: torch.Tensor, target_dtype: torch.dtype
-) -> torch.Tensor:
+def _cast_projection_preserving_range(tensor: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
     """Cast ``tensor`` to ``target_dtype`` unless a value overflows or flushes."""
 
     if tensor.dtype == target_dtype or tensor.is_meta:
@@ -106,9 +104,7 @@ def _rank_pattern_matches(pattern: str, weight_key: str, *, ignore_case: bool = 
     return pcre.compile(rf"(.*\.)?({pattern})$", flags).match(weight_key) is not None
 
 
-def _pattern_override_candidates(
-    patterns: Dict[str, object], weight_key: str
-) -> List[Tuple[str, object]]:
+def _pattern_override_candidates(patterns: Dict[str, object], weight_key: str) -> List[Tuple[str, object]]:
     """List ``(pattern, value)`` in PEFT's precedence order for ``weight_key``.
 
     Exact, case-sensitive matches come first, in declaration order, because
@@ -179,9 +175,7 @@ def _reject_unsupported_adapter_tensors(weights: Dict[str, torch.Tensor]) -> Non
                 "from the adapter targets."
             )
         if ".lora_magnitude_vector" in key:
-            raise ValueError(
-                f"Adapter: DoRA is not supported (`lora_magnitude_vector` tensor found: `{key}`)"
-            )
+            raise ValueError(f"Adapter: DoRA is not supported (`lora_magnitude_vector` tensor found: `{key}`)")
         if ".modules_to_save." in key:
             raise ValueError(f"Adapter: `modules_to_save` is not supported (`{key}`)")
         if ".trainable_tokens_delta" in key:
@@ -206,7 +200,7 @@ def _module_key_matches(weight_name: str, module_key: str) -> bool:
     return weight_name == module_key or weight_name.endswith(f".{module_key}")
 
 
-class AdapterCache():
+class AdapterCache:
     """Caches loaded adapter configs and tensors by source path."""
 
     cache: Dict[Hashable, Dict[str, Union[LoraConfig, Dict[str, torch.Tensor]]]] = {}
@@ -263,13 +257,15 @@ class AdapterCache():
         cls.cache.pop(key, None)
 
 
-class Adapter():
+class Adapter:
     """Base interface for runtime adapters applied on top of quantized layers."""
 
     def __init__(self, rank: int = None, path: str = None):
         """Initializes adapter identity and optional source location."""
 
-        self.rank = rank # rank may be zero, when loading, and rank will be re-populated by loading saved LoraConfig file
+        self.rank = (
+            rank  # rank may be zero, when loading, and rank will be re-populated by loading saved LoraConfig file
+        )
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
         self.path = path.strip() if isinstance(path, str) else path
@@ -286,12 +282,14 @@ class Adapter():
         # path should not be a file but a directory
         if self.path.endswith(".safetensors"):
             raise ValueError(
-                f"Adapter: `path` must be a directory path or repo depending if you are saving (directory path) or loading (repo): actual = `{self.path}`")
+                f"Adapter: `path` must be a directory path or repo depending if you are saving (directory path) or loading (repo): actual = `{self.path}`"
+            )
 
         if local:
             if self.path.startswith("http"):
-                raise ValueError(f"Adapter: `path` str in this context must be a local os path: actual = `{self.path}`.")
-
+                raise ValueError(
+                    f"Adapter: `path` str in this context must be a local os path: actual = `{self.path}`."
+                )
 
     # override me
     def apply(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
@@ -364,7 +362,7 @@ class Adapter():
 
     # override me
     @classmethod
-    def parameter_keys(cls) -> [str]: # name of tensors/parameters in attribute key name
+    def parameter_keys(cls) -> [str]:  # name of tensors/parameters in attribute key name
         """Lists tensor attribute names expected on the adapter instance."""
 
         pass
@@ -468,15 +466,18 @@ class Lora(Adapter):
             ):
                 # The base uses the same flattened row order as the input.
                 # Accumulate directly into a new result to avoid a full-size delta.
-                return torch.addmm(
-                    out.reshape(projection.shape[0], wide_b.shape[-1]), projection, wide_b
-                ).reshape(out.shape)
+                return torch.addmm(out.reshape(projection.shape[0], wide_b.shape[-1]), projection, wide_b).reshape(
+                    out.shape
+                )
 
             update = projection @ wide_b
             if not self._lora_scale_folded:
                 # Preserve the PEFT order when folding the scale into B would
                 # overflow or flush a value in the stored adapter dtype (#5426).
-                update = update * self.lora_scale
+                if x.is_meta:
+                    update = update * self.lora_scale
+                else:
+                    update.mul_(self.lora_scale)
 
         # Align the flattened adapter update with the base output. TorchLinear
         # flattens the activation but restores the output rank before LoRA, so
@@ -490,9 +491,17 @@ class Lora(Adapter):
             out = out.reshape(-1, out.shape[-1])
         if torch.broadcast_shapes(out.shape, update.shape) != out.shape:
             raise RuntimeError("LoRA update would expand the base output shape")
-        result = out + update
-        if not x.is_meta:
-            result = result.to(torch.promote_types(x.dtype, out.dtype))
+        result_dtype = torch.promote_types(x.dtype, out.dtype)
+        if not x.is_meta and update.shape == out.shape:
+            # `update` is a fresh tensor owned by this call, so it can absorb
+            # the base output in place. This removes the full-size temporary
+            # that `out + update` used to allocate before the dtype cast.
+            update.add_(out)
+            result = update.to(result_dtype)
+        else:
+            result = out + update
+            if not x.is_meta:
+                result = result.to(result_dtype)
         return result.view(original_shape) if original_shape is not None else result
 
     def _set_forward_dtype_lock(self, dtype: torch.dtype) -> None:
@@ -721,14 +730,8 @@ class Lora(Adapter):
                 if key not in keys:
                     keys.append(key)
         for key in keys:
-            found_a = any(
-                _module_key_matches(name, f"{key}.lora_A.weight")
-                for name in lora_weights
-            )
-            found_b = any(
-                _module_key_matches(name, f"{key}.lora_B.weight")
-                for name in lora_weights
-            )
+            found_a = any(_module_key_matches(name, f"{key}.lora_A.weight") for name in lora_weights)
+            found_b = any(_module_key_matches(name, f"{key}.lora_B.weight") for name in lora_weights)
             if found_a and found_b:
                 return True
         return False
@@ -768,7 +771,9 @@ class Lora(Adapter):
         if self.rank is None:
             self.rank = lora_cfg.r
         elif self.rank != lora_cfg.r:
-            raise ValueError(f"Adapter: `rank` must match `LoraConfig.r`, expected `{self.rank}`, actual = `{lora_cfg.r}`")
+            raise ValueError(
+                f"Adapter: `rank` must match `LoraConfig.r`, expected `{self.rank}`, actual = `{lora_cfg.r}`"
+            )
 
         def _extract_lora(module_key: str):
             suffix_a = f"{module_key}.lora_A.weight"
@@ -815,7 +820,9 @@ class Lora(Adapter):
         else:
             log.warn(f"Adapter: Lora weights not found for `{weight_key}`")
 
-        assert lora_A is not None and lora_B is not None, f"Adapter: `lora_A` and `lora_B` must both be present in the weights: actual = `{lora_A}` and `{lora_B}`"
+        assert lora_A is not None and lora_B is not None, (
+            f"Adapter: `lora_A` and `lora_B` must both be present in the weights: actual = `{lora_A}` and `{lora_B}`"
+        )
 
         # check for rank override from base config
         self.dynamic_rank_override(lora_cfg=lora_cfg, weight_key=weight_key)
@@ -828,7 +835,9 @@ class Lora(Adapter):
         # print(f"Adapter: {self.name()}, loaded lora_A shape: {lora_A.shape}")
         # print(f"Adapter: {self.name()}, loaded lora_B shape: {lora_B.shape}")
         if lora_A.dtype not in [torch.float16, torch.bfloat16] or lora_B.dtype not in [torch.float16, torch.bfloat16]:
-            log.warn.once(f"Adapter: `lora_A` and `lora_B` tensors should be of dtype = [torch.float16, torch.bfloat16]: actual = `[{lora_A.dtype}, {lora_B.dtype}]`.")
+            log.warn.once(
+                f"Adapter: `lora_A` and `lora_B` tensors should be of dtype = [torch.float16, torch.bfloat16]: actual = `[{lora_A.dtype}, {lora_B.dtype}]`."
+            )
 
         # Try the requested dtype directly to avoid rounding through FP32.
         # Without a hint, FP64 storage may still narrow to FP32 without
@@ -854,9 +863,7 @@ class Lora(Adapter):
         if alpha <= 0:
             raise ValueError(f"Adapter: LoRA alpha must be positive, actual = `{alpha}`.")
         self.lora_scale = (
-            float(alpha) / float(self.rank) ** 0.5
-            if lora_cfg.use_rslora
-            else float(alpha) / float(self.rank)
+            float(alpha) / float(self.rank) ** 0.5 if lora_cfg.use_rslora else float(alpha) / float(self.rank)
         )
         # `lora_B` is already a private contiguous clone from the immutable
         # adapter cache. Fold the scale once here so every forward uses the
@@ -864,8 +871,8 @@ class Lora(Adapter):
         # would not survive `lora_B`'s storage dtype (#5426).
         self._lora_scale_folded = self._fold_scale_into_b(dtype)
 
-        #print(f"Adapter: lora_A {lora_A.shape}: `{lora_B}`")
-        #print(f"Adapter: lora_B {lora_B.shape}: `{lora_B}`")
+        # print(f"Adapter: lora_A {lora_A.shape}: `{lora_B}`")
+        # print(f"Adapter: lora_B {lora_B.shape}: `{lora_B}`")
 
     def _fold_scale_into_b(self, compute_dtype: Optional[torch.dtype] = None) -> bool:
         """Fold ``lora_scale`` into ``lora_B`` only when that is lossless enough.
@@ -915,14 +922,14 @@ class Lora(Adapter):
         if lora_cfg.rank_pattern:
             for k, v in lora_cfg.rank_pattern.items():
                 assert isinstance(k, str) and isinstance(v, int)
-                assert v > 0 # check for invalid rank range
+                assert v > 0  # check for invalid rank range
             # Exact case-sensitive matches first, then the legacy fallback; see
             # `_pattern_override_candidates` (#5422).
-            for pattern, override in _pattern_override_candidates(
-                lora_cfg.rank_pattern, weight_key
-            ):
+            for pattern, override in _pattern_override_candidates(lora_cfg.rank_pattern, weight_key):
                 self.rank = override
-                log.info(f"Adapter: Base Lora `rank` = `{self.rank}` has been overridden by `{pattern}` due to dynamic `LoraConfig.rank_pattern` control.")
+                log.info(
+                    f"Adapter: Base Lora `rank` = `{self.rank}` has been overridden by `{pattern}` due to dynamic `LoraConfig.rank_pattern` control."
+                )
                 return True
 
         return False
@@ -938,19 +945,14 @@ class Lora(Adapter):
                 # integer type, so `4.0` is a valid export. Reject only values
                 # that cannot be a positive scale.
                 if not isinstance(pattern, str):
-                    raise ValueError(
-                        f"Adapter: `alpha_pattern` key must be a string, actual = `{pattern}`."
-                    )
+                    raise ValueError(f"Adapter: `alpha_pattern` key must be a string, actual = `{pattern}`.")
                 if not isinstance(override, numbers.Real) or float(override) <= 0:
                     raise ValueError(
-                        f"Adapter: `alpha_pattern[{pattern!r}]` must be a positive real, "
-                        f"actual = `{override}`."
+                        f"Adapter: `alpha_pattern[{pattern!r}]` must be a positive real, actual = `{override}`."
                     )
             # Exact case-sensitive matches first, then the legacy fallback; see
             # `_pattern_override_candidates` (#5422).
-            for pattern, override in _pattern_override_candidates(
-                lora_cfg.alpha_pattern, weight_key
-            ):
+            for pattern, override in _pattern_override_candidates(lora_cfg.alpha_pattern, weight_key):
                 alpha = float(override)
                 log.info(
                     f"Adapter: Base Lora `alpha` = `{base_alpha}` has been overridden by "
@@ -960,21 +962,21 @@ class Lora(Adapter):
 
         return alpha
 
-
-
     def to_dict(self):
         """Serializes the minimal adapter descriptor used by GPT-QModel."""
 
         return {
             "name": self.name(),
             "path": self._gptqmodel_checkpoint_source[1] if self._gptqmodel_checkpoint_source else self.path,
-            "rank": self.rank
+            "rank": self.rank,
         }
+
 
 ADAPTER_MAPPING = {Lora.name(): Lora}
 
+
 # accept both Adapter cls instance or Dict()
-def normalize_adapter(adapter:  Union[Dict, Adapter]):
+def normalize_adapter(adapter: Union[Dict, Adapter]):
     """Normalizes serialized adapter metadata into a concrete adapter instance."""
 
     if adapter is None:
@@ -994,7 +996,9 @@ def normalize_adapter(adapter:  Union[Dict, Adapter]):
 
     adapterCls = ADAPTER_MAPPING.get(adapter_type)
     if adapterCls is None:
-        raise ValueError(f"Adapter: Compatible adapters include `{ADAPTER_MAPPING.keys()}`: actual `{(adapter_type)}`.")
+        raise ValueError(
+            f"Adapter: Compatible adapters include `{ADAPTER_MAPPING.keys()}`: actual `{(adapter_type)}`."
+        )
 
     # Serialized manifests are data-only: never allow non-tensor adapter weights.
     for tensor_key in adapterCls.parameter_keys() or []:

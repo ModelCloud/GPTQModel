@@ -14611,6 +14611,148 @@ change low output bits within the oracle tolerance.  Chunk budgets are module
 constants, not environment switches, and no dense weight or decoded plane is
 cached between calls.
 
+## EoRA and LoRA adapter scratch
+
+EoRA generation and LoRA runtime application keep their large planes call-local.
+`eora_compute_lora` still solves the covariance in float64 (the eigensolve
+workspace remains the dominant cost at large hidden sizes), but it no longer
+stacks full float64 scaling matrices beside the eigensolve output, and it
+releases the float64 covariance copy before building the float32 scaling
+planes.  `EoraProcessor` reuses a consumed covariance segment as the merged
+total, defers staging the CPU `wq` snapshot on the device until after the
+eigensolve, releases `w_wq_delta` and the covariance before reconstructing the
+weight, and adds the low-rank update into `B @ A` in place.  `Lora.apply`
+accumulates the base output into the fresh adapter update in place and casts
+once instead of allocating a second full-size `out + update` plane.
+
+### EoRA generation
+
+```mermaid
+flowchart TD
+    A["EoraProcessor._finalize_eigen_scaling_matrix: clone first segment"] --> B["EoraProcessor.process: wq.to(device) before eigensolve"]
+    B --> C["eora_compute_lora: eigen.to(float64)"]
+    C --> D["linalg_dispatch('eigh'): L, Q float64"]
+    D --> E["Q * sqrtE float64 then .to(float32)"]
+    D --> F["invSqrtE[:, None] * Q.T float64 then .to(float32)"]
+    E --> G["scaling_diag_matrix[:, column_order] full float32 copy"]
+    F --> H["scaling_matrix_inv[column_order, :] full float32 copy"]
+    G --> I["delta_scale = w_wq_delta @ permuted"]
+    H --> J["truc_v = V[:rank, :] @ permuted"]
+    I --> K["_metal_svd"]
+    K --> J
+    J --> L["computed_wq = (wq_device + B @ A).to(...)"]
+    L --> M["w_wq_delta and eigen_scaling_diag_matrix live through reconstruction"]
+```
+
+```mermaid
+flowchart TD
+    A["EoraProcessor._finalize_eigen_scaling_matrix: reuse popped segment total"] --> B["EoraProcessor.process: w_wq_delta"]
+    B --> C["eora_compute_lora: eigen.to(float64)"]
+    C --> D["linalg_dispatch('eigh'): L, Q float64"]
+    D --> E["release raw float64 covariance"]
+    E --> F["bounded column chunks: Q[:, columns] float64 product, cast to float32"]
+    F --> G["scaling_diag_matrix, scaling_matrix_inv float32"]
+    G --> H["release Q, eigenvalues and column order"]
+    H --> I["delta_scale = w_wq_delta @ scaling_diag_matrix"]
+    I --> J["release scaling_diag_matrix and w_wq_delta"]
+    J --> K["_metal_svd -> truc_v = V[:rank, :] @ scaling_matrix_inv"]
+    K --> L["release scaling_matrix_inv"]
+    L --> M["wq.to(device) after eigensolve"]
+    M --> N["computed_wq = B @ A; computed_wq.add_(wq_device)"]
+    N -. nonfinite eigenvalues .-> X["FloatingPointError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+| Site | Before | After |
+| --- | --- | --- |
+| `eora_compute_lora` scaling planes | Built two full float64 `H x H` matrices, cast each while the float64 copy was live, and copied the permuted diagonal matrix again | Fills the two float32 `H x H` planes from bounded column chunks; the float64 product and float32 cast are bitwise identical per element |
+| `eora_compute_lora` eigensolve input | Float64 covariance stayed live through the scaling builds | Released immediately after `eigh`; `Q`, eigenvalues and `column_order` are released once the scaling planes exist |
+| `EoraProcessor._finalize_eigen_scaling_matrix` | Cloned the first segment total into a new accumulator | Pops each segment and reuses the first consumed total as the accumulator |
+| `EoraProcessor.process` | Staged `wq` on the device and cloned the covariance before the eigensolve; kept `w_wq_delta` and the covariance through reconstruction | Stages `wq` after the eigensolve, releases `w_wq_delta` and the covariance first, and accumulates `B @ A` in place |
+| `Lora.apply` | Allocated a full `out + update` plane before the dtype cast and multiplied the scale out of place | Mutates the fresh `update` with `mul_` and `add_`, then casts once |
+
+### LoRA runtime application
+
+```mermaid
+flowchart LR
+    A["Lora.apply: projection @ wide_b"] --> B["update = update * lora_scale"]
+    B --> C["result = out + update full plane"]
+    C --> D["result.to(promote dtype)"]
+```
+
+```mermaid
+flowchart LR
+    A["Lora.apply: projection @ wide_b"] --> B["update.mul_(lora_scale)"]
+    B --> C{"update.shape == out.shape?"}
+    C -- yes --> D["update.add_(out)"]
+    D --> F["update.to(promote dtype)"]
+    C -- "no or x.is_meta" --> E["result = out + update"]
+    E --> H["result.to(promote dtype) unless meta"]
+    F --> G["view original_shape if reshaped"]
+    H --> G
+```
+
+### Measurement and tests
+
+Measured on a shared host with `CUDA_VISIBLE_DEVICES=1` on an NVIDIA GeForce
+RTX 4090 (48 GiB reported), Torch `2.15.0+cu132`, Python 3.14.4, and
+`scripts/bench_eora_adapter_memory.py`.  Peak is the live allocator delta
+around one call excluding resident inputs; latency is the median of
+synchronized rounds after warmup.  The host was shared (load average 24-36 on
+320 cores) and GPU 1 was otherwise idle.
+
+| CUDA case | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EoRA `H=512`, `eora_compute_lora` | 18.2 MiB | **13.5 MiB** | -25.8% | 26.39 ms | 27.64 ms |
+| EoRA `H=512`, `EoraProcessor.process` | 19.7 MiB | **13.5 MiB** | -31.5% | 27.88 ms | 28.01 ms |
+| EoRA `H=1024`, `eora_compute_lora` | 49.3 MiB | 49.3 MiB | 0% | 72.50 ms | 72.34 ms |
+| EoRA `H=1024`, `EoraProcessor.process` | 55.3 MiB | **49.3 MiB** | -10.8% | 72.06 ms | 73.20 ms |
+| EoRA `H=4096`, `EoraProcessor.process` | 868.3 MiB | **772.3 MiB** | -11.1% | 2230.60 ms | 2233.76 ms |
+| LoRA apply `M=2048`, `K=N=4096`, `r=16` | 80.4 MiB | **48.4 MiB** | -39.8% | 0.16 ms | 0.11 ms |
+| LoRA apply `M=1`, `K=N=4096`, `r=16` | 8.4 MiB | 8.4 MiB | 0% | 0.05 ms | 0.04 ms |
+
+At `H=4096` the float64 eigensolve workspace (772.3 MiB) remains the peak;
+the change removes the extra 96 MiB that `EoraProcessor.process` used to stack
+beside it (cloned covariance plus pre-eigensolve `wq` staging).  At `H=512`
+the chunked scaling planes also lower the standalone `eora_compute_lora` peak.
+On CPU at `H=64`, the live-storage probe drops `eora_compute_lora` from
+167,760 bytes to 87,568 bytes (-47.8%) and `Lora.apply` at `M=32, K=8, N=64,
+r=4` from 22,016 bytes to 13,824 bytes (-37.2%).
+
+The EoRA adapter outputs remain bitwise identical to the base implementation:
+the `eora_compute_lora` digest is `1371f144cb68` at `H=1024` and
+`63d1b6856030` at `H=512` in both trees.  The LoRA apply digest is
+`2eee46f2ed6b` at `M=2048` in both trees.  The chunked scaling build computes
+the same float64 product and float32 cast per element as the previous
+full-matrix path; the new regression also compares against an independent
+full-matrix Torch reference bitwise.
+
+The regression suite is
+[tests/test_eora_adapter_memory.py](../tests/test_eora_adapter_memory.py).
+It pins the `eora_compute_lora`, `EoraProcessor.process` and `Lora.apply` peak
+budgets, bitwise parity with the independent full-matrix EoRA reference for
+full-rank, rank-deficient and all-negative spectra, segment-storage reuse in
+`_finalize_eigen_scaling_matrix`, and forward/gradient parity for the unfolded
+scale path.  On base `819d3c919`, 4 tests fail at the intended peak or storage
+assertions and the 4 parity/control tests pass; all 8 pass on the branch.
+
+```bash
+# CUDA measurements (run the same command in base and branch trees):
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_eora_adapter_memory.py --device cuda:0 \
+  --eora-height 1024 --rows 1,128,2048 --features 4096 --rank 16 --iters 20
+
+# Regression suite:
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python -m pytest \
+  tests/test_eora_adapter_memory.py tests/test_eora_merge.py -q -rs
+```
+
+Limitations: the CUDA latency rows are from a shared host and are noisy; only
+the memory deltas are controlled.  The float64 eigensolve workspace is
+unchanged, so at large hidden sizes `eora_compute_lora()`'s standalone peak is
+still dominated by `torch.linalg.eigh`.  ROCm and MPS were not executed here.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full

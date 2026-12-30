@@ -28,10 +28,7 @@ class _FakeModule(torch.nn.Module):
 def test_eora_covariance_weights_every_batch_uniformly():
     torch.manual_seed(0)
     cols = 8
-    batches = [
-        torch.randn(1, 3, cols, dtype=torch.float32)
-        for _ in range(16)
-    ]
+    batches = [torch.randn(1, 3, cols, dtype=torch.float32) for _ in range(16)]
     processor = _processor_for_uniformity()
     hook = processor.pre_process_fwd_hook("layer.proj")
     module = _FakeModule(torch.device("cpu"))
@@ -114,18 +111,16 @@ def test_eora_finalize_reduces_segments_in_device_order(arrival):
         torch.tensor([[1e20, -1e20], [-1e20, 1e20]], dtype=torch.float32),
         torch.ones(2, 2, dtype=torch.float32),
     ]
-    segments = {
-        torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": 1}
-        for index in arrival
-    }
+    segments = {torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": 1} for index in arrival}
     processor = _segment_processor(segments)
-
-    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
 
     expected = torch.zeros(2, 2, dtype=torch.float32)
     for index in range(3):
         expected.add_(payloads[index])
     expected.div_(3.0)
+
+    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
+
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
 
 
@@ -145,17 +140,17 @@ def test_eora_finalize_device_order_with_mixed_token_counts(arrival):
     assert naive[0, 1].item() == 0.0
 
     segments = {
-        torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": counts[index]}
-        for index in arrival
+        torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": counts[index]} for index in arrival
     }
     processor = _segment_processor(segments)
-
-    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
 
     expected = torch.zeros(2, 2, dtype=torch.float32)
     for index in range(3):
         expected.add_(payloads[index])
     expected.div_(sum(counts))
+
+    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
+
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
     assert "layer.proj" not in processor._segment_accumulators
     with pytest.raises(RuntimeError, match="were not collected"):
