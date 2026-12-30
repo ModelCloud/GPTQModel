@@ -490,6 +490,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
         "lasr_ctc"
     ],
+    "gptqmodel.models.ports.layoutlm.configuration.LayoutLMConfig": [
+        "layoutlm"
+    ],
     "gptqmodel.models.ports.led.configuration.LEDConfig": [
         "led"
     ],

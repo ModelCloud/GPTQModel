@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FLAVA](#flava) | `flava` |
 | [AltCLIP](#altclip) | `altclip` |
 | [Chinese CLIP](#chinese-clip) | `chinese_clip` |
+| [LayoutLM Base](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
@@ -1789,6 +1790,22 @@ flowchart LR
 Calibrate with the same per-choice tensors. GPTQ and plain AWQ pack 72
 encoder projections. Embeddings, region projection, pooler and classifier
 stay dense. AWQ applies no scale folds.
+
+### LayoutLM Base
+
+Load [Microsoft LayoutLM Base](https://huggingface.co/microsoft/layoutlm-base-uncased/tree/30e3cdd39c11f09757b0fcf7598533d05052acef)
+with `model = GPTQModel.load("microsoft/layoutlm-base-uncased", device="cpu")`.
+Pass `input_ids`, `attention_mask` and `bbox` to `model.model` for token features
+(`last_hidden_state`) and a document vector (`pooler_output`). Supply OCR boxes as
+integer left, top, right, bottom coordinates normalized to 0–1000, shaped
+`[batch, tokens, 4]`. Repeat each word's box for every subtoken and include
+positions for special and padding tokens. Omitted boxes default to zeros.
+
+Use the same tensor dictionaries for calibration. GPTQ and plain AWQ pack
+the 72 attention and feed-forward projections across 12 bidirectional blocks.
+Token and spatial embeddings, normalization and pooling remain dense.
+This profile covers base embeddings only. It does not perform OCR or run
+fine-tuned classification heads.
 
 ### LXMERT VQA
 

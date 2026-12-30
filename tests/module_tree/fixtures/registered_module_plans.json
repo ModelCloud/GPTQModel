@@ -45,6 +45,7 @@
     "chinese_clip": "ChineseCLIPQModel",
     "clap": "ClapQModel",
     "lxmert": "LxmertQModel",
+    "layoutlm": "LayoutLMQModel",
     "visual_bert": "VisualBertQModel",
     "bridgetower": "BridgeTowerQModel",
     "vilt": "ViltQModel",
@@ -2036,6 +2037,17 @@
     },
     "LxmertQModel/gptq": {
       "layers": ["lxmert.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
+      ]
+    },
+    "LayoutLMQModel/gptq": {
+      "layers": ["layoutlm.encoder.layer"],
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.LayerNorm:!"],

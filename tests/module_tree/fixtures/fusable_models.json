@@ -284,6 +284,10 @@
       "definition": "LxmertQModel",
       "reason": "LXMERT has no qualified fusion profile for its language encoder."
     },
+    "layoutlm": {
+      "definition": "LayoutLMQModel",
+      "reason": "LayoutLM has no qualified fusion profile for its document encoder."
+    },
     "visual_bert": {
       "definition": "VisualBertQModel",
       "reason": "VisualBERT has no qualified fusion profile for its joint encoder."
