@@ -4195,6 +4195,104 @@ PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_vnorm
 PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_qr
 ```
 
+## Gated delta and unit-lower solve scratch
+
+`torch_chunk_gated_delta_rule` feeds two unit-lower solves per chunk.  The old
+path transposed the inputs and padded them with `torch.nn.functional.pad`,
+which preserved the transposed strides.  Each solve then copied its
+right-hand side to contiguous memory, and the `weighted_key @ key.T` matmul
+copied both operands.  `lower + torch.eye` materialised a second `[B,H,N,C,C]`
+system, and the two right-hand sides (`v * rate` and
+`weighted_key * gate.exp()`) each materialised a full FP32 block beside the
+solve output.  At the end, `torch.cat`, `.contiguous()` and the dtype cast kept
+the block list, concatenated tensor and transposed copy live together.
+
+`blocks` now writes one contiguous FP32 block per operand, zeroing only a
+partial tail and scaling `q` in place.  The solve receives that strict lower
+triangle directly: the kernel ignores the diagonal, so no identity tensor is
+needed.  In inference the fresh right-hand-side blocks are multiplied in place
+instead of creating another full block, and the large intermediates are
+released before the final concatenation.  The differentiable path keeps its
+out-of-place operands and graph.
+
+`_UnitLowerSolve.backward` now checks `ctx.needs_input_grad` and runs only the
+requested `backsolve` / `dl` stages, so a right-hand-side-only backward no
+longer allocates a system-sized gradient.  `uls_dl` also returns one zero
+tensor for an empty right-hand side instead of allocating an empty output and
+then `zeros_like`.  The native forward, back-substitution and `dl` kernels keep
+no global scratch; their only per-call storage is fixed shared memory (32 KiB
+for the chunk-64 forward, 18 KiB for `dl`).  Paged-KV single-query decode has
+no transient global scratch beyond its output and the small page-pointer table.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: strided blocks and repeated copies"]
+        A0["transpose + float"] --> B0["blocks: pad preserves strides"]
+        B0 --> C0["unit_lower_solve: rhs.contiguous<br/>16 MiB per solve"]
+        B0 --> D0["matmul operand copies<br/>16 MiB per operand"]
+        B0 --> E0["lower + torch.eye<br/>8 MiB system copy"]
+        E0 --> F0["two compiled solves"]
+        C0 --> F0
+        F0 --> G0["outputs list 16 MiB"]
+        G0 --> H0["torch.cat 16 MiB"]
+        H0 --> I0["transpose + contiguous 16 MiB"]
+        I0 --> J0["cast to query dtype"]
+        F0 --> K0["backward always runs backsolve and dl"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: contiguous blocks and requested gradients"]
+        A1["transpose + float"] --> B1["blocks: one contiguous FP32 copy"]
+        B1 --> C1["scale q in place"]
+        C1 --> D1["strict lower system<br/>no identity allocation"]
+        D1 --> E1["two compiled solves"]
+        B1 --> F1["inference reuses fresh rhs blocks<br/>v * rate, weighted_key * gate.exp"]
+        F1 --> E1
+        E1 --> G1["release large intermediates"]
+        G1 --> H1["torch.cat then transpose<br/>cast to query dtype"]
+        E1 --> I1["backward checks needs_input_grad"]
+        I1 --> J1["backsolve only if rhs needs grad"]
+        I1 --> K1["dl only if system needs grad"]
+        K1 --> L1["empty rhs: one zero gradient allocation"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| Block layout | `pad` kept transposed strides; solves and matmuls copied operands again | One contiguous FP32 block per operand; partial tail zeroed |
+| Query scaling | Out-of-place `q * scale` beside the block | In-place on the owned block |
+| Solve right-hand sides | Full `v * rate` / `weighted_key * gate.exp()` beside the solve output | Inference multiplies the fresh block in place; training keeps out-of-place graph |
+| System diagonal | `lower + torch.eye` allocated a second system | Strict lower triangle passed directly; unit diagonal is implicit |
+| One-sided backward | Always ran `backsolve` and `dl`, allocating both gradients | `ctx.needs_input_grad` skips the unused stage |
+| Empty-rhs `uls_dl` | Allocated `empty` output then `zeros_like` | Allocates one zero system gradient |
+| Native scratch | Fixed shared memory only | Fixed shared memory only; no global scratch |
+
+Measured on RTX 4090 with torch 2.15.0+cu132 and
+[`scripts/bench_gated_delta_scratch.py`](../scripts/bench_gated_delta_scratch.py);
+peak is the `torch.cuda.max_memory_allocated` delta for one call.  The host was
+shared during timing, so latency is the median of three runs and is reported
+with the GPU-busy profiler sum for the prefill row.
+
+| Workload | Before peak | After peak | Before latency | After latency |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill 1x16x2048 FP32, chunk 64 | 170.5 MiB | 100.5 MiB | 4.48 ms | 4.46 ms (GPU busy 2.97 -> 2.86 ms) |
+| Prefill 1x16x2048 BF16, chunk 64 | 170.5 MiB | 100.5 MiB | 4.62 ms | 4.61 ms |
+| Chunked decode, length 1, chunk 64 | 15.63 MiB | 14.13 MiB | 0.414 ms | 0.421 ms |
+| Recurrent decode, length 1 | 3.03 MiB | 3.03 MiB | 0.122 ms | 0.131 ms |
+| Unit-lower solve forward, 512x64x64 | 16.00 MiB | 16.00 MiB | 0.025 ms | 0.024 ms |
+| Unit-lower solve rhs-only backward | 64.00 MiB | 32.00 MiB | 0.283 ms | 0.134 ms |
+| Paged-KV single-query decode | 0.001 MiB | 0.001 MiB | 0.047 ms | 0.049 ms |
+
+On RTX 5090 (SM120) the same prefill drops from 172.5 to 124.4 MiB; the
+32 MiB floor is cuBLAS workspace retained during the matmuls.  ROCm was not
+run for this change.
+
+```bash
+PYTHONPATH=. python scripts/bench_gated_delta_scratch.py --device cuda:0
+```
+
 ## Tenstorrent int4 staging and Triton negative views
 
 The TT int4 host helpers and the out-axis block-float Triton projection no
@@ -10677,3 +10775,11 @@ The contract and selectability details for these reference kernels are in
   elements), and `_OUTPUT_CHUNK_ELEMENTS` (256k elements); no window,
   scan-history or output-staging cache survives a call, and CPU/CUDA results
   stay bitwise identical to the full-plane paths.
+- Gated-delta chunked prefill keeps one contiguous FP32 block per operand,
+  passes the strict lower triangle without materializing an identity system,
+  reuses fresh right-hand-side blocks in place in inference, and releases solve
+  temporaries before concatenating the output.  Forward values, states and
+  gradients are bitwise identical to the previous path.
+- The differentiable unit-lower solve computes only the gradients requested by
+  `ctx.needs_input_grad`; an empty right-hand side allocates one zero system
+  gradient.  Its native kernels keep no global scratch.
