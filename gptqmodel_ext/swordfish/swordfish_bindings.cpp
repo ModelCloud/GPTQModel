@@ -7,6 +7,7 @@
 // directory or /licenses/SWORDFISH at the project root for the full license.
 //
 // Stable ABI torch.op schema definitions for the Swordfish kernel family.
+// Kernel contract: docs/swordfish-kernel.md
 
 #include <torch/csrc/stable/library.h>
 #include <torch/csrc/stable/tensor.h>

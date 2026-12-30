@@ -5161,6 +5161,84 @@ It pins the in-place FP32 epilogue on CPU, bitwise equality with
 `linear_wide_bias`, and the peak-memory ceilings on CUDA. The native SM90 and
 SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
 
+## Swordfish wide-bias column tiling
+
+The earlier Machete/Swordfish fix released the reconstructed weight before the
+Swordfish bias add and folded the bias into the call-owned FP32 image. The
+reconstructed weight itself was still a full `[K, N]` panel and the FP32
+product a full `[M, N]` plane, so a biased `4096 x 4096` prefill held 32 MiB of
+reconstructed weight beside a 64 MiB FP32 product. Swordfish's native dequant
+decodes the packed ABI in 64-column blocks, so the Python launcher can slice
+packed blocks and the matching contiguous scale / zero-point column slices and
+reconstruct one block-aligned panel at a time.
+
+`_wide_bias_linear` now uses `linear_wide_bias_tiled` for batches of at least
+2048 rows: balanced weight panels of at most 1024 columns (up to 28 MiB for
+`K = 14336`, 8 MiB for `K = 4096`) and row chunks under a 64 MiB FP32-product
+budget. The final output
+tensor is still full size because it is returned to the caller; only the
+reconstructed weight and the FP32 product are bounded. Smaller batches keep
+the single full-width GEMM so decode latency is unchanged, and grad-enabled
+calls, non-contiguous scale tables and non-tileable biases keep the original
+path.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old biased Swordfish forward"]
+        X1["x: M x K"] --> W1["swordfish_dequant_dense: full K x N"]
+        W1 --> G1["torch.mm FP32: M x N"]
+        G1 --> B1["add bias in place"]
+        B1 --> O1["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New biased Swordfish forward (M 2048+)"]
+        X2["x: M x K"] --> T2["1024-column packed blocks"]
+        T2 --> W2["swordfish_dequant_dense: K x max-1024 panel"]
+        W2 --> G2["row-chunked torch.mm FP32"]
+        G2 --> B2["add bias slice in place"]
+        B2 --> O2["copy into full output panel"]
+        T2 -.->|"M < 2048, grad, non-contiguous scales"| F2["single full-width GEMM fallback"]
+    end
+```
+
+Measured on an idle RTX 4090 (GPU 1, shared host with another GPU busy,
+torch 2.15.0+cu132) with
+`scripts/bench_swordfish_wide_bias_scratch.py --rounds 4 --iters 10`.
+The native Swordfish extension targets SM100/SM103/SM110 and cannot execute on
+Ada, so the harness substitutes `swordfish_dequant_dense` with a call-local
+stand-in that allocates the same weight panels; the GEMM, bias add, cast and
+packed-block column slicing are the real wrapper code. Both arms run in one
+process and alternate order each round. The observed round-to-round spread was
+below 5% for latency and zero for peak memory.
+
+| Scenario (FP16, K=4096 unless noted) | Before peak | After peak | Before median | After median | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| decode M=1, N=4096 | 40.14 MiB | 40.14 MiB | 0.0635 ms | 0.0645 ms | unchanged (noise) |
+| decode M=8, N=4096 | 40.25 MiB | 40.25 MiB | 0.0430 ms | 0.0440 ms | unchanged (noise) |
+| decode M=16, N=4096 | 40.38 MiB | 40.38 MiB | 0.0584 ms | 0.0594 ms | unchanged (noise) |
+| decode M=1, K=14336, N=4096 | 120.14 MiB | 120.14 MiB | 0.3717 ms | 0.3708 ms | unchanged |
+| prefill M=2048, N=4096 | 72.12 MiB | 40.12 MiB | 0.5632 ms | 0.5120 ms | -44% peak, -9% time |
+| prefill M=4096, N=4096 | 104.12 MiB | 64.12 MiB | 0.9042 ms | 0.8233 ms | -38% peak, -9% time |
+| prefill M=4096, K=14336, N=4096 | 184.12 MiB | 72.12 MiB | 2.9798 ms | 2.9501 ms | -61% peak, -1% time |
+
+The peak deltas include an ~8 MiB cuBLAS workspace that the platform allocates
+on the first GEMM of a shape. The regression is
+[tests/kernels/test_swordfish_wide_bias_scratch.py](../tests/kernels/test_swordfish_wide_bias_scratch.py).
+On the pre-fix tree the prefill peak assertion fails at 104.12 MiB against the
+88 MiB ceiling; the branch passes at 64.12 MiB. The same test pins block-aligned
+packed/scale/zero slices, the small-batch/grad/non-contiguous fallbacks, and a
+FP64 oracle gate (FP16 within `2e-3`; BF16 carries its storage epsilon). Column
+tiling may pick a different cuBLAS kernel, so it is compared within the
+inference tolerance rather than bitwise. The native SM100/SM103/SM110 kernel
+was compiled but not executed; the residual native dense-tier `[K, N]` weight
+panel (unrelated to the bias epilogue) is unchanged. The Machete audit found
+no comparable residual: its StreamK workspace query is at most 0.50 MiB on the
+tested decode shapes and zero on prefill shapes, and its biased forward holds
+only the call-owned FP32 image plus the final activation-dtype cast.
+
 ## ExLlamaV2 and ExLlamaV2-AWQ bias epilogue
 
 `ExllamaV2Linear` and `AwqExllamaV2Linear` run their native GEMM into an FP32
@@ -13211,6 +13289,7 @@ case.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
 - Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
+- A biased Swordfish forward with at least 2048 rows reconstructs packed-block column tiles (1024 columns) and chunks the FP32 product under a 64 MiB budget; smaller batches, grad-enabled calls, non-contiguous scale tables and non-tileable biases keep one full-width GEMM. Column tiling may select a different cuBLAS kernel, so parity is gated by the `2e-3` inference tolerance rather than bitwise equality.
 - ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 kernel output in place; only a wider-than-FP32 bias or a grad-enabled call keeps an out-of-place second output.
 - Legacy native AWQ GEMM releases the reconstructed weight before the final output cast and adds the bias in place on the FP32 product; the wide-scale fallback chunks the FP32 activation copy, product and bias epilogue, and the backward tiles a reconstructed weight above 64 MiB. No dense weight or chunk scratch survives the call.
 - Paro dense fallbacks dequantize bounded output-column tiles above 64 MiB, stream dtype-mismatch casts in 32 MiB tiles, and release the reconstructed weight before the output cast on large Triton batches; no dequantized weight is retained between forwards.
