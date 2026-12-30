@@ -19,7 +19,7 @@ import torch.nn as nn
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.flatquant import _quantize_activation_rows, factor_dims, kron_right
+from ...quantization.flatquant import _quantize_activation_rows, _stored_factor_inverse, factor_dims, kron_right
 from ...quantization.flatquant_codec import (
     SUPPORTED_ACT_BITS,
     SUPPORTED_BITS,
@@ -369,7 +369,11 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
                 raise ValueError(f"FlatQuantLinear `{self.name}`: {name} is not representable in float16.")
         if bool((diag_fp16 <= 0).any()):
             raise ValueError(f"FlatQuantLinear `{self.name}`: diag is not positive in float16.")
+        _stored_factor_inverse(left_fp16, "left", self.name)
+        _stored_factor_inverse(right_fp16, "right", self.name)
         stored_bias = result.bias
+        if (stored_bias is not None) != self._has_bias:
+            raise ValueError(f"FlatQuantLinear `{self.name}`: bias presence does not match the packed result.")
         if stored_bias is not None:
             if tuple(stored_bias.shape) != (self.out_features,):
                 raise ValueError(f"FlatQuantLinear `{self.name}`: bias must have {self.out_features} entries.")
@@ -385,11 +389,8 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
         self.fq_right.data.copy_(right_fp16.to(device=device))
         self.fq_diag.data.copy_(diag_fp16.to(device=device))
         self.fq_act_clip.data.copy_(clip_fp16.to(device=device))
-        if getattr(self, "bias", None) is not None:
-            if stored_bias is not None:
-                self.bias.data.copy_(stored_bias.to(device=device))
-            else:
-                self.bias.data.zero_()
+        if stored_bias is not None:
+            self.bias.data.copy_(stored_bias.to(device=device))
         self._packed_validated = False
         self.clear_weight_cache()
 
@@ -424,6 +425,8 @@ class FlatQuantLinear(WeightOnlyQuantLinear):
                 )
             if not bool(torch.isfinite(tensor).all()):
                 raise ValueError(f"FlatQuantLinear {self.name}: `{name}` must be finite.")
+        _stored_factor_inverse(self.fq_left, "left", self.name)
+        _stored_factor_inverse(self.fq_right, "right", self.name)
         if bool((self.fq_diag <= 0).any()):
             raise ValueError(f"FlatQuantLinear {self.name}: `fq_diag` must be positive.")
         if bool((self.fq_act_clip < 0).any()) or bool((self.fq_act_clip > 1).any()):

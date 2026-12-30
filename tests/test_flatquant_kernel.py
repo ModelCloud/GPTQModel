@@ -319,3 +319,36 @@ def test_flatquant_zero_clip_decodes_to_zero(device):
     out = module(torch.tensor([[-4.0, -3.0], [0.0, 0.0], [4.0, 3.0]], device=device))
     torch.testing.assert_close(out[:2], bias.expand(2, 1), rtol=0, atol=0)
     assert out[2, 0] > 6.0
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_flatquant_pack_rejects_bias_mismatch(bias):
+    result = _build_result(
+        weight=torch.ones(1, 4), left=torch.eye(2), right=torch.eye(2), diag=torch.ones(4),
+        bits=4, a_bits=16, group_size=-1, bias=None if bias else torch.ones(1),
+    )
+    module = _make_module(4, 1, bits=4, a_bits=16, group_size=-1, bias=bias)
+    with pytest.raises(ValueError, match="bias"):
+        module.pack(flatquant_result=result)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("stage", ["pack", "load"])
+def test_flatquant_rejects_singular_stored_factor(device, stage):
+    result = _build_result(
+        weight=torch.ones(1, 4), left=torch.eye(2), right=torch.eye(2), diag=torch.ones(4),
+        bits=4, a_bits=16, group_size=-1, bias=None,
+    )
+    module = _make_module(4, 1, bits=4, a_bits=16, group_size=-1, bias=False).to(device)
+    factor = torch.tensor([[1., 1.], [1., 1.0001]], device=device)
+    if stage == "pack":
+        result.left.copy_(factor)
+        with pytest.raises(ValueError, match="singular"):
+            module.pack(flatquant_result=result)
+    else:
+        module.pack(flatquant_result=result)
+        state = module.state_dict()
+        state["fq_right"] = factor.half()
+        module.load_state_dict(state)
+        with pytest.raises(ValueError, match="singular"):
+            module(torch.ones(1, 4, device=device))

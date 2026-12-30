@@ -74,6 +74,14 @@ def _validate_tensor(tensor: Any, name: str) -> torch.Tensor:
 # Linear algebra helpers
 
 
+def _stored_factor_inverse(stored: torch.Tensor, name: str, key: str) -> torch.Tensor:
+    """Check invertibility after rounding to the checkpoint representation."""
+    inverse, info = torch.linalg.inv_ex(stored.double())
+    if bool(info != 0) or not bool(torch.isfinite(inverse).all()):
+        raise FlatQuantError(f"FlatQuant {name} factor for `{key}` is singular in FP16.")
+    return inverse
+
+
 def factor_dims(n: int) -> Tuple[int, int]:
     """Return the balanced factor pair ``(r, s)`` with ``r * s == n`` and ``r <= s``."""
 
@@ -1061,9 +1069,7 @@ class FlatQuantBlockTrainer:
                     stored = matrix.to(torch.float16)
                     if not bool(torch.isfinite(stored).all()):
                         raise FlatQuantError(f"FlatQuant {name} factor for `{key}` is not representable in FP16.")
-                    inverse, info = torch.linalg.inv_ex(stored.double())
-                    if bool(info != 0) or not bool(torch.isfinite(inverse).all()):
-                        raise FlatQuantError(f"FlatQuant {name} factor for `{key}` is singular in FP16.")
+                    inverse = _stored_factor_inverse(stored, name, key)
                     factors.append((stored.float(), inverse.T.float()))
                 diag = transform.diag_scale().to(torch.float16).float()
                 if not bool((torch.isfinite(diag) & (diag > 0)).all()):

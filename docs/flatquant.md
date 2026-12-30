@@ -263,7 +263,9 @@ it does not publish fixed quality or performance numbers.
   provided.
 * Packed codes are `uint8`; all stored transform metadata is FP16 except for
   the optional FP32 bias. Values that are non-finite or not representable in
-  FP16 are rejected at packing rather than clipped.
+  FP16 are rejected at packing. The packed result and projection must agree
+  on bias presence. Packing and checkpoint validation check that both
+  Kronecker factors remain invertible at their stored FP16 precision.
 * Training validates finite transforms with positive singular scales and a
   bounded condition estimate; non-finite or ill-conditioned factors fail
   instead of being silently damped.
