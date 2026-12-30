@@ -127,3 +127,22 @@ def test_windowed_encoder_pack_and_reload(tmp_path, method):
         before, after = wrapped(**inputs), loaded(**inputs)
         torch.testing.assert_close(before.logits, after.logits, rtol=0, atol=0)
         torch.testing.assert_close(before.pred_boxes, after.pred_boxes, rtol=0, atol=0)
+
+
+@torch.inference_mode()
+def test_padded_candidates_cannot_displace_real_queries():
+    model = _model()
+    pixels = torch.randn(1, 3, 64, 96)
+    valid = torch.ones(1, 64, 96)
+    valid[:, :, 64:] = 0
+    expected = model(pixels, pixel_mask=valid)
+
+    # Make every padded candidate outrank all real proposals before masking.
+    def raise_padding_scores(module, inputs, output):
+        output.unflatten(1, (8, 12))[:, :, 8:] = 1000
+
+    hook = model.model.enc_out_class_embed[0].register_forward_hook(raise_padding_scores)
+    actual = model(pixels, pixel_mask=valid)
+    hook.remove()
+    torch.testing.assert_close(actual.pred_boxes, expected.pred_boxes, atol=0, rtol=0)
+    torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)

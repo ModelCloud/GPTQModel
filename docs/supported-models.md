@@ -1938,6 +1938,13 @@ ViT blocks. The patch embedding, layer scales, convolutional projector,
 proposal heads and deformable decoder stay dense. The plan disables
 joint AWQ folding and supports the single-scale detector.
 
+On two held-out photos, full-backbone 4-bit quantization at group size 32
+changed the detected classes. FP16 with group size 16 preserved both class
+lists at a 0.5 threshold for GPTQ. For AWQ at those settings, keep the first
+four blocks dense with `dynamic={r"-:^model[.]backbone[.]layers[.][0123][.]": {}}`
+to reproduce that comparison. We used eight calibration
+images. Full COCO accuracy is unmeasured.
+
 ```mermaid
 flowchart LR
     A[RGB image] --> B[Local and global ViT blocks]

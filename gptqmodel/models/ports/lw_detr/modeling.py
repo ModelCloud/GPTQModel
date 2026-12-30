@@ -166,7 +166,7 @@ class LwDetrModel(nn.Module):
         features = self.enc_output_norm[0](self.enc_output[0](memory.masked_fill(~active[..., None], 0)))
         proposals = refine(boxes, self.enc_out_bbox_embed[0](features))
         scores = self.enc_out_class_embed[0](features).amax(-1)
-        indices = scores.topk(self.count).indices
+        indices = scores.masked_fill(~visible, -torch.inf).topk(self.count).indices
         chosen = proposals.gather(1, indices[..., None].expand(-1, -1, 4))
         anchors = refine(chosen, self.reference_point_embed.weight[: self.count])
         scale = extent / extent.new_tensor(shape[::-1])
