@@ -117,6 +117,11 @@ On a `14336 x 4096` Q4_K layer with eight BF16 rows, the fused peak fell from
 75.19 MiB to 43.19 MiB with latency 1.191 ms to 1.169 ms (RTX 4090, SM89).
 The old and new lifetimes are diagrammed in
 [GGUF Torch forward, NumPy decode and CPU scan scratch](kernel-scratch-lifecycle.md#gguf-torch-forward-numpy-decode-and-cpu-scan-scratch).
+The Q1_0 sign-only decoder used by the fused path now writes bounded row
+chunks into one output and uses a dtype-specific sign LUT, reducing a 4096 x
+4096 fused Q1_0 forward's transient peak by 6.03 to 16.50 MiB across FP16,
+BF16 and FP32 activations (see
+[GGUF residual decoder, packer, epilogue and FP16 load scratch](kernel-scratch-lifecycle.md#gguf-residual-decoder-packer-epilogue-and-fp16-load-scratch)).
 `tests/kernels/test_gguf_remaining_scratch_memory.py` pins one chunk per
 forward and checks the multi-chunk result against a Torch FP64 oracle.
 
