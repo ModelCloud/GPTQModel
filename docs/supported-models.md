@@ -299,7 +299,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
+| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -3572,6 +3572,22 @@ For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
 the 72 attention and MLP projections in the acoustic encoder. The relative
 position gates, learned layer mixture, time-delay network, statistics
 pooling and speaker projections stay dense.
+
+### WavLM frame classification
+
+Load [WavLM Base Plus SD](https://huggingface.co/microsoft/wavlm-base-plus-sd/tree/5bd86f0662bd55704109a794c6a1b1790ea0f91a)
+with `model = GPTQModel.load("microsoft/wavlm-base-plus-sd", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass mono waveforms to
+`inputs = model.processor(waveforms, sampling_rate=16000)` and keep the mask
+when batching different lengths. Use `model(**inputs).logits.sigmoid()` for
+per-frame speaker activity. Both speakers can be active at once. Each
+400-sample window advances by 320 samples (20 ms). Ignore trailing frames
+that extend into padding. The model assigns two speaker slots within a clip.
+Linking identities across clips is up to the caller.
+
+Use processor batches for calibration. GPTQ and plain AWQ pack the same 72
+encoder projections as WavLM XVector. The relative position gates, learned
+layer mixture and frame classifier stay dense.
 
 ### Whisper
 
