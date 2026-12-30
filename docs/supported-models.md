@@ -228,6 +228,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
+| [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -1117,6 +1118,23 @@ flowchart LR
     B -->|Unknown| E[Configuration error]
     D --> F[Class token and patch mean] --> G[Dense classifier]
 ```
+
+### Swin2SR Lightweight
+
+[Swin2SR Lightweight ×2](https://huggingface.co/caidas/swin2SR-lightweight-x2-64/tree/07e8e61492ce6daf4f34c651622960faf110c17f)
+doubles both dimensions of an RGB image. Load it with
+`model = GPTQModel.load("caidas/swin2SR-lightweight-x2-64", device="cpu")`.
+For a PIL image, use `model(**model.processor(image)).reconstruction` and
+crop the result to `[..., :2 * image.height, :2 * image.width]`. The processor
+rescales pixels and pads the bottom and right symmetrically to the next
+multiple of eight, including one extra window for aligned dimensions.
+
+Calibrate with processor output dictionaries. CPU GPTQ and plain AWQ with
+`bits=4, group_size=-1` pack all 24 MLP expansion projections. The 60-channel
+attention and contraction outputs stay dense because the 4-bit AWQ format
+packs eight output channels per word. No scales are folded across residual
+additions. The convolutional paths, position bias networks and normalization
+also stay dense. The supported head uses direct pixel shuffle.
 
 ### SwinV2 Tiny
 

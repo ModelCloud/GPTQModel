@@ -52,6 +52,7 @@
   | Language and code | Clover MoE, ERNIE 5.5 Flash Preview, Gemma 4 assistants, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder and Q1, Jet-Nemotron, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview |
   | Translation and summarization | T5, FLAN-T5, mT5, UMT5, LongT5, LED, Pegasus-X, M2M100, dense NLLB, FSMT, Marian OPUS-MT, mBART and mBART-50, Switch Transformers |
   | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, HyperCLOVAX Vision V2, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
+  | Image super-resolution | [Swin2SR Lightweight](docs/supported-models.md#swin2sr-lightweight) |
   | Masked image reconstruction | [Hiera Tiny MAE](docs/supported-models.md#hiera-tiny-mae), [ViT-MAE Base](docs/supported-models.md#vit-mae-base), [Swin Base SimMIM](docs/supported-models.md#swin-base-simmim) |
   | Image features | [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [DINOv3 ViT Small](docs/supported-models.md#dinov3-vit-small), [DINOv3 ConvNeXt Tiny](docs/supported-models.md#dinov3-convnext-tiny), [I-JEPA ViT-H/14](docs/supported-models.md#i-jepa-vit-h14), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
   | Video features | [V-JEPA 2 ViT-L/16](docs/supported-models.md#v-jepa-2-video-features) |
@@ -716,6 +717,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [LeViT-128S](docs/supported-models.md#levit-128s) | `levit` |
 | [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [DeepLabV3 MobileViT Small](docs/supported-models.md#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny](docs/supported-models.md#swin-tiny), [Swin Base SimMIM](docs/supported-models.md#swin-base-simmim) | `swin` |
+| [Swin2SR Lightweight](docs/supported-models.md#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](docs/supported-models.md#yolos-tiny) | `yolos` |
 | [D-FINE Nano](docs/supported-models.md#d-fine-nano) | `d_fine` |

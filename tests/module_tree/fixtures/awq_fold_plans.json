@@ -738,6 +738,16 @@
       }
     }
   },
+  "swin2sr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/swin2sr/config.json"},
+      "layers": {
+        "stages": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "swinv2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/swinv2/config.json"},

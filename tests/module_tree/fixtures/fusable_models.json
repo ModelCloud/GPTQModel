@@ -132,6 +132,10 @@
       "definition": "ASTQModel",
       "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
     },
+    "swin2sr": {
+      "definition": "Swin2SRQModel",
+      "reason": "Swin2SR quantizes only the single MLP expansion per block. There are no sibling packed projections."
+    },
     "swinv2": {
       "definition": "Swinv2QModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
