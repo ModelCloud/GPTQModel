@@ -14788,6 +14788,121 @@ change low output bits within the oracle tolerance.  Chunk budgets are module
 constants, not environment switches, and no dense weight or decoded plane is
 cached between calls.
 
+## MixLLM quantization and inference scratch
+
+MixLLM's global salience pass and output-channel mixed-precision quantizer
+previously widened whole layers to FP64 and retained decoded planes beside the
+packed payload; its portable linear staged whole-batch FP32 activations and an
+FP32 output before the final dtype cast.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-layer transient planes"]
+        Q0["MixLLM.quantize: full FP64 weight"] --> Q1["full FP64 low and high decoded rows"]
+        Q1 --> Q2["full FP64 scatter plane and dtype cast"]
+        C0["low_bit_delta: full FP64 weight, codes and decoded rows"] --> C1["full FP64 delta"]
+        S0["collect_mixllm_scores: full FP64 weight gradient, delta copy and product"] --> S1["per-row salience"]
+        F0["MixLLMLinear.forward: full FP32 activation"] --> F1["FP64 tile decode then FP32 tile"]
+        F1 --> F2["full FP32 output, bias add and dtype cast"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks and direct dtype output"]
+        Q1["MixLLM.quantize: 3M-element source row chunks"] --> Q2["one FP64 trial plane per clipping ratio"]
+        Q2 --> Q3["write packed codes, scales and zeros directly"]
+        Q2 --> Q4["cast each replay chunk into the source-dtype plane"]
+        C1["low_bit_delta: 3M-element FP64 row chunks"] --> C2["write returned FP64 delta"]
+        S1["collect_mixllm_scores: 1M-element output-row chunks"] --> S2["bounded weight gradient, delta copy and product"]
+        S2 --> S3["per-row salience"]
+        F3["MixLLMLinear.forward"] --> F4{"rows <= 16?"}
+        F4 -- yes --> F5["decode: one FP32 staging pass"]
+        F4 -- no --> F6["prefill: 16M-element FP32 activation chunks"]
+        F6 --> F7["decode one 2**20-value weight tile per chunk"]
+        F7 --> F8["add gathered FP32 bias and write dtype output"]
+        Q4 -. nonfinite weight or replay .-> X["ValueError"]
+        Q3 --> X
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+| Mechanism | Before | After | Retained after call |
+| --- | --- | --- | --- |
+| Quantization | Full FP64 source weight, per-row-set FP64 decoded planes, a full FP64 scatter plane and per-ratio full-layer FP64 codes/decoded planes | 3M-element FP64 row chunks; one reused FP64 trial plane per clipping ratio; packed and replay outputs filled chunk-wise | Packed payload, indices, bias and replay weight |
+| Low-bit delta | Full FP64 weight, code and decoded planes beside the returned FP64 delta | 3M-element FP64 row chunks write into the returned delta plane | Returned FP64 delta |
+| Salience scoring | Full `[O, K]` FP64 weight gradient, device delta copy and elementwise product per projection | 1M-element output-row chunks compute each gradient slice, delta slice and product slice | Per-row FP64 score accumulation |
+| Forward decode | FP64 tile decode then FP32 cast; full FP32 output and final cast | FP32 decode for forward; FP32 staging and output retained only for at most 16 rows | Packed buffers, canonical bias, returned output |
+| Forward prefill | Whole-batch FP32 activation and FP32 output before one cast | 16M-element FP32 activation chunks, `2**20`-value weight tiles, gathered FP32 bias and direct activation-dtype output | Packed buffers, canonical bias, returned output |
+
+Scratch contract:
+
+- `_ROW_CHUNK_ELEMENTS` bounds quantizer and `low_bit_delta` FP64 work to 3M
+  elements. The clipping loop reuses one trial plane and removes the unused
+  best-ratio plane; packed codes, FP16 scales, uint8 zeros, row indices and the
+  replay weight remain bitwise identical to the full-plane implementation.
+- `_SCORE_CHUNK_ELEMENTS` bounds the collector's weight-gradient, delta-copy
+  and product planes to 1M elements. Scores match the single-chunk path
+  bitwise on the tested shapes, and existing autograd-oracle coverage still
+  verifies the salience formula.
+- Forward decodes FP32 targets directly because an integer code times an FP16
+  scale is exactly representable in FP32; FP64 remains the fallback for other
+  requested `dequantize_weight` dtypes. `decode_w4_codes` and `decode_w8_codes`
+  are bitwise identical between the FP32 and FP64-to-FP32 paths.
+- The small decode path is unchanged except for the direct FP32 decode. Large
+  prefill chunks activation and partial planes at 16M FP32 elements, keeps one
+  weight tile live, gathers bias by original output-row index, and writes the
+  activation-dtype output directly. Chunked and single-chunk prefill agree
+  within floating GEMM tolerance and match the FP64 oracle; no dense weight
+  cache or environment switch is introduced.
+
+Measured with [`scripts/bench_mixllm_memory.py`](../scripts/bench_mixllm_memory.py)
+on an otherwise idle NVIDIA GeForce RTX 4090 (CUDA 13.2, torch 2.15.0+cu132,
+GPU 3 pinned by `CUDA_VISIBLE_DEVICES=3` on a shared host).  Peak is
+`torch.cuda.max_memory_allocated` around one call; forward scratch excludes the
+returned output bytes, while quantization peak includes the returned packed and
+replay planes.  Latency is the median of 12 synchronized rounds after two
+warmups.  The shared host can add run-to-run noise.
+
+| Workload | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quantize `4096 x 4096` | 576.4 MiB | **206.2 MiB** | -64.2% | 25.831 ms | 21.934 ms |
+| Forward `4096 x 4096`, M=1 | 25.1 MiB | **13.1 MiB** | -47.8% | 1.394 ms | 1.102 ms |
+| Forward `4096 x 4096`, M=4 | 25.2 MiB | **13.1 MiB** | -48.0% | 1.474 ms | 1.134 ms |
+| Forward `4096 x 4096`, M=16 | 25.4 MiB | **13.4 MiB** | -47.2% | 1.442 ms | 1.137 ms |
+| Forward `4096 x 4096`, M=512 | 37.1 MiB | **21.0 MiB** | -43.4% | 1.429 ms | 1.383 ms |
+| Forward `4096 x 4096`, M=2048 | 73.1 MiB | **46.1 MiB** | -36.9% | 3.742 ms | 3.167 ms |
+| Forward `4096 x 4096`, M=8192 | 256.0 MiB | **80.1 MiB** | -68.7% | 10.738 ms | 9.801 ms |
+
+The regression suite is
+[`tests/test_mixllm_memory.py`](../tests/test_mixllm_memory.py).  On the base
+commit, all eight bounded-memory cases fail at the intended peak assertions
+(27 full-size FP64 planes in quantization, 8 in `low_bit_delta`, 2/3 in the
+collector, and one full FP32 activation plane in prefill forward).  On this
+branch the 17 new tests pass alongside the existing MixLLM suite; CPU and CUDA
+are covered for the quantizer, delta, collector, prefill memory bound and
+oracle parity, and FP16/BF16/FP32 forward outputs are checked against the FP64
+oracle.
+
+```bash
+# CUDA measurements against a baseline checkout:
+CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python \
+  scripts/bench_mixllm_memory.py --rounds 12 \
+  --baseline-root /root/gptqmodel-agents/r11/mixllm-base
+
+# Affected tests:
+CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python -m pytest \
+  tests/test_mixllm.py tests/test_mixllm_gpu.py \
+  tests/test_mixllm_memory.py -q
+```
+
+Limitations: ROCm, MPS and other GPU architectures were not run here.  Large
+prefill row chunks change the GEMM `M`, so split-chunk outputs can differ from
+the single-chunk result by a few output ULPs while staying inside the FP64
+oracle tolerance.  Quantized payloads, delta planes and salience scores remain
+bitwise identical.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
@@ -15117,3 +15232,8 @@ cached between calls.
   clones replay kwargs once.  No decoded weight or FP32 inverse plane survives
   a call; codec and fake-quant outputs and gradients are bitwise identical to
   the full-plane path, while large-batch forward is gated by an FP64 oracle.
+- MixLLM quantization, low-bit delta and salience scoring stream bounded FP64
+  row chunks and fill packed, replay and score outputs directly; forward
+  decodes FP32 tiles for small decode batches and bounded activation chunks for
+  prefill, writing the activation-dtype output directly.  No dense weight or
+  FP32 output cache survives the call.
