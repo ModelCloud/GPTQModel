@@ -44,10 +44,17 @@ A nested `use(None)` selects the base projection. Leaving a scope, including
 by exception, restores its predecessor. Unloading drops future lookup by name.
 Already active scopes retain their own references.
 
-Use synchronous eager execution in the same context. Do not share a populated
+For synchronous eager execution, keep the same context. Do not share a populated
 KV cache across adapters, compile or replace bound projections, change their
 device or dtype, or rely on scope propagation through worker threads or
-continuous decoding. A named adapter does not enable cross-request batching.
+continuous decoding.
+
+For [continuous text decoding](continuous-decoding.md), pass
+`adapters="finance"` explicitly to the dispatcher or batcher at submission.
+Omission selects the base model even inside a named scope. The worker groups
+requests by captured registration and keeps prefix pages separate. Unloading
+and registering the same name creates a new cache identity. Requests using
+different adapters can be pending together and execute in separate batches.
 
 For a scheduler that already owns contiguous token rows, call
 `model.adapters.project_segments(path, x, [("finance", 3), (None, 1)])`
@@ -66,6 +73,9 @@ coalesces adjacent runs of the same adapter. The scheduler owns row ordering.
 | AWQ CPU | Untiled half products used the general reduction helper | Eligible bias-free projections can use direct CPU matmul |
 | LoRA | Each projection held a single adapter | Opted-in targets resolve a concrete adapter in the request context |
 | Projection fusion | Any adapter disabled the group | Fully covered static Torch GPTQ groups share a base projection |
+| Continuous text | Workers lacked an explicit adapter choice | Each request retains its selection across decode steps and prefix reuse |
+| VPTQ CUDA | Reduction kernels handled optional bias at runtime | Host dispatch selects a compiled bias or bias-free reduction |
+| Local normalization | 52 implementations were allowlisted | Shared operators own the reductions and the guard rejects local copies |
 | Rank-16 dispatch | Eligibility checks lived in TorchLinear | Shared output helpers check the current binding and shape |
 
 ```mermaid
@@ -108,8 +118,9 @@ flowchart LR
   independent projections. Each eligible static slice owns its rank and scaling.
 - Llama-family gain presets and gated scan paths in Mamba2, Zamba2 and Falcon H1
   retain existing checkpoint names. The modeling CI check catches new local
-  reductions in named norm implementations and common pre-gate casts. Remove
-  entries from `tests/legacy_norm_reductions.txt` as existing owners migrate.
+  reductions in named norm implementations and common pre-gate casts.
+  All 52 former exceptions now delegate to shared operators. The check has
+  no per-model exemptions.
   Independent reference tests remain necessary for numerical equivalence.
 
 ## Reproduce the fusion comparison

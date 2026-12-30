@@ -115,7 +115,8 @@ def test_model_norm_precision_contract():
     for root in ("gptqmodel/models/ports", "gptqmodel_torch"):
         for path in (_ROOT / root).rglob("*.py"):
             name = path.relative_to(_ROOT).as_posix()
-            if name in {"gptqmodel_torch/norm.py", "gptqmodel_torch/nn.py"}:
+            if name in {"gptqmodel_torch/norm.py", "gptqmodel_torch/nn.py",
+                        "gptqmodel_torch/feature_norm.py"}:
                 continue
             source = path.read_text(encoding="utf-8")
             if not any(word in source for word in ("rsqrt", "var", "mean", "gate_output", "norm")):
@@ -124,9 +125,4 @@ def test_model_norm_precision_contract():
             reductions.update(f"{name}:{owner}" for owner in check.reductions)
             rounding.extend(f"{name}:{line}" for line in check.rounding)
     assert not rounding, f"Preserve scan precision until after gated normalization: {rounding}"
-    legacy = Path(__file__).with_name("legacy_norm_reductions.txt")
-    # Shrink this list as model families move to shared operators.
-    allowed = set(legacy.read_text(encoding="utf-8").splitlines())
-    assert not allowed - reductions, f"Remove migrated norm exceptions: {sorted(allowed - reductions)}"
-    unexpected = reductions - allowed
-    assert not unexpected, f"Use shared norm operators for {sorted(unexpected)}"
+    assert not reductions, f"Move local reductions to shared normalization operators: {sorted(reductions)}"

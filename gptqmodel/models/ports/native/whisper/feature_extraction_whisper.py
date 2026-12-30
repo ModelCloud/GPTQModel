@@ -19,7 +19,7 @@ Feature extractor class for Whisper
 
 import numpy as np
 
-from gptqmodel_torch.port_norm import waveform_unit_norm
+from gptqmodel_torch.feature_norm import waveform_unit_norm
 
 from ...runtime import (
     BatchFeature,
