@@ -14,6 +14,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.utils.packing_utils import dequantize_gemm
+from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.marlin import (
@@ -40,7 +41,11 @@ from ...utils.marlin import (
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias
+from ._numerics import (
+    linear_wide_bias,
+    linear_wide_bias_tiled,
+    wide_bias_is_tileable,
+)
 from .gemm_awq_triton import AwqGEMMTritonLinear
 from .torch_awq import AwqTorchLinear
 
@@ -54,6 +59,25 @@ except ImportError:  # pragma: no cover - optional dependency
 log = setup_logger()
 
 _AWQ_MARLIN_MIN_CAPABILITY = (8, 0)
+_AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+
+
+def _awq_marlin_fallback_tile_width(
+    in_features: int,
+    out_features: int,
+    pack_factor: int,
+    element_bytes: int = 4,
+) -> int:
+    if out_features % pack_factor:
+        return out_features
+    budget_columns = _AWQ_MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
+        1, in_features * element_bytes
+    )
+    tile_width = max(
+        pack_factor, (budget_columns // pack_factor) * pack_factor
+    )
+    return min(out_features, tile_width)
 
 
 class AwqMarlinLinear(AWQuantLinear):
@@ -435,23 +459,85 @@ class AwqMarlinLinear(AWQuantLinear):
         return bias.reshape(-1)
 
     def forward(self, x: torch.Tensor):
-        if self.input_rows(x) == 0:
+        rows = self.input_rows(x)
+        if rows == 0:
             return self.empty_linear_output(x)
         if self.__dict__.get("_marlin_scale_fallback", False):
-            if (
-                awq_dequantize_triton is not None
-                and self.bits == 4
-                and self.scales.dtype in (torch.float16, torch.bfloat16, torch.float32)
-            ):
-                weight = awq_dequantize_triton(
-                    self.qweight.contiguous(), self.scales.contiguous(), self.qzeros.contiguous(),
-                    output_dtype=torch.float32,
+            pack_factor = 32 // self.bits
+            can_tile = (
+                rows <= _AWQ_MARLIN_FALLBACK_TILE_MAX_ROWS
+                and tuning_family(x.device) == "ada"
+                and wide_bias_is_tileable(self.bias, self.out_features)
+                and self.out_features % pack_factor == 0
+                and not (
+                    torch.is_grad_enabled()
+                    and (
+                        x.requires_grad
+                        or self.scales.requires_grad
+                        or self.qweight.requires_grad
+                        or self.qzeros.requires_grad
+                        or (self.bias is not None and self.bias.requires_grad)
+                    )
+                )
+            )
+            if can_tile:
+                use_triton = (
+                    awq_dequantize_triton is not None
+                    and self.bits == 4
+                    and self.scales.dtype
+                    in (torch.float16, torch.bfloat16, torch.float32)
+                )
+
+                def weight_tile(start, stop):
+                    word_start = start // pack_factor
+                    word_stop = stop // pack_factor
+                    if use_triton:
+                        return awq_dequantize_triton(
+                            self.qweight[:, word_start:word_stop].contiguous(),
+                            self.scales[:, start:stop].contiguous(),
+                            self.qzeros[:, word_start:word_stop].contiguous(),
+                            output_dtype=torch.float32,
+                        )
+                    return dequantize_gemm(
+                        self.qweight[:, word_start:word_stop],
+                        self.qzeros[:, word_start:word_stop],
+                        self.scales[:, start:stop].float(),
+                        self.bits,
+                        self.group_size,
+                    )
+
+                out = linear_wide_bias_tiled(
+                    x,
+                    weight_tile,
+                    self.out_features,
+                    self.bias,
+                    tile_width=_awq_marlin_fallback_tile_width(
+                        self.in_features, self.out_features, pack_factor
+                    ),
+                    weight_dtype=torch.float32,
                 )
             else:
-                weight = dequantize_gemm(
-                    self.qweight, self.qzeros, self.scales.float(), self.bits, self.group_size
-                )
-            out = linear_wide_bias(x, weight.t(), self.bias)
+                if (
+                    awq_dequantize_triton is not None
+                    and self.bits == 4
+                    and self.scales.dtype
+                    in (torch.float16, torch.bfloat16, torch.float32)
+                ):
+                    weight = awq_dequantize_triton(
+                        self.qweight.contiguous(),
+                        self.scales.contiguous(),
+                        self.qzeros.contiguous(),
+                        output_dtype=torch.float32,
+                    )
+                else:
+                    weight = dequantize_gemm(
+                        self.qweight,
+                        self.qzeros,
+                        self.scales.float(),
+                        self.bits,
+                        self.group_size,
+                    )
+                out = linear_wide_bias(x, weight.t(), self.bias)
             return self.adapter.apply(x=x, out=out) if self.adapter else out
 
         assert self.workspace.numel() > 0, (

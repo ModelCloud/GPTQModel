@@ -2201,16 +2201,53 @@ The portable `AwqGEMVTorchLinear` reader tiles output rows to
 only those rows and `forward` accumulates each FP32 product tile into the
 activation-dtype output. The compatibility `_dequantize_weight()` helper still
 returns a full dense tensor when called directly, but `forward` no longer calls
-it. `AwqGEMVFastTorchLinear` still materializes a full FP32 weight per call, but
-`_dequantize_awq_gemv_fast` now decodes one four-row lane at a time into that
-weight instead of building full nibble, code, and scatter planes; uneven group
-tails apply their gathered affine tables in bounded chunks
-(`_AWQ_AFFINE_TILE_BYTES`, 8 MiB). Both paths add biases in place except when
-an FP64 bias must widen the FP32 product.
+it.
 
-Measured on an idle RTX 4090 (`torch 2.15.0+cu132`, Triton 3.9.0) with
-`torch.cuda.max_memory_allocated` deltas on GPU and a CPU tensor-storage
-profile, excluding persistent packed weights:
+`AwqGEMVFastTorchLinear.forward` now also bounds the per-forward weight instead
+of materializing a full FP32 `[out, in]` tensor. On Ada (SM 8.9) and CPU it
+tiles output rows under a 32 MiB weight budget and input rows under 16 MiB
+activation and 8 MiB product budgets, reuses one 64-entry decode permutation
+across panels, and pre-widens the activation once when a single row chunk
+covers the call. The output is allocated in the activation dtype and filled
+tile by tile. The legacy full-weight path remains for rows above 128,
+non-tileable bias shapes, output widths not divisible by four, and CUDA
+families other than Ada (the split measured 0.76-0.84x of the full path on
+RTX 5090). Both readers add biases in place except when an FP64 bias must
+widen the FP32 product.
+
+```mermaid
+flowchart LR
+    subgraph OLDG["Before: full GEMV_FAST forward"]
+        QG0["packed qweight / scales / offsets"] --> WG0["full FP32 weight"]
+        XG0["x [M, K]"] --> MG0["torch.matmul FP32"]
+        WG0 --> MG0
+        MG0 --> BG0["bias add"]
+        BG0 --> CG0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWG["After: bounded GEMV_FAST forward"]
+        XG1["x [M, K]"] --> DG1{"tile path: Ada or CPU,<br/>M at most 128, aligned bias,<br/>N divisible by 4"}
+        DG1 -- "no" --> LG1["legacy full-weight path"]
+        DG1 -- "yes" --> TG1["output-row tile at most 32 MiB"]
+        TG1 --> WG1["FP32 weight tile"]
+        WG1 --> MG1["input-row tile matmul"]
+        XG1 --> MG1
+        MG1 --> BG1["bias tile add in place"]
+        BG1 --> CG1["copy_ into activation-dtype output"]
+        CG1 --> MORE1{"more output tiles?"}
+        MORE1 -- "yes" --> TG1
+    end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class LG1 fallback
+```
+
+The decode-bounded change was measured on an idle RTX 4090
+(`torch 2.15.0+cu132`, Triton 3.9.0) with `torch.cuda.max_memory_allocated`
+deltas on GPU and a CPU tensor-storage profile, excluding persistent packed
+weights:
 
 | Case | Before | After | Median latency before | Median latency after |
 | --- | ---: | ---: | ---: | ---: |
@@ -2218,9 +2255,19 @@ profile, excluding persistent packed weights:
 | GEMV_FAST forward 4096x4096, M=1 | 402.14 MiB | 144.00 MiB | 1.811 ms | 0.785 ms |
 | Portable GEMV CPU forward 4096x4096, M=4 | 352.03 MiB | 18.13 MiB | 241.817 ms | 186.577 ms |
 
-The decoded weights and forward outputs are bitwise equal to the pre-change
-formulas and independent packed-layout oracles; see
-[tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
+Forward tiling is measured against base `a162dd4f8` with
+[`scripts/bench_awq_qlinear_scratch.py`](../scripts/bench_awq_qlinear_scratch.py)
+(interleaved arms, RTX 4090, shared host, noise floor 3.0%):
+
+| GEMV_FAST forward 4096x4096 | Before peak | After peak | Before latency | After latency | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| M=1 | 144.00 MiB | 72.02 MiB | 797.7 us | 818.6 us | 0.97x, within noise, bitwise |
+| M=128 | 144.00 MiB | 75.00 MiB | 963.4 us | 924.2 us | 1.04x faster, rel 1.52e-5 |
+| M=512 (legacy dispatch) | 144.00 MiB | 144.00 MiB (legacy) | 1213.7 us | 1216.9 us | within noise, bitwise |
+| CPU M=4 | 144.00 MiB live | 72.09 MiB live | 76.7-77.3 ms | 78.0-79.5 ms | 0.97-0.98x, within 3.3% noise, bitwise |
+
+The decoded weights and forward outputs match independent packed-layout
+oracles; see [tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
 [measurement script](../scripts/bench_awq_gemv_memory.py).
 
 ## AWQ Triton GEMV and scaled activation scratch
@@ -2327,62 +2374,77 @@ change all 16 tests pass. The measurement script is
 `scales` and optional `bias` resident. Rows below 640 (or 1024 without FP32
 accumulation) use the native split-K kernel. Above that threshold
 `AwqGemmFn` reconstructs the dense weight with `awq_dequantize_weights` and
-runs an FP32-accumulating GEMM. The `wide_scale` fallback (FP32 checkpoint
-scales with a bias wider than the activation dtype) reconstructs an FP32
-weight through `dequantize_gemm` and adds the bias in a wide epilogue. The
-backward pass reconstructs the weight again to multiply
-`grad_output @ weight.T`; above 64 MiB it splits the reconstruction along the
-input dimension when each half-tile remains at least as wide as the output
-dimension.
+runs an FP32-accumulating GEMM. On Ada (SM 8.9) the large-M path now
+reconstructs one bounded output-column panel at a time. The legacy full-weight
+path remains above 4096 rows, for more than 2048 rows without bias, and on
+CUDA families where column splitting measured slower (Blackwell measured
+0.78-0.83x). The `wide_scale` fallback (FP32 checkpoint scales with a bias
+wider than the activation dtype) reconstructs an FP32 weight through
+`dequantize_gemm` and adds the bias in a wide epilogue. On Ada and Blackwell
+it tiles output columns when `out_features > 4096` or `2048 < rows <= 4096`;
+other shapes keep the row-chunked full-weight path. The backward pass
+reconstructs the weight again to multiply `grad_output @ weight.T`; above
+64 MiB it splits the reconstruction along the input dimension when each
+half-tile remains at least as wide as the output dimension.
 
-Before this change every path kept all full-width planes alive at once
-(`gemm_awq.py:141-147`, `201-207`, `431-438` at `9b473d5e6`). The reconstructed
-weight stayed live through the bias add and final cast, and the bias add
-allocated a second FP32 plane. The wide-scale fallback kept the FP32 weight,
-the FP32 activation copy, the FP32 product, the second FP32 bias plane and the
-cast output concurrently.
+Before the earlier scratch change every path kept all full-width planes alive
+at once (`gemm_awq.py:141-147`, `201-207`, `431-438` at `9b473d5e6`). The
+bias add allocated a second FP32 plane, and the wide-scale fallback kept the
+FP32 weight, the FP32 activation copy, the FP32 product, the second FP32 bias
+plane and the cast output concurrently. This change bounds the reconstructed
+weight and product planes on the forward and wide-scale paths.
 
 ### Forward tensor lifecycle
 
 ```mermaid
 flowchart LR
-    subgraph OLD["Before: AwqGemmFn.forward large-M path"]
+    subgraph OLD["Before: full reconstructed weight"]
         X0["x_2d"] --> D0["awq_dequantize_weights"]
-        D0 --> W0["reconstructed weight"]
-        W0 --> P0["_awq_fp32_output_mm"]
-        P0 --> B0["out + fp32_bias_operand<br/>second FP32 plane"]
+        D0 --> W0["full reconstructed weight"]
+        W0 --> P0["_awq_fp32_output_mm<br/>full-row product"]
+        P0 --> B0["out.add_(bias_addend) in place"]
         B0 --> C0["out.to(x.dtype)"]
-        W0 -. "still live through cast" .-> C0
+        W0 -. "live through product and cast" .-> C0
     end
 ```
 
 ```mermaid
 flowchart LR
-    subgraph NEW["After: AwqGemmFn.forward large-M path"]
-        X1["x_2d"] --> D1["awq_dequantize_weights"]
-        D1 --> W1["reconstructed weight"]
-        W1 --> P1["_awq_fp32_output_mm"]
-        P1 --> B1["out.add_(bias_addend)<br/>in place"]
-        P1 --> R1["del weight"]
-        B1 --> C1["out.to(x.dtype)"]
-        R1 --> C1
+    subgraph NEW["After: AwqGemmFn forward tiling on Ada"]
+        X1["x_2d"] --> G1{"Ada and rows/out/bias<br/>allow tiling?"}
+        G1 -- "yes" --> T1["output-column tile<br/>8 MiB weight budget"]
+        T1 --> W1["awq_dequantize_weights panel"]
+        W1 --> R1["row chunk<br/>32 MiB FP32 product budget"]
+        R1 --> B1["add bias tile in place"]
+        B1 --> C1["copy_ into activation-dtype output"]
+        C1 --> M1{"more column tiles?"}
+        M1 -- "yes" --> T1
+        G1 -- "no" --> L1["legacy full weight and full-row product"]
     end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class L1 fallback
 ```
 
 An FP64 bias still promotes the FP32 product before the in-place add so its
 low bits survive cancellation; only a bias wider than FP32 allocates that
 promoted plane. The FP32 product is the only wide plane for FP16/BF16/FP32
-biases.
+biases. Non-tileable broadcast biases and the legacy shapes above keep the
+full-weight path. On Blackwell and other CUDA families the legacy path is kept
+because splitting the columns measured slower than one full-width GEMM.
 
 ### Wide-scale tensor lifecycle
 
-The wide-scale path cannot use the half-precision native kernel, so the
-reconstructed FP32 weight itself remains full-width. Only the activation
-conversion, product, bias add and cast planes are bounded:
+The wide-scale path cannot use the half-precision native kernel. On Ada and
+Blackwell it now tiles the reconstructed FP32 weight into output-column panels
+(32 MiB budget) and the FP32 product into row chunks (32 MiB target, at most
+four balanced chunks), adds the bias in place and copies into the
+activation-dtype output. Shapes outside the predicate and other families keep
+`_awq_wide_linear_chunked` with the historical 24 MiB row budget; grad-enabled
+calls keep `linear_wide_bias` so autograd remains intact.
 
 ```mermaid
 flowchart LR
-    subgraph OLDW["Before: full-row wide epilogue"]
+    subgraph OLDW["Before: full-weight wide epilogue"]
         XW0["x"] --> DEQ0["dequantize_gemm"]
         DEQ0 --> WT0["full FP32 weight"]
         XW0 --> XF0["linear_wide_bias"]
@@ -2395,20 +2457,25 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    subgraph NEWW["After: _awq_wide_linear_chunked"]
-        WT1["weight.t()"] --> PROD1["FP32 chunk product"]
-        XW1["x row chunk"] --> XF1["chunk.to FP32"]
-        XF1 --> PROD1
-        PROD1 --> BIAS1["chunk.add_(bias)"]
+    subgraph NEWW["After: wide-scale output-column tiling"]
+        XW1["x"] --> G2{"Ada or Blackwell and<br/>out above 4096 or<br/>rows above 2048 up to 4096?"}
+        G2 -- "yes" --> WT1["FP32 weight panel<br/>32 MiB budget"]
+        WT1 --> PROD1["row chunk<br/>32 MiB FP32 product budget"]
+        XW1 --> PROD1
+        PROD1 --> BIAS1["add bias tile in place"]
         BIAS1 --> COPY1["copy_ into activation-dtype output"]
-        COPY1 --> NEXT1{"more rows?"}
-        NEXT1 -- "yes" --> XW1
+        COPY1 --> MORE1{"more column panels?"}
+        MORE1 -- "yes" --> WT1
+        G2 -- "no" --> LEG1["_awq_wide_linear_chunked<br/>full FP32 weight, 24 MiB row chunks"]
     end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class LEG1 fallback
 ```
 
-`_awq_chunk_rows` targets a 24 MiB FP32 product budget and caps the split at
-four balanced chunks; it never changes the per-element dot product. Grad-enabled
-wide-scale calls keep `linear_wide_bias` so autograd remains intact.
+`_awq_chunk_rows` targets the configured FP32 product budget and caps the split
+at four balanced chunks; it never changes the per-element dot product. The
+legacy row-chunked path keeps its 24 MiB budget. Grad-enabled wide-scale calls
+keep `linear_wide_bias` so autograd remains intact.
 
 ### Backward tensor lifecycle
 
@@ -2452,55 +2519,55 @@ slowdown from two narrow-K GEMMs.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
-| Large-M forward bias epilogue | `_awq_fp32_output_mm` followed by out-of-place `out + bias`, allocating a second full FP32 plane while the weight stayed live (`gemm_awq.py:144-147`) | Bias added in place on the FP32 product; weight released before the final cast (`gemm_awq.py:307-323`) |
-| Large-M forward cast | Weight and FP32 product both live while casting to the activation dtype | Weight released before the cast; only FP32 product and output overlap |
-| Wide-scale forward epilogue | `linear_wide_bias` kept full-row FP32 activation copy, FP32 product, second FP32 bias plane and cast output live (`gemm_awq.py:438`) | `_awq_wide_linear_chunked` processes balanced row chunks targeting 24 MiB in at most four chunks, adds bias in place and fills the output (`gemm_awq.py:84-128`, `611-623`) |
-| Backward weight reconstruction | Always reconstructed the full weight and kept it through the full `grad_output` product (`gemm_awq.py:201-207`) | Tiles above a 64 MiB weight threshold when `in_features >= 2 * out_features` into two group-aligned tiles and writes each product directly into `grad_input` (`gemm_awq.py:133-210`, `378`) |
+| Large-M forward weight and product | Full reconstructed weight and full-row FP32 product live together; bias add previously allocated a second FP32 plane (`gemm_awq.py`: `AwqGemmFn.forward` at `d80f3ba6c`) | On Ada, output-column weight tiles under an 8 MiB budget and row chunks under a 32 MiB FP32 product budget; bias added in place; legacy full-weight path elsewhere (`_awq_tiled_forward`) |
+| Large-M forward cast | Weight and FP32 product both live while casting to the activation dtype | Each tile copies its rounded product into the preallocated activation-dtype output; weight panel is released before the next panel |
+| Wide-scale forward epilogue | `linear_wide_bias` kept the full FP32 weight, full-row FP32 activation copy, FP32 product, second FP32 bias plane and cast output live (`gemm_awq.py`: wide-scale branch at `d80f3ba6c`) | On Ada and Blackwell, `_awq_wide_linear_tiled` reconstructs 32 MiB FP32 weight panels and fills 32 MiB FP32 row chunks into the output with an in-place bias add; `_awq_wide_linear_chunked` keeps the 24 MiB row-chunked full-weight path elsewhere |
+| Backward weight reconstruction | Always reconstructed the full weight and kept it through the full `grad_output` product (`gemm_awq.py`: `_awq_chunked_backward` at `9b473d5e6`) | Tiles above a 64 MiB weight threshold when `in_features >= 2 * out_features` into two group-aligned tiles and writes each product directly into `grad_input` (`_awq_chunked_backward`) |
 | Persistent state | Packed buffers only | Unchanged: no dense weight or scratch is cached on the module |
 
 ### Measured impact
 
-Measured on RTX 4090 (GPU 1), torch `2.15.0+cu132`, with interleaved
-`scripts/bench_ab.py` rounds (8 rounds x 20 calls for forward and wide, 6
-rounds x 10 calls for backward; noise floor 3.0%). Peak is the synchronized
-`torch.cuda.max_memory_allocated` delta over the resident packed module and
-input. Forward and wide rows measure the inference-mode call; backward rows
-isolate the input-gradient pass after the forward graph is built so forward
-and backward scratch are not conflated, and time only the backward call. The
-table is reproducible with:
+Measured on RTX 4090 (SM 8.9), torch `2.15.0+cu132`, shared host, with
+interleaved `scripts/bench_ab.py` arms (10 rounds x 20 calls; noise floor
+3.0%). Peak is the synchronized `torch.cuda.max_memory_allocated` delta over
+the resident packed module and input. The table is reproducible with:
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
-  scripts/bench_awq_gemm_scratch.py --baseline-root <base-9b473d5e6-checkout>
+CUDA_VISIBLE_DEVICES=<free-4090> PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_awq_qlinear_scratch.py \
+  --baseline-root <base-a162dd4f8-checkout> --skip-cpu
 ```
-
-Run the same script without `--baseline-root` on each tree for the standalone
-peak/latency table.
 
 | Path | Shape (M x K -> N) | Peak before | Peak after | Latency before | Latency after | Verdict |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| forward fp16 | 2048 x 4096 -> 4096, bias | 96.00 MiB | 72.12 MiB | 572.2 us | 568.6 us | within noise |
-| forward fp16 | 4096 x 4096 -> 4096, bias | 160.00 MiB | 104.12 MiB | 949.1 us | 918.2 us | 1.03x faster |
-| forward fp16 | 2048 x 4096 -> 11008, bias | 258.00 MiB | 180.12 MiB | 1798.5 us | 1777.5 us | within noise |
-| forward bf16 | 2048 x 4096 -> 4096, bias | 96.00 MiB | 72.12 MiB | 567.2 us | 562.1 us | within noise |
-| forward fp16 | 4096 x 4096 -> 4096, no bias | 128.00 MiB | 104.12 MiB | 824.1 us | 829.6 us | within noise |
-| wide-scale fp16 | 2048 x 4096 -> 4096 | 136.12 MiB | 120.12 MiB | 1557.9 us | 1557.2 us | within noise |
-| wide-scale fp16 | 2048 x 4096 -> 11008 | 344.00 MiB | 252.62 MiB | 4570.9 us | 4430.1 us | 1.03x faster |
-| wide-scale fp16 | 4096 x 4096 -> 4096 | 200.12 MiB | 146.81 MiB | 2982.3 us | 2965.0 us | within noise |
-| backward-only fp16 | 2048 x 11008 -> 4096 | 137.12 MiB | 94.12 MiB | 1213.7 us | 1245.2 us | within noise (0.97x) |
-| backward-only fp16 | 2048 x 16384 -> 4096 | 200.12 MiB | 136.12 MiB | 1841.0 us | 1564.5 us | 1.18x faster |
-| backward-only fp16 | 2048 x 4096 -> 4096 | 56.12 MiB | 56.12 MiB | 467.2 us | 470.5 us | within noise |
-| backward-only fp16 | 4096 x 4096 -> 4096 | 72.12 MiB | 72.12 MiB | 712.5 us | 721.0 us | within noise |
+| forward fp16 | 2048 x 4096 -> 4096, bias | 72.12 MiB | 40.12 MiB | 575.7 us | 562.7 us | 1.02x, within noise, rel 5.65e-5 |
+| forward fp16 | 4096 x 4096 -> 4096, bias | 104.12 MiB | 64.12 MiB | 918.0 us | 921.2 us | within noise, rel 2.71e-5 |
+| forward fp16 | 2048 x 4096 -> 11008, bias | 180.12 MiB | 67.12 MiB | 1793.8 us | 1489.5 us | 1.20x faster, rel 5.65e-5 |
+| forward bf16 | 2048 x 4096 -> 4096, bias | 72.12 MiB | 40.12 MiB | 575.6 us | 479.0 us | 1.20x faster, bitwise |
+| forward fp16 | 4096 x 4096 -> 4096, no bias | 104.12 MiB | 104.12 MiB | 830.0 us | 828.9 us | 1.00x legacy, bitwise |
+| wide-scale fp16 | 2048 x 4096 -> 4096 | 120.12 MiB | 120.12 MiB | 1588.5 us | 1590.6 us | 1.00x legacy, bitwise |
+| wide-scale fp16 | 2048 x 4096 -> 11008 | 252.62 MiB | 131.12 MiB | 4494.0 us | 4234.8 us | 1.06x faster, rel 1.68e-5 |
+| wide-scale fp16 | 4096 x 4096 -> 4096 | 146.81 MiB | 128.00 MiB | 3020.8 us | 2990.4 us | 1.01x, within noise, rel 1.72e-5 |
 
-The forward results are bitwise identical to the pre-change formula on the
-tested shapes. Row chunking changes the wide-scale GEMM row shape, so its FP32
-product can differ by one output unit (measured relative difference at most
-`2.5e-5` from the pre-change formula) while staying within FP16 rounding of the
-independent FP64 oracle. Backward results are bitwise identical when the
-weight is below the tile threshold or the shape guard keeps the single GEMM;
-when both thresholds hold, tile width changes the FP32 accumulation grouping
-and the measured relative difference is at most `5.3e-4` (bounded by the
-independent FP64 oracle).
+On RTX 5090 (SM 12.0) native forward, GEMV_FAST and Marlin-fallback tiling are
+disabled by dispatch. Those rows measured within noise (native forward
+`2048 x 4096 -> 4096` stayed at 96.00 MiB and 470.0 -> 471.0 us; Marlin fallback
+0.98-1.00x) with unchanged peaks.
+Wide-scale tiling remains enabled and measured 276.50 -> 155.00 MiB with
+3803.8 -> 3255.3 us (1.17x) at `2048 x 4096 ->11008`, and 170.69 -> 144.00 MiB
+with 2507.0 -> 2323.9 us (1.08x) at `4096 x 4096 ->4096`. Blackwell peaks carry
+a 24 MiB cuBLAS workspace present in both arms.
+
+The tiled forward results are not bitwise identical to the full-weight path
+because the GEMM column width changes the accumulation grouping: measured
+relative differences were at most `5.65e-5` for FP16/BF16 forward and
+`1.72e-5` for the wide-scale fallback, while staying within FP16 rounding of
+the independent FP64 oracle. Legacy rows are bitwise identical. Backward
+results from the earlier change are bitwise identical when the weight is
+below the tile threshold or the shape guard keeps the single GEMM; when both
+thresholds hold, tile width changes the FP32 accumulation grouping and the
+measured relative difference is at most `5.3e-4` (bounded by the independent
+FP64 oracle).
 
 ### Kernel contract
 
@@ -2508,21 +2575,21 @@ independent FP64 oracle).
 | --- | --- |
 | Operation | 4-bit AWQ affine decode `(code - zero) * scale`, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; backward reconstructs the weight and multiplies `grad_output @ W.T` |
 | Regimes | Large-M prefill (`rows > 1024`, or `rows >= 640` with `fp32_accum=True`) and the wide-scale fallback at any M; backward at any M |
-| Dispatch domain | Thresholds and `wide_scale` predicates are unchanged. Forward rows `0` return the empty output. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group; otherwise the single-GEMM path runs. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
+| Dispatch domain | Forward rows `0` return the empty output. On Ada (SM 8.9), native forward tiles output columns when `out_features > 4096` or `rows <= 4096` with `(rows <= 2048 or bias present)`; rows above 4096, rows above 2048 without bias, non-tileable bias, and non-Ada families keep the full-weight path. Wide-scale tiles when the family is Ada/Blackwell and (`out_features > 4096` or `2048 < rows <= 4096`); other shapes/families use `_awq_wide_linear_chunked`. Backward tiles only when `in_features * out_features * scales.element_size() > 64 MiB`, `in_features >= 2 * out_features`, and there is more than one scale group. FP16/BF16 activations, group sizes `-1/32/64/128`, `out_features` multiple of 64 |
 | Layouts | Unchanged `qweight [in, out/8]`, `qzeros [groups, out/8]`, `scales [groups, out]`; no repack, no padding change |
-| Numerics | Forward output bitwise equal to the pre-change path on tested shapes; wide-scale chunked FP32 GEMM differs by at most `2.5e-5` relative from the pre-change formula and stays within FP16 rounding of the FP64 oracle; backward tiled path bounded by `2e-3` relative against an independent FP64 packed-code oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation |
+| Numerics | Tiled forward differs by at most `5.65e-5` relative from the full-weight formula (GEMM column width changes the FP32 grouping) and stays within FP16 rounding of the independent FP64 packed-code oracle; wide-scale tiled differs by at most `1.72e-5`; legacy rows are bitwise equal; backward tiled path bounded by `2e-3` relative against the independent FP64 oracle (measured `<= 5.3e-4`). FP64 bias keeps FP64 accumulation |
 | Determinism | Fixed balanced chunk sizes; no atomics, no data-dependent ordering, repeated runs identical |
-| Arch coverage | NVIDIA RTX 4090 (SM89) run; SM80/SM90/SM120 not run here. Native extension is CUDA-only; ROCm not supported |
-| Resources | Full reconstructed weight remains one plane (FP16/BF16 forward, FP32 wide fallback). FP32 product plane bounded to a 24 MiB target / four chunks in the wide fallback; backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) and RTX 5090 (SM 12.0) run. Native forward tiling runs on 4090 and falls back to legacy on 5090; wide-scale tiling runs on both. SM80/SM90 not run; native extension is CUDA-only, ROCm not supported |
+| Resources | Ada native forward: reconstructed weight panel bounded by an 8 MiB budget (rounded to 8 output columns) and FP32 product row chunks by a 32 MiB target in at most four chunks. Wide-scale tiling: 32 MiB FP32 weight panel and 32 MiB product row budget; legacy wide path keeps 24 MiB row chunks. Backward weight tile is half the full weight above 64 MiB when `in_features >= 2 * out_features`. No retained scratch |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; chunk count is shape-static and loops have no host sync. No new environment switch or global state |
-| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base commit `9b473d5e6` or force `BACKEND.AWQ_TORCH` |
+| Selectability | Unchanged `backend=BACKEND.AWQ_GEMM`; no opt-in switch. Compare against base commit `a162dd4f8` or force `BACKEND.AWQ_TORCH` |
 
 The regression tests live in
 [`tests/kernels/test_awq_gemm_memory_scratch.py`](../tests/kernels/test_awq_gemm_memory_scratch.py).
-On unmodified base `9b473d5e6`, 9 of the 42 nodes fail at the peak assertions
-(the four large-M forward budgets, the BF16 budget, both wide-scale budgets
-and both tiled backward budgets); the 33 correctness, boundary and oracle
-nodes pass. After the change all 42 pass.
+Together with the GEMV and Marlin suites, on unmodified base `a162dd4f8`,
+18 of the 80 nodes fail at peak assertions (7 AWQ GEMM, 3 GEMV, 8 Marlin); the
+62 correctness, boundary and control nodes pass. After the change all 80 pass
+on RTX 4090; on RTX 5090 65 pass and the 15 Ada-only tiling peak nodes skip.
 
 ## BitBLAS repack and forward staging
 
@@ -3470,6 +3537,130 @@ identical SHA-256 digests for both decode and prefill.
 The regression is pinned by
 [`test_marlin_awq_memory_scratch.py`](../tests/kernels/test_marlin_awq_memory_scratch.py)
 and the [benchmark script](../scripts/bench_marlin_awq_memory.py).
+
+## Marlin and AWQ-Marlin forward fallback scratch
+
+`MarlinLinear` and `AwqMarlinLinear` keep packed Marlin weights resident, but
+when `marlin_scale_cast_is_exact` fails for the checkpoint's FP32 scales they
+set `_marlin_scale_fallback` and reconstruct a dense FP32 weight on every
+forward. Previously both paths materialized the full `[K, N]` FP32 weight and
+a full-row FP32 product before adding the bias and rounding to the activation
+dtype; `MarlinLinear._unpack_checkpoint_weight` also built full unpacked code,
+zero-point and scale planes.
+
+On Ada (SM 8.9) and for `rows <= 64`, the fallback now tiles output columns
+under a 32 MiB FP32 weight budget and streams row chunks (24 MiB FP32 product
+target, at most four chunks) into the activation-dtype output.
+`AwqMarlinLinear` reconstructs each panel through `awq_dequantize_triton` for
+4-bit or `dequantize_gemm` for 8-bit and Triton-less builds. `MarlinLinear`
+uses the Triton decoder's `columns=(start, stop)` path, which addresses a
+column tile through the parent row strides; the shared decoder already accepts
+2/4/8-bit packed words for 8/16/32-bit packing, and this change adds symmetric
+implicit-zero column tiles. Tiled GPTQ calls therefore create no contiguous
+slice copies or second slice planes. When the Triton decoder is unavailable,
+`_unpack_checkpoint_weight` reconstructs the tiled panel in 16 MiB row chunks
+instead of materializing full zero and scale planes; when the decoder is
+available but the packed buffers fail its column contract (non-contiguous
+operands, 64-bit packing, misaligned shapes, or a mismatched device), the
+legacy full-weight path runs. `_unpack_checkpoint_weight` also row-chunks the
+legacy full-weight path. The 8-bit AWQ-Marlin tile alignment uses
+`pack_factor = 32 // bits` for the word width and slicing instead of a
+hard-coded 8. Rows above 64, non-tileable broadcast biases, grad-enabled calls,
+and CUDA families other than Ada keep the legacy full-weight path; Blackwell
+measured 0.55-0.57x on the tiled M=64 fallback, so it stays legacy there.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full fallback weight"]
+        Q0["packed qweight / qzeros / scales"] --> D0["triton_dequant or unpack"]
+        D0 --> W0["full FP32 weight"]
+        X0["x [M, K]"] --> P0["linear_wide_bias full-row product"]
+        W0 --> P0
+        P0 --> B0["bias add"]
+        B0 --> C0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded fallback forward"]
+        X1["x [M, K]"] --> G1{"Ada, M at most 64,<br/>tileable bias, aligned N?"}
+        G1 -- "no" --> L1["legacy full-weight path"]
+        G1 -- "yes" --> T1["output-column tile<br/>32 MiB weight budget"]
+        Q1["packed qweight / qzeros / scales"] --> T1
+        T1 --> W1["FP32 weight tile<br/>Triton columns= or unpack rows"]
+        W1 --> P1["row chunk<br/>24 MiB product budget"]
+        X1 --> P1
+        P1 --> B1["add bias tile in place"]
+        B1 --> C1["copy_ into activation-dtype output"]
+        C1 --> M1{"more column tiles?"}
+        M1 -- "yes" --> T1
+    end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class L1 fallback
+```
+
+```mermaid
+flowchart LR
+    subgraph OLDU["Before: full unpacked weight"]
+        Q0["qweight words"] --> U0["unpack_rows full codes"]
+        Z0["qzeros"] --> ZP0["unpack_cols full zeros"]
+        U0 --> A0["full affine weight"]
+        ZP0 --> A0
+        S0["scales"] --> A0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEWU["After: row-chunked unpack"]
+        W0["qweight word chunk"] --> U1["unpack_rows codes"]
+        Z1["zeros row gather"] --> A1["affine chunk"]
+        S1["scales row gather"] --> A1
+        U1 --> A1
+        A1 --> O1["write into FP32 weight slice"]
+        O1 --> M1{"more word chunks?"}
+        M1 -- "yes" --> W0
+    end
+```
+
+Measured against base `a162dd4f8` with
+[`scripts/bench_awq_qlinear_scratch.py`](../scripts/bench_awq_qlinear_scratch.py)
+(interleaved arms, RTX 4090, shared host, noise floor 3.0%, FP16, 4096x4096):
+
+| Path | M | Peak before | Peak after | Latency before | Latency after | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| AWQ-Marlin fallback | 64 | 74.12 MiB | 42.12 MiB | 185.8 us | 175.7 us | 1.06x faster, rel 1.24e-5 |
+| AWQ-Marlin fallback | 512 | 88.12 MiB | 88.12 MiB | 420.7 us | 421.0 us | within noise, bitwise |
+| GPTQ-Marlin fallback | 64 | 74.12 MiB | 42.12 MiB | 178.6 us | 168.7 us | 1.06x faster, rel 1.17e-5 |
+| GPTQ-Marlin fallback | 512 | 88.12 MiB | 88.12 MiB (legacy) | 420.0 us | 420.7 us | within noise, bitwise |
+
+The regression is pinned by
+[`test_marlin_awq_memory_scratch.py`](../tests/kernels/test_marlin_awq_memory_scratch.py).
+On unmodified base `a162dd4f8`, 8 of its 24 nodes fail at the peak assertions
+(4-bit, 8-bit, Triton-less, unpack and symmetric fallback paths); the 16
+correctness, boundary and control nodes pass. After the change all 24 pass on
+RTX 4090; on RTX 5090 the 8 tiling peak nodes are skipped because tiling is
+Ada-only, and the remaining 16 pass. The shared Triton decoder's column-tile
+cases are pinned by [`test_gptq_ada_dequant.py`](../tests/kernels/test_gptq_ada_dequant.py):
+upstream already supports 2/4/8-bit non-symmetric column tiles, so on base
+`a162dd4f8` 3 of its 42 nodes fail (implicit-zero column tiles) while 39 pass;
+after the change all 42 pass on RTX 4090.
+
+### Kernel contract
+
+| Field | Value |
+| --- | --- |
+| Operation | Fallback affine decode `(code - zero) * scale` into FP32, FP32-accumulating GEMM, one bias add before the single activation-dtype rounding; 4-bit and 8-bit GPTQ/AWQ packed layouts |
+| Regimes | Any M in the fallback; Ada tiles M at most 64; legacy full weight for M above 64 and non-Ada families. Bits 4/8 for Marlin, 2/4/8 for the shared Triton decoder column tiles, group sizes `-1/32/64/128` |
+| Dispatch domain | `_marlin_scale_fallback` true (FP32 scales not exact in the activation dtype); Ada (SM 8.9), `rows <= 64`, tileable bias (scalar, 1-D `[N]` or 2-D `[1, N]`), `out_features % pack_factor == 0`, and no grad-requiring operands. GPTQ Marlin Triton tiles also require contiguous 32-bit packed buffers, whole-word alignment, matching shapes and devices, and `max(K * tile_width, qweight.numel(), scales.numel()) < 2**31`; a Triton path that fails these keeps the legacy full-weight path. Without Triton, `_unpack_checkpoint_weight` row-chunks both tiled and legacy paths |
+| Layouts | Unchanged packed buffers: GPTQ `qweight [K/pack, N]` and `qzeros [groups, N/pack]`; AWQ `qweight [K, N/pack]` and `qzeros [groups, N/pack]`; scales keep FP32 for the fallback; no repack |
+| Numerics | Legacy rows bitwise identical to the pre-change path; tiled M=64 relative difference at most `1.24e-5` (AWQ) / `1.17e-5` (GPTQ) against base and within `2e-3` of the independent FP64 packed-code oracle. Column-tile decode is bitwise identical to the full decode; the tiled forward differs only by the FP32 GEMM column grouping. FP64 bias promotes the product before the add. Bits 8 uses `pack_factor = 32 // 8 = 4` for tile and word slicing |
+| Determinism | Fixed output-column and row chunk sizes; no atomics or data-dependent ordering; repeated runs identical |
+| Arch coverage | RTX 4090 (SM 8.9) run for tiled and legacy paths; RTX 5090 (SM 12.0) run on the legacy fallback path (within noise after the dispatch gate short-circuits). Other architectures not run |
+| Resources | Ada tiled fallback: FP32 weight tile bounded by 32 MiB, FP32 product row chunks targeting 24 MiB, unpack row chunks of 16 MiB; GPTQ Triton tiles read parent strides directly with no contiguous slice copy. Legacy fallback keeps the full FP32 weight but unpacked code/scale planes stay row-chunked. No retained scratch |
+| Runtime contract | `SUPPORTS_GRAPH_CAPTURE` unchanged; dispatch is shape/architecture static and has no host sync. No new environment switch or global state |
+| Selectability | `backend=BACKEND.MARLIN` with inexact FP32 scales; no opt-in switch. Compare against base commit `a162dd4f8` |
 
 ## GPU linear algebra scratch
 

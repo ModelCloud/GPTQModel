@@ -21,6 +21,7 @@ from ...quantization.awq.utils.packing_utils import (
     pack_awq_columns,
     source_weight_out_in,
 )
+from ...utils.arch import tuning_family
 from ...utils.awq import (
     awq_dequantize_weights,
     awq_gemm_forward,
@@ -38,6 +39,7 @@ from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
     fp32_bias_operand,
     linear_wide_bias,
+    linear_wide_bias_tiled,
     needs_wide_bias_epilogue,
     scales_narrowed_by,
 )
@@ -48,18 +50,77 @@ from ._numerics import (
 #
 # Transient scratch budgets for the dequantize-then-GEMM fallback. The
 # wide-scale epilogue targets this FP32 product budget in at most four balanced
-# row chunks; the full reconstructed weight and final output still exist, but
-# no second full-width FP32 plane is materialized.
-_AWQ_GEMM_FP32_CHUNK_BYTES = 24 * 1024 * 1024
+# row chunks; the output-column tile and final output still exist, but no
+# second full-width FP32 plane is materialized.
+_AWQ_GEMM_FP32_CHUNK_BYTES = 32 * 1024 * 1024
+# The legacy row-chunked wide path keeps its historical 24 MiB budget for
+# shapes where output-column tiling measured slower.
+_AWQ_GEMM_LEGACY_CHUNK_BYTES = 24 * 1024 * 1024
 # Keep the chunk count small enough that splitting a large prefill GEMM does
 # not lose more to launch and tile-shape overhead than it saves.
 _AWQ_MAX_ROW_CHUNKS = 4
+# Native half-precision weight tiles have no FP32 activation copy, so their
+# product plane can use a 32 MiB row-chunk budget without increasing peak
+# memory over the old full-weight path.
+_AWQ_GEMM_NATIVE_PRODUCT_CHUNK_BYTES = 32 * 1024 * 1024
+# Bound each reconstructed weight tile to one 8 MiB output-column panel.
+# A 4096x4096 FP16 weight is 32 MiB, so four 1024-column panels keep the
+# resident weight plane small while each GEMM stays wide enough to fill SMs.
+_AWQ_GEMM_WEIGHT_TILE_BYTES = 8 * 1024 * 1024
+# The FP32 wide-scale decode is more expensive per tile, so use two 32 MiB
+# panels for a 4096x4096 layer rather than four 16 MiB panels.
+_AWQ_GEMM_WIDE_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
 # Only tile the backward reconstruction when the full weight would otherwise
 # exceed this budget and splitting the input dimension leaves each tile at
 # least as wide as the output dimension; narrower tiles measured slower than
 # one full GEMM. Two tiles keep the matmul shape efficient.
 _AWQ_BACKWARD_WEIGHT_TILE_THRESHOLD_BYTES = 64 * 1024 * 1024
 _AWQ_BACKWARD_WEIGHT_TILES = 2
+
+
+def _awq_prefer_tiled_forward(
+    rows: int, out_features: int, bias: Optional[torch.Tensor]
+) -> bool:
+    """Whether output-column tiling beats the full reconstructed weight.
+
+    Tiling pays one dequantize-and-GEMM launch per column panel.  It wins when
+    the weight itself is wider than 4096 columns, for small and medium row
+    counts, and for biased prefill up to 4096 rows.  Above 4096 rows, and
+    above 2048 rows without a bias, the panel splits measured slower than one
+    full-weight GEMM.
+    """
+
+    if out_features > 4096:
+        return True
+    if rows > 4096:
+        return False
+    if rows > 2048 and bias is None:
+        return False
+    return True
+
+
+def _awq_native_tiling_supported(device: torch.device) -> bool:
+    """Output-column forward tiling is measured on Ada (RTX 4090) only.
+
+    On Blackwell (RTX 5090) splitting the GEMM columns measured 0.78-0.83x
+    against one full-width GEMM, so the legacy full-weight path stays there.
+    """
+
+    return tuning_family(device) == "ada"
+
+
+def _awq_wide_tiling_supported(device: torch.device) -> bool:
+    """The FP32 wide-scale fallback tiling measured faster on Ada and Blackwell."""
+
+    return tuning_family(device) in ("ada", "blackwell")
+
+
+def _awq_prefer_tiled_wide_scale(rows: int, out_features: int) -> bool:
+    """Whether the wide-scale fallback tiles output columns."""
+
+    if out_features > 4096:
+        return True
+    return 2048 < rows <= 4096
 
 
 def _awq_chunk_rows(rows: int, out_features: int, budget_bytes: int) -> int:
@@ -81,17 +142,129 @@ def _awq_chunk_rows(rows: int, out_features: int, budget_bytes: int) -> int:
     return (rows + chunks - 1) // chunks
 
 
+def _awq_column_tile_width(
+    in_features: int,
+    out_features: int,
+    element_bytes: int,
+    *,
+    budget_bytes: int = _AWQ_GEMM_WEIGHT_TILE_BYTES,
+) -> int:
+    """Return an output-column tile width for a bounded reconstructed weight."""
+
+    if out_features % 8:
+        return out_features
+    budget_columns = budget_bytes // max(
+        1, in_features * element_bytes
+    )
+    tile_width = max(8, (budget_columns // 8) * 8)
+    return min(out_features, tile_width)
+
+
+def _awq_tileable_bias(bias: Optional[torch.Tensor], out_features: int) -> bool:
+    """Whether the stored bias can be sliced along output columns."""
+
+    if bias is None:
+        return True
+    if bias.numel() == 1:
+        return True
+    if bias.ndim == 1 and bias.shape[0] == out_features:
+        return True
+    return (
+        bias.ndim == 2
+        and bias.shape[0] == 1
+        and bias.shape[1] == out_features
+    )
+
+
+def _awq_bias_tile(
+    bias: Optional[torch.Tensor], start: int, stop: int
+) -> Optional[torch.Tensor]:
+    if bias is None or bias.numel() == 1:
+        return bias
+    if bias.ndim == 1:
+        return bias[start:stop]
+    return bias[:, start:stop]
+
+
+def _awq_dequantize_weight_columns(
+    qweight: torch.Tensor,
+    qzeros: torch.Tensor,
+    scales: torch.Tensor,
+    start: int,
+    stop: int,
+) -> torch.Tensor:
+    """Reconstruct one output-column panel of the packed AWQ weight."""
+
+    word_start, word_stop = start // 8, stop // 8
+    return awq_dequantize_weights(
+        qweight[:, word_start:word_stop].contiguous(),
+        scales[:, start:stop].contiguous(),
+        qzeros[:, word_start:word_stop].contiguous(),
+        0,
+        0,
+        0,
+        False,
+    )
+
+
+def _awq_tiled_forward(
+    x_2d: torch.Tensor,
+    qweight: torch.Tensor,
+    qzeros: torch.Tensor,
+    scales: torch.Tensor,
+    bias: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """Large-M native dequantize-then-GEMM over bounded output-column tiles."""
+
+    rows, in_features = x_2d.shape
+    out_features = scales.shape[1]
+    bias_addend = None if bias is None else fp32_bias_operand(bias, x_2d.device)
+    tile_width = _awq_column_tile_width(
+        in_features, out_features, scales.element_size()
+    )
+    output = torch.empty(
+        (rows, out_features), dtype=x_2d.dtype, device=x_2d.device
+    )
+    for out_start in range(0, out_features, tile_width):
+        out_stop = min(out_start + tile_width, out_features)
+        weight = _awq_dequantize_weight_columns(
+            qweight, qzeros, scales, out_start, out_stop
+        )
+        if weight.dtype != x_2d.dtype:
+            weight = weight.to(dtype=x_2d.dtype)
+        chunk_rows = _awq_chunk_rows(
+            rows,
+            out_stop - out_start,
+            _AWQ_GEMM_NATIVE_PRODUCT_CHUNK_BYTES,
+        )
+        for row_start in range(0, rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, rows)
+            product = _awq_fp32_output_mm(x_2d[row_start:row_stop], weight)
+            if bias_addend is not None:
+                bias_tile = _awq_bias_tile(
+                    bias_addend, out_start, out_stop
+                )
+                promoted = torch.promote_types(product.dtype, bias_tile.dtype)
+                if product.dtype != promoted:
+                    product = product.to(promoted)
+                product.add_(bias_tile)
+            output[row_start:row_stop, out_start:out_stop].copy_(
+                product
+            )
+            del product
+        del weight
+    return output
+
+
 def _awq_wide_linear_chunked(
     x: torch.Tensor,
     weight: torch.Tensor,
     bias: Optional[torch.Tensor],
 ) -> torch.Tensor:
-    """Chunked inference twin of :func:`linear_wide_bias`.
+    """Row-chunked inference twin of :func:`linear_wide_bias`.
 
-    ``weight`` is the ``[out_features, in_features]`` matmul operand. Each row
-    chunk keeps one FP32 product plane and adds the stored bias in place before
-    the single cast into the output tensor. FP64 biases promote the chunk
-    before the add so their low bits still survive cancellation.
+    Kept for wide-scale shapes whose full reconstructed weight is small enough
+    that splitting it into output-column panels measured slower.
     """
 
     shape = x.shape[:-1] + (weight.shape[0],)
@@ -108,7 +281,9 @@ def _awq_wide_linear_chunked(
     compute_dtype = torch.promote_types(compute_dtype, x.dtype)
     weight_t = weight.t()
     out = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
-    chunk_rows = _awq_chunk_rows(rows, out_features, _AWQ_GEMM_FP32_CHUNK_BYTES)
+    chunk_rows = _awq_chunk_rows(
+        rows, out_features, _AWQ_GEMM_LEGACY_CHUNK_BYTES
+    )
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
         x_chunk = flat_x[start:stop]
@@ -120,15 +295,57 @@ def _awq_wide_linear_chunked(
         ):
             chunk = torch.mm(x_chunk, weight_t, out_dtype=torch.float32)
         else:
-            chunk = torch.mm(x_chunk.to(compute_dtype), weight_t.to(compute_dtype))
+            chunk = torch.mm(
+                x_chunk.to(compute_dtype), weight_t.to(compute_dtype)
+            )
         if bias_addend is not None:
             if chunk.dtype != bias_addend.dtype:
-                chunk = chunk.to(torch.promote_types(chunk.dtype, bias_addend.dtype))
+                chunk = chunk.to(
+                    torch.promote_types(chunk.dtype, bias_addend.dtype)
+                )
             chunk.add_(bias_addend)
         out[start:stop].copy_(chunk)
         del chunk
     return out.reshape(shape)
 
+
+def _awq_wide_linear_tiled(
+    x: torch.Tensor,
+    qweight: torch.Tensor,
+    qzeros: torch.Tensor,
+    scales: torch.Tensor,
+    bias: Optional[torch.Tensor],
+    bits: int,
+    group_size: int,
+) -> torch.Tensor:
+    """Wide-scale fallback over bounded output-column and row tiles."""
+
+    in_features = qweight.shape[0]
+    out_features = scales.shape[1]
+    tile_width = _awq_column_tile_width(
+        in_features, out_features, scales.element_size(),
+        budget_bytes=_AWQ_GEMM_WIDE_WEIGHT_TILE_BYTES,
+    )
+
+    def weight_tile(start: int, stop: int) -> torch.Tensor:
+        word_start, word_stop = start // 8, stop // 8
+        return dequantize_gemm(
+            qweight[:, word_start:word_stop],
+            qzeros[:, word_start:word_stop],
+            scales[:, start:stop],
+            bits,
+            group_size,
+        )
+
+    return linear_wide_bias_tiled(
+        x,
+        weight_tile,
+        out_features,
+        bias,
+        tile_width=tile_width,
+        weight_dtype=scales.dtype,
+        chunk_bytes=_AWQ_GEMM_FP32_CHUNK_BYTES,
+    )
 
 def _awq_backward_weight_tiles(in_features: int, out_features: int, scales):
     """Return ``(start, stop, group_start, group_stop)`` weight tile ranges.
@@ -305,22 +522,36 @@ class AwqGemmFn(torch.autograd.Function):
         # Native GEMM consumes [rows, features]; restore leading dimensions later.
         x_2d = x.reshape(rows, x.shape[-1])
         if rows > 1024 or (rows >= FULL_DEQUANT_MATMUL_THRESHOLD and fp32_accum):
-            weight = awq_dequantize_weights(qweight, scales, qzeros, 0, 0, 0, False)
-            # Accumulate and add bias in fp32, then cast once. An fp16-output
-            # matmul rounds before the bias add and is measurably less accurate.
-            if weight.dtype != x.dtype:
-                weight = weight.to(dtype=x.dtype)
-            out = _awq_fp32_output_mm(x_2d, weight)
-            if bias is not None:
-                bias_addend = fp32_bias_operand(bias, out.device)
-                if out.dtype != bias_addend.dtype:
-                    out = out.to(torch.promote_types(out.dtype, bias_addend.dtype))
-                out.add_(bias_addend)
-            # The reconstructed weight is only needed by the matmul; release it
-            # before the final cast so the weight and output planes never
-            # overlap with the wide product.
-            del weight
-            out = out.to(dtype=x.dtype)
+            if (
+                _awq_native_tiling_supported(x_2d.device)
+                and out_features % 8 == 0
+                and _awq_tileable_bias(bias, out_features)
+                and _awq_prefer_tiled_forward(rows, out_features, bias)
+            ):
+                out = _awq_tiled_forward(
+                    x_2d, qweight, qzeros, scales, bias
+                )
+            else:
+                weight = awq_dequantize_weights(
+                    qweight, scales, qzeros, 0, 0, 0, False
+                )
+                # Accumulate and add bias in fp32, then cast once. An fp16-output
+                # matmul rounds before the bias add and is measurably less accurate.
+                if weight.dtype != x.dtype:
+                    weight = weight.to(dtype=x.dtype)
+                out = _awq_fp32_output_mm(x_2d, weight)
+                if bias is not None:
+                    bias_addend = fp32_bias_operand(bias, out.device)
+                    if out.dtype != bias_addend.dtype:
+                        out = out.to(
+                            torch.promote_types(out.dtype, bias_addend.dtype)
+                        )
+                    out.add_(bias_addend)
+                # The reconstructed weight is only needed by the matmul; release it
+                # before the final cast so the weight and output planes never
+                # overlap with the wide product.
+                del weight
+                out = out.to(dtype=x.dtype)
         elif bias is not None:
             # The split-K partials are already FP32. Ask for an FP32 result and
             # add the stored bias there, so a finite sum that overflows the
@@ -599,15 +830,6 @@ class AwqGEMMLinear(AWQuantLinear):
             if not x.is_contiguous():
                 x = x.contiguous()
             if wide_scale:
-                # Transient decode: nothing outlives this call, and the
-                # reconstructed FP32 weight is only the matmul operand.
-                weight = dequantize_gemm(
-                    qweight=self.qweight,
-                    qzeros=self.qzeros,
-                    scales=self.scales,
-                    bits=self.bits,
-                    group_size=self.group_size,
-                )
                 wide_grad = torch.is_grad_enabled() and (
                     x.requires_grad
                     or self.scales.requires_grad
@@ -618,9 +840,44 @@ class AwqGEMMLinear(AWQuantLinear):
                     and self.bias.shape != (self.out_features,)
                 )
                 if wide_grad or bias_broadcasts:
+                    # Transient decode: nothing outlives this call, and the
+                    # reconstructed FP32 weight is only the matmul operand.
+                    weight = dequantize_gemm(
+                        qweight=self.qweight,
+                        qzeros=self.qzeros,
+                        scales=self.scales,
+                        bits=self.bits,
+                        group_size=self.group_size,
+                    )
                     out = linear_wide_bias(x, weight.t(), self.bias)
+                elif (
+                    self.out_features % 8
+                    or not _awq_wide_tiling_supported(x.device)
+                    or not _awq_prefer_tiled_wide_scale(
+                        input_rows(x), self.out_features
+                    )
+                ):
+                    weight = dequantize_gemm(
+                        qweight=self.qweight,
+                        qzeros=self.qzeros,
+                        scales=self.scales,
+                        bits=self.bits,
+                        group_size=self.group_size,
+                    )
+                    out = _awq_wide_linear_chunked(
+                        x, weight.t(), self.bias
+                    )
+                    del weight
                 else:
-                    out = _awq_wide_linear_chunked(x, weight.t(), self.bias)
+                    out = _awq_wide_linear_tiled(
+                        x,
+                        self.qweight,
+                        self.qzeros,
+                        self.scales,
+                        self.bias,
+                        self.bits,
+                        self.group_size,
+                    )
             else:
                 out = AwqGemmFn.apply(
                     x,

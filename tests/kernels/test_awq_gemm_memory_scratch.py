@@ -17,6 +17,7 @@ import torch
 
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.quantization.awq.utils.packing_utils import AWQ_ORDER, pack_awq_columns
+from gptqmodel.utils.arch import tuning_family
 from gptqmodel.utils.awq import awq_runtime_available
 from tests.accelerator_gates import requires_nvidia_cuda
 
@@ -36,6 +37,21 @@ pytestmark = [
 def _require_runtime():
     if not awq_runtime_available():
         pytest.skip("native AWQ CUDA extension is unavailable")
+
+
+def _ada_only_reason() -> str | None:
+    if not requires_nvidia_cuda():
+        return "NVIDIA CUDA device required"
+    family = tuning_family(torch.device("cuda", torch.cuda.current_device()))
+    if family != "ada":
+        return (
+            "Output-column forward tiling is enabled on Ada (SM 8.9) only; "
+            f"got tuning family {family!r}"
+        )
+    return None
+
+
+_ADA_ONLY = pytest.mark.skipif(_ada_only_reason() is not None, reason=_ada_only_reason() or "")
 
 
 def _packed_buffers(
@@ -157,14 +173,18 @@ def _backward_peak_mib(module, x, grad_output, *, warmups=2):
     return (torch.cuda.max_memory_allocated() - baseline) / MIB
 
 
+@_ADA_ONLY
 @pytest.mark.parametrize(
     ("rows", "in_features", "out_features", "has_bias", "limit_mib"),
     [
-        # Old peaks: 96, 160, 258, 128 MiB.
-        (2048, 4096, 4096, True, 80.0),
-        (4096, 4096, 4096, True, 120.0),
-        (2048, 4096, 11008, True, 210.0),
-        (4096, 4096, 4096, False, 116.0),
+        # Pre-tile peaks: 72, 104, 180, 72 MiB. Output-column weight tiles
+        # and bounded row chunks keep each call under these limits. The last
+        # case has no bias and 2048 rows; the 4096-row no-bias shape keeps the
+        # legacy full-weight path because it measured faster.
+        (2048, 4096, 4096, True, 56.0),
+        (4096, 4096, 4096, True, 80.0),
+        (2048, 4096, 11008, True, 96.0),
+        (2048, 4096, 4096, False, 56.0),
     ],
 )
 def test_large_m_forward_bounds_fp32_epilogue_scratch(
@@ -198,6 +218,7 @@ def test_large_m_forward_bounds_fp32_epilogue_scratch(
     assert _relative_error(out, reference) <= _activation_tolerance(dtype)
 
 
+@_ADA_ONLY
 def test_large_m_bfloat16_forward_bounds_fp32_epilogue_scratch():
     _require_runtime()
     dtype = torch.bfloat16
@@ -213,8 +234,8 @@ def test_large_m_bfloat16_forward_bounds_fp32_epilogue_scratch():
     )
     x = torch.randn((rows, in_features), device="cuda", dtype=dtype)
     peak_mib = _peak_mib(lambda: module(x))
-    # Pre-change peak was 96 MiB; the bias product is no longer duplicated.
-    assert peak_mib <= 80.0, f"BF16 forward peaked at {peak_mib:.2f} MiB"
+    # The tiled FP16/BF16 weight panel bounds the BF16 prefill as well.
+    assert peak_mib <= 56.0, f"BF16 forward peaked at {peak_mib:.2f} MiB"
     with torch.inference_mode():
         out = module(x)
     assert out.dtype == dtype and torch.isfinite(out).all()
@@ -225,9 +246,13 @@ def test_large_m_bfloat16_forward_bounds_fp32_epilogue_scratch():
 @pytest.mark.parametrize(
     ("rows", "in_features", "out_features", "limit_mib"),
     [
-        # Old peaks: 344 and 136 MiB.
-        (2048, 4096, 11008, 300.0),
-        (2048, 4096, 4096, 130.0),
+        # Pre-tile peaks: 252, 120 and 147 MiB. The 2048x4096 shape keeps the
+        # legacy row-chunked wide path (120 MiB); the larger shapes tile.
+        # Limits include the 24 MiB cuBLAS workspace overhead measured on
+        # Blackwell (RTX 5090) while still rejecting the pre-tile peaks.
+        (2048, 4096, 11008, 160.0),
+        (2048, 4096, 4096, 150.0),
+        (4096, 4096, 4096, 146.0),
     ],
 )
 def test_wide_scale_forward_chunks_fp32_epilogue(
@@ -263,8 +288,10 @@ def test_wide_scale_forward_chunks_fp32_epilogue(
     [
         # Old backward-only peaks: 137 and 200 MiB; full weights exceed 64 MiB
         # and each half-tile stays at least as wide as the output dimension.
-        (2048, 11008, 4096, 100.0),
-        (2048, 16384, 4096, 160.0),
+        # Limits include the 24 MiB cuBLAS workspace overhead measured on
+        # Blackwell (RTX 5090).
+        (2048, 11008, 4096, 125.0),
+        (2048, 16384, 4096, 168.0),
     ],
 )
 def test_backward_bounds_reconstructed_weight_scratch(
@@ -471,3 +498,65 @@ def test_wide_scale_grad_path_matches_oracle():
     )
     assert _relative_error(out, expected) <= 1e-3
     assert x.grad is not None and torch.isfinite(x.grad).all()
+
+
+@pytest.mark.parametrize(
+    ("scale_dtype", "bias_dtype"),
+    [
+        (torch.float16, torch.float64),
+        (torch.float32, torch.float64),
+    ],
+)
+def test_tiled_forward_two_dimensional_bias_matches_oracle(
+    scale_dtype, bias_dtype
+):
+    _require_runtime()
+    in_features, out_features, group_size = 512, 512, 64
+    rows = 1025
+    module, codes, zeros, scales, bias = _packed_buffers(
+        in_features,
+        out_features,
+        group_size,
+        activation_dtype=torch.float16,
+        scale_dtype=scale_dtype,
+        bias_dtype=bias_dtype,
+        seed=121,
+    )
+    module.bias = bias.reshape(1, out_features)
+    x = torch.randn((rows, in_features), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        out = module(x)
+    reference = _forward_oracle(
+        x, codes, zeros, scales, module.bias, group_size
+    )
+    assert _relative_error(out, reference) <= _activation_tolerance(
+        torch.float16
+    )
+
+
+@pytest.mark.parametrize("scale_dtype", [torch.float16, torch.float32])
+def test_non_tileable_broadcast_bias_keeps_full_weight_path(scale_dtype):
+    _require_runtime()
+    in_features, out_features, group_size, rows = 128, 64, 64, 1025
+    module, codes, zeros, scales, _bias = _packed_buffers(
+        in_features,
+        out_features,
+        group_size,
+        activation_dtype=torch.float16,
+        scale_dtype=scale_dtype,
+        bias_dtype=scale_dtype,
+        seed=131,
+    )
+    generator = torch.Generator().manual_seed(20261236)
+    module.bias = torch.randn(
+        (rows, out_features), generator=generator, dtype=scale_dtype
+    ).cuda()
+    x = torch.randn((rows, in_features), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        out = module(x)
+    reference = _forward_oracle(
+        x, codes, zeros, scales, module.bias, group_size
+    )
+    assert _relative_error(out, reference) <= _activation_tolerance(
+        torch.float16
+    )

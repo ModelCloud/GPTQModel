@@ -24,6 +24,7 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import GPTQQuantLinear
 from ...quantization import FORMAT, METHOD
+from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
 from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
@@ -57,7 +58,11 @@ from ...utils.marlin import (
 from ...utils.marlin_scalar_type import scalar_types
 from ...utils.rocm import IS_ROCM
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias
+from ._numerics import (
+    linear_wide_bias,
+    linear_wide_bias_tiled,
+    wide_bias_is_tileable,
+)
 from .torch import TorchLinear, triton_dequant
 from .tritonv2 import TritonV2Linear
 
@@ -65,6 +70,22 @@ from .tritonv2 import TritonV2Linear
 log = setup_logger()
 
 _MARLIN_MIN_CAPABILITY = (8, 0)
+_MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_MARLIN_FALLBACK_CHUNK_BYTES = 16 * 1024 * 1024
+_MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+
+
+def _marlin_fallback_tile_width(
+    in_features: int, out_features: int, pack_factor: int
+) -> int:
+    budget_columns = _MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
+        1, in_features * 4
+    )
+    tile_width = max(
+        pack_factor,
+        (budget_columns // pack_factor) * pack_factor,
+    )
+    return min(out_features, tile_width)
 
 
 def _g_idx_is_contiguous(g_idx: Optional[torch.Tensor], in_features: int, group_size: int) -> bool:
@@ -636,6 +657,98 @@ class MarlinLinear(GPTQQuantLinear):
         groups = self.g_idx
         if groups is None or groups.numel() == 0:
             groups = torch.arange(self.in_features, device=x.device) // self.group_size
+        # Keep the cheap architecture and row gate first: non-Ada families
+        # run the legacy path without paying for tile eligibility checks.
+        can_tile = (
+            self.input_rows(x) <= _MARLIN_FALLBACK_TILE_MAX_ROWS
+            and tuning_family(x.device) == "ada"
+            and wide_bias_is_tileable(self.bias, self.out_features)
+            and self.out_features % self.pack_factor == 0
+            and not (
+                torch.is_grad_enabled()
+                and (
+                    x.requires_grad
+                    or self.scales.requires_grad
+                    or self.qweight.requires_grad
+                    or self.qzeros.requires_grad
+                    or (self.bias is not None and self.bias.requires_grad)
+                )
+            )
+        )
+        if can_tile:
+            tile_width = _marlin_fallback_tile_width(
+                self.in_features, self.out_features, self.pack_factor
+            )
+            # The Triton decoder can address a column tile through the parent
+            # strides, so tiled fallback needs no contiguous slice copy.
+            # Require the packed layout the decoder's column path validates.
+            triton_column_tile = (
+                triton_dequant is None
+                or (
+                    self.bits in (2, 4, 8)
+                    and self.pack_dtype_bits == 32
+                    and tile_width % self.pack_factor == 0
+                    and self.qweight.shape
+                    == (
+                        (self.in_features + self.pack_factor - 1)
+                        // self.pack_factor,
+                        self.out_features,
+                    )
+                    and self.scales.shape[1] == self.out_features
+                    and (self.sym or self.qzeros.ndim == 2)
+                    and (
+                        self.sym
+                        or self.qzeros.shape
+                        == (
+                            self.scales.shape[0],
+                            self.out_features // self.pack_factor,
+                        )
+                    )
+                    and groups.ndim == 1
+                    and groups.numel() == self.in_features
+                    and self.qweight.is_contiguous()
+                    and self.scales.is_contiguous()
+                    and self.qzeros.is_contiguous()
+                    and groups.is_contiguous()
+                    and self.qweight.device
+                    == self.scales.device
+                    == self.qzeros.device
+                    == groups.device
+                    and max(
+                        self.in_features * tile_width,
+                        self.qweight.numel(),
+                        self.scales.numel(),
+                    )
+                    < 2**31
+                )
+            )
+            if triton_column_tile:
+                def weight_tile(start, stop):
+                    if triton_dequant is not None:
+                        return triton_dequant(
+                            torch.float32,
+                            self.qweight,
+                            self.scales,
+                            self.qzeros,
+                            groups,
+                            self.bits,
+                            self.pack_dtype_bits,
+                            self.maxq,
+                            implicit_zero=self.sym,
+                            columns=(start, stop),
+                        )
+                    return self._unpack_checkpoint_weight(
+                        groups, columns=(start, stop)
+                    )
+
+                return linear_wide_bias_tiled(
+                    x,
+                    weight_tile,
+                    self.out_features,
+                    self.bias,
+                    tile_width=tile_width,
+                    weight_dtype=torch.float32,
+                )
         if triton_dequant is not None and (self.sym or self.out_features % self.pack_factor == 0):
             weight = triton_dequant(
                 torch.float32, self.qweight, self.scales, self.qzeros, groups,
@@ -645,17 +758,60 @@ class MarlinLinear(GPTQQuantLinear):
             weight = self._unpack_checkpoint_weight(groups)
         return linear_wide_bias(x, weight.t(), self.bias)
 
-    def _unpack_checkpoint_weight(self, groups: torch.Tensor) -> torch.Tensor:
+    def _unpack_checkpoint_weight(
+        self, groups: torch.Tensor, columns=None
+    ) -> torch.Tensor:
         from ...utils.model_dequant import unpack_cols as unpack_checkpoint_cols
         from ...utils.model_dequant import unpack_rows
 
-        codes = unpack_rows(self.qweight, self.bits)[:self.in_features]
-        if self.sym:
-            codes.sub_(1 << (self.bits - 1))
-        else:
-            zeros = unpack_checkpoint_cols(self.qzeros, self.bits)[:, :self.out_features]
-            codes.sub_(zeros[groups])
-        return codes * self.scales.float()[groups]
+        qweight = self.qweight
+        qzeros = self.qzeros
+        scales = self.scales
+        if columns is not None:
+            start, stop = columns
+            word_start = start // self.pack_factor
+            word_stop = stop // self.pack_factor
+            qweight = qweight[:, start:stop]
+            if not self.sym and qzeros.ndim == 2:
+                qzeros = qzeros[:, word_start:word_stop]
+            scales = scales[:, start:stop]
+        tile_width = qweight.shape[1]
+        if not self.sym:
+            zeros = unpack_checkpoint_cols(qzeros, self.bits)[:, :tile_width]
+        scales_f = scales.float()
+        pack_factor = self.pack_factor
+        chunk_rows = _MARLIN_FALLBACK_CHUNK_BYTES // max(
+            1, tile_width * 4
+        )
+        chunk_rows = max(
+            pack_factor, (chunk_rows // pack_factor) * pack_factor
+        )
+        chunk_words = chunk_rows // pack_factor
+        weight = torch.empty(
+            (self.in_features, tile_width),
+            dtype=torch.float32,
+            device=qweight.device,
+        )
+        for word_start in range(0, qweight.shape[0], chunk_words):
+            word_stop = min(word_start + chunk_words, qweight.shape[0])
+            row_start = word_start * pack_factor
+            row_stop = min(word_stop * pack_factor, self.in_features)
+            if row_stop <= row_start:
+                break
+            codes = unpack_rows(qweight[word_start:word_stop], self.bits)
+            codes = codes[: row_stop - row_start]
+            row_groups = groups[row_start:row_stop]
+            if self.sym:
+                codes.sub_(1 << (self.bits - 1))
+            else:
+                codes.sub_(zeros.index_select(0, row_groups))
+            torch.mul(
+                codes,
+                scales_f.index_select(0, row_groups),
+                out=weight[row_start:row_stop],
+            )
+            del codes
+        return weight
 
     def forward(self, x: torch.Tensor):
         # TODO FIXME: parent should never call us if there is no data to process
