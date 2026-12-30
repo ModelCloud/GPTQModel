@@ -38,14 +38,7 @@ def test_fp8_replay_import_does_not_require_native_fp4_apis():
             assert torch.isfinite(core(input_ids=torch.arange(4)[None], use_cache=False).logits).all()
         valid, error = W4ANVFP4Linear.validate_once()
         assert not valid
-        # validate_once() reports a missing Triton (the activation packer)
-        # before it probes the Torch FP4 API, so the block-scaled FP4 reason is
-        # only reachable on a host that has Triton.
-        import importlib.util
-        if importlib.util.find_spec('triton') is not None:
-            assert 'block-scaled FP4' in str(error), error
-        else:
-            assert 'Triton' in str(error), error
+        assert 'block-scaled FP4' in str(error), error
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
                             env={**os.environ, "CUDA_VISIBLE_DEVICES": ""}, timeout=60)
@@ -370,8 +363,8 @@ def test_w4a_modules_import_without_gluon_mma_v2():
         assert 'mma_v2' in str(error) and '3.6.0' in str(error)
 
         # The NVFP4 packer does not depend on Gluon and must still load.
-        from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton
-        assert callable(w4a_nvfp4_triton.nvfp4_pack_and_swizzle)
+        from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda
+        assert callable(w4a_nvfp4_cuda.nvfp4_pack_and_swizzle)
         print('ok')
     """)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,

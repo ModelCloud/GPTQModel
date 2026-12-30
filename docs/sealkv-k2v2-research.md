@@ -152,11 +152,11 @@ On an M5 Ultra, the synthetic MLX benchmark with Qwen4's head geometry measured 
 Before sealing, a native CUDA kernel rotates keys and values into one
 contiguous FP32 buffer. One warp owns each row. It computes the Walsh–Hadamard
 butterflies across lanes first, then across registers, before applying the
-normalization and signs. The order matches the single-row Triton transform.
+normalization and signs. Single-input rotation uses the same butterfly order.
 It accepts FP16, BF16 and FP32 inputs of power-of-two widths 8 through 256,
 including grouped five-dimensional views and token prefixes. The launcher
 selects the input device and current stream. Without CUDA Python bindings,
-the existing single-input transform runs twice.
+Torch computes the two rotations separately.
 
 ```mermaid
 flowchart LR
@@ -174,6 +174,24 @@ latency across 24 contiguous cases. CUDA events timed 30 paired calls after
 BF16 covered all six widths. FP16 and FP32 covered width 128. For BF16 at
 width 128, 16 rows took 36.56 µs versus 40.94 µs and 16384 rows took
 105.65 µs versus 112.32 µs. These timings exclude trellis encoding.
+
+### CUDA single-input rotation and replay
+
+Single-input sealing, query rotation and inverse output rotation share the
+same CUDA transform. Inverse rotation applies signs before the butterfly.
+The standalone replay kernel extracts wrapping ten-bit codebook indices
+from 2-, 3- or 4-bit symbols and adds the scaled four-bit mean before
+inverse rotation. It writes block-major packed rows directly to head-major
+output at the selected token offset. Each warp processes one row. The final
+block skips inactive warps. The separate multi-group paired replay still
+uses Triton. Without CUDA Python bindings, standalone replay uses Torch.
+
+On NVIDIA GB10, 36 BF16 comparisons covered widths 32, 128 and 256, all
+three symbol widths, 16 and 16384 rows, and both previous Triton launch
+strategies. Native replay matched the old results exactly and lowered median
+time in every case. At width 128 and four bits, 16384 rows took 46.67 µs
+versus 76.34 µs with the old tiled launch. CUDA events measured 30 calls
+per implementation after ten warmups in alternating order.
 
 ### CUDA value scales
 

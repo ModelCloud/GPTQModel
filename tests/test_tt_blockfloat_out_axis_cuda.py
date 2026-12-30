@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatEmbedding, TTBlockfloatLinear, TTBlockfloatTiedHead
-from gptqmodel.utils import tt_blockfloat_cuda
+from gptqmodel.utils import tt_blockfloat_cuda, tt_blockfloat_out_cuda
 from gptqmodel.utils.backend import BACKEND
 
 
@@ -36,11 +36,16 @@ def _layer(bits, signed, exponents, dtype, device, bias=None):
 
 
 @pytest.fixture
-def device():
-    pytest.importorskip("triton")
-    if not tt_blockfloat_cuda.supported():
-        pytest.skip("requires NVIDIA CUDA sm_80 or newer")
+def native_device():
+    if not tt_blockfloat_cuda.supported() or tt_blockfloat_out_cuda.driver is None:
+        pytest.skip("requires NVIDIA CUDA sm_80 or newer and CUDA Python bindings")
     return torch.device("cuda", torch.cuda.current_device())
+
+
+@pytest.fixture
+def device(native_device):
+    pytest.importorskip("triton")
+    return native_device
 
 
 def _reject_materialization(*_args, **_kwargs):
@@ -49,7 +54,7 @@ def _reject_materialization(*_args, **_kwargs):
 
 @pytest.mark.parametrize("bits", [4, 8])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-@pytest.mark.parametrize("m,k", [(1, 49), (7, 49), (1, 272), (3, 272), (7, 784), (36, 272)])
+@pytest.mark.parametrize("m,k", [(1, 49), (7, 49), (1, 272), (3, 272), (4, 273), (5, 273), (7, 784), (36, 272)])
 def test_out_axis_linear_uses_packed_storage(device, monkeypatch, bits, dtype, m, k):
     n = 48
     generator = torch.Generator().manual_seed(43)
@@ -181,8 +186,7 @@ def test_out_axis_wide_decode_keeps_the_split_k_epilogue_bounded(device, monkeyp
 def test_out_axis_negative_view_activation_does_not_materialise_a_copy(device):
     """A negative-view activation must not be copied into a contiguous plane."""
 
-    from gptqmodel.utils.tt_blockfloat_triton import linear_out_axis
-
+    linear_out_axis = tt_blockfloat_out_cuda.linear_out_axis
     k, n, m = 4096, 4096, 256
     generator = torch.Generator(device="cpu").manual_seed(41)
     codes = torch.randint(0, 256, (k, n // 2), dtype=torch.uint8, generator=generator).to(device)
@@ -207,3 +211,28 @@ def test_out_axis_negative_view_activation_does_not_materialise_a_copy(device):
     negative_peak = peak_bytes(negative)
     # The old path materialised the full activation plane (2 MiB here).
     assert negative_peak <= positive_peak + 256 * 1024
+
+
+@pytest.mark.parametrize("rows", [1, 4, 5, 33, 129])
+def test_out_axis_cuda_graph_replays_live_packed_weights(rows, native_device):
+    if rows > 4:
+        pytest.importorskip("triton")
+    device = native_device
+    k, n = 513, 144
+    codes = torch.full((k, n // 2), 0x77, dtype=torch.uint8, device=device)
+    exps = torch.zeros((k, n // 16), dtype=torch.int8, device=device)
+    bias = torch.arange(2 * n, device=device, dtype=torch.float32)[::2]
+    x = torch.ones((rows, k), dtype=torch.float32, device=device)
+    fn = tt_blockfloat_out_cuda.linear_out_axis
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        torch.testing.assert_close(fn(x, codes, exps, 4, bias), bias.expand(rows, n), rtol=0, atol=0)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            out = fn(x, codes, exps, 4, bias)
+        codes[-1].fill_(0xbb)
+        exps[-1].fill_(2)
+        x[:, -1].fill_(3)
+        graph.replay()
+        torch.testing.assert_close(out, (bias + 12).expand(rows, n), rtol=0, atol=0)

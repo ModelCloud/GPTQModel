@@ -310,7 +310,7 @@ class _BlockfloatStorage(nn.Module):
         """
 
         if self.block_axis == "out" and self.block == BLOCKFLOAT_BLOCK and x.device.type == "cuda":
-            from ...utils.tt_blockfloat_triton import linear_out_axis
+            from ...utils.tt_blockfloat_out_cuda import linear_out_axis
 
             return linear_out_axis(x, self.codes, self.exponents, self.bits, bias)
 

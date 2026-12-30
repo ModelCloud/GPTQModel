@@ -89,22 +89,20 @@ def test_w4a_grouped_fp8_gemm_reuses_one_compilation_across_m():
 @requires_cuda
 @pytest.mark.cuda
 def test_nvfp4_pack_reuses_one_compilation_across_m():
-    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_triton
-    from gptqmodel.utils.rocm import IS_ROCM
+    from gptqmodel.nn_modules.qlinear import w4a_nvfp4_cuda as native
 
-    if IS_ROCM:
-        pytest.skip("NVFP4 activation packing is CUDA-only")
+    if torch.version.hip or native.driver is None or torch.cuda.get_device_capability() < (8, 9):
+        pytest.skip("Native NVFP4 activation packing requires SM89+ and CUDA bindings")
 
-    kernel = w4a_nvfp4_triton._quantize_nvfp4_input_nvidia
-    device = torch.cuda.current_device()
-    before = _compiled_variants(kernel, device) if kernel.device_caches else 0
+    before = native._pack_kernel.cache_info()
     global_scale = torch.tensor([1.0], device="cuda")
-
     for rows in (16, 17, 33, 64):
-        w4a_nvfp4_triton.nvfp4_pack_and_swizzle(
+        native.nvfp4_pack_and_swizzle(
             torch.randn(rows, 256, device="cuda", dtype=torch.float16),
             global_scale,
             recipe="nvidia",
         )
 
-    assert _compiled_variants(kernel, device) - before <= 1
+    after = native._pack_kernel.cache_info()
+    assert after.misses - before.misses <= 1
+    assert after.hits - before.hits >= 3

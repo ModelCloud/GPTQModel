@@ -342,15 +342,38 @@ the lm-head are `save_blockfloat_model()`'s job, not this writer's.
 ## Block-float kernel dispatch
 
 Out-axis checkpoints store `W.T` with one exponent per 16 output features.
-On NVIDIA sm_80 or newer with Triton, `TTBlockfloatLinear` and the tied output
+On NVIDIA sm_80 or newer, `TTBlockfloatLinear` and the tied output
 head read those bytes directly for FP16, BF16, and FP32 activations. Decode and
 short prefill can split the reduction across CUDA thread blocks. Only partial
 outputs go to scratch. The kernel decodes weights in FP32 and adds the stored
 bias to the FP32 reduction before rounding to the activation dtype.
 
-CPU, ROCm, installations without Triton, and calls that need autograd use the
-Torch out-axis path. In-axis checkpoints retain the CUDA/HIP extension path.
+The previous implementation required Triton for both decode and prefill.
+With CUDA Python bindings and NVRTC, native CUDA now handles 1–4 rows for
+K up to 8192. Each 256-thread block reads 128 input features and 64 output
+channels, with at most 64 FP32 partials per output. One CUDA reduction kernel
+combines the partials and applies bias. The projection accepts strided
+activations, including negative views, and runs on their current stream.
+Accumulation is deterministic, with rounding differences possible across
+different FP32 reduction orders.
+
+For larger batches and wider inputs, the measured Triton GEMM remains
+optional. It uses the native reduction when the grid has fewer than 128
+tiles and K is at least 512. Without CUDA bindings it uses an unsplit
+GEMM. CPU, ROCm, unavailable kernels, compiler traces, and calls that
+need autograd use the Torch out-axis path. In-axis checkpoints retain the CUDA/HIP extension path.
 Out-axis embedding lookup continues to use the Torch path.
+
+On a GB10 with BF16 activations and no bias, alternating the old and new
+projection calls for six rounds of four calls each gave these speedups over
+the previous Triton implementation for both BF4_B and BF8_B.
+
+- Native decode was 1.51×–1.60× faster at M = 1 or 4 and K = N = 512 or 4096.
+- Triton GEMM with CUDA reduction was 1.13×–1.19× faster at M = 8, 16, 32,
+  or 64 and K = N = 1024, and 1.11×–1.16× faster at (M, K, N) = (512, 512, 128).
+
+These are end-to-end projection timings including launch overhead. Absolute
+latency varied with host load.
 
 For the CPU dense fallback, the linear and tied head share
 `_BlockfloatStorage._dense_linear()`. BF16 and FP32 inputs can overflow the
@@ -381,7 +404,11 @@ flowchart TD
     C["TTBlockfloatLinear or TTBlockfloatTiedHead<br/>_BlockfloatStorage._kernel_linear"] --> M{"GPU out axis with block size 16?"}
     M -- yes --> P{"linear_out_axis accepts operands?"}
     M -- no --> D{"hip_dispatch(hidden)"}
-    P -- yes --> Q["Triton packed GEMV or GEMM"]
+    P -- yes --> R{"Native CUDA available, rows ≤ 4 and K ≤ 8192?"}
+    R -- yes --> S["CUDA packed GEMV"]
+    S --> T["CUDA split-K reduction and bias"]
+    R -- no --> Q["Optional Triton packed GEMM"]
+    Q -- "four partitions" --> T
     P -- no --> L
     B -- "yes: block == 16 and HIP ready" --> E["tt_blockfloat_hip.embedding"]
     D -- "yes: block == 16 and HIP ready" --> F["tt_blockfloat_hip.linear"]
@@ -404,7 +431,7 @@ wider block never builds or enters the extension.
 
 | Old mechanism | New mechanism | Evidence |
 | --- | --- | --- |
-| Out-axis projection calls decoded the entire stored matrix for `F.linear` | `_kernel_linear()` tries `linear_out_axis()` and decodes one tile at a time on supported NVIDIA devices | `gptqmodel/nn_modules/qlinear/tt_blockfloat.py`, `gptqmodel/utils/tt_blockfloat_triton.py` |
+| Out-axis projection calls decoded the entire stored matrix for `F.linear` | `_kernel_linear()` tries `linear_out_axis()` and decodes one tile at a time on supported NVIDIA devices | `gptqmodel/nn_modules/qlinear/tt_blockfloat.py`, `gptqmodel/utils/tt_blockfloat_out_cuda.py`, `gptqmodel/utils/tt_blockfloat_triton.py` |
 | `_kernel_embedding()` checked device, bits, dtype and `ready()`, but not `block` | `cuda_dispatch()` rejects `block != 16` before `ready()` and the native call | `gptqmodel/nn_modules/qlinear/tt_blockfloat.py:120-138`, `:454` |
 | `_kernel_linear()` had the same missing gate for the tied head | the same predicate covers the linear path | `gptqmodel/nn_modules/qlinear/tt_blockfloat.py:247` |
 | HIP already required `block == 16` | unchanged | `gptqmodel/nn_modules/qlinear/tt_blockfloat.py:102-118` |

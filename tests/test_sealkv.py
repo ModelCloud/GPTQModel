@@ -965,7 +965,7 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
     packed = {name: torch.stack([chunk[name] for chunk in chunks]) for name in chunks[0]}
     expected = torch.cat([layer._read(chunk, "k", 3) for chunk in chunks], dim=-2)
     out = torch.full((1, 1, 11, 64), -7, **opts)
-    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1, tiled=True)
+    sealkv_cuda.replay(packed, "k", 3, layer.book, layer.signs, layer.dtype, out=out, token_offset=1)
     torch.testing.assert_close(out[..., 1:-1, :], expected, rtol=0, atol=0)
     assert (out[..., ::10, :] == -7).all()
 
@@ -975,6 +975,35 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
         expected = torch.cat([layer._read(chunk, name, bits) for chunk in chunks], dim=-2)
         torch.testing.assert_close(actual[..., 1:-1, :], expected, rtol=0, atol=0)
         assert (actual[..., ::10, :] == -7).all()
+
+
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128, 256])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_cuda_replay_window_matches_torch(width, bits, dtype):
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel_torch.kv_codec import _hadamard, _unpack_codes
+
+    if not sealkv_cuda.supported(torch.empty(width, device="cuda")):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        signs = torch.randn(width, device="cuda").sign()
+        book = torch.randn(1024, device="cuda")
+        codes = torch.randint(256, (1, 1, 7, width * bits // 8), device="cuda", dtype=torch.uint8)
+        mean = torch.randint(256, (1, 1, 1, width // 2), device="cuda", dtype=torch.uint8)
+        scale = torch.rand(1, 1, 7, 1, device="cuda", dtype=torch.bfloat16)
+        step = torch.rand(1, 1, 1, 1, device="cuda", dtype=torch.bfloat16)
+        chunk = {"k_codes": codes, "k_mean": mean, "k_scale": scale, "k_step": step}
+        actual = sealkv_cuda.replay(chunk, "k", bits, book, signs, dtype)
+        # Form wrapping ten-bit windows from individual symbols, independently
+        # of the kernel's two- or three-byte loads.
+        symbols = _unpack_codes(codes, bits, width)
+        windows = sum(symbols.roll(-i, -1) << (bits * i) for i in range((10 + bits - 1) // bits))
+        levels = _unpack_codes(mean, 4, width) - 8
+        rotated = book[windows & 1023] * scale + levels * step.float()
+        expected = (_hadamard(rotated * signs) * width**-0.5).to(dtype)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
@@ -1117,6 +1146,8 @@ def test_cuda_paired_rotation_matches_torch(width, dtype):
         signs = torch.randn(width, device="cuda").sign()
         actual = sealkv_cuda.rotate_pair_for_sealing_stacked(rows[0], rows[1], signs)
         expected = _hadamard(rows) * (width**-0.5) * signs
+        single = sealkv_cuda.rotate_for_sealing(rows[0], signs)
+        torch.testing.assert_close(single, expected[0], rtol=0, atol=0)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 

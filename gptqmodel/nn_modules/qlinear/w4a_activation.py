@@ -149,7 +149,7 @@ def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | 
                              rotation_applied=rotation_applied, reference=reference)
     if mode == "w4a_nvfp4":
         from ...quantization.activation_floatx import _nvfp4_global_scale_from_amax, normalize_nvfp4_recipe
-        from .w4a_nvfp4_triton import nvfp4_pack_and_swizzle
+        from .w4a_nvfp4_cuda import nvfp4_pack_and_swizzle
         recipe = normalize_nvfp4_recipe(recipe or "least_squares")
         if global_scale is None:
             if rows:
