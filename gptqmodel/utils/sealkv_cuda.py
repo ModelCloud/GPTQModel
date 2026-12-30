@@ -177,7 +177,7 @@ def _check_book(book, device):
 
 _ENCODE_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/encode.cu"
 _ENCODE_ARGS = (ctypes.c_void_p,) * 3
-_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 4096, 64: 2048, 128: 512, 256: 0}
+_NATIVE_ENCODE_MAX_ROWS = {8: 8192, 16: 8192, 32: 4096, 64: 2304, 128: 512, 256: 0}
 
 
 @functools.cache
@@ -1345,8 +1345,8 @@ if tl is not None:
             accum = tl.sum(p[:, None] * v, 0)
         return m, total, accum
 
-    @jit
-    def _attn_split_body(
+    @jit(do_not_specialize=["tail_stride", "blocks"])
+    def _attn_split(
         Q,
         QR,
         SK,
@@ -1527,58 +1527,6 @@ if tl is not None:
             tl.store(LSE + 2 * out_row + 1, total)
 
     @jit(do_not_specialize=["tail_stride", "blocks"])
-    def _attn_split(
-        Q,
-        QR,
-        SK,
-        SV,
-        TK,
-        TV,
-        KC,
-        KM,
-        KS,
-        KT,
-        VC,
-        VM,
-        VS,
-        VT,
-        BOOK,
-        SIGNS,
-        MASK,
-        PART,
-        LSE,
-        blocks,
-        tail,
-        tail_stride,
-        BH: tl.constexpr,
-        QH: tl.constexpr,
-        GROUP: tl.constexpr,
-        D: tl.constexpr,
-        LOG_D: tl.constexpr,
-        KB: tl.constexpr,
-        VB: tl.constexpr,
-        SM_B,
-        SM_H,
-        SM_T,
-        MASK_KIND: tl.constexpr,
-        SCALE: tl.constexpr,
-        T: tl.constexpr,
-        G: tl.constexpr,
-        QUERY_ROTATED: tl.constexpr,
-        ROTATED_OUTPUT: tl.constexpr,
-        WIDE_DOT: tl.constexpr,
-        STRIP: tl.constexpr,
-        APPEND,
-    ):
-        _attn_split_body(
-            Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
-            MASK, PART, LSE, blocks, tail, tail_stride,
-            BH, QH, GROUP, D, LOG_D, KB, VB, SM_B, SM_H, SM_T,
-            MASK_KIND, SCALE, T, G, QUERY_ROTATED, ROTATED_OUTPUT,
-            WIDE_DOT, STRIP, APPEND,
-        )
-
-    @jit(do_not_specialize=["tail_stride", "blocks"])
     def _attn_split_nomask(
         Q,
         QR,
@@ -1617,7 +1565,7 @@ if tl is not None:
         STRIP: tl.constexpr,
         APPEND,
     ):
-        _attn_split_body(
+        _attn_split(
             Q, QR, SK, SV, TK, TV, KC, KM, KS, KT, VC, VM, VS, VT, BOOK, SIGNS,
             Q, PART, LSE, blocks, tail, tail_stride,
             BH, QH, GROUP, D, LOG_D, KB, VB, 0, 0, 0,

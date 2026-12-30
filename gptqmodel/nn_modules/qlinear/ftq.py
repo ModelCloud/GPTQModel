@@ -96,15 +96,19 @@ def _signs(packed: torch.Tensor) -> torch.Tensor:
     return (1 - 2 * ((packed[:, None].long() >> shifts) & 1)).flatten().float()
 
 
+@functools.lru_cache(maxsize=None)
+def _is_gb10(device: torch.device) -> bool:
+    return torch.cuda.get_device_capability(device) == (12, 1)
+
+
 def _native_backend(device: torch.device, backend: str):
-    if backend != "torch" and device.type == "cuda" and torch.version.hip is None:
+    if backend != "torch" and device.type == "cuda" and torch.version.hip is None and _is_gb10(device):
         try:
             from ...quantization import ftq_gb10
         except ImportError:
             pass
         else:
-            if ftq_gb10.supported(device):
-                return ftq_gb10
+            return ftq_gb10
     if backend == "gb10":
         raise ValueError("The FTQ gb10 backend requires NVIDIA GB10 and Triton")
     return None

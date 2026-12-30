@@ -1568,6 +1568,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_lora_tiles(self, x, tile):
         """Reduce and finish one output tile at a time on the caller's stream."""
+        from ._packed_cuda import decode
         from .lora_cuda import lora16_into
 
         adapter = self.adapter
@@ -1577,17 +1578,13 @@ class TorchLinear(PackableQuantLinear):
             out = None
             for start in range(0, self.out_features, tile):
                 end = min(start + tile, self.out_features)
-                weights = triton_dequant(
-                    x.dtype,
-                    self.qweight,
-                    self.scales,
-                    self.qzeros,
-                    self.g_idx,
-                    self.bits,
-                    self.pack_dtype_bits,
-                    self.maxq,
-                    columns=None if tile == self.out_features else (start, end),
-                )
+                columns = None if tile == self.out_features else (start, end)
+                weights = decode(x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx, self.bits, columns=columns)
+                if weights is None:
+                    weights = triton_dequant(
+                        x.dtype, self.qweight, self.scales, self.qzeros, self.g_idx,
+                        self.bits, self.pack_dtype_bits, self.maxq, columns=columns,
+                    )
                 base = torch.mm(x, weights, out_dtype=torch.float32)
                 del weights
                 if out is None:

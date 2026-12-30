@@ -61,7 +61,7 @@ flowchart TD
 
 | Property | Contract |
 | --- | --- |
-| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. Tuned targets are SM89, SM120 and gfx1201. |
+| Prefill selection | Plain TorchLinear and folded rank-16 Lora, no gradients or compilation, no bias or input-channel scale. Requires CUDA- or Triton-eligible INT4 in INT32 words, FP16 scales, activations and contiguous B, one group index per input, and range-safe FP16 weights. Tuned targets are SM89, SM120 and gfx1201. |
 | Streaming | Measured targets only. At least 2048 rows in multiples of 32. Tile widths from 512 to 2048 in multiples of 64. The final tile may be shorter, with at least 64 columns and no partial block. |
 | Eager | The tuned targets split a 4096 by 4096 projection into two 2048-column tiles at 2048 rows. At 512 rows ROCm uses the same split and CUDA uses one full-width launch. The visible output is allocated after releasing the first decoded weight tile. Other eager sizes retain existing dispatch. |
 | Arithmetic | Each thread reduces 16 ranks over two or eight rows. Aligned tiles divisible by 256 columns use four-wide vector loads. Other tiles use scalar loads. The first projection and base GEMM produce FP32. The second projection uses IEEE FP32 dot products. Only the final store rounds to FP16. |
@@ -100,10 +100,11 @@ with contiguous A and 200 calls per round (median of seven rounds):
 ### CUDA and HIP prefill epilogue
 
 The CUDA and HIP epilogues use 64 threads per block and handle two rows when
-the tile exceeds 2048 columns, eight otherwise. Only weight decoding
-still requires Triton for this tiled path. Missing runtime bindings and
-row counts beyond the grid limit use Torch with chunked FP32 addition.
-Both native paths read the parent pitch for both B and output.
+the tile exceeds 2048 columns, eight otherwise. On Ada the native decoder
+reads packed INT4 columns directly. ROCm uses Triton for tiled weight
+decoding. Missing runtime bindings and row counts beyond the grid limit use
+Torch with chunked FP32 addition. Both native paths read the parent pitch
+for both B and output.
 
 On GB10 the epilogue took 45.38 µs versus 55.26 µs for Triton at 512 × 4096
 and 118.80 versus 121.58 µs at 2048 × 2048 under the same timing protocol.

@@ -398,9 +398,9 @@ def _tiny_gemma3():
     return config, model
 
 
-def _forward_permute_qk(weight: torch.Tensor, num_heads: int) -> torch.Tensor:
-    dim = weight.shape[0] // num_heads // 2
-    return weight.reshape(num_heads, 2, dim, *weight.shape[1:]).transpose(1, 2).reshape(weight.shape).contiguous()
+def _forward_permute_qk(weight: torch.Tensor, attn_heads: int) -> torch.Tensor:
+    dim = weight.shape[0] // attn_heads // 2
+    return weight.reshape(attn_heads, 2, dim, *weight.shape[1:]).transpose(1, 2).reshape(weight.shape).contiguous()
 
 
 def _add_tokenizer_metadata(writer):
@@ -431,7 +431,7 @@ def _write_tiny_llama_gguf(path, model):
     for gguf_name, parameter_name in _LLAMA_GGUF_TENSORS:
         tensor = state_dict[parameter_name].detach()
         if gguf_name in {"blk.0.attn_q.weight", "blk.0.attn_k.weight"}:
-            tensor = _forward_permute_qk(tensor, num_heads=2)
+            tensor = _forward_permute_qk(tensor, attn_heads=2)
         writer.add_tensor(gguf_name, tensor.numpy())
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
@@ -460,7 +460,7 @@ def _write_tiny_mistral_gguf(path, model, *, architecture="mistral", name=None):
     for gguf_name, parameter_name in _LLAMA_GGUF_TENSORS:
         tensor = state_dict[parameter_name].detach()
         if gguf_name in {"blk.0.attn_q.weight", "blk.0.attn_k.weight"}:
-            tensor = _forward_permute_qk(tensor, num_heads=2)
+            tensor = _forward_permute_qk(tensor, attn_heads=2)
         writer.add_tensor(gguf_name, tensor.numpy())
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
@@ -577,11 +577,11 @@ def _write_tiny_gemma3_gguf(path, model):
     return path
 
 
-def _forward_bloom_qkv(tensor, num_heads, hidden):
+def _forward_bloom_qkv(tensor, attn_heads, hidden):
     if tensor.ndim == 2:
-        reshaped = tensor.reshape(num_heads, 3, hidden // num_heads, hidden)
+        reshaped = tensor.reshape(attn_heads, 3, hidden // attn_heads, hidden)
         return torch.cat((reshaped[:, 0], reshaped[:, 1], reshaped[:, 2]), dim=0).reshape(tensor.shape)
-    reshaped = tensor.reshape(num_heads, 3, hidden // num_heads)
+    reshaped = tensor.reshape(attn_heads, 3, hidden // attn_heads)
     return torch.cat((reshaped[:, 0], reshaped[:, 1], reshaped[:, 2]), dim=0).reshape(tensor.shape)
 
 
@@ -631,7 +631,7 @@ def _write_tiny_bloom_gguf(path, model):
         model,
         names,
         lambda name, tensor: (
-            _forward_bloom_qkv(tensor, num_heads=2, hidden=16) if ".attn_qkv." in name else tensor
+            _forward_bloom_qkv(tensor, attn_heads=2, hidden=16) if ".attn_qkv." in name else tensor
         ),
     )
     return path
@@ -1023,9 +1023,9 @@ def _assert_gguf_state_matches(model, architecture, tensors, tmp_path):
         torch.testing.assert_close(loaded[name], value, rtol=0.0, atol=0.0)
 
 
-def _to_tiled(tensor, num_key_heads, heads_per_key, head_dim=1, *, dim=0, offset=0):
-    index = torch.arange(num_key_heads * heads_per_key * head_dim).reshape(
-        num_key_heads, heads_per_key, head_dim
+def _to_tiled(tensor, key_heads, heads_per_key, head_dim=1, *, dim=0, offset=0):
+    index = torch.arange(key_heads * heads_per_key * head_dim).reshape(
+        key_heads, heads_per_key, head_dim
     ).transpose(0, 1).reshape(-1)
     inverse = torch.argsort(index)
     if dim == 0:
@@ -1238,9 +1238,9 @@ def test_gguf_state_round_trips_deci(tmp_path):
         max_position_embeddings=64, rms_norm_eps=1e-5, tie_word_embeddings=False)
     m = DeciLMForCausalLM(cfg)
     sd = m.state_dict()
-    def qk_fwd(w, n_head):
-        dim = w.shape[0] // n_head // 2
-        return w.reshape(n_head, 2, dim, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape).contiguous()
+    def qk_fwd(w, head_count):
+        dim = w.shape[0] // head_count // 2
+        return w.reshape(head_count, 2, dim, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape).contiguous()
     t = {"token_embd.weight": sd["model.token_embedding.weight"],
          "output_norm.weight": sd["model.norm.weight"],
          "output.weight": sd["lm_head.weight"]}

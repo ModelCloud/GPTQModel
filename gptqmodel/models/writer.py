@@ -176,6 +176,13 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "mixllm_w4_codes",
+    "mixllm_w4_scales",
+    "mixllm_w4_zeros",
+    "mixllm_w8_codes",
+    "mixllm_w8_scales",
+    "mixllm_w4_indices",
+    "mixllm_w8_indices",
     "quik_qweight",
     "quik_scales",
     "quik_kept_weight",
@@ -209,6 +216,18 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "aq_inverse",
     "aq_shift",
     "aq_bias",
+    "fq_codes",
+    "fq_scales",
+    "fq_left",
+    "fq_right",
+    "fq_diag",
+    "fq_act_clip",
+    "dq_codes",
+    "dq_delta",
+    "dq_zero",
+    "dq_smooth_scale",
+    "dq_perm",
+    "dq_rotations",
     "rptq_codes",
     "rptq_scales",
     "rptq_zeros",
@@ -3042,6 +3061,16 @@ def ModelWriter(cls):
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
             )
+        elif quant_method == METHOD.MIXLLM:
+            metadata_dict.update(
+                quant_method=METHOD.MIXLLM.value,
+                checkpoint_format=FORMAT.MIXLLM.value,
+                layout_version=quantize_config.layout_version,
+                mixllm_bits=str(quantize_config.bits),
+                mixllm_high_bits=str(quantize_config.high_bits),
+                mixllm_high_percent=str(quantize_config.high_percent),
+                mixllm_group_size=str(quantize_config.group_size),
+            )
         elif quant_method == METHOD.OWQ:
             metadata_dict.update(
                 quant_method=METHOD.OWQ.value,
@@ -3124,6 +3153,34 @@ def ModelWriter(cls):
                 affinequant_bits=str(quantize_config.bits),
                 affinequant_group_size=str(quantize_config.group_size),
                 affinequant_sym=str(bool(quantize_config.sym)).lower(),
+            )
+        elif quant_method == METHOD.DUQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.DUQUANT.value,
+                checkpoint_format=FORMAT.DUQUANT.value,
+                layout_version=quantize_config.layout_version,
+                duquant_bits=str(quantize_config.bits),
+                duquant_group_size=str(quantize_config.group_size),
+                duquant_activation_bits=str(quantize_config.activation_bits),
+                duquant_block_size=str(quantize_config.block_size),
+                duquant_max_rotation_steps=str(quantize_config.max_rotation_steps),
+                duquant_permutation_rounds=str(quantize_config.permutation_rounds),
+                duquant_alpha=str(quantize_config.alpha),
+                duquant_clip_ratio_activation=str(quantize_config.clip_ratio_activation),
+                duquant_clip_ratio_weight=str(quantize_config.clip_ratio_weight),
+                duquant_rotation_seed=str(quantize_config.rotation_seed),
+                duquant_shared_rotation=str(bool(quantize_config.shared_rotation)).lower(),
+                duquant_smoothing=str(bool(quantize_config.smoothing)).lower(),
+            )
+        elif quant_method == METHOD.FLATQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.FLATQUANT.value,
+                checkpoint_format=FORMAT.FLATQUANT.value,
+                layout_version=quantize_config.layout_version,
+                flatquant_bits=str(quantize_config.bits),
+                flatquant_act_bits=str(quantize_config.a_bits),
+                flatquant_group_size=str(quantize_config.group_size),
+                flatquant_sym=str(bool(quantize_config.sym)).lower(),
             )
         elif quant_method == METHOD.GPTVQ:
             metadata_dict.update(

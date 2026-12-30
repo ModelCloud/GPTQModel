@@ -214,6 +214,8 @@ ILLUSTRATIVE_BLOCKS = {
 NOT_EXECUTED_BLOCKS = {
     ("docs/admmq.md", "5598378854df"):
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose",
+    ("docs/duquant.md", "021c2bbbff41"):
+        "downloads `Qwen/Qwen2.5-0.5B-Instruct` and `calibration` comes from the prose",
     ("docs/aqlm.md", "4cdbff521bfe"):
         "downloads `Qwen/Qwen3-0.6B` and quantizes on CUDA; `texts` comes from the prose",
     ("docs/backend-selection.md", "51ce4bbd4fc6"):

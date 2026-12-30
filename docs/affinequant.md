@@ -106,11 +106,35 @@ metadata layouts; `affinequant-v1` is not byte-compatible with the reference
 checkpoint format. The codec and the reference repository are compared only at
 the mathematical level.
 
+## Scratch bounds
+
+The codec, calibration trainer and portable forward keep bounded transient
+scratch while leaving the persistent payload unchanged. `encode_weight` and
+`decode_weight` process rows in `_CHUNK_ELEMENTS` chunks and write directly
+into preallocated code, scale, zero-point and decoded outputs; packed streams
+unpack through `int32` chunk planes, and group metadata expands over a reshaped
+group view instead of a full column plane. `fake_quantize_weight` computes the
+group grid once and runs checkpointed row chunks into one preallocated output.
+`AffineQuantLinear.forward` casts the FP16 inverse in column tiles, applies the
+shift in place to a row chunk of the FP32 activation copy, and writes each
+decoded output-row tile into one preallocated output tensor in the activation
+dtype. The processor passes clean inputs and replay kwargs without an extra
+clone before the trainer prepares them.
+
+The codec and fake-quantization results and gradients are bitwise identical to
+the previous full-plane implementation. The bounded forward transform can
+select a different GEMM shape for large projections, so its output is checked
+against an independent FP64 oracle within the inference tolerance rather than
+bitwise against the previous GEMM. The mechanism, diagrams and measured
+before/after table are in [kernel scratch lifecycle](kernel-scratch-lifecycle.md#affinequant-codec-forward-and-trainer-scratch).
+The regressions are in
+[tests/test_affinequant_scratch_memory.py](../tests/test_affinequant_scratch_memory.py).
+
 ## Kernel contract
 
 | Field | `AffineQuantLinear` |
 | --- | --- |
-| Operation | Apply `(x - shift) @ inverse` in FP32, decode a bounded output-row tile of transformed codes on demand, reduce in FP32, add the folded FP32 bias once, cast back to the input dtype. |
+| Operation | Apply `(x - shift) @ inverse` in FP32 in bounded row and inverse-column tiles, decode a bounded output-row tile of transformed codes on demand, reduce in FP32, add the folded FP32 bias once, and fill one preallocated output in the input dtype. |
 | Regimes | Decode and prefill share one portable Torch path. No specialized small-M or large-M kernel is provided. |
 | Dispatch domain | `METHOD.AFFINEQUANT` and `FORMAT.AFFINEQUANT` select `BACKEND.AFFINEQUANT_TORCH` through `AUTO` or explicit selection. Supported bits: 2, 3, 4, 8; group size positive or `-1`; symmetric and asymmetric grids; `desc_act=False`; arbitrary positive input/output widths. |
 | Layouts | `aq_codes`, `aq_scales`, optional `aq_zeros`, `aq_inverse`, `aq_shift`, and folded bias as described above. Buffers are validated on pack and on the first forward after state-dict loading. |
@@ -118,7 +142,7 @@ the mathematical level.
 | Determinism | Same inputs, weights, and device produce the same result. No atomics, split-K, or device-dependent reduction ordering are used. |
 | Graph capture | Not supported (`SUPPORTS_GRAPH_CAPTURE = False`); eager only. |
 | Devices | CPU, NVIDIA CUDA, and AMD ROCm through portable Torch. No CUDA/HIP/Triton kernel is added. |
-| Storage lifetime | The module retains only packed codes, scales, zero points, inverse, shift, and folded bias. Decoded weight tiles are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
+| Storage lifetime | The module retains only packed codes, scales, zero points, inverse, shift, and folded bias. Decoded weight tiles, the FP32 inverse column tile and the transformed plane are temporary inside `forward`; `dequantize_weight` and `effective_weight` are explicit export APIs. |
 
 ## Configuration
 

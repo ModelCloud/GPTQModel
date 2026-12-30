@@ -802,11 +802,12 @@ class LoopProcessor:
                         continue
                     input_ids = row["input_ids"]
                     if isinstance(input_ids, torch.Tensor):
-                        if input_ids.dim() <= 2:
+                        # Multiple-choice inputs add a choices axis before the token axis.
+                        if input_ids.ndim in (1, 2, 3):
                             input_ids_length = input_ids.shape[-1]
                         else:
                             raise ValueError(
-                                "Expected a 1-dimensional tensor or 2-dimensional tensor for 'input_ids', but got a tensor with {0} dimensions.".format(
+                                "Expected a 1-, 2- or 3-dimensional tensor for 'input_ids', but got a tensor with {0} dimensions.".format(
                                     input_ids.dim()))
                     else:
                         input_ids_length = len(input_ids)

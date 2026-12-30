@@ -41,6 +41,13 @@ _INT8_ASYMMETRIC_DECODE_TILE = 256
 # Small batches materialize one FP32 activation plane up to this budget so
 # decode keeps a single cast; larger batches stream one group at a time.
 _INT8_FULL_ACTIVATION_BYTES = 256 * 1024
+# Packed-word decode budget for the checkpoint-to-INT8 repack.  Chunks are
+# bounded by the INT32 shift plane so transform_cpu never widens a whole layer
+# at once.
+_INT8_TRANSFORM_CHUNK_BYTES = 8 * 1024 * 1024
+# Transient budget for one symmetric group product.  Larger batches accumulate
+# bounded output-column tiles into the single FP32 output plane.
+_INT8_GROUP_PRODUCT_BYTES = 16 * 1024 * 1024
 # Transient budget for one output-column slice of the checkpoint release
 # verification. The inverse widens every stored code to INT32; slicing keeps
 # that scratch bounded instead of materializing the whole layer at once.
@@ -531,12 +538,55 @@ class Int8PackedModule(torch.nn.Module):
             decoded = weight[start:stop].to(torch.float32)
             decoded.mul_(scale[start:stop].unsqueeze(1))
             decoded.add_(offset[start:stop].unsqueeze(1))
-            tile = activations @ decoded.t()
+            target = output[:, start:stop]
             if accumulate:
-                output[:, start:stop].add_(tile)
+                target.addmm_(activations, decoded.t())
             else:
-                output[:, start:stop].copy_(tile)
-            del tile, decoded
+                torch.mm(activations, decoded.t(), out=target)
+            del decoded
+
+    def _symmetric_group_accumulate(
+        self,
+        activations: torch.Tensor,
+        weight: torch.Tensor,
+        scale: torch.Tensor,
+        output: torch.Tensor | None,
+        *,
+        accumulate: bool,
+    ) -> torch.Tensor:
+        """Reduce one symmetric group into the shared FP32 output plane.
+
+        A full ``[rows, out_features]`` group product would sit beside the FP32
+        accumulator and double the forward peak.  When that product would
+        exceed the transient budget, output columns are processed in bounded
+        tiles and copied or added straight into the accumulator.  Each output
+        column sees the same reduction, so results stay bitwise identical.
+        """
+        rows, out_features = activations.shape[0], int(weight.shape[0])
+        if rows == 0 or rows * out_features * 4 <= _INT8_GROUP_PRODUCT_BYTES:
+            part = torch.ops.aten._weight_int8pack_mm(activations, weight, scale)
+            if output is None:
+                return part
+            output.add_(part)
+            del part
+            return output
+        columns = max(1, _INT8_GROUP_PRODUCT_BYTES // (rows * 4))
+        if output is None:
+            output = torch.empty(
+                rows, out_features, dtype=torch.float32, device=activations.device
+            )
+        for start in range(0, out_features, columns):
+            stop = min(start + columns, out_features)
+            part = torch.ops.aten._weight_int8pack_mm(
+                activations, weight[start:stop], scale[start:stop]
+            )
+            target = output[:, start:stop]
+            if accumulate:
+                target.add_(part)
+            else:
+                target.copy_(part)
+            del part
+        return output
 
     def forward(
         self,
@@ -614,14 +664,13 @@ class Int8PackedModule(torch.nn.Module):
                     start += length
                     weight = self.int8_weight_gnk[group]
                     if offset is None:
-                        part = torch.ops.aten._weight_int8pack_mm(
-                            activations, weight, scale[group]
+                        output = self._symmetric_group_accumulate(
+                            activations,
+                            weight,
+                            scale[group],
+                            output,
+                            accumulate=output is not None,
                         )
-                        if output is None:
-                            output = part
-                        else:
-                            output.add_(part)
-                        del part
                     else:
                         first = output is None
                         if output is None:
@@ -667,14 +716,13 @@ class Int8PackedModule(torch.nn.Module):
                             activations[:, :length].copy_(piece)
                             activations[:, length:].zero_()
                     if offset is None:
-                        part = torch.ops.aten._weight_int8pack_mm(
-                            activations, panel, scale[group]
+                        output = self._symmetric_group_accumulate(
+                            activations,
+                            panel,
+                            scale[group],
+                            output,
+                            accumulate=output is not None,
                         )
-                        if output is None:
-                            output = part
-                        else:
-                            output.add_(part)
-                        del part
                     else:
                         first = output is None
                         if output is None:
@@ -1241,15 +1289,6 @@ class TorchInt8Linear(GPTQQuantLinear):
             out_features=self.out_features,
         )
 
-        codes = torch.bitwise_and(
-            torch.bitwise_right_shift(
-                torch.unsqueeze(self.qweight, 1).expand(-1, self.pack_factor, -1),
-                self.wf_unsqueeze_neg_one,
-            ).to(self.dequant_dtype),
-            self.maxq,
-        ).reshape(-1, self.out_features)
-        codes = codes[:self.in_features]
-
         num_groups = int(self.scales.shape[0])
         groups = _normalize_g_idx(self.g_idx, num_groups)
         group_lengths, _ = _group_layout(groups, num_groups)
@@ -1265,7 +1304,42 @@ class TorchInt8Linear(GPTQQuantLinear):
         # keeps the relative order inside a group and makes the mapping exactly
         # invertible for dequantization and export.
         input_perm = torch.argsort(groups, stable=True)
-        ordered_codes = codes.index_select(0, input_perm)
+        # Decode the packed checkpoint words in bounded packed-row chunks into
+        # the group-ordered signed residual buffer.  The inverse permutation
+        # scatters each chunk directly into its ordered rows, so no second
+        # full-layer INT16/INT8 plane is materialized.
+        inverse_perm = torch.argsort(input_perm, stable=True)
+        ordered_codes = torch.empty(
+            (self.in_features, self.out_features), dtype=torch.int8
+        )
+        packed_rows = int(self.qweight.shape[0])
+        pack_factor = int(self.pack_factor)
+        chunk_rows = max(
+            1, _INT8_TRANSFORM_CHUNK_BYTES // (pack_factor * self.out_features * 4)
+        )
+        for row_start in range(0, packed_rows, chunk_rows):
+            row_stop = min(row_start + chunk_rows, packed_rows)
+            channel_start = row_start * pack_factor
+            if channel_start >= self.in_features:
+                break
+            channel_stop = min(row_stop * pack_factor, self.in_features)
+            unsigned = torch.bitwise_and(
+                torch.bitwise_right_shift(
+                    torch.unsqueeze(self.qweight[row_start:row_stop], 1).expand(
+                        -1, pack_factor, -1
+                    ),
+                    self.wf_unsqueeze_neg_one,
+                ).to(self.dequant_dtype),
+                self.maxq,
+            ).reshape(-1, self.out_features)
+            unsigned = unsigned[: channel_stop - channel_start]
+            signed = (unsigned - 128).to(torch.int8)
+            ordered_codes.index_copy_(
+                0,
+                inverse_perm[channel_start:channel_stop],
+                signed,
+            )
+            del unsigned, signed
         # Each group only stores its own kernel-aligned width. A common width
         # keeps the single dense ``[G, N, W]`` tensor; unequal widths use one
         # flat buffer with per-group element offsets, so a short or empty group
@@ -1288,7 +1362,12 @@ class TorchInt8Linear(GPTQQuantLinear):
                     start += length
                     if length != kernel_width:
                         piece = torch.cat(
-                            (piece, piece.new_zeros(kernel_width - length, self.out_features)),
+                            (
+                                piece,
+                                piece.new_full(
+                                    (kernel_width - length, self.out_features), -128
+                                ),
+                            ),
                             dim=0,
                         )
                     pieces.append(piece)
@@ -1304,7 +1383,11 @@ class TorchInt8Linear(GPTQQuantLinear):
                 start += length
                 if length != width:
                     piece = torch.cat(
-                        (piece, piece.new_zeros(width - length, self.out_features)), dim=0
+                        (
+                            piece,
+                            piece.new_full((width - length, self.out_features), -128),
+                        ),
+                        dim=0,
                     )
                 # [width, N] -> [N, width] row-major flat panel.
                 panels.append(piece.permute(1, 0).reshape(-1))
@@ -1314,11 +1397,12 @@ class TorchInt8Linear(GPTQQuantLinear):
                 element_offsets.append(element_offsets[-1] + self.out_features * width)
             group_offsets = torch.tensor(element_offsets, dtype=torch.int64)
 
-        # Store the signed residual ``code - 128`` so every 8-bit checkpoint
-        # code (``0..255``) maps into the signed INT8 kernel range. The residual
-        # zero point becomes a per-(group, output) offset that is exactly zero
-        # for symmetric GPTQ, in which case it is not stored.
-        grouped_codes = (grouped_codes - 128).to(torch.int8).contiguous()
+        # ``ordered_codes`` already holds the signed residual ``code - 128``
+        # so every 8-bit checkpoint code (``0..255``) maps into the signed INT8
+        # kernel range. The residual zero point becomes a per-(group, output)
+        # offset that is exactly zero for symmetric GPTQ, in which case it is
+        # not stored.
+        grouped_codes = grouped_codes.to(torch.int8).contiguous()
         group_scale = self.scales.float().contiguous()
         # ``scale * (code - zero) == scale * (code - 128) + scale * (128 - zero)``
         offset = (128.0 - zeros.float()) * group_scale
@@ -1338,7 +1422,7 @@ class TorchInt8Linear(GPTQQuantLinear):
         self._drop_unpack_buffers()
         # The grouping scratch is dead once the group buffers are written;
         # release it before the inverse verification allocates its own tiles.
-        del codes, ordered_codes, grouped_codes, pieces
+        del ordered_codes, grouped_codes, pieces
         # Release the full-size checkpoint copy only after its inverse has been
         # proven against the live bytes (#5718). ``_bind_int8_runtime`` records
         # the post-release source signature so steady-state forwards hit.

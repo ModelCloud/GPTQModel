@@ -397,7 +397,7 @@ from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
-from .definitions.blip import BlipQModel  # noqa: E402
+from .definitions.blip import BlipQModel, BlipRetrievalQModel, BlipVQAQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
@@ -413,7 +413,7 @@ from .definitions.lightglue import LightGlueQModel  # noqa: E402
 from .definitions.swiftformer import SwiftFormerQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel, hiera_definition  # noqa: E402
-from .definitions.sam import SamQModel  # noqa: E402
+from .definitions.sam import SamHQQModel, SamQModel  # noqa: E402
 from .definitions.sam2 import Sam2QModel  # noqa: E402
 from .definitions.seggpt import SegGptQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
@@ -432,12 +432,23 @@ from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.clip import CLIPQModel  # noqa: E402
+from .definitions.xclip import XCLIPQModel  # noqa: E402
+from .definitions.flava import FlavaQModel  # noqa: E402
+from .definitions.altclip import AltCLIPQModel  # noqa: E402
 from .definitions.chinese_clip import ChineseCLIPQModel  # noqa: E402
+from .definitions.clap import ClapQModel  # noqa: E402
+from .definitions.layoutlm import LayoutLMQModel  # noqa: E402
+from .definitions.lxmert import LxmertQModel  # noqa: E402
+from .definitions.visual_bert import VisualBertMultipleChoiceQModel, VisualBertQModel, VisualBertReasoningQModel  # noqa: E402
+from .definitions.layoutlmv3 import LayoutLMv3QModel  # noqa: E402
+from .definitions.bridgetower import BridgeTowerQModel  # noqa: E402
+from .definitions.vilt import ViltPairQModel, ViltQModel, ViltRetrievalQModel  # noqa: E402
 from .definitions.groupvit import GroupViTQModel  # noqa: E402
 from .definitions.clipseg import CLIPSegQModel  # noqa: E402
 from .definitions.siglip import SiglipQModel  # noqa: E402
 from .definitions.siglip2 import Siglip2QModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.vit_hybrid import ViTHybridQModel  # noqa: E402
 from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
@@ -617,6 +628,7 @@ MODEL_MAP = {
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "sam": SamQModel,
+    "sam_hq": SamHQQModel,
     "sam2_video": Sam2QModel,
     "seggpt": SegGptQModel,
     "vitmatte": VitMatteQModel,
@@ -635,12 +647,23 @@ MODEL_MAP = {
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
     "clip": CLIPQModel,
+    "xclip": XCLIPQModel,
+    "flava": FlavaQModel,
+    "altclip": AltCLIPQModel,
     "chinese_clip": ChineseCLIPQModel,
+    "clap": ClapQModel,
+    "layoutlm": LayoutLMQModel,
+    "lxmert": LxmertQModel,
+    "layoutlmv3": LayoutLMv3QModel,
+    "visual_bert": VisualBertQModel,
+    "bridgetower": BridgeTowerQModel,
+    "vilt": ViltQModel,
     "groupvit": GroupViTQModel,
     "clipseg": CLIPSegQModel,
     "siglip": SiglipQModel,
     "siglip2": Siglip2QModel,
     "vit": ViTQModel,
+    "vit-hybrid": ViTHybridQModel,
     "ijepa": IJepaQModel,
     "vit_msn": ViTMSNQModel,
     "vjepa2": VJEPA2QModel,
@@ -1115,10 +1138,13 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.RPTQ,
     METHOD.KRONQ,
     METHOD.OWQ,
+    METHOD.MIXLLM,
     METHOD.QUIK,
     METHOD.SQUEEZELLM,
     METHOD.RECAST,
     METHOD.AFFINEQUANT,
+    METHOD.FLATQUANT,
+    METHOD.DUQUANT,
     METHOD.GPTVQ,
     METHOD.AAAC,
     METHOD.SPQR,
@@ -1325,6 +1351,10 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForMultipleChoice"]:
+        return VisualBertMultipleChoiceQModel
+    if model_type == "visual_bert" and getattr(config, "architectures", None) == ["VisualBertForVisualReasoning"]:
+        return VisualBertReasoningQModel
     if model_type == "hiera":
         return hiera_definition(getattr(config, "architectures", None))
     if model_type == "swin":
@@ -1336,6 +1366,16 @@ def select_model_definition(model_type: str, config) -> type:
     if model_type == "videomae":
         return videomae_definition(getattr(config, "architectures", None))
 
+    if model_type == "vilt":
+        architectures = getattr(config, "architectures", None) or ()
+        if "ViltForImagesAndTextClassification" in architectures:
+            return ViltPairQModel
+        if "ViltForImageAndTextRetrieval" in architectures:
+            return ViltRetrievalQModel
+    if model_type == "blip" and "BlipForQuestionAnswering" in (getattr(config, "architectures", None) or ()):
+        return BlipVQAQModel
+    if model_type == "blip" and "BlipForImageTextRetrieval" in (getattr(config, "architectures", None) or ()):
+        return BlipRetrievalQModel
     if model_type == "hubert":
         return hubert_definition(getattr(config, "architectures", None))
     if model_type == "wav2vec2":

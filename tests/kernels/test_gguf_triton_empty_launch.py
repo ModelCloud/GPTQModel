@@ -60,3 +60,25 @@ def test_direct_fixed_launch_skips_zero_rows_and_columns():
         fixed_config=config,
     )
     assert no_columns.shape == (1, 0)
+
+
+@requires_gpu
+@pytest.mark.cuda
+@pytest.mark.parametrize("fixed", [True, False])
+def test_partial_tiles_cover_all_rows_and_columns(fixed):
+    x = torch.empty((17, 256), device="cuda")
+    out = torch.empty((17, 65), device="cuda")
+    config = {"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "num_warps": 4}
+
+    class Capture:
+        def __getitem__(self, grid):
+            assert (grid if fixed else grid(config)) == (2, 3)
+
+            def launch(**kwargs):
+                assert kwargs == (config if fixed else {})
+                out.fill_(1)
+
+            return launch
+
+    result = gguf_triton._launch(Capture(), x, out.zero_(), **(config if fixed else {}))
+    assert result is out and torch.all(result == 1)

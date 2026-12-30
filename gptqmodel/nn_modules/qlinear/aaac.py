@@ -68,9 +68,7 @@ class AAACLinear(WeightOnlyQuantLinear):
     SUPPORTS_TRAINING = False
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "AAAC decodes adaptive codebook rows per output tile inside forward."
-    )
+    SUPPORTS_COMPILE_EAGER_REASON = "AAAC decodes adaptive codebook rows per output tile inside forward."
     SUPPORTS_AUTO_PADDING = False
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
@@ -177,9 +175,7 @@ class AAACLinear(WeightOnlyQuantLinear):
                 f"{cls} only supports desc_act `[False]`: actual desc_act = `{desc_act}`"
             )
         if sym is not False:
-            return False, NotImplementedError(
-                f"{cls} only supports asymmetric `[False]` grids: actual sym = `{sym}`"
-            )
+            return False, NotImplementedError(f"{cls} only supports asymmetric `[False]` grids: actual sym = `{sym}`")
         if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size not in (16, 128):
             return False, NotImplementedError(
                 f"{cls} only supports group_size `[16, 128]`: actual group_size = `{group_size}`"
@@ -196,8 +192,7 @@ class AAACLinear(WeightOnlyQuantLinear):
             )
         if layout_version != AAAC_LAYOUT_VERSION:
             return False, ValueError(
-                f"{cls}: unsupported AAAC layout_version {layout_version!r}; "
-                f"expected {AAAC_LAYOUT_VERSION!r}."
+                f"{cls}: unsupported AAAC layout_version {layout_version!r}; expected {AAAC_LAYOUT_VERSION!r}."
             )
         expected_scale_type = scale_type_for_group_size(group_size)
         if scale_type not in ("auto", expected_scale_type):
@@ -209,9 +204,7 @@ class AAACLinear(WeightOnlyQuantLinear):
             if value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                return False, ValueError(
-                    f"{cls}: `{name}` must be a positive integer, got {value!r}."
-                )
+                return False, ValueError(f"{cls}: `{name}` must be a positive integer, got {value!r}.")
         return True, None
 
     def __init__(
@@ -308,9 +301,7 @@ class AAACLinear(WeightOnlyQuantLinear):
                 torch.zeros((AAAC_NUM_TABLES, AAAC_TABLE_SIZE), dtype=torch.bfloat16, device=device),
             )
             if self.selection_group_size < self.group_size:
-                selection_groups = selection_group_count(
-                    k, self.group_size, self.selection_group_size
-                )
+                selection_groups = selection_group_count(k, self.group_size, self.selection_group_size)
                 bytes_per_matrix = (n * selection_groups + 7) // 8
             else:
                 bytes_per_matrix = 0
@@ -319,9 +310,7 @@ class AAACLinear(WeightOnlyQuantLinear):
                 torch.zeros((bytes_per_matrix,), dtype=torch.uint8, device=device),
             )
             if bias:
-                self.register_buffer(
-                    "bias", torch.zeros(n, dtype=torch.float32, device=device)
-                )
+                self.register_buffer("bias", torch.zeros(n, dtype=torch.float32, device=device))
             else:
                 self.bias = None
 
@@ -340,30 +329,22 @@ class AAACLinear(WeightOnlyQuantLinear):
 
         del kwargs
         if aaac_result is None:
-            raise ValueError(
-                "AAACLinear.pack requires an `aaac_result` from the AAAC quantizer."
-            )
+            raise ValueError("AAACLinear.pack requires an `aaac_result` from the AAAC quantizer.")
         result = aaac_result
         if int(result.bits) != int(self.bits):
             raise ValueError(
-                f"AAACLinear `{self.name}`: built for {self.bits}-bit codes but the "
-                f"result is {result.bits}-bit."
+                f"AAACLinear `{self.name}`: built for {self.bits}-bit codes but the result is {result.bits}-bit."
             )
         if int(result.in_features) != self.in_features:
             raise ValueError(
-                f"AAACLinear `{self.name}`: in_features {self.in_features} != "
-                f"result {result.in_features}."
+                f"AAACLinear `{self.name}`: in_features {self.in_features} != result {result.in_features}."
             )
         if int(result.out_features) != self.out_features:
             raise ValueError(
-                f"AAACLinear `{self.name}`: out_features {self.out_features} != "
-                f"result {result.out_features}."
+                f"AAACLinear `{self.name}`: out_features {self.out_features} != result {result.out_features}."
             )
         if int(result.group_size) != self.group_size:
-            raise ValueError(
-                f"AAACLinear `{self.name}`: group_size {self.group_size} != "
-                f"result {result.group_size}."
-            )
+            raise ValueError(f"AAACLinear `{self.name}`: group_size {self.group_size} != result {result.group_size}.")
         if int(result.selection_group_size) != self.selection_group_size:
             raise ValueError(
                 f"AAACLinear `{self.name}`: selection_group_size "
@@ -371,8 +352,7 @@ class AAACLinear(WeightOnlyQuantLinear):
             )
         if result.scale_type != self.scale_type:
             raise ValueError(
-                f"AAACLinear `{self.name}`: scale_type {self.scale_type!r} != "
-                f"result {result.scale_type!r}."
+                f"AAACLinear `{self.name}`: scale_type {self.scale_type!r} != result {result.scale_type!r}."
             )
         if result.layout_version != self.layout_version:
             raise ValueError(
@@ -399,24 +379,19 @@ class AAACLinear(WeightOnlyQuantLinear):
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
                 raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must have "
-                    f"{self.out_features} entries."
+                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must have {self.out_features} entries."
                 )
             if hasattr(self, "aaac_indices") and self.bias is None:
                 raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: received a bias but was "
-                    "built without one."
+                    f"AAACLinear `{getattr(self, 'name', '')}`: received a bias but was built without one."
                 )
             source = bias.detach().to(dtype=torch.float64)
             stored_bias = source.to(dtype=torch.float32)
             if not bool(torch.isfinite(stored_bias).all()):
-                raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must be finite."
-                )
+                raise ValueError(f"AAACLinear `{getattr(self, 'name', '')}`: bias must be finite.")
             if not torch.equal(stored_bias.to(torch.float64), source):
                 raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias values cannot be "
-                    "stored exactly as float32."
+                    f"AAACLinear `{getattr(self, 'name', '')}`: bias values cannot be stored exactly as float32."
                 )
         if not hasattr(self, "aaac_indices"):
             self._allocate_buffers(bias=bias is not None)
@@ -442,11 +417,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         self._packed_validated = False
         if self.checkpoint_payload_is_meta():
             return
-        selection = (
-            getattr(self, "aaac_selection", None)
-            if self.selection_group_size < self.group_size
-            else None
-        )
+        selection = getattr(self, "aaac_selection", None) if self.selection_group_size < self.group_size else None
         validate_aaac_tensors(
             self.aaac_indices,
             self.aaac_scales,
@@ -461,18 +432,12 @@ class AAACLinear(WeightOnlyQuantLinear):
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
                 raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must have "
-                    f"{self.out_features} entries."
+                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must have {self.out_features} entries."
                 )
             if bias.dtype != torch.float32:
-                raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must be float32, "
-                    f"got {bias.dtype}."
-                )
+                raise ValueError(f"AAACLinear `{getattr(self, 'name', '')}`: bias must be float32, got {bias.dtype}.")
             if not bool(torch.isfinite(bias).all()):
-                raise ValueError(
-                    f"AAACLinear `{getattr(self, 'name', '')}`: bias must be finite."
-                )
+                raise ValueError(f"AAACLinear `{getattr(self, 'name', '')}`: bias must be finite.")
         self._packed_validated = True
 
     def validate_decode_range(self) -> None:
@@ -492,11 +457,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         return size
 
     def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
-        selection = (
-            self.aaac_selection
-            if self.selection_group_size < self.group_size
-            else None
-        )
+        selection = self.aaac_selection if self.selection_group_size < self.group_size else None
         return decode_weight_tile(
             self.aaac_indices,
             self.aaac_scales,
@@ -514,11 +475,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         """Decode the ``[out_features, in_features]`` dense weight."""
 
         dtype = torch.float32 if dtype is None else dtype
-        selection = (
-            getattr(self, "aaac_selection", None)
-            if self.selection_group_size < self.group_size
-            else None
-        )
+        selection = getattr(self, "aaac_selection", None) if self.selection_group_size < self.group_size else None
         decoded = decode_weight(
             self.aaac_indices,
             self.aaac_scales,
@@ -550,8 +507,7 @@ class AAACLinear(WeightOnlyQuantLinear):
         rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
-                f"{type(self).__name__}({self.name}) expected input width "
-                f"{self.in_features}, got {x.shape[-1]}."
+                f"{type(self).__name__}({self.name}) expected input width {self.in_features}, got {x.shape[-1]}."
             )
         if not self._packed_validated:
             self._validate_loaded_state()
@@ -569,20 +525,24 @@ class AAACLinear(WeightOnlyQuantLinear):
                 or (bias is not None and bias.requires_grad)
             )
             if not tracks_grad:
+                # Fill the activation-dtype output directly from each bounded
+                # output-row tile.  The previous path kept a full FP32 output
+                # beside the final cast, doubling the output plane for prefill.
                 out = torch.empty(
                     (rows, self.out_features),
-                    dtype=torch.float32,
+                    dtype=dtype,
                     device=x.device,
                 )
                 for start in range(0, self.out_features, rows_per_tile):
                     stop = min(start + rows_per_tile, self.out_features)
                     weight = self._decoded_rows(start, stop)
                     tile = torch.nn.functional.linear(flat, weight)
+                    del weight
+                    if bias is not None:
+                        tile.add_(bias[start:stop])
                     out[:, start:stop].copy_(tile)
-                    del weight, tile
-                if bias is not None:
-                    out.add_(bias)
-                return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+                    del tile
+                return out.reshape(*x.shape[:-1], self.out_features)
 
             chunks = []
             for start in range(0, self.out_features, rows_per_tile):

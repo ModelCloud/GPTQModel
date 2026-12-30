@@ -38,6 +38,7 @@ def test_prefill_rechecks_binding_and_layout_before_selecting_tile(arch, expecte
     )
     module = SimpleNamespace(
         bits=4, bias=None, adapter=adapter, in_features=4096, out_features=4096,
+        training=False, planar=False,
         _can_use_triton_dequant=lambda: True, _triton_dequant_enabled=True,
         _decoded_weight_fits=lambda dtype: True, pack_dtype=torch.int32,
         scales=torch.empty(32, 4096, dtype=x.dtype, device="meta"),

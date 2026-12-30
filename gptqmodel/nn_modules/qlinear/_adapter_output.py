@@ -104,11 +104,17 @@ def lora_prefill_tile(module, x, streaming, arch_key):
         tile = 4096 if arch in ("sm_89", "sm_120") and x.shape[0] == 512 else 2048
     else:
         return 0
+    from ._packed_cuda import can_decode
+
     if (
         module.bits == 4
         and module.pack_dtype == torch.int32
-        and module._triton_dequant_enabled
-        and module._can_use_triton_dequant()
+        and not module.training and not module.planar
+        and all(t is not None for t in (module.qweight, module.qzeros, module.scales, module.g_idx))
+        and (
+            can_decode(x.dtype, module.qweight, module.scales, module.qzeros, module.g_idx, module.bits)
+            or (module._triton_dequant_enabled and module._can_use_triton_dequant())
+        )
         and module.scales.dtype == x.dtype
         and module.g_idx.shape == (module.in_features,)
         and module.qweight.shape == (math.ceil(module.in_features / 8), module.out_features)

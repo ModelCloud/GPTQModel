@@ -1,0 +1,3 @@
+Independent LayoutLM encoder implementation (Xu et al., arXiv:1912.13318).
+Reuses GPT-QModel's bidirectional encoder. Checked against Transformers 5.26
+and microsoft/layoutlm-base-uncased 30e3cdd39c11f09757b0fcf7598533d05052acef.

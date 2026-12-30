@@ -25,6 +25,17 @@ QUIK_ACTIVATION_BITS = (4, 16)
 
 _STORAGE_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
+# Bound validation scratch: each tile holds one small block of unpacked codes.
+_ROWS_SUM_TILE_ROWS = 128
+
+# Keep codec working planes bounded independently of the projection size.
+# 4M values is 32 MiB in FP64 / INT64 and 16 MiB in FP32.
+_CHUNK_VALUES = 1 << 22
+
+
+def _chunk_rows(columns: int) -> int:
+    return max(1, _CHUNK_VALUES // max(int(columns), 1))
+
 
 def _validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in QUIK_BITS:
@@ -59,11 +70,7 @@ def resolve_quik_kept_columns(in_features: int, kept_columns: Optional[int], kee
 
     in_features = _validate_positive_int(in_features, "in_features")
     if kept_columns is None:
-        if (
-            isinstance(keep_ratio, bool)
-            or not isinstance(keep_ratio, (int, float))
-            or not 0.0 <= keep_ratio <= 1.0
-        ):
+        if isinstance(keep_ratio, bool) or not isinstance(keep_ratio, (int, float)) or not 0.0 <= keep_ratio <= 1.0:
             raise ValueError("QUIK keep_ratio must be a finite number in [0, 1].")
         return math.floor(keep_ratio * in_features + 0.5)
     kept_columns = _validate_nonnegative_int(kept_columns, "kept_columns")
@@ -100,29 +107,31 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
         raise ValueError("QUIK codes cannot have negative columns.")
     if codes.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError("QUIK codes must be an integer tensor.")
-    codes64 = codes.to(torch.int64)
-    half = 1 << (bits - 1)
-    if bool(((codes64 < -half) | (codes64 >= half)).any()):
-        raise ValueError(f"QUIK code out of range for a {bits}-bit symmetric grid.")
-
     words_per_row = packed_words(columns, bits)
     if columns == 0:
         return torch.empty((rows, 0), dtype=torch.int32, device=codes.device)
-    unsigned = _signed_to_word(codes64, bits)
+    half = 1 << (bits - 1)
     per_word = 32 // bits
     padded_columns = words_per_row * per_word
-    if padded_columns != columns:
-        padded = torch.zeros(
-            (rows, padded_columns), dtype=torch.int64, device=codes.device
-        )
-        padded[:, :columns] = unsigned
-        unsigned = padded
-    fields = unsigned.reshape(rows, words_per_row, per_word)
     shifts = torch.arange(per_word, dtype=torch.int64, device=codes.device) * bits
-    packed = (fields << shifts).sum(dim=2)
-    # Convert the unsigned 32-bit patterns to signed int32 without losing bits.
-    signed = (packed & 0xFFFFFFFF).to(torch.int32)
-    return signed
+    packed = torch.empty((rows, words_per_row), dtype=torch.int32, device=codes.device)
+    chunk_rows = _chunk_rows(padded_columns)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        block_rows = stop - start
+        block = codes[start:stop].to(torch.int64)
+        if bool(((block < -half) | (block >= half)).any()):
+            raise ValueError(f"QUIK code out of range for a {bits}-bit symmetric grid.")
+        unsigned = _signed_to_word(block, bits)
+        if padded_columns != columns:
+            padded = torch.zeros((block_rows, padded_columns), dtype=torch.int64, device=codes.device)
+            padded[:, :columns] = unsigned
+            unsigned = padded
+        fields = unsigned.reshape(block_rows, words_per_row, per_word)
+        chunk = (fields << shifts).sum(dim=2)
+        # Convert the unsigned 32-bit patterns to signed int32 without losing bits.
+        packed[start:stop] = (chunk & 0xFFFFFFFF).to(torch.int32)
+    return packed
 
 
 def unpack_codes(qweight: torch.Tensor, rows: int, columns: int, bits: int) -> torch.Tensor:
@@ -131,6 +140,13 @@ def unpack_codes(qweight: torch.Tensor, rows: int, columns: int, bits: int) -> t
     bits = _validate_bits(bits)
     rows = _validate_nonnegative_int(rows, "rows")
     columns = _validate_positive_int(columns, "columns")
+    _validate_packed_words(qweight, rows, columns, bits)
+    return unpack_validated_codes(qweight, columns, bits, torch.int8)
+
+
+def _validate_packed_words(qweight: torch.Tensor, rows: int, columns: int, bits: int) -> None:
+    """Validate packed word count, dtype and unused tail bits."""
+
     if not isinstance(qweight, torch.Tensor) or qweight.ndim != 2:
         raise ValueError("QUIK qweight must be a two-dimensional tensor.")
     if qweight.dtype != torch.int32:
@@ -149,12 +165,8 @@ def unpack_codes(qweight: torch.Tensor, rows: int, columns: int, bits: int) -> t
             if bool(((qweight[:, -1].to(torch.int64) & 0xFFFFFFFF & tail_mask) != 0).any()):
                 raise ValueError("QUIK packed codes have non-zero padding bits.")
 
-    return unpack_validated_codes(qweight, columns, bits, torch.int8)
 
-
-def unpack_validated_codes(
-    qweight: torch.Tensor, columns: int, bits: int, dtype: torch.dtype
-) -> torch.Tensor:
+def unpack_validated_codes(qweight: torch.Tensor, columns: int, bits: int, dtype: torch.dtype) -> torch.Tensor:
     """Sign-extend the fields of an already validated int32 payload."""
 
     shifts = torch.arange(32 - bits, -1, -bits, dtype=torch.int32, device=qweight.device)
@@ -172,14 +184,26 @@ def compute_row_scales(weights: torch.Tensor, bits: int, storage_dtype: torch.dt
         raise ValueError("QUIK weight scales require a two-dimensional tensor.")
     if storage_dtype not in _STORAGE_DTYPES:
         raise ValueError(f"QUIK storage dtype must be one of {_STORAGE_DTYPES}.")
-    if not bool(torch.isfinite(weights).all()):
-        raise ValueError("QUIK weights must be finite.")
     half = 1 << (bits - 1)
-    max_abs = weights.to(torch.float64).abs().amax(dim=1)
-    scales = max_abs / float(half - 1)
-    floor = 1.0 / float(half - 1)
-    scales = torch.where(max_abs == 0, torch.full_like(scales, floor), scales)
-    stored = scales.to(storage_dtype)
+    denom = float(half - 1)
+    floor = 1.0 / denom
+    rows = int(weights.shape[0])
+    stored = torch.empty((rows,), dtype=storage_dtype, device=weights.device)
+    chunk_rows = _chunk_rows(int(weights.shape[1]))
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        block = weights[start:stop]
+        if not bool(torch.isfinite(block).all()):
+            raise ValueError("QUIK weights must be finite.")
+        widened = block.to(torch.float64)
+        # max(abs(x)) equals max(max(x), -min(x)) without an extra abs plane.
+        maximum = widened.amax(dim=1)
+        minimum = widened.amin(dim=1)
+        del widened
+        max_abs = torch.maximum(maximum.abs(), minimum.abs())
+        scales = max_abs / denom
+        scales = torch.where(max_abs == 0, torch.full_like(scales, floor), scales)
+        stored[start:stop] = scales.to(storage_dtype)
     if not bool(torch.isfinite(stored).all()) or bool((stored <= 0).any()):
         raise ValueError("QUIK scale is not representable in the storage dtype.")
     return stored
@@ -203,14 +227,25 @@ def quantize_codes(
         raise ValueError("QUIK scales must match the number of weight rows.")
     if not bool(torch.isfinite(scales).all()) or bool((scales <= 0).any()):
         raise ValueError("QUIK scales must be finite and positive.")
+    column_index = None
+    columns_count = int(weights.shape[1])
     if columns is not None:
         if not isinstance(columns, torch.Tensor) or columns.ndim != 1:
             raise ValueError("QUIK columns must be a one-dimensional index tensor.")
-        weights = weights.index_select(1, columns.to(weights.device))
+        column_index = columns.to(weights.device)
+        columns_count = int(column_index.numel())
     half = 1 << (bits - 1)
-    scale64 = scales.to(torch.float64).unsqueeze(1)
-    quotient = weights.to(torch.float64) / scale64
-    codes = torch.round(quotient).clamp(-half, half - 1).to(torch.int8)
+    scale64 = scales.to(torch.float64)
+    rows = int(weights.shape[0])
+    codes = torch.empty((rows, columns_count), dtype=torch.int8, device=weights.device)
+    chunk_rows = _chunk_rows(columns_count)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        block = weights[start:stop]
+        if column_index is not None:
+            block = block.index_select(1, column_index)
+        quotient = block.to(torch.float64) / scale64[start:stop].unsqueeze(1)
+        codes[start:stop] = torch.round(quotient).clamp(-half, half - 1).to(torch.int8)
     return codes
 
 
@@ -303,6 +338,31 @@ def _validate_permutation(perm: torch.Tensor, inv_perm: torch.Tensor, in_feature
         raise ValueError("QUIK inv_perm is not the inverse of perm.")
 
 
+def _validate_rows_sum(
+    qweight: torch.Tensor,
+    scales: torch.Tensor,
+    rows_sum: torch.Tensor,
+    *,
+    low_columns: int,
+    out_features: int,
+    bits: int,
+) -> None:
+    """Re-derive the activation row sums in bounded output-row tiles."""
+
+    for start in range(0, out_features, _ROWS_SUM_TILE_ROWS):
+        stop = min(start + _ROWS_SUM_TILE_ROWS, out_features)
+        if low_columns:
+            codes = unpack_validated_codes(qweight[start:stop], low_columns, bits, torch.int64)
+            derived = codes.sum(dim=1).float() * scales[start:stop].float()
+        else:
+            derived = torch.zeros((stop - start,), dtype=torch.float32, device=rows_sum.device)
+        expected = derived.to(rows_sum.dtype)
+        actual = rows_sum[start:stop]
+        if not torch.equal(expected, actual):
+            mismatch = int((expected != actual).nonzero(as_tuple=False)[0, 0])
+            raise ValueError(f"QUIK rows_sum row {start + mismatch} does not match codes and scales.")
+
+
 def validate_quik_tensors(
     qweight: torch.Tensor,
     scales: torch.Tensor,
@@ -363,6 +423,14 @@ def validate_quik_tensors(
             mask = ((1 << (32 - valid_bits % 32)) - 1) << (valid_bits % 32)
             if bool(((qweight[:, -1].to(torch.int64) & 0xFFFFFFFF & mask) != 0).any()):
                 raise ValueError("QUIK packed codes have non-zero padding bits.")
+    _validate_rows_sum(
+        qweight,
+        scales,
+        rows_sum,
+        low_columns=low_columns,
+        out_features=out_features,
+        bits=bits,
+    )
 
 
 def decode_quik_rows(
@@ -384,16 +452,49 @@ def decode_quik_rows(
     del inv_perm
     kept_columns = int(kept_weight.shape[1])
     low_columns = in_features - kept_columns
-    codes = unpack_codes(qweight[start:stop], stop - start, low_columns, bits) if low_columns else torch.empty(
-        (stop - start, 0), dtype=torch.int8, device=qweight.device
-    )
-    low = reconstruct_from_codes(codes, scales[start:stop])
-    kept = kept_weight[start:stop].to(torch.float64)
-    permuted = torch.cat((low, kept), dim=1)
-    out = torch.zeros((stop - start, in_features), dtype=torch.float64, device=qweight.device)
-    index = perm.to(torch.int64).to(qweight.device).unsqueeze(0).expand(stop - start, -1)
-    out.scatter_(1, index, permuted)
-    return out.to(dtype)
+    total_rows = stop - start
+    device = qweight.device
+    out = torch.empty((total_rows, in_features), dtype=dtype, device=device)
+    # FP32 targets need no wider plane: every stored scale and kept weight is
+    # representable exactly in FP32, and code * scale rounds once there just as
+    # an FP64 product followed by a cast does.  Narrower outputs keep FP64 so
+    # the final cast is a single rounding.
+    fp32_exact_inputs = scales.dtype in _STORAGE_DTYPES and kept_weight.dtype in _STORAGE_DTYPES
+    working_dtype = torch.float32 if dtype == torch.float32 and fp32_exact_inputs else torch.float64
+    perm_long = perm.to(device=device, dtype=torch.int64)
+    low_indices = perm_long[:low_columns]
+    kept_indices = perm_long[low_columns:]
+    qweight_slice = None
+    if low_columns:
+        bits = _validate_bits(bits)
+        qweight_slice = qweight[start:stop]
+        _validate_packed_words(qweight_slice, total_rows, low_columns, bits)
+    if total_rows == 0:
+        return out
+    chunk_rows = _chunk_rows(in_features)
+    for row_start in range(0, total_rows, chunk_rows):
+        row_stop = min(row_start + chunk_rows, total_rows)
+        count = row_stop - row_start
+        if dtype == working_dtype:
+            chunk_out = out[row_start:row_stop]
+        else:
+            chunk_out = torch.empty((count, in_features), dtype=working_dtype, device=device)
+        if low_columns:
+            codes = unpack_validated_codes(
+                qweight_slice[row_start:row_stop],
+                low_columns,
+                bits,
+                working_dtype,
+            )
+            row_scales = scales[start + row_start : start + row_stop]
+            low = codes * row_scales.to(working_dtype).unsqueeze(1)
+            chunk_out.scatter_(1, low_indices.unsqueeze(0).expand(count, -1), low)
+        if kept_columns:
+            kept = kept_weight[start + row_start : start + row_stop].to(working_dtype)
+            chunk_out.scatter_(1, kept_indices.unsqueeze(0).expand(count, -1), kept)
+        if dtype != working_dtype:
+            out[row_start:row_stop] = chunk_out.to(dtype)
+    return out
 
 
 def decode_quik_weight(

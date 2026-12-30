@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 from transformers.generation.continuous_batching.cache import (
     PagedAttentionCache as FrameworkPagedAttentionCache,
@@ -66,6 +67,29 @@ def _cache(config=None, cb_config=None, dtype=torch.float32):
     config = config or _config()
     cb_config = cb_config or _cb_config()
     return PagedAttnCache(config, cb_config, "cpu", DistributedHelper(None, None), dtype=dtype)
+
+
+@pytest.mark.parametrize("parent", [
+    "model.layers.*.self_attn", "layers.*.attn", "h.*.attn", "layers.*.global_attn", "layers.*.mixer",
+])
+@pytest.mark.parametrize(("names", "style", "expected"), [
+    (("k", "v"), "colwise", 2),
+    (("fused_qkv",), "colwise", 2),
+    (("k_proj", "v_proj"), "colwise", 2),
+    (("k",), "colwise", 4),
+    (("k", "v"), "colwise_gather_output", 4),
+    (("fused_qkv",), "colwise_gather_output", 4),
+])
+def test_paged_cache_per_rank_kv_heads(monkeypatch, parent, names, style, expected):
+    plan = {f"{parent}.{name}": style for name in names}
+    helper = DistributedHelper(None, None, tp_plan=plan)
+    helper.tp_size = 2
+    monkeypatch.setattr(helper, "tp_all_reduce_min", lambda value: value)
+    config = _config(num_key_value_heads=4, num_attention_heads=8, hidden_size=32)
+    cache = PagedAttnCache(config, _cb_config(), "cpu", helper, dtype=torch.float32)
+    allocator = cache.cache_allocators[FULL_ATTN]
+    assert allocator.kv_heads == expected
+    assert allocator.cache_tensor.shape[-2:] == (expected, config.head_dim)
 
 
 def test_construction_builds_allocators_pool_and_cache_tensor():

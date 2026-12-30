@@ -29,7 +29,7 @@ from ..logging import get_logger
 from ..paged_attention_cache import (
     exact_div,
     find_head_dim,
-    find_num_key_value_heads,
+    find_kv_heads,
     get_device_and_memory_breakdown,
 )
 
@@ -360,7 +360,7 @@ __all__ = [
     "drain_queue",
     "exact_div",
     "find_head_dim",
-    "find_num_key_value_heads",
+    "find_kv_heads",
     "get_accelerator_graph_name",
     "get_available_accelerator_module",
     "get_available_devices",

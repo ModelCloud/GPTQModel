@@ -250,6 +250,7 @@ CONFIG_PAYLOADS = {
     **{model_type: json.loads((_TESTS / "fixtures" / path / "config.json").read_text()) for model_type, path in (
         ("granite4_vision", "ports/granite4_vision"),
         ("sam", "ports/sam"),
+        ("sam_hq", "ports/sam_hq"),
         ("sam2_video", "ports/sam2_video"),
         ("step3p7", "cleanroom/step3p7"),
         ("seggpt", "ports/seggpt"),

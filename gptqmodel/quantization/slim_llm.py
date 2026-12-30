@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 
@@ -31,7 +31,8 @@ from .slim_llm_codec import (
     SLIM_LLM_LAYOUT_VERSION,
     SLIM_LLM_SUPPORTED_BITS,
     decode_slim_llm_weight,
-    pack_grouped_codes,
+    group_byte_lengths,
+    pack_codes,
     slim_llm_group_lengths,
 )
 
@@ -43,6 +44,33 @@ __all__ = [
     "quantize_slim_llm_group",
     "select_slim_llm_bits",
 ]
+
+#: FP32 elements per SQC row chunk; one chunk bounds the tau-block scratch.
+_SQC_WORK_ELEMENTS = 4 << 20
+_SQC_TAU_CHUNK = 16
+_FINITE_CHUNK_ELEMENTS = 1 << 18
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness in bounded first-axis chunks without a full-size mask."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim == 0:
+        return bool(torch.isfinite(tensor))
+    if tensor.ndim == 1:
+        for start in range(0, int(tensor.shape[0]), _FINITE_CHUNK_ELEMENTS):
+            chunk = tensor[start : start + _FINITE_CHUNK_ELEMENTS]
+            if not bool(torch.isfinite(chunk).all()):
+                return False
+        return True
+    row_elements = tensor.numel() // int(tensor.shape[0])
+    rows_per_chunk = max(1, _FINITE_CHUNK_ELEMENTS // max(1, row_elements))
+    for start in range(0, int(tensor.shape[0]), rows_per_chunk):
+        chunk = tensor[start : start + rows_per_chunk]
+        if not bool(torch.isfinite(chunk).all()):
+            return False
+    return True
 
 
 @dataclass
@@ -110,34 +138,47 @@ def _inverse_hessian_factor(
         raise ValueError("SliM-LLM hessian must be a two-dimensional tensor.")
     columns = work.shape[1]
     if hessian.shape != (columns, columns):
-        raise ValueError(
-            f"SliM-LLM hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}."
-        )
-    if not bool(torch.isfinite(hessian).all()):
+        raise ValueError(f"SliM-LLM hessian must have shape {(columns, columns)}, got {tuple(hessian.shape)}.")
+    if not _all_finite(hessian):
         raise ValueError("SliM-LLM hessian must contain finite values.")
     if not bool((hessian.diagonal() > 0).any()):
         return None
-    h = hessian.detach().to(device=work.device, dtype=torch.float32, copy=True)
-    _neutralize_dead_columns(h, work)
-    mean_diag = float(h.diagonal().mean().item())
+
+    def _fresh_candidate() -> torch.Tensor:
+        candidate = hessian.detach().to(device=work.device, dtype=torch.float32, copy=True)
+        _neutralize_dead_columns(candidate, work)
+        return candidate
+
+    candidate = _fresh_candidate()
+    mean_diag = float(candidate.diagonal().mean().item())
     damp = float(damp_percent) * mean_diag
     if damp <= 0.0:
         damp = torch.finfo(torch.float32).eps * mean_diag
     for _ in range(8):
-        candidate = h.clone()
+        if candidate is None:
+            candidate = _fresh_candidate()
         candidate.diagonal().add_(damp)
         try:
             chol = torch.linalg.cholesky(candidate)
-            inverse = torch.cholesky_inverse(chol)
-            return torch.linalg.cholesky(inverse, upper=True)
         except RuntimeError:
+            candidate = None
             damp *= 10.0
+            continue
+        # Keep only the Cholesky factor while inverting; a retry rebuilds the
+        # damped Hessian from the source instead of pinning a second copy.
+        candidate = None
+        try:
+            inverse = torch.cholesky_inverse(chol)
+        except RuntimeError:
+            chol = None
+            damp *= 10.0
+            continue
+        chol = None
+        return torch.linalg.cholesky(inverse, upper=True)
     raise ValueError("SliM-LLM Hessian factorization failed after increasing damping.")
 
 
-def _group_salience(
-    weight: torch.Tensor, factor_diagonal: torch.Tensor, group_size: int
-) -> torch.Tensor:
+def _group_salience(weight: torch.Tensor, factor_diagonal: torch.Tensor, group_size: int) -> torch.Tensor:
     lengths = slim_llm_group_lengths(int(weight.shape[1]), int(group_size))
     if factor_diagonal is None:
         factor_diagonal = torch.ones_like(weight[0], dtype=torch.float32)
@@ -145,12 +186,15 @@ def _group_salience(
         raise ValueError("SliM-LLM inverse-Hessian diagonal does not match input width.")
     if bool((factor_diagonal <= 0).any()) or not bool(torch.isfinite(factor_diagonal).all()):
         raise ValueError("SliM-LLM inverse-Hessian diagonal must be finite and positive.")
-    importance = weight.to(torch.float32).square() / factor_diagonal.to(torch.float32).square().unsqueeze(0)
+    inverse_diagonal_sq = factor_diagonal.to(torch.float32).square()
     scores = []
     start = 0
     for length in lengths:
         stop = start + int(length)
-        scores.append(importance[:, start:stop].mean())
+        group = weight[:, start:stop].to(torch.float32)
+        importance = group.square()
+        importance.div_(inverse_diagonal_sq[start:stop].unsqueeze(0))
+        scores.append(importance.mean())
         start = stop
     return torch.stack(scores)
 
@@ -174,6 +218,7 @@ def _simple_group_quantize_bits(values: torch.Tensor, bits: int) -> torch.Tensor
     decoded = scale * (codes - zero)
     return torch.where(zero_rows, torch.zeros_like(decoded), decoded)
 
+
 def _kl_divergence(reference_logits: torch.Tensor, candidate_logits: torch.Tensor) -> float:
     target_log_probs = torch.log_softmax(reference_logits, dim=-1)
     candidate_log_probs = torch.log_softmax(candidate_logits, dim=-1)
@@ -181,24 +226,6 @@ def _kl_divergence(reference_logits: torch.Tensor, candidate_logits: torch.Tenso
     kl = (target_probs * (target_log_probs - candidate_log_probs)).sum(dim=-1)
     value = float(kl.mean().item())
     return value if math.isfinite(value) else float("inf")
-
-
-def _quantized_groups_for_widths(
-    weight: torch.Tensor,
-    group_lengths: Sequence[int],
-    widths: Sequence[int],
-) -> Dict[int, list[torch.Tensor]]:
-    """Quantize each contiguous input group once per candidate width."""
-
-    quantized: Dict[int, list[torch.Tensor]] = {width: [] for width in widths}
-    cursor = 0
-    for length in group_lengths:
-        stop = cursor + int(length)
-        group = weight[:, cursor:stop]
-        for width in widths:
-            quantized[width].append(_simple_group_quantize_bits(group, width))
-        cursor = stop
-    return quantized
 
 
 def select_slim_llm_bits(
@@ -217,13 +244,11 @@ def select_slim_llm_bits(
 
     bits = _positive_int(bits, "bits")
     if bits not in SLIM_LLM_SUPPORTED_BITS:
-        raise ValueError(
-            f"SliM-LLM base bits must be one of {SLIM_LLM_SUPPORTED_BITS}, got {bits}."
-        )
+        raise ValueError(f"SliM-LLM base bits must be one of {SLIM_LLM_SUPPORTED_BITS}, got {bits}.")
     group_size = _positive_int(group_size, "group_size")
     if not isinstance(weight, torch.Tensor) or weight.ndim != 2 or weight.numel() == 0:
         raise ValueError("SliM-LLM weight must be a non-empty 2-D tensor.")
-    if not bool(torch.isfinite(weight).all()):
+    if not _all_finite(weight):
         raise ValueError("SliM-LLM weight must contain finite values.")
     work = weight.detach().to(dtype=torch.float32, copy=True)
     factor = (
@@ -239,8 +264,11 @@ def _select_slim_llm_bits(weight, factor, activation, bits, group_size, use_sba)
     lengths = slim_llm_group_lengths(in_features, group_size)
     groups = len(lengths)
     base = torch.full((groups,), bits, dtype=torch.uint8, device=weight.device)
-    if not use_sba or groups < 2 or activation is None or (
-        isinstance(activation, torch.Tensor) and activation.ndim == 2 and activation.shape[0] == 0
+    if (
+        not use_sba
+        or groups < 2
+        or activation is None
+        or (isinstance(activation, torch.Tensor) and activation.ndim == 2 and activation.shape[0] == 0)
     ):
         return base, {
             "selected_p": 0,
@@ -252,10 +280,8 @@ def _select_slim_llm_bits(weight, factor, activation, bits, group_size, use_sba)
     if not isinstance(activation, torch.Tensor) or activation.ndim != 2:
         raise ValueError("SliM-LLM activation must be a 2-D tensor.")
     if int(activation.shape[1]) != in_features:
-        raise ValueError(
-            f"SliM-LLM activation width {activation.shape[1]} != weight width {in_features}."
-        )
-    if not bool(torch.isfinite(activation).all()):
+        raise ValueError(f"SliM-LLM activation width {activation.shape[1]} != weight width {in_features}.")
+    if not _all_finite(activation):
         raise ValueError("SliM-LLM activation must contain finite values.")
 
     factor_diag = factor.diagonal() if factor is not None else None
@@ -264,21 +290,29 @@ def _select_slim_llm_bits(weight, factor, activation, bits, group_size, use_sba)
 
     x = activation.detach().to(device=weight.device, dtype=torch.float32)
     max_pairs = groups // 2
-    candidate_widths = (bits - 1, bits, bits + 1)
-    quantized_groups = _quantized_groups_for_widths(weight, lengths, candidate_widths)
-    base_groups = quantized_groups[bits]
+    starts = []
+    cursor = 0
+    for length in lengths:
+        starts.append(cursor)
+        cursor += int(length)
+    starts.append(cursor)
+    rows = int(weight.shape[0])
+    candidate = torch.empty((rows, in_features), dtype=weight.dtype, device=weight.device)
+    for group_index, length in enumerate(lengths):
+        start, stop = starts[group_index], starts[group_index + 1]
+        candidate[:, start:stop] = _simple_group_quantize_bits(weight[:, start:stop], bits)
     best_p = 0
     kl_values = []
     with torch.autocast(device_type=x.device.type, enabled=False):
         reference = x @ weight.t()
-        best_kl = _kl_divergence(reference, x @ torch.cat(base_groups, dim=1).t())
+        best_kl = _kl_divergence(reference, x @ candidate.t())
         kl_values.append(best_kl)
-        candidate_groups = base_groups.copy()
         for p in range(1, max_pairs + 1):
             low, high = order[p - 1], order[groups - p]
-            candidate_groups[low] = quantized_groups[bits - 1][low]
-            candidate_groups[high] = quantized_groups[bits + 1][high]
-            candidate = torch.cat(candidate_groups, dim=1)
+            low_start, low_stop = starts[low], starts[low + 1]
+            high_start, high_stop = starts[high], starts[high + 1]
+            candidate[:, low_start:low_stop] = _simple_group_quantize_bits(weight[:, low_start:low_stop], bits - 1)
+            candidate[:, high_start:high_stop] = _simple_group_quantize_bits(weight[:, high_start:high_stop], bits + 1)
             kl = _kl_divergence(reference, x @ candidate.t())
             kl_values.append(kl)
             if kl < best_kl:
@@ -317,36 +351,7 @@ def _fit_group_parameters(
         center = values.mean(dim=1)
         scale = (values - center.unsqueeze(1)).abs().mean(dim=1)
         return scale.to(torch.float32), center.to(torch.float32)
-    minimum = torch.minimum(
-        values.amin(dim=1), torch.zeros(rows, device=device, dtype=values.dtype)
-    )
-    maximum = torch.maximum(
-        values.amax(dim=1), torch.zeros(rows, device=device, dtype=values.dtype)
-    )
-    span = maximum - minimum
-    zero_rows = span == 0
     max_code = (1 << bits) - 1
-    if not use_sqc:
-        safe_span = torch.where(zero_rows, torch.ones_like(span), span)
-        scale = safe_span / float(max_code)
-        zero = torch.round(-minimum / scale)
-        scale = torch.where(zero_rows, torch.ones_like(scale), scale)
-        zero = torch.where(zero_rows, torch.zeros_like(zero), zero)
-        return scale, zero
-
-    mean = values.mean(dim=1, keepdim=False)
-    centered = values - mean.unsqueeze(1)
-    std = torch.sqrt(torch.mean(centered * centered, dim=1))
-    salient = centered.abs() > (3.0 * std.unsqueeze(1))
-    weights = torch.where(
-        salient,
-        torch.full_like(values, float(salience_weight)),
-        torch.ones_like(values),
-    )
-    safe_span = torch.where(zero_rows, torch.ones_like(span), span)
-    best_loss = torch.full((rows,), float("inf"), dtype=torch.float32, device=device)
-    best_scale = torch.ones((rows,), dtype=torch.float32, device=device)
-    best_zero = torch.zeros((rows,), dtype=torch.float32, device=device)
     taus = torch.linspace(
         1.0 - float(tau_radius),
         1.0 + float(tau_radius),
@@ -354,32 +359,68 @@ def _fit_group_parameters(
         dtype=torch.float32,
         device=device,
     )
-    # Evaluate a bounded block of tau candidates at once so the search runs in
-    # a handful of vectorized kernels instead of one launch per candidate.
-    tau_chunk = 16
-    for start in range(0, int(taus.numel()), tau_chunk):
-        tau_block = taus[start : start + tau_chunk]
-        scale = (tau_block[:, None] * safe_span[None, :]) / float(max_code)
-        zero = torch.round((-tau_block[:, None] * minimum[None, :]) / scale)
-        codes = torch.clamp(
-            torch.round(values[None, :, :] / scale[:, :, None])
-            + zero[:, :, None],
-            0,
-            max_code,
+    columns = int(values.shape[1])
+    row_chunk = max(1, _SQC_WORK_ELEMENTS // max(1, _SQC_TAU_CHUNK * max(1, columns)))
+    best_scale_out = torch.empty((rows,), dtype=torch.float32, device=device)
+    best_zero_out = torch.empty((rows,), dtype=torch.float32, device=device)
+    for row_start in range(0, rows, row_chunk):
+        row_stop = min(row_start + row_chunk, rows)
+        chunk = values[row_start:row_stop]
+        chunk_rows = row_stop - row_start
+        zero_scalar = torch.zeros(chunk_rows, device=device, dtype=values.dtype)
+        minimum = torch.minimum(chunk.amin(dim=1), zero_scalar)
+        maximum = torch.maximum(chunk.amax(dim=1), zero_scalar)
+        span = maximum - minimum
+        zero_rows = span == 0
+        if not use_sqc:
+            safe_span = torch.where(zero_rows, torch.ones_like(span), span)
+            scale = safe_span / float(max_code)
+            zero = torch.round(-minimum / scale)
+            scale = torch.where(zero_rows, torch.ones_like(scale), scale)
+            zero = torch.where(zero_rows, torch.zeros_like(zero), zero)
+            best_scale_out[row_start:row_stop] = scale
+            best_zero_out[row_start:row_stop] = zero
+            continue
+
+        mean = chunk.mean(dim=1, keepdim=False)
+        centered = chunk - mean.unsqueeze(1)
+        std = torch.sqrt(torch.mean(centered * centered, dim=1))
+        salient = centered.abs() > (3.0 * std.unsqueeze(1))
+        weights = torch.where(
+            salient,
+            torch.full_like(chunk, float(salience_weight)),
+            torch.ones_like(chunk),
         )
-        decoded = scale[:, :, None] * (codes - zero[:, :, None])
-        loss = ((values[None, :, :] - decoded).square() * weights[None, :, :]).sum(dim=2)
-        local_best, local_index = loss.min(dim=0)
-        better = local_best < best_loss
-        if bool(better.any()):
-            best_loss = torch.where(better, local_best, best_loss)
-            local_scale = scale[local_index, torch.arange(rows, device=device)]
-            local_zero = zero[local_index, torch.arange(rows, device=device)]
-            best_scale = torch.where(better, local_scale, best_scale)
-            best_zero = torch.where(better, local_zero, best_zero)
-    best_scale = torch.where(zero_rows, 1.0, best_scale)
-    best_zero = torch.where(zero_rows, 0.0, best_zero)
-    return best_scale, best_zero
+        safe_span = torch.where(zero_rows, torch.ones_like(span), span)
+        best_loss = torch.full((chunk_rows,), float("inf"), dtype=torch.float32, device=device)
+        best_scale = torch.ones((chunk_rows,), dtype=torch.float32, device=device)
+        best_zero = torch.zeros((chunk_rows,), dtype=torch.float32, device=device)
+        # Evaluate a bounded block of tau candidates at once so the search runs
+        # in a handful of vectorized kernels instead of one launch per candidate.
+        for start in range(0, int(taus.numel()), _SQC_TAU_CHUNK):
+            tau_block = taus[start : start + _SQC_TAU_CHUNK]
+            scale = (tau_block[:, None] * safe_span[None, :]) / float(max_code)
+            zero = torch.round((-tau_block[:, None] * minimum[None, :]) / scale)
+            codes = torch.clamp(
+                torch.round(chunk[None, :, :] / scale[:, :, None]) + zero[:, :, None],
+                0,
+                max_code,
+            )
+            decoded = scale[:, :, None] * (codes - zero[:, :, None])
+            loss = ((chunk[None, :, :] - decoded).square() * weights[None, :, :]).sum(dim=2)
+            local_best, local_index = loss.min(dim=0)
+            better = local_best < best_loss
+            if bool(better.any()):
+                best_loss = torch.where(better, local_best, best_loss)
+                local_scale = scale[local_index, torch.arange(chunk_rows, device=device)]
+                local_zero = zero[local_index, torch.arange(chunk_rows, device=device)]
+                best_scale = torch.where(better, local_scale, best_scale)
+                best_zero = torch.where(better, local_zero, best_zero)
+        best_scale = torch.where(zero_rows, 1.0, best_scale)
+        best_zero = torch.where(zero_rows, 0.0, best_zero)
+        best_scale_out[row_start:row_stop] = best_scale
+        best_zero_out[row_start:row_stop] = best_zero
+    return best_scale_out, best_zero_out
 
 
 def quantize_slim_llm_group(
@@ -418,9 +459,7 @@ def quantize_slim_llm_group(
         codes = (work >= zero.unsqueeze(1)).to(torch.int64)
     else:
         max_code = (1 << bits) - 1
-        codes = torch.clamp(
-            torch.round(work / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code
-        ).to(torch.int64)
+        codes = torch.clamp(torch.round(work / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code).to(torch.int64)
     return codes, scale.to(torch.float32), zero.to(torch.float32)
 
 
@@ -432,9 +471,7 @@ def _encode_column(
         decoded = zero + (2.0 * codes.to(torch.float32) - 1.0) * scale
         return codes, decoded
     max_code = (1 << bits) - 1
-    codes = torch.clamp(
-        torch.round(column / scale) + zero, 0, max_code
-    ).to(torch.int64)
+    codes = torch.clamp(torch.round(column / scale) + zero, 0, max_code).to(torch.int64)
     decoded = scale * (codes.to(torch.float32) - zero)
     return codes, decoded
 
@@ -462,18 +499,14 @@ def fit_slim_llm_weight(
         raise ValueError("SliM-LLM weight must be a 2-D tensor.")
     if weight.numel() == 0:
         raise ValueError("SliM-LLM weight must be non-empty.")
-    if not bool(torch.isfinite(weight).all()):
+    if not _all_finite(weight):
         raise ValueError("SliM-LLM weight must contain finite values.")
     bits = _positive_int(bits, "bits")
     if bits not in SLIM_LLM_SUPPORTED_BITS:
-        raise ValueError(
-            f"SliM-LLM base bits must be one of {SLIM_LLM_SUPPORTED_BITS}, got {bits}."
-        )
+        raise ValueError(f"SliM-LLM base bits must be one of {SLIM_LLM_SUPPORTED_BITS}, got {bits}.")
     group_size = _positive_int(group_size, "group_size")
     if layout_version != SLIM_LLM_LAYOUT_VERSION:
-        raise ValueError(
-            f"SliM-LLM layout_version must be {SLIM_LLM_LAYOUT_VERSION!r}, got {layout_version!r}."
-        )
+        raise ValueError(f"SliM-LLM layout_version must be {SLIM_LLM_LAYOUT_VERSION!r}, got {layout_version!r}.")
     sba_tokens = _positive_int(sba_tokens, "sba_tokens")
     damp_percent = _finite_number(damp_percent, "damp_percent")
     if damp_percent < 0.0:
@@ -500,15 +533,15 @@ def fit_slim_llm_weight(
     started = time.time()
     work = weight.detach().to(dtype=torch.float32, copy=True)
     factor = _inverse_hessian_factor(hessian, work, damp_percent)
-    group_bits, selection_stats = _select_slim_llm_bits(
-        work, factor, activation, bits, group_size, use_sba
-    )
-    quantized_weight = torch.empty_like(work)
-    codes_per_group = []
+    group_bits, selection_stats = _select_slim_llm_bits(work, factor, activation, bits, group_size, use_sba)
+    quantized_weight = work
     scales = torch.empty((out_features, groups), dtype=torch.float16, device=device)
     zeros = torch.empty_like(scales)
     fused_block = None
     widths = [int(value) for value in group_bits.tolist()]
+    byte_lengths = group_byte_lengths(lengths, widths)
+    packed = torch.empty((out_features, sum(byte_lengths)), dtype=torch.uint8, device=device)
+    packed_cursor = 0
     if (
         use_fused_block
         and factor is not None
@@ -556,10 +589,14 @@ def fit_slim_llm_weight(
                 zero,
                 fused_block=fused_block,
             )
-        codes_per_group.append(group_codes)
+        packed_group = pack_codes(group_codes, width)
+        byte_length = byte_lengths[group_index]
+        packed[:, packed_cursor : packed_cursor + byte_length].copy_(packed_group)
+        packed_cursor += byte_length
+        del group_codes, packed_group
         start = stop
 
-    packed = pack_grouped_codes(codes_per_group, widths)
+    packed = packed.reshape(-1)
     stats = {
         "damp": float(damp_percent),
         "selection": selection_stats,
@@ -589,9 +626,7 @@ def _encode_columns(
         decoded = zero.unsqueeze(1) + (2.0 * codes.to(torch.float32) - 1.0) * scale.unsqueeze(1)
         return codes, decoded
     max_code = (1 << bits) - 1
-    codes = torch.clamp(
-        torch.round(values / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code
-    ).to(torch.int64)
+    codes = torch.clamp(torch.round(values / scale.unsqueeze(1)) + zero.unsqueeze(1), 0, max_code).to(torch.int64)
     decoded = scale.unsqueeze(1) * (codes.to(torch.float32) - zero.unsqueeze(1))
     return codes, decoded
 
@@ -636,9 +671,9 @@ def _encode_group_with_feedback(
             (1 << bits) - 1,
         )
         max_code = (1 << bits) - 1
-        codes = torch.round(
-            block_quantized / scale.unsqueeze(1) + zero.unsqueeze(1)
-        ).clamp_(0, max_code).to(torch.int64)
+        codes = (
+            torch.round(block_quantized / scale.unsqueeze(1) + zero.unsqueeze(1)).clamp_(0, max_code).to(torch.int64)
+        )
         quantized_weight[:, start:stop] = block_quantized
         if stop < work.shape[1]:
             trailing = work[:, stop:]
@@ -656,21 +691,19 @@ def _encode_group_with_feedback(
     group_errors = torch.empty((rows, length), dtype=work.dtype, device=work.device)
     for offset in range(length):
         column = start + offset
-        code, decoded = _encode_column(work[:, column], bits, scale, zero)
+        column_values = work[:, column]
+        code, decoded = _encode_column(column_values, bits, scale, zero)
         group_codes[:, offset] = code
-        quantized_weight[:, column] = decoded
         diagonal = factor[column, column]
         if diagonal <= 0 or not torch.isfinite(diagonal):
-            raise ValueError(
-                "SliM-LLM inverse-Hessian diagonal is not positive and finite."
-            )
-        error = (work[:, column] - decoded) / diagonal
+            raise ValueError("SliM-LLM inverse-Hessian diagonal is not positive and finite.")
+        error = (column_values - decoded) / diagonal
+        # ``quantized_weight`` may alias ``work``; write the decoded column
+        # only after reading the original column for the feedback error.
+        quantized_weight[:, column] = decoded
         group_errors[:, offset] = error
         if column + 1 < stop:
-            work[:, column + 1 : stop] -= (
-                error.unsqueeze(1)
-                * factor[column, column + 1 : stop].unsqueeze(0)
-            )
+            work[:, column + 1 : stop] -= error.unsqueeze(1) * factor[column, column + 1 : stop].unsqueeze(0)
     if stop < work.shape[1]:
         trailing = work[:, stop:]
         torch.addmm(
@@ -698,9 +731,7 @@ class SlimLLM(GPTQ):
             return
         rows_per_batch = self.qcfg.sba_tokens // self._slim_batch_capacity
         flat = inp.detach().reshape(-1, inp.shape[-1])
-        selected = _subsample_rows(flat, rows_per_batch).to(
-            device="cpu", dtype=torch.float32, copy=True
-        )
+        selected = _subsample_rows(flat, rows_per_batch).to(device="cpu", dtype=torch.float32, copy=True)
         with self.lock:
             if batch_index is None:
                 batch_index = self._slim_next_batch
@@ -739,12 +770,18 @@ class SlimLLM(GPTQ):
         conv1d = is_transformers_conv1d(self.module)
         if conv1d:
             weight = weight.t()
-        weight = weight.to(torch.float32)
         device = weight.device
         hessian = self.finalize_hessian(target_device=device)
         activation = self.slim_activation()
+        target = None
         if activation is not None:
             activation = activation.to(device=device, dtype=torch.float32)
+            with torch.autocast(device_type=device.type, enabled=False):
+                # Compute the dense target before the solver allocates its own
+                # FP32 working plane; the temporary conversion is released here.
+                source = weight.to(torch.float32)
+                target = activation @ source.t()
+                del source
         result = fit_slim_llm_weight(
             weight,
             hessian=hessian,
@@ -763,7 +800,6 @@ class SlimLLM(GPTQ):
         )
         if activation is not None:
             with torch.autocast(device_type=device.type, enabled=False):
-                target = activation @ weight.t()
                 fitted = activation @ result.quantized_weight.t()
                 avg_loss = float(((target - fitted) ** 2).mean().item())
         else:

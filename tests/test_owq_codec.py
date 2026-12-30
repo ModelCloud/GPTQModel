@@ -74,6 +74,25 @@ def test_zero_nibbles_and_validation():
         pack_zeros(torch.tensor([8], dtype=torch.int64), 3)
 
 
+@pytest.mark.parametrize(
+    ("packed_zeros", "scale", "error"),
+    [(0x08, 1.0, "zero point"), (0x10, 1.0, "tail nibble"), (0, 0.0, "positive"), (0, float("nan"), "finite")],
+)
+def test_row_decode_checks_zero_points_and_scales_by_default(packed_zeros, scale, error):
+    codes = torch.tensor([[3]], dtype=torch.uint8)
+    qweight = pack_codes(codes, 3)
+    row = {"start": 0, "stop": 1, "in_features": 1, "out_features": 1, "bits": 3}
+    valid = decode_owq_rows(qweight, torch.ones(1), torch.zeros(1, dtype=torch.uint8), **row)
+    assert valid.item() == 3.0
+    with pytest.raises(ValueError, match=error):
+        decode_owq_rows(
+            qweight,
+            torch.tensor([scale]),
+            torch.tensor([packed_zeros], dtype=torch.uint8),
+            **row,
+        )
+
+
 def test_quantize_round_to_even_and_reconstruct():
     weights = torch.tensor([[0.5, 1.5, -0.5, 7.0]], dtype=torch.float64)
     scales = torch.tensor([1.0], dtype=torch.float32)

@@ -67,20 +67,49 @@ class LiveBytes(TorchDispatchMode):
         self._live = {}
         self.peak = 0
 
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        output = func(*args, **(kwargs or {}))
-        for tensor in _iter_tensors(output):
-            if tensor._base is None and tensor.numel() > 0 and id(tensor) not in self._live:
-                self._live[id(tensor)] = (
-                    weakref.ref(tensor),
-                    tensor.untyped_storage().nbytes(),
-                )
-        for key, (ref, _) in list(self._live.items()):
+    def _drop_dead(self):
+        for key, ref in list(self._live.items()):
             if ref() is None:
                 del self._live[key]
-        live = sum(size for _, size in self._live.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        self._drop_dead()
+        for tensor in _iter_tensors(output):
+            if tensor._base is None and tensor.numel() > 0 and id(tensor) not in self._live:
+                self._live[id(tensor)] = weakref.ref(tensor)
+        self._drop_dead()
+        storages = {}
+        for ref in self._live.values():
+            tensor = ref()
+            if tensor is None:
+                continue
+            storage = tensor.untyped_storage()
+            storages[(tensor.device, storage.data_ptr())] = storage.nbytes()
+        live = sum(storages.values())
         self.peak = max(self.peak, live)
         return output
+
+
+def test_live_bytes_counts_shared_storage_once():
+    """Detached aliases must not be charged as separate allocations."""
+
+    probe = LiveBytes()
+    with probe:
+        base = torch.empty(1024, dtype=torch.float32)
+        alias_one = base.detach()
+        alias_two = base.detach()
+        clone = base.clone()
+
+    nbytes = base.untyped_storage().nbytes()
+    base_ptr = base.untyped_storage().data_ptr()
+    assert alias_one.untyped_storage().data_ptr() == base_ptr
+    assert alias_two.untyped_storage().data_ptr() == base_ptr
+    assert clone.untyped_storage().data_ptr() != base_ptr
+    assert probe.peak == 2 * nbytes, (
+        f"LiveBytes counted {probe.peak} bytes for one shared storage plus a clone; "
+        f"expected {2 * nbytes}"
+    )
 
 
 def test_fit_squeezellm_bounds_full_size_planes():

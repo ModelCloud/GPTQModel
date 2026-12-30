@@ -82,6 +82,9 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
     MODEL_DTYPE_BUFFERS = ()
 
     DECODE_TILE_VALUES = 1 << 20
+    TRANSFORM_TILE_VALUES = 1 << 23
+    MIN_INVERSE_TILE_VALUES = 1 << 23
+    INVERSE_TILE_VALUES = 1 << 25
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -457,11 +460,15 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
         dtype = torch.float32 if dtype is None else dtype
         self._validate_loaded_state()
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
-        chunks = []
+        decoded = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=dtype,
+            device=self.aq_codes.device,
+        )
         for start in range(0, self.out_features, rows_per_tile):
             stop = min(start + rows_per_tile, self.out_features)
-            chunks.append(self._decoded_rows(start, stop, dtype=dtype))
-        return torch.cat(chunks, dim=0) if len(chunks) > 1 else chunks[0]
+            decoded[start:stop] = self._decoded_rows(start, stop, dtype=dtype)
+        return decoded
 
     def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         """Return the model-frame weight ``B @ A^-T`` used by ``forward``."""
@@ -486,27 +493,50 @@ class AffineQuantLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features)
+        device = x.device
         with fp32_epilogue_context(x.device.type):
-            work = flat.to(torch.float32)
-            inverse = self.aq_inverse.to(torch.float32)
             shift = self.aq_shift.to(torch.float32)
-            transformed = (work - shift) @ inverse
-            del work
+            transformed = torch.empty(
+                (rows, self.in_features),
+                dtype=torch.float32,
+                device=device,
+            )
+            row_chunk = max(1, self.TRANSFORM_TILE_VALUES // max(1, self.in_features))
+            inverse_budget = min(
+                self.INVERSE_TILE_VALUES,
+                max(self.MIN_INVERSE_TILE_VALUES, (self.in_features * self.in_features) // 8),
+            )
+            inverse_columns = max(1, inverse_budget // max(1, self.in_features))
+            for column_start in range(0, self.in_features, inverse_columns):
+                column_stop = min(column_start + inverse_columns, self.in_features)
+                inverse_tile = self.aq_inverse[:, column_start:column_stop].to(torch.float32)
+                for row_start in range(0, rows, row_chunk):
+                    row_stop = min(row_start + row_chunk, rows)
+                    work = flat[row_start:row_stop].to(torch.float32)
+                    if flat.dtype == torch.float32:
+                        work = work - shift
+                    else:
+                        work.sub_(shift)
+                    transformed[row_start:row_stop, column_start:column_stop] = work @ inverse_tile
+                    del work
+                del inverse_tile
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
             bias = self.bias if getattr(self, "bias", None) is not None else getattr(self, "aq_bias", None)
-            chunks = []
+            out = torch.empty(
+                (rows, self.out_features),
+                dtype=dtype,
+                device=device,
+            )
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
                 weight = self._decoded_rows(start, stop, dtype=torch.float32)
                 y = torch.nn.functional.linear(transformed, weight)
                 if bias is not None:
-                    y = y + bias[start:stop].to(torch.float32)
-                chunks.append(y)
-                del weight
+                    y.add_(bias[start:stop].to(torch.float32))
+                out[:, start:stop] = y
+                del weight, y
             del transformed
-            out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=-1)
-            del chunks
-        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:
         return (

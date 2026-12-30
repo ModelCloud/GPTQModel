@@ -148,13 +148,21 @@ so no dense decoded weight persists across calls. Autograd forward recomputes
 tiles per output chunk instead of saving a dense weight. The first eager
 forward fixes the activation dtype.
 
+Decode unpacks codes as uint8 by gathering two adjacent packed bytes per
+column, then applies the group scale and zero in place over a
+`[rows, groups, group_size]` view instead of expanding both to full width.
+The solver bounds its column variance and bit packing, writes the replay weight
+directly in the source dtype, and keeps code buffers in uint8. See
+[SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
+for the before/after flows and measurements.
+
 | Kernel contract | `SpQRLinear` |
 | --- | --- |
 | Dispatch | `METHOD.SPQR` and `FORMAT.SPQR` select `BACKEND.SPQR_TORCH` through `AUTO` or explicit selection. CPU, CUDA and ROCm use the same portable Torch path. |
 | Shapes | Input and output widths are arbitrary. Partial 16-column input groups and 16-row output groups are supported, and empty batches bypass decoding. |
 | Layout | Packed 3-bit first-level codes, interleaved 3-bit second-level `S`/`Z` pairs, FP16 second-level parameters, and a CSR FP16 outlier table. Pack and load validate every tensor. |
 | Numerics | FP32 decode, reduction, and single bias addition for FP16, BF16 and FP32 activations. The output uses the input dtype. |
-| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row. The module retains only the packed payload, sparse CSR, and bias. |
+| Resources | Decoded tiles target at most 1,048,576 FP32 values, with at least one output row; uint8 code buffers and grouped in-place decode keep transient scratch bounded (11.4 MiB on a 512 x 2048 tile). The module retains only the packed payload, sparse CSR, and bias. |
 | Runtime | Eager Torch operations on the current stream. Graph capture, compiled generation, and training the quantized weights are unsupported. |
 
 ## Configuration

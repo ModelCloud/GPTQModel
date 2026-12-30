@@ -1,0 +1,130 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.visual_bert import VisualBertQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.visual_bert.configuration import VisualBertConfig
+from gptqmodel.models.ports.visual_bert.modeling import (
+    VisualBertForMultipleChoice,
+    VisualBertForQuestionAnswering,
+    VisualBertForVisualReasoning,
+)
+from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+
+TARGETS = {"attention.self.q", "attention.self.k", "attention.self.v", "attention.output.out",
+           "intermediate.up", "output.down"}
+
+
+def test_visual_bert_release():
+    config = VisualBertConfig.load(Path(__file__).parents[1] / "fixtures/ports/visual_bert")
+    with torch.device("meta"):
+        model = VisualBertForQuestionAnswering(config)
+    assert model.cls.out_features == 3129
+    assert len(model.visual_bert.encoder.layer) == 12
+    plan = ModulePlan.from_tree(VisualBertQModel.module_tree)
+    for layer in model.visual_bert.encoder.layer:
+        owners = {k.rpartition(".")[0] for k in layer.state_dict()}
+        assert {k for k in owners if plan.find(k).quantize} == TARGETS
+        assert owners - TARGETS == {"attention.output.LayerNorm", "output.LayerNorm"}
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+@pytest.mark.parametrize("head", [VisualBertForQuestionAnswering, VisualBertForVisualReasoning, VisualBertForMultipleChoice])
+def test_visual_bert_reload(tmp_path, recipe, head):
+    labels = 2 if head is VisualBertForVisualReasoning else 7
+    config = VisualBertConfig(vocab_size=64, hidden_size=64, intermediate_size=128, num_attention_heads=4,
+                              num_hidden_layers=2, visual_embedding_dim=32, num_labels=labels)
+    native = head(config).eval()
+    state = native.state_dict()
+    state["visual_bert.encoder.layer.0.attention.self.query.weight"] = state.pop(
+        "visual_bert.encoder.layer.0.attention.self.q.weight"
+    )
+    native.save(tmp_path, state_dict=state)
+    options = {"dtypes": DtypeConfig(compute=torch.bfloat16), "attn": EagerAttn(), "backend": BACKEND.TORCH,
+               "hub": HubConfig(offline=True)}
+    quant = recipe(bits=4, group_size=32, device="cpu", fallback=None, offload_to_disk=recipe is GPTQConfig)
+    loaded = GPTQModel.load(tmp_path, quant=quant, **options)
+    rows = [{"input_ids": torch.tensor([[2, i, 4, 5, 0]]), "attention_mask": torch.tensor([[1, 1, 1, 1, 0]]),
+             "visual_embeds": torch.randn(1, 4, 32), "visual_attention_mask": torch.tensor([[1, 1, 1, 0]])}
+            for i in range(8, 12)]
+    if head is VisualBertForMultipleChoice:
+        rows = [{k: torch.stack([row[k], other[k]], dim=1) for k in row}
+                for row, other in zip(rows, reversed(rows))]
+    with torch.inference_mode():
+        row = rows[0]
+        logits = native(**row).logits
+        short = native(input_ids=row["input_ids"][..., :-1], visual_embeds=row["visual_embeds"][..., :-1, :])
+        torch.testing.assert_close(logits, short.logits, atol=1e-5, rtol=1e-5)
+    loaded.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    dst = tmp_path / "packed"
+    loaded.save(dst)
+    packed = GPTQModel.load(dst, device="cpu", **options)
+    assert {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)} == {
+        f"visual_bert.encoder.layer.{i}.{path}" for i in range(2) for path in TARGETS
+    }
+    with torch.inference_mode():
+        result = packed.model(**row).logits
+        assert isinstance(packed.model, head)
+        assert result.shape == (1, 2 if head is VisualBertForMultipleChoice else labels)
+        assert result.isfinite().all()
+        torch.testing.assert_close(result, loaded.model(**row).logits, rtol=0, atol=0)
+        torch.testing.assert_close(packed.model.cls.weight, native.cls.weight.bfloat16())
+
+
+@pytest.mark.parametrize("mask", [[1, 0, 0], [0, 1, 1]])
+def test_question_index_never_wraps_into_region_states(mask):
+    config = VisualBertConfig(vocab_size=16, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+                              num_hidden_layers=1, visual_embedding_dim=8, num_labels=2)
+    model = VisualBertForQuestionAnswering(config).eval()
+    with pytest.raises(ValueError, match="right padding"):
+        model(input_ids=torch.ones(1, 3, dtype=torch.long), attention_mask=torch.tensor([mask]),
+              visual_embeds=torch.ones(1, 2, 8))
+
+
+def test_visual_reasoning_classifies_pooled_first_token():
+    config = VisualBertConfig(vocab_size=16, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+                              num_hidden_layers=1, visual_embedding_dim=8, num_labels=2)
+    model = VisualBertForVisualReasoning(config).eval()
+    inputs = {"input_ids": torch.tensor([[2, 3, 4], [5, 6, 7]]), "visual_embeds": torch.randn(2, 4, 8)}
+    encoded = []
+    model.visual_bert.encoder.register_forward_hook(
+        lambda _model, _inputs, output: encoded.append(output.last_hidden_state)
+    )
+    with torch.inference_mode():
+        logits = model(**inputs).logits
+        expected = model.cls(model.visual_bert.pooler.dense(encoded[0][:, 0]).tanh())
+        torch.testing.assert_close(logits, expected)
+
+
+def test_visual_bert_vcr_scores_choices_independently():
+    config = VisualBertConfig(vocab_size=16, hidden_size=32, intermediate_size=64, num_attention_heads=4,
+                              num_hidden_layers=1, visual_embedding_dim=8)
+    model = VisualBertForMultipleChoice(config).eval()
+    assert model.cls.out_features == 1
+    inputs = {
+        "input_ids": torch.randint(0, 16, (2, 3, 5)),
+        "attention_mask": torch.tensor([1, 1, 1, 1, 0]).expand(2, 3, 5),
+        "visual_embeds": torch.randn(2, 1, 4, 8).expand(2, 3, 4, 8),
+        "visual_token_type_ids": torch.randint(0, 2, (2, 3, 4)),
+        "visual_attention_mask": torch.tensor([1, 1, 1, 0]).expand(2, 3, 4),
+    }
+    with torch.inference_mode():
+        expected = torch.cat([
+            VisualBertForVisualReasoning.forward(model, **{k: v[:, i] for k, v in inputs.items()}).logits
+            for i in range(3)
+        ], dim=1)
+        torch.testing.assert_close(model(**inputs).logits, expected)
+
+    with pytest.raises(ValueError, match="matching"):
+        model(**dict(inputs, visual_embeds=inputs["visual_embeds"].reshape(3, 2, 4, 8)))
+    with pytest.raises(ValueError, match="per-choice"):
+        model(**dict(inputs, attention_mask=inputs["attention_mask"].reshape(3, 2, 5)))
+    with pytest.raises(ValueError, match="nonempty"):
+        model(**{k: v[:, :0] for k, v in inputs.items()})

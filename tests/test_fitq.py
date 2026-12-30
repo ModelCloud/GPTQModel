@@ -13,7 +13,14 @@ from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FIT
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
-from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
+from gptqmodel.quantization.fitq import (
+    FITQ,
+    FITQQuantResult,
+    fitq_rotation_blocks,
+    fitq_signs,
+    hessian_error,
+    refit_row_scales,
+)
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 
 
@@ -1048,3 +1055,58 @@ def test_fitq_pack_accepts_exact_bias(bias_dtype):
 
     assert module.bias.dtype == torch.float32
     assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))
+
+
+def _rotated_fitq_result(name, rows, columns, seed=0):
+    code = codec.get_code(name)
+    generator = torch.Generator().manual_seed(seed)
+    rot_in, rot_out = fitq_rotation_blocks(rows, columns)
+    return FITQQuantResult(
+        code=name,
+        unit=code.default_unit,
+        streams=torch.randint(
+            -(2**31),
+            2**31 - 1,
+            ((rows // 16) * (columns // 16), code.W),
+            generator=generator,
+            dtype=torch.int64,
+        ).to(torch.int32),
+        s_row=(torch.rand(rows, generator=generator) * 0.04 + 0.01).to(torch.float16),
+        sign_in=codec.pack_signs(fitq_signs(columns, seed, "in")),
+        sign_out=codec.pack_signs(fitq_signs(rows, seed, "out")),
+        rot_in=rot_in,
+        rot_out=rot_out,
+    )
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_fitq_forward_keeps_extreme_finite_activation_finite(device, dtype):
+    rows = columns = 64
+    result = _rotated_fitq_result("t3", rows, columns)
+    module = FITQLinear(bits=3, in_features=columns, out_features=rows, bias=False)
+    module.pack(torch.nn.Linear(columns, rows, bias=False), fitq_result=result)
+    module = module.to(device)
+    signs = module.signs("in").float().to(device)
+    # Both the input and the rotated pre-output peak exceed the unnormalized
+    # butterfly range while the final inverse-rotated activation stays finite.
+    x = (signs.unsqueeze(0).expand(8, -1).clone() * 2.0**123).to(dtype=dtype)
+
+    weight = module.dequantize_weight().to(device=device, dtype=torch.float64)
+    expected = x.double() @ weight.t()
+    assert torch.isfinite(expected).all()
+
+    with torch.inference_mode():
+        actual = module(x)
+    assert actual.dtype == dtype
+    assert torch.isfinite(actual).all()
+    rel = ((actual.double() - expected).norm() / expected.norm()).item()
+    assert rel < (1e-4 if dtype == torch.float32 else 2e-2), rel

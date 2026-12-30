@@ -59,11 +59,17 @@ widths are 4 and 8 bits. Supported activation widths are 4 and 16 bits; 16
 means weight-only inference.
 
 For each token, the 4-bit activation path computes `m = min(x_low)` and
-`r = max(max(x_low) - m, 15e-6)` in FP64. The signed code is
-`round(15 * (x_low - m) / r) - 8`, with rounding to nearest-even and clamping
-to the signed 4-bit range. The FP32 accumulation uses `d = r / 15`. Its
-offset correction is `(m + 8 d) * quik_rows_sum`, where `quik_rows_sum` is
-the static sum of decoded low-bit weights for each output row.
+`r = max(max(x_low) - m, 15e-6)` in FP64. The unsigned grid code is
+`q = clamp(round(15 * (x_low - m) / r), 0, 15)`, with rounding to nearest-even.
+The grid spacing is `d = r / 15`. The A4 path selects the integer grid origin
+`z = clamp(round(-15 m / r), 0, 15)`, which places `o = m + z d` as close to
+zero as the grid allows within the token's range, and the centered codes are
+`e = q - z`. The origin is computed as `(15 m + z r) / 15` in FP64
+before conversion to FP32. The low-bit contribution is then
+`o * quik_rows_sum + (e @ codes.T) * (d * scale)`, where `quik_rows_sum` is
+the static sum of decoded low-bit weights for each output row. Combining the
+centered integer dot before scaling keeps the large offset term from
+cancelling against a fixed `8 d` correction in FP32.
 
 This Torch implementation uses max-absolute weight scales, while the QUIK
 paper describes a weight-clipping search. It supports both A4 and weight-only
@@ -76,7 +82,7 @@ to the paper's implementation. [QUIK paper](https://arxiv.org/html/2310.09259v2#
 | Selection | AUTO for the QUIK method and format, or explicit `BACKEND.QUIK_TORCH` |
 | Inputs | FP16, BF16 or FP32 on CPU, CUDA and ROCm, for decode and prefill. W4 or W8, with A4 or A16. Projection widths need no alignment. |
 | Reduction | FP32 dot product and canonical bias, rounded to the activation dtype on output. |
-| Scratch | Decoded weight or code tiles are released each forward. The A16 and A4 tile budgets are 2²⁰ and 2²² values respectively, with a minimum of one output row. |
+| Scratch | Codec, quantization and forward scratch use bounded row chunks, and decoded weight or code tiles are released each forward. A16 input casts are capped at 2²⁵ values, A4 row chunks at 2²³ values and A4 activation sub-chunks at 2²² values; output-column tile budgets are 2²⁰ and 2²² values with a minimum of one output row. See [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch). |
 | Execution | Eager Torch using the current stream. Graph capture is unsupported. |
 
 ## Checkpoint layout

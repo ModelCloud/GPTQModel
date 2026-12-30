@@ -878,6 +878,16 @@
       }
     }
   },
+  "sam_hq": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/sam_hq/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "sam2_video": {
     "default": {
       "spec": {"fixture": "fixtures/ports/sam2_video/config.json"},
@@ -978,6 +988,16 @@
       }
     }
   },
+  "clap": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/clap/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "beit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/beit/config.json"},
@@ -1058,6 +1078,16 @@
       }
     }
   },
+  "xclip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/xclip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "siglip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/siglip/config.json"},
@@ -1068,11 +1098,91 @@
       }
     }
   },
+  "flava": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/flava/config.json"},
+      "layers": {
+        "image_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "altclip": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/altclip/config.json"},
+      "layers": {
+        "vision_model.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "chinese_clip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/chinese_clip/config.json"},
       "layers": {
         "vision_model.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "bridgetower": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/bridgetower/config.json"},
+      "layers": {
+        "vision_model.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "lxmert": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/lxmert/config.json"},
+      "layers": {
+        "lxmert.encoder.layer": [
+        {"layers": "0-8", "groups": []}
+        ]
+      }
+    }
+  },
+  "layoutlm": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/layoutlm/config.json"},
+      "layers": {
+        "layoutlm.encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "layoutlmv3": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/layoutlmv3/config.json"},
+      "layers": {
+        "layoutlmv3.encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "visual_bert": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/visual_bert/config.json"},
+      "layers": {
+        "visual_bert.encoder.layer": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vilt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vilt/config.json"},
+      "layers": {
+        "vilt.encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }
@@ -1111,6 +1221,16 @@
   "vit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vit/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vit-hybrid": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vit_hybrid/config.json"},
       "layers": {
         "vit.encoder.layers": [
         {"layers": "0-11", "groups": []}

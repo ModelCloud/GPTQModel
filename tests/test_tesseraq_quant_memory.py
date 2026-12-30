@@ -32,6 +32,7 @@ from gptqmodel.quantization.tesseraq import (
     select_hardening,
     soft_dequant,
 )
+from tests.memory_measurement import measure_peak_memory
 
 
 MIB = 1024 * 1024
@@ -638,7 +639,19 @@ def test_processor_peak_is_bounded(device, size, budget):
         )
         return processor._layer_results["layers.0.proj"]
 
-    # Warm the allocator/cuBLAS workspace before measuring steady-state scratch.
-    run()
-    peak = _measure_peak(device, run, ignore=[])
-    assert peak < budget, f"{device} processor {size} peak {peak:.2f} MiB >= {budget:.1f}"
+    if device == "cuda":
+        report = measure_peak_memory(
+            run,
+            baseline_matmul_shapes=[((4, size), (size, size), torch.float32)],
+            device=device,
+        )
+        if size == 1024:
+            allowance = 28 * MIB if torch.version.hip is not None else 44 * MIB
+        else:
+            allowance = 124 * MIB if torch.version.hip is not None else 196 * MIB
+        report.assert_within(allowance, label=f"TesseraQ processor {size}")
+    else:
+        # Warm the allocator before measuring steady-state scratch.
+        run()
+        peak = _measure_peak(device, run, ignore=[])
+        assert peak < budget, f"{device} processor {size} peak {peak:.2f} MiB >= {budget:.1f}"

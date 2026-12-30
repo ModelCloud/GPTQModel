@@ -20,7 +20,6 @@ from . import AWQuantLinear, detach_cpu_operand
 from ._adapter_output import finish_adapter
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
-from ._cpu_int4pack_layout import dense_decode_rows_per_tile
 from ._fused_train_state import (
     capture_fused_train_state,
     empty_fused_linear_output,
@@ -32,7 +31,12 @@ from ._fused_train_state import (
 )
 from ._numerics import cpu_matmul_preserve_dtype, matmul_fp32_reduce
 from .torch_aten_kernel import TorchAtenLinear
-from .torch_cpu_avx512 import _avx512_launch_bias, _fake_gemm_int4_qzero_group_scaled, unpack_hf_int4
+from .torch_cpu_avx512 import (
+    _avx512_launch_bias,
+    _avx512_unpack_rows_per_tile,
+    _fake_gemm_int4_qzero_group_scaled,
+    unpack_hf_int4,
+)
 
 
 log = setup_logger()
@@ -304,15 +308,19 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 f"{self.__class__.__name__}.dequantize_weight only supports num_itr=1"
             )
 
-        codes = unpack_hf_int4(
-            self.qweight,
-            out_features=self.out_features,
-            in_features=self.in_features,
-        )
         in_features = self.in_features
         out_features = self.out_features
         group_size = max(int(self.group_size), 1)
         out_dtype = self._dequant_scales_dtype if dtype is None else dtype
+        tiled_unpack = in_features % 2 == 0
+        codes = None
+        if not tiled_unpack:
+            codes = unpack_hf_int4(
+                self.qweight,
+                out_features=out_features,
+                in_features=in_features,
+            )
+        device = self.qweight.device
         num_groups = self.qzeros.shape[0]
         if (
             self.scales.shape[0] != num_groups
@@ -327,30 +335,57 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                 f"groups={num_groups}"
             )
         weight = torch.empty(
-            (in_features, out_features), dtype=out_dtype, device=codes.device
+            (in_features, out_features), dtype=out_dtype, device=device
         )
-        rows_per_tile = dense_decode_rows_per_tile(out_features, torch.float32)
         track_grad = torch.is_grad_enabled() and any(
             isinstance(tensor, torch.Tensor) and tensor.requires_grad
             for tensor in (self.scales, self.qzeros)
         )
         # Decode one bounded row tile at a time, broadcasting the group's zero
         # row and scale row instead of expanding both to full-weight planes.
-        for group in range(num_groups):
-            group_start = group * group_size
-            if group_start >= in_features:
-                break
-            group_stop = min(group_start + group_size, in_features)
-            zero_row = self.qzeros[group].float()
-            scale_row = self.scales[group].float()
-            for tile_start in range(group_start, group_stop, rows_per_tile):
-                tile_stop = min(tile_start + rows_per_tile, group_stop)
+        unpack_rows = (
+            _avx512_unpack_rows_per_tile(out_features) if tiled_unpack else 0
+        )
+        chunks = (
+            range(0, in_features, unpack_rows) if tiled_unpack else (0,)
+        )
+        for chunk_start in chunks:
+            chunk_stop = (
+                min(chunk_start + unpack_rows, in_features)
+                if tiled_unpack
+                else in_features
+            )
+            if tiled_unpack:
+                chunk_codes = unpack_hf_int4(
+                    self.qweight,
+                    out_features=out_features,
+                    in_features=in_features,
+                    row_start=chunk_start,
+                    row_stop=chunk_stop,
+                )
+            else:
+                chunk_codes = codes
+            for group in range(chunk_start // group_size, num_groups):
+                group_start = group * group_size
+                if group_start >= chunk_stop:
+                    break
+                group_stop = min(group_start + group_size, in_features)
+                tile_start = max(group_start, chunk_start)
+                tile_stop = min(group_stop, chunk_stop)
+                if tile_start >= tile_stop:
+                    continue
+                zero_row = self.qzeros[group].float()
+                scale_row = self.scales[group].float()
                 tile = torch.empty(
                     (tile_stop - tile_start, out_features),
                     dtype=torch.float32,
-                    device=codes.device,
+                    device=device,
                 )
-                tile.copy_(codes[:, tile_start:tile_stop].t())
+                tile.copy_(
+                    chunk_codes[
+                        :, tile_start - chunk_start : tile_stop - chunk_start
+                    ].t()
+                )
                 if track_grad:
                     tile = (tile - zero_row) * scale_row
                 else:
@@ -362,6 +397,8 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     weight[tile_start:tile_stop] = tile
                 else:
                     weight[tile_start:tile_stop].copy_(tile)
+            if tiled_unpack:
+                del chunk_codes
         return weight
 
     def _checkpoint_scale_dtype(self):

@@ -55,6 +55,8 @@ CALIBRATED_UNSUPPORTED = [
     ("exl3", EXL3Config),
     ("recast", C.ReCastConfig),
     ("affinequant", C.AffineQuantConfig),
+    ("flatquant", C.FlatQuantConfig),
+    ("duquant", C.DuQuantConfig),
     ("rptq", C.RPTQConfig),
     ("aaac", partial(C.AAACConfig, group_size=16, selection_group_size=16)),
 ]
@@ -339,6 +341,8 @@ SMOOTHER_MATRIX = {
     "ReCastConfig": (True, True),
     "AAACConfig": (True, True),
     "AffineQuantConfig": (True, True),
+    "FlatQuantConfig": (True, True),
+    "DuQuantConfig": (True, True),
 }
 
 

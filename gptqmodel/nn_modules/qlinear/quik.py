@@ -91,6 +91,10 @@ class QUIKLinear(WeightOnlyQuantLinear):
     # tile to int32 fields and FP32 operands.
     DECODE_TILE_VALUES = 1 << 20
     A4_DECODE_TILE_VALUES = 1 << 22
+    # Bound activation casts and per-token quantization to one row chunk.
+    A16_ROW_CHUNK_VALUES = 1 << 25
+    A4_ROW_CHUNK_VALUES = 1 << 23
+    A4_ACTIVATION_CHUNK_VALUES = 1 << 22
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -165,9 +169,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
         if not ok:
             return ok, err
         if bits not in QUIK_BITS:
-            return False, NotImplementedError(
-                f"{cls} only supports bits {QUIK_BITS}: actual bits = `{bits}`"
-            )
+            return False, NotImplementedError(f"{cls} only supports bits {QUIK_BITS}: actual bits = `{bits}`")
         if desc_act not in (False, None):
             return False, NotImplementedError(
                 f"{cls} only supports desc_act `[False]`: actual desc_act = `{desc_act}`"
@@ -236,18 +238,12 @@ class QUIKLinear(WeightOnlyQuantLinear):
         if err is not None:
             raise err
         kept_columns = resolve_quik_kept_columns(self.in_features, kept_columns, keep_ratio)
-        if (
-            isinstance(activation_bits, bool)
-            or activation_bits not in QUIK_ACTIVATION_BITS
-        ):
+        if isinstance(activation_bits, bool) or activation_bits not in QUIK_ACTIVATION_BITS:
             raise ValueError(
-                f"QUIKLinear: `activation_bits` must be one of {QUIK_ACTIVATION_BITS}, "
-                f"got {activation_bits!r}."
+                f"QUIKLinear: `activation_bits` must be one of {QUIK_ACTIVATION_BITS}, got {activation_bits!r}."
             )
         if layout_version != LAYOUT_ID:
-            raise ValueError(
-                f"QUIKLinear: `layout_version` must be {LAYOUT_ID!r}, got {layout_version!r}."
-            )
+            raise ValueError(f"QUIKLinear: `layout_version` must be {LAYOUT_ID!r}, got {layout_version!r}.")
         self.format = FORMAT(format) if not isinstance(format, FORMAT) else format
         self.requested_group_size = requested_group_size
         self.group_size = requested_group_size
@@ -317,9 +313,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
             )
             if bias:
                 bias_width = bias_dtype if bias_dtype in _STORAGE_DTYPES else torch.float16
-                self.register_buffer(
-                    "bias", torch.zeros(n, dtype=bias_width, device=device)
-                )
+                self.register_buffer("bias", torch.zeros(n, dtype=bias_width, device=device))
             else:
                 self.bias = None
 
@@ -332,39 +326,29 @@ class QUIKLinear(WeightOnlyQuantLinear):
 
         del kwargs
         if quik_result is None:
-            raise ValueError(
-                "QUIKLinear.pack requires a `quik_result` from the QUIK quantizer."
-            )
+            raise ValueError("QUIKLinear.pack requires a `quik_result` from the QUIK quantizer.")
         if int(quik_result.bits) != int(self.bits):
             raise ValueError(
-                f"QUIKLinear `{self.name}`: built for {self.bits}-bit codes but the "
-                f"result is {quik_result.bits}-bit."
+                f"QUIKLinear `{self.name}`: built for {self.bits}-bit codes but the result is {quik_result.bits}-bit."
             )
         if int(quik_result.in_features) != self.in_features:
             raise ValueError(
-                f"QUIKLinear `{self.name}`: in_features {self.in_features} != "
-                f"result {quik_result.in_features}."
+                f"QUIKLinear `{self.name}`: in_features {self.in_features} != result {quik_result.in_features}."
             )
         if int(quik_result.out_features) != self.out_features:
             raise ValueError(
-                f"QUIKLinear `{self.name}`: out_features {self.out_features} != "
-                f"result {quik_result.out_features}."
+                f"QUIKLinear `{self.name}`: out_features {self.out_features} != result {quik_result.out_features}."
             )
         has_buffers = hasattr(self, "quik_qweight")
         if int(quik_result.kept_columns) != self.kept_columns:
-            raise ValueError(
-                f"QUIK: kept_columns {self.kept_columns} != result "
-                f"{quik_result.kept_columns}."
-            )
+            raise ValueError(f"QUIK: kept_columns {self.kept_columns} != result {quik_result.kept_columns}.")
         if int(quik_result.activation_bits) != self.activation_bits:
-            raise ValueError(
-                "QUIKLinear: activation_bits does not match the result."
-            )
+            raise ValueError("QUIKLinear: activation_bits does not match the result.")
         if quik_result.layout_version != self.layout_version:
             raise ValueError(
-                    f"QUIKLinear `{self.name}`: layout_version {self.layout_version!r} != "
-                    f"result {quik_result.layout_version!r}."
-                )
+                f"QUIKLinear `{self.name}`: layout_version {self.layout_version!r} != "
+                f"result {quik_result.layout_version!r}."
+            )
         expected_shape = (self.out_features, self.in_features - self.kept_columns)
         if not isinstance(quik_result.codes, torch.Tensor) or quik_result.codes.shape != expected_shape:
             raise ValueError(f"QUIK codes must have shape {expected_shape}.")
@@ -382,21 +366,14 @@ class QUIKLinear(WeightOnlyQuantLinear):
             kept_columns=self.kept_columns,
         )
         if quik_result.scales.dtype not in _STORAGE_DTYPES:
-            raise ValueError(
-                    f"QUIKLinear `{self.name}`: unsupported storage dtype "
-                    f"{quik_result.scales.dtype}."
-                )
+            raise ValueError(f"QUIKLinear `{self.name}`: unsupported storage dtype {quik_result.scales.dtype}.")
         bias = None if linear is None else getattr(linear, "bias", None)
         stored_bias = None
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"QUIKLinear `{self.name}`: bias must have {self.out_features} entries."
-                )
+                raise ValueError(f"QUIKLinear `{self.name}`: bias must have {self.out_features} entries.")
             if bias.dtype not in _STORAGE_DTYPES:
-                raise ValueError(
-                    f"QUIKLinear `{self.name}`: bias dtype must be float16/bfloat16/float32."
-                )
+                raise ValueError(f"QUIKLinear `{self.name}`: bias dtype must be float16/bfloat16/float32.")
             stored_bias = bias.detach().clone()
             if not bool(torch.isfinite(stored_bias).all()):
                 raise ValueError(f"QUIKLinear `{self.out_features}`: bias must be finite.")
@@ -414,9 +391,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
                     f"{self.quik_scales.dtype} does not match result {storage_dtype}."
                 )
             if stored_bias is not None and self.bias is None:
-                raise ValueError(
-                    "QUIKLinear: received a bias but was built without one."
-                )
+                raise ValueError("QUIKLinear: received a bias but was built without one.")
         else:
             self._allocate_buffers(
                 bias=bias is not None,
@@ -469,7 +444,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
 
     # ------------------------------------------------------------------ decode
-    def dequantize_weight(self, dtype: Optional[torch.dtype]=None) -> torch.Tensor:
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         target = torch.float32 if dtype is None else dtype
         decoded = decode_quik_weight(
             self.quik_qweight,
@@ -507,8 +482,7 @@ class QUIKLinear(WeightOnlyQuantLinear):
         rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
-                f"{type(self).__name__}({self.name}) expected input width "
-                f"{self.in_features}, got {x.shape[-1]}."
+                f"{type(self).__name__}({self.name}) expected input width {self.in_features}, got {x.shape[-1]}."
             )
         if not self._packed_validated:
             self._validate_loaded_state()
@@ -516,28 +490,32 @@ class QUIKLinear(WeightOnlyQuantLinear):
         flat = x.reshape(rows, self.in_features)
         if self.activation_bits == 16:
             rows_per_tile = max(1, self.DECODE_TILE_VALUES // self.in_features)
-            flat32 = flat.to(torch.float32)
-
-            def tile_output(start: int, stop: int) -> torch.Tensor:
-                weight = self._decoded_rows(start, stop)
-                y = torch.nn.functional.linear(flat32, weight)
-                del weight
-                if self.bias is not None:
-                    y = y + self.bias[start:stop].to(torch.float32)
-                return y
-
-            if self.out_features <= rows_per_tile:
+            row_chunk = max(1, self.A16_ROW_CHUNK_VALUES // max(self.in_features, 1))
+            if rows <= row_chunk and self.out_features <= rows_per_tile:
                 with fp32_epilogue_context(x.device.type):
-                    out = tile_output(0, self.out_features)
-                return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
-
+                    weight = self._decoded_rows(0, self.out_features)
+                    block = flat.to(torch.float32)
+                    y = torch.nn.functional.linear(block, weight)
+                    del weight, block
+                    if self.bias is not None:
+                        y = y + self.bias.to(torch.float32)
+                return y.reshape(*x.shape[:-1], self.out_features).to(dtype)
             out = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
             with fp32_epilogue_context(x.device.type):
-                for start in range(0, self.out_features, rows_per_tile):
-                    stop = min(start + rows_per_tile, self.out_features)
-                    y = tile_output(start, stop)
-                    out[:, start:stop].copy_(y)
-                    del y
+                for row_start in range(0, rows, row_chunk):
+                    row_stop = min(row_start + row_chunk, rows)
+                    block = flat[row_start:row_stop]
+                    if dtype != torch.float32:
+                        block = block.to(torch.float32)
+                    for col_start in range(0, self.out_features, rows_per_tile):
+                        col_stop = min(col_start + rows_per_tile, self.out_features)
+                        weight = self._decoded_rows(col_start, col_stop)
+                        y = torch.nn.functional.linear(block, weight)
+                        if self.bias is not None:
+                            y = y + self.bias[col_start:col_stop].to(torch.float32)
+                        out[row_start:row_stop, col_start:col_stop].copy_(y)
+                        del y, weight
+                    del block
             return out.reshape(*x.shape[:-1], self.out_features)
 
         # Widen before subtraction, and derive codes from the unrounded range.
@@ -545,46 +523,100 @@ class QUIKLinear(WeightOnlyQuantLinear):
         perm = self.quik_perm.to(torch.long)
         low_columns = self.in_features - self.kept_columns
         rows_per_tile = max(1, self.A4_DECODE_TILE_VALUES // max(low_columns, self.kept_columns))
-        x_kept = flat.index_select(1, perm[low_columns:]).float()
-        u = m = d32 = None
-        if low_columns:
-            x_low = flat.index_select(1, perm[:low_columns]).double()
-            minimum, maximum = torch.aminmax(x_low, dim=1)
-            span = (maximum - minimum).clamp_min_(15e-6)
-            u = x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
-            u = u.round_().clamp_(0, 15).sub_(8).float()
-            m = minimum.float()
-            d32 = (span / 15).float()
-            del x_low
-
-        def tile_output_a4(start: int, stop: int) -> torch.Tensor:
-            y = torch.zeros((rows, stop - start), dtype=torch.float32, device=x.device)
-            if low_columns:
-                low_codes = unpack_validated_codes(
-                    self.quik_qweight[start:stop], low_columns, self.bits, torch.float32
-                )
-                dot = u @ low_codes.t()
-                y = dot * (
-                    d32.unsqueeze(1)
-                    * self.quik_scales[start:stop].to(torch.float32).unsqueeze(0)
-                )
-                y = y + (
-                    m + 8.0 * d32
-                ).unsqueeze(1) * self.quik_rows_sum[start:stop].to(torch.float32).unsqueeze(0)
-            if self.kept_columns:
-                kept_weight = self.quik_kept_weight[start:stop].to(torch.float32)
-                y = y + x_kept @ kept_weight.t()
-            if self.bias is not None:
-                y = y + self.bias[start:stop].to(torch.float32)
-            return y
-
+        row_chunk = max(
+            1,
+            self.A4_ROW_CHUNK_VALUES // max(low_columns, self.kept_columns, 1),
+        )
+        activation_chunk = max(1, self.A4_ACTIVATION_CHUNK_VALUES // max(low_columns, 1))
         out = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
         with fp32_epilogue_context(x.device.type):
-            for start in range(0, self.out_features, rows_per_tile):
-                stop = min(start + rows_per_tile, self.out_features)
-                y = tile_output_a4(start, stop)
-                out[:, start:stop].copy_(y)
-                del y
+            for row_start in range(0, rows, row_chunk):
+                row_stop = min(row_start + row_chunk, rows)
+                count = row_stop - row_start
+                e = origin = d32 = x_kept = None
+                if low_columns:
+                    e = torch.empty(
+                        (count, low_columns),
+                        dtype=torch.float32,
+                        device=x.device,
+                    )
+                    origin = torch.empty((count,), dtype=torch.float32, device=x.device)
+                    d32 = torch.empty(
+                        (count,),
+                        dtype=torch.float32,
+                        device=x.device,
+                    )
+                    for a_start in range(row_start, row_stop, activation_chunk):
+                        a_stop = min(a_start + activation_chunk, row_stop)
+                        offset_start = a_start - row_start
+                        offset_stop = a_stop - row_start
+                        x_low = flat[a_start:a_stop].index_select(1, perm[:low_columns]).double()
+                        minimum, maximum = torch.aminmax(x_low, dim=1)
+                        span = (maximum - minimum).clamp_min_(15e-6)
+                        x_low.sub_(minimum.unsqueeze(1)).mul_(15).div_(span.unsqueeze(1))
+                        x_low.round_().clamp_(0, 15)
+                        # Center on the grid point nearest zero. Keep the
+                        # numerator in FP64 until cancellation is complete,
+                        # even at the upper endpoint.
+                        scaled_min = minimum * 15
+                        shift = (scaled_min / span).round_().neg_().clamp_(0, 15)
+                        origin[offset_start:offset_stop] = torch.addcmul(scaled_min, shift, span).div_(15).float()
+                        e[offset_start:offset_stop] = x_low.sub_(shift.unsqueeze(1))
+                        d32[offset_start:offset_stop] = (span / 15).float()
+                        del x_low, minimum, maximum, span, scaled_min, shift
+                if self.kept_columns:
+                    x_kept = flat[row_start:row_stop].index_select(1, perm[low_columns:]).float()
+                for col_start in range(0, self.out_features, rows_per_tile):
+                    col_stop = min(col_start + rows_per_tile, self.out_features)
+                    tile_width = col_stop - col_start
+                    tmp = None
+                    if low_columns:
+                        low_codes = unpack_validated_codes(
+                            self.quik_qweight[col_start:col_stop],
+                            low_columns,
+                            self.bits,
+                            torch.float32,
+                        )
+                        scales32 = self.quik_scales[col_start:col_stop].to(torch.float32)
+                        rows_sum32 = self.quik_rows_sum[col_start:col_stop].to(torch.float32)
+                        y = torch.empty(
+                            (count, tile_width),
+                            dtype=torch.float32,
+                            device=x.device,
+                        )
+                        torch.matmul(e, low_codes.t(), out=y)
+                        tmp = torch.empty_like(y)
+                        torch.mul(
+                            d32.unsqueeze(1),
+                            scales32.unsqueeze(0),
+                            out=tmp,
+                        )
+                        y.mul_(tmp)
+                        torch.mul(
+                            origin.unsqueeze(1),
+                            rows_sum32.unsqueeze(0),
+                            out=tmp,
+                        )
+                        y.add_(tmp)
+                        del low_codes, scales32, rows_sum32
+                    else:
+                        y = torch.zeros(
+                            (count, tile_width),
+                            dtype=torch.float32,
+                            device=x.device,
+                        )
+                    if self.kept_columns:
+                        kept_weight = self.quik_kept_weight[col_start:col_stop].to(torch.float32)
+                        if tmp is None:
+                            tmp = torch.empty_like(y)
+                        torch.matmul(x_kept, kept_weight.t(), out=tmp)
+                        y.add_(tmp)
+                        del kept_weight
+                    if self.bias is not None:
+                        y.add_(self.bias[col_start:col_stop].to(torch.float32))
+                    out[row_start:row_stop, col_start:col_stop].copy_(y)
+                    del y, tmp
+                del e, origin, d32, x_kept
         return out.reshape(*x.shape[:-1], self.out_features)
 
     def extra_repr(self) -> str:

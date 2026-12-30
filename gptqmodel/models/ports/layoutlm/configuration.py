@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..native.roberta.configuration_roberta import RobertaConfig
+
+
+class LayoutLMConfig(RobertaConfig):
+    model_type = "layoutlm"
+
+    def __init__(self, max_2d_position_embeddings=1024, **kwargs):
+        if any(name != "LayoutLMModel" for name in kwargs.get("architectures") or ()):
+            raise ValueError("LayoutLM supports base document embeddings only")
+        kwargs.setdefault("vocab_size", 30522)
+        kwargs.setdefault("pad_token_id", 0)
+        super().__init__(**kwargs)
+        self.max_2d_position_embeddings = max_2d_position_embeddings
