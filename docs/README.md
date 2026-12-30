@@ -147,6 +147,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Inference and kernels
 
 - [3-bit zero-point packing width contract](3bit-zero-point-packing.md)
+- [AllSpark CUDA scratch](kernel-scratch-lifecycle.md#allspark-cuda-scratch)
 - [AllSpark W8A16 bias epilogue](allspark-bias-epilogue.md)
 - [Automatic NF12 source storage](auto-nf12-dtype-cast.md)
 - [Excluded-layer replay and AUTO_NF12 source storage](auto-nf12-excluded-layers.md)
