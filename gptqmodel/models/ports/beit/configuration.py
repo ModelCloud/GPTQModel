@@ -51,15 +51,19 @@ class BeitConfig(ViTConfig):
                 raise ValueError("BEiT segmentation requires a single auxiliary convolution")
         elif not features and self.architectures and self.classifier_architecture not in self.architectures:
             raise ValueError(f"{self.model_type} requires an image classification checkpoint")
+        if self.use_absolute_position_embeddings and (
+            self.model_type != "beit" or self.architectures != [self.classifier_architecture]
+        ):
+            raise ValueError("Absolute positions require a BEiT image classifier")
         if features:
             if self.use_mean_pooling or self.use_relative_position_bias or not self.use_shared_relative_position_bias:
                 raise ValueError(f"{self.model_type} features require shared relative position bias without mean pooling")
         elif not masked:
             if not self.use_mean_pooling:
                 raise ValueError(f"{self.model_type} requires mean pooling")
-            if not self.use_relative_position_bias or self.use_shared_relative_position_bias:
-                raise ValueError(f"{self.model_type} requires per-layer relative position bias")
-        if (self.use_mask_token and not masked) or self.use_absolute_position_embeddings:
-            raise ValueError(f"{self.model_type} requires no absolute positions or mask token")
+            if self.use_relative_position_bias == self.use_absolute_position_embeddings or self.use_shared_relative_position_bias:
+                raise ValueError(f"{self.model_type} requires either per-layer relative bias or absolute classifier positions")
+        if self.use_mask_token and not masked:
+            raise ValueError(f"{self.model_type} requires no mask token")
         if self.layer_scale_init_value <= 0 or not self.qkv_bias:
             raise ValueError(f"{self.model_type} requires residual scales and query/value biases")

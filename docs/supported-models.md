@@ -195,7 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [I-JEPA ViT-H/14](#i-jepa-vit-h14) | `ijepa` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [V-JEPA 2 ViT-L/16](#v-jepa-2-video-features) | `vjepa2` |
-| [BEiT Base](#beit-base), [masked BEiT](#masked-beit) | `beit` |
+| [BEiT Base](#beit-base), [masked BEiT](#masked-beit), [DiT RVL-CDIP](#dit-rvl-cdip) | `beit` |
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny), [Hiera Tiny MAE](#hiera-tiny-mae) | `hiera` |
@@ -1396,6 +1396,18 @@ screenshot, the final-two-block recipe preserved 166 of 196 FP32 masked
 patch winners with GPTQ and 167 with AWQ. Quantizing all blocks at group
 size 32 preserved 107 and 113 respectively. These are small CPU probes
 with two calibration photos and their horizontal flips.
+
+### DiT RVL-CDIP
+
+[Microsoft DiT Base RVL-CDIP](https://huggingface.co/microsoft/dit-base-finetuned-rvlcdip/tree/87fb1d94bf7aad1469a1aabe19a4666da28c4947)
+classifies a page into 16 document types using the BEiT architecture.
+Load it with `model = GPTQModel.load("microsoft/dit-base-finetuned-rvlcdip", device="cpu", convert_bin=True)`.
+DataShoal converts the legacy checkpoint once. Pass an RGB PIL page through
+`inputs = model.processor(page.convert("RGB"), return_tensors="pt")` and read
+`model(**inputs).logits.argmax(-1)`. The processor resizes the entire page
+to 224 × 224 pixels. The encoder adds learned absolute positions to the
+class token and 196 patches. GPTQ and AWQ pack the 72 encoder projections
+and keep the position table, patch stem, normalization and classifier dense.
 
 ### BEiT Base ADE20K
 

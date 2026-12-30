@@ -98,6 +98,34 @@ def test_beit_released_projection_plan(config_cls, model_cls, definition, fixtur
         config_cls(architectures=["Data2VecVisionForSemanticSegmentation"])
 
 
+_DIT = {
+    "architectures": ["BeitForImageClassification"],
+    "use_absolute_position_embeddings": True,
+    "use_relative_position_bias": False,
+}
+
+
+def test_dit_position_table():
+    model = BeitForImageClassification(BeitConfig(**_TINY, **_DIT))
+    assert model.beit.embedder.position_embedding.shape == (1, 17, 32)
+    assert not any("relative_position" in name for name in model.state_dict())
+    for field in ("use_relative_position_bias", "use_shared_relative_position_bias", "use_mask_token"):
+        with pytest.raises(ValueError):
+            BeitConfig(**_TINY, **{**_DIT, field: True})
+
+
+@torch.inference_mode()
+def test_dit_position_reference():
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = dict(**_TINY, **_DIT, attn_implementation="eager")
+    reference = oracle.BeitForImageClassification(oracle.BeitConfig(**config)).eval()
+    native = BeitForImageClassification(BeitConfig(**config)).eval()
+    reference.beit.embeddings.position_embeddings.normal_()
+    native.load_state_dict({beit_key(k): v for k, v in reference.state_dict().items()})
+    pixels = torch.linspace(-1, 1, 1536).reshape(2, 3, 16, 16)
+    torch.testing.assert_close(native(pixels).logits, reference(pixels).logits)
+
+
 def test_beit_relative_positions():
     model = BeitForImageClassification(BeitConfig(**_TINY))
     index = model.beit.encoder.layers[0].self_attn.relative_position_index
@@ -185,10 +213,21 @@ def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
 @_VARIANTS
 def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
+    _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field)
+
+
+@pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
+def test_dit_packed_reload(tmp_path, recipe):
+    _packed_reload(tmp_path, recipe, BeitConfig, BeitForImageClassification, beit_key, "beit.", "logits", dit=True)
+
+
+def _packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field, *, dit=False):
     source = tmp_path / "variants/base"
     options = _FEATURES if model_cls is Data2VecVisionModel else {}
     if model_cls is ViTModel:
         options = {"architectures": ["ViTModel"]}
+    elif dit:
+        options = _DIT
     dense = model_cls(config_cls(**_TINY, **options)).eval().bfloat16()
     if model_cls is Data2VecVisionModel:
         with torch.no_grad():
@@ -206,7 +245,9 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
     )
     if prefix == "deit.":
         state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
-    if prefix in {"beit.", "data2vec_vision."}:
+    if dit:
+        state["beit.embeddings.position_embeddings"] = state.pop("beit.embedder.position_embedding")
+    elif prefix in {"beit.", "data2vec_vision."}:
         for old, new in (
             ("lambda_1", "attn_scale.weight"),
             ("lambda_2", "mlp_scale.weight"),
