@@ -480,6 +480,7 @@ from .quantization import (
     KEEP,
     ADMMQConfig,
     AQLMConfig,
+    AstroConfig,
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,

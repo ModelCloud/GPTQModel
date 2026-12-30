@@ -41,6 +41,7 @@ from ..utils.logger import setup_logger
 from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
+from .astro import astro_preprocess
 from .conv_padding import conv_padding_pairs, pad_mode
 from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .drq import DRQCapture, refine_drq
@@ -1627,6 +1628,29 @@ class GPTQ:
             weight,
             self.H,
             alpha=alpha,
+            iterations=cfg.iterations,
+            group_size=self.qcfg.group_size,
+            hessian_scale=float(self.nsamples) / 2.0,
+            work_dtype=torch.float64 if cfg.dtype == "float64" else torch.float32,
+            device=cfg.device,
+        )
+
+    def _astro_preprocess_weight(self, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        """Preprocess the working weight, or return None without calibration energy."""
+
+        cfg = self.qcfg.astro
+        if not bool(torch.count_nonzero(self.H)):
+            log.warn(
+                "Astro: Module `%s` -> Hessian has no calibration energy; skipping Astro preprocessing.",
+                self.name,
+            )
+            return None
+        if cfg.beta == 0.0:
+            return weight
+        return astro_preprocess(
+            weight,
+            self.H,
+            beta=cfg.beta,
             iterations=cfg.iterations,
             group_size=self.qcfg.group_size,
             hessian_scale=float(self.nsamples) / 2.0,
@@ -3753,10 +3777,12 @@ class GPTQ:
         """Quantize an embedding using its token-frequency diagonal Hessian."""
 
         del blocksize
-        if getattr(self.qcfg, "magr", None) is not None:
-            raise ValueError(
-                "MagR does not support embedding quantization; exclude embeddings or disable `magr`."
-            )
+        for preprocessor in ("magr", "astro"):
+            if getattr(self.qcfg, preprocessor, None) is not None:
+                label = "MagR" if preprocessor == "magr" else "Astro"
+                raise ValueError(
+                    f"{label} does not support embedding quantization; exclude embeddings or disable `{preprocessor}`."
+                )
         start = time.time()
         target_device = getattr(self.module, "target_device", None)
         if target_device is None:
@@ -4249,6 +4275,7 @@ class GPTQ:
         from ..utils.fallback import resolve_fallback_strategy, resolve_threshold, should_use_fallback
 
         magr_cfg = getattr(self.qcfg, "magr", None)
+        astro_cfg = getattr(self.qcfg, "astro", None)
         zero_samples = self.nsamples == 0
         resolved_strategy = resolve_fallback_strategy(self.fallback)
         if zero_samples:
@@ -4299,14 +4326,20 @@ class GPTQ:
                 if isinstance(getattr(self.fallback, "smooth", None), SmoothMSE)
                 else None
             )
-            magr_weight = None
+            preprocessed_weight = None
             if magr_cfg is not None and magr_cfg.alpha != 0.0 and not zero_samples:
                 # MagR needs the full calibrated Hessian before the fallback
                 # grid fit; the ordinary fallback path drops the partials to
                 # save memory, so finalize first when preprocessing is active.
                 self.finalize_hessian(target_device=fallback_device)
                 self._release_deferred_hessian_sources()
-                magr_weight = self._magr_preprocess_weight(self.clone_module(device=self.H.device))
+                preprocessed_weight = self._magr_preprocess_weight(self.clone_module(device=self.H.device))
+            elif astro_cfg is not None and astro_cfg.beta != 0.0 and not zero_samples:
+                # Astro likewise needs the full calibrated Hessian before the
+                # fallback grid fit and the ordinary fallback drops partials.
+                self.finalize_hessian(target_device=fallback_device)
+                self._release_deferred_hessian_sources()
+                preprocessed_weight = self._astro_preprocess_weight(self.clone_module(device=self.H.device))
             with self.lock:
                 self._device_hessian_partials.clear()
                 self._device_hessian_partial_ready.clear()
@@ -4323,7 +4356,7 @@ class GPTQ:
                 blocksize,
                 target_device=fallback_device,
                 hessian_diag=fallback_diag,
-                weight=magr_weight,
+                weight=preprocessed_weight,
             )
         else:
             use_hessian = True
@@ -4363,6 +4396,17 @@ class GPTQ:
                 weight_from_module = weight_from_module and magr_weight is W
                 W = magr_weight
             del magr_weight
+            if use_rtn:
+                return self._fallback_quantize(
+                    FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
+                )
+        elif astro_cfg is not None:
+            astro_weight = self._astro_preprocess_weight(W)
+            use_rtn = astro_weight is None or astro_cfg.solver == "rtn"
+            if astro_weight is not None:
+                weight_from_module = weight_from_module and astro_weight is W
+                W = astro_weight
+            del astro_weight
             if use_rtn:
                 return self._fallback_quantize(
                     FallbackStrategy.RTN, blocksize, target_device=W.device, weight=W,
