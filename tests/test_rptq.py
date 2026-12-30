@@ -527,6 +527,37 @@ def test_forward_reuses_cluster_metadata_and_streams_tiles(
     assert recorder.cat == 0
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator stream")
+def test_cluster_columns_are_rebuilt_on_a_different_stream():
+    linear, _, result, module = _make_fixture(
+        activation_bits=16, bits=4, clusters=4, rows=12, columns=16
+    )
+    module = module.cuda().eval()
+    module.DECODE_TILE_VALUES = 4 * module.in_features
+    x = torch.eye(module.in_features, device=module.rptq_codes.device)[:3]
+    ready = torch.cuda.Event()
+    ready.record()
+    first, second = torch.cuda.Stream(), torch.cuda.Stream()
+    first.wait_event(ready)
+    second.wait_event(ready)
+    recorder = _DispatchRecorder()
+    with recorder, torch.cuda.stream(first):
+        a = module(x)
+        module(x)
+    with recorder, torch.cuda.stream(second):
+        b = module(x)
+        module(x)
+        assert recorder.repeat_interleave == 2
+        c = deepcopy(module)(x)
+    first.synchronize()
+    second.synchronize()
+    assert recorder.repeat_interleave == 3
+    expected = result.quantized_weight[:, :3].T + linear.bias
+    torch.testing.assert_close(a.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(b.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(c.cpu(), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
 def test_forward_streaming_detaches_grad_input(device):
     linear, inputs, result, module = _make_fixture(

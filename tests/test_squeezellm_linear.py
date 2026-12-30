@@ -554,6 +554,8 @@ def test_mutated_loaded_state_is_rejected_on_post_init():
     module.bias = torch.full((3,), float("inf"))
     with pytest.raises((ValueError, RuntimeError)):
         module.post_init()
+    with pytest.raises(ValueError, match="bias must be finite"):
+        module(torch.ones(1, 8))
 
 
 def test_checkpoint_tensor_rules_declare_shapes_and_bounded_csr():

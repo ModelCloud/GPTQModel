@@ -298,8 +298,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
     def clear_weight_cache(self) -> None:
         """SqueezeLLM keeps no decoded weight cache; drop row-bound metadata."""
 
-        self._row_bounds = None
-        self._row_bounds_key = None
+        self._row_bounds_cache = None
 
     # ------------------------------------------------------------------ packing
     def pack(self, linear: nn.Module = None, *, squeezellm_result=None, **kwargs):
@@ -382,8 +381,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
         self._packed_validated = False
-        self._row_bounds = None
-        self._row_bounds_key = None
+        self.clear_weight_cache()
         rules = squeezellm_tensor_rules(
             {
                 "in_features": self.in_features,
@@ -416,8 +414,8 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         )
 
     def _validate_loaded_state(self) -> None:
-        self._row_bounds = None
-        self._row_bounds_key = None
+        self._packed_validated = False
+        self.clear_weight_cache()
         if self.checkpoint_payload_is_meta():
             return
         validate_squeezellm_tensors(
@@ -455,10 +453,11 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
     def _row_bounds_list(self) -> list[int]:
         rows = self.squeezellm_rows
         key = tensor_cache_key(rows)
-        if getattr(self, "_row_bounds_key", None) != key:
-            self._row_bounds = rows.tolist()
-            self._row_bounds_key = key
-        return self._row_bounds
+        cached = getattr(self, "_row_bounds_cache", None)
+        if cached is None or cached[0] != key:
+            cached = (key, rows.tolist())
+            self._row_bounds_cache = cached
+        return cached[1]
 
     def _decoded_rows(
         self,

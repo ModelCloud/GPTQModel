@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from copy import deepcopy
+from unittest.mock import patch
+
 import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.nn_modules.qlinear import owq as owq_linear
 from gptqmodel.nn_modules.qlinear.owq import OWQLinear
 from gptqmodel.quantization.config import OWQConfig
 from gptqmodel.quantization.owq import OWQ
@@ -249,3 +253,32 @@ def test_forward_decodes_tiles_without_scalar_reads(device, bits, rows_per_tile)
             actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     assert recorder.reads == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator stream")
+def test_unpack_plan_is_rebuilt_on_a_different_stream():
+    linear, result = _quantized_result(torch.float32, out_features=7, in_features=35)
+    module = _module_for(result, linear, torch.float32).cuda().eval()
+    module.DECODE_TILE_VALUES = 2 * module.in_features
+    x = torch.eye(module.in_features, device=module.owq_qweight.device)[:3]
+    ready = torch.cuda.Event()
+    ready.record()
+    first, second = torch.cuda.Stream(), torch.cuda.Stream()
+    first.wait_event(ready)
+    second.wait_event(ready)
+    with patch.object(owq_linear, "_build_unpack_plan", wraps=owq_linear._build_unpack_plan) as build:
+        with torch.cuda.stream(first):
+            a = module(x)
+            module(x)
+        with torch.cuda.stream(second):
+            b = module(x)
+            module(x)
+            assert build.call_count == 2
+            c = deepcopy(module)(x)
+        first.synchronize()
+        second.synchronize()
+        assert build.call_count == 3
+    expected = result.quantized_weight[:, :3].T + linear.bias
+    torch.testing.assert_close(a.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(b.cpu(), expected, rtol=0, atol=0)
+    torch.testing.assert_close(c.cpu(), expected, rtol=0, atol=0)

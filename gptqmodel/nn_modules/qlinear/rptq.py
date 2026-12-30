@@ -317,9 +317,12 @@ class RPTQLinear(WeightOnlyQuantLinear):
     def clear_weight_cache(self) -> None:
         """RPTQ keeps no decoded weight cache; drop cluster metadata."""
 
-        self._cluster_cache_key = None
-        self._cluster_bounds = None
-        self._cluster_columns_tensor = None
+        self._cluster_cache = None
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state.pop("_cluster_cache", None)
+        return state
 
     def pack(self, linear: nn.Module = None, *, rptq_result=None, **kwargs):
         """Copy an ``RPTQQuantResult`` payload into the persistent buffers."""
@@ -434,22 +437,25 @@ class RPTQLinear(WeightOnlyQuantLinear):
     def _cluster_metadata(self) -> tuple[list[int], torch.Tensor]:
         bounds = self.rptq_bounds
         key = tensor_cache_key(bounds)
-        if getattr(self, "_cluster_cache_key", None) != key:
-            bounds_list = [int(value) for value in bounds.tolist()]
-            sizes = (bounds[1:] - bounds[:-1]).to(dtype=torch.int64)
-            columns = torch.repeat_interleave(
-                torch.arange(self.clusters, dtype=torch.int64, device=bounds.device),
-                sizes,
-                output_size=self.in_features,
-            )
-            self._cluster_bounds = bounds_list
-            self._cluster_columns_tensor = columns
-            self._cluster_cache_key = key
-        return self._cluster_bounds, self._cluster_columns_tensor
-
-    def _cluster_columns(self, device: torch.device) -> torch.Tensor:
-        columns = self._cluster_metadata()[1]
-        return columns.to(device=device) if columns.device != device else columns
+        device = bounds.device
+        stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
+        cached = getattr(self, "_cluster_cache", None)
+        if cached is not None and cached[0] == key:
+            if cached[1] == stream:
+                return cached[2], cached[3]
+            bounds_list = cached[2]
+        else:
+            bounds_list = bounds.tolist()
+        sizes = (bounds[1:] - bounds[:-1]).to(dtype=torch.int64)
+        columns = torch.repeat_interleave(
+            torch.arange(self.clusters, dtype=torch.int64, device=device),
+            sizes,
+            output_size=self.in_features,
+        )
+        # Host bounds can be shared, but device indices belong to the stream
+        # that enqueued their construction.
+        self._cluster_cache = (key, stream, bounds_list, columns)
+        return bounds_list, columns
 
     def _decoded_rows(
         self,
@@ -488,7 +494,7 @@ class RPTQLinear(WeightOnlyQuantLinear):
         dtype = torch.float32 if dtype is None else dtype
         self._validate_loaded_state()
         device = self.rptq_codes.device
-        cluster_columns = self._cluster_columns(device)
+        _, cluster_columns = self._cluster_metadata()
         perm = self.rptq_perm.to(device=device, dtype=torch.int64)
         original = torch.empty((self.out_features, self.in_features), dtype=dtype, device=device)
         rows_per_chunk = max(1, _DECODE_CHUNK_VALUES // max(1, self.in_features))

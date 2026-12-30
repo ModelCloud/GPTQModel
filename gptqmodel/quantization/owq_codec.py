@@ -227,10 +227,21 @@ def unpack_codes(
     bits: int,
     *,
     check_padding: bool = True,
-    plan=None,
 ) -> torch.Tensor:
     """Unpack ``int32`` words into ``uint8`` codes ``[rows, columns]``."""
 
+    return _unpack_codes(qweight, out_features, in_features, bits, check_padding=check_padding)
+
+
+def _unpack_codes(
+    qweight: torch.Tensor,
+    out_features: int,
+    in_features: int,
+    bits: int,
+    *,
+    check_padding: bool,
+    plan=None,
+) -> torch.Tensor:
     bits = _validate_bits(bits)
     out_features = _validate_positive_int(out_features, "out_features")
     in_features = _validate_positive_int(in_features, "in_features")
@@ -554,36 +565,36 @@ def validate_owq_tensors(
                 raise ValueError("OWQ packed codes overflow FP32 decode.")
 
 
-def _decode_rows(
-    qweight: torch.Tensor,
-    scales: torch.Tensor,
-    zeros: torch.Tensor,
-    *,
-    start: int,
-    stop: int,
-    in_features: int,
-    out_features: int,
-    bits: int,
-    dtype: torch.dtype,
-    zero_points: Optional[torch.Tensor] = None,
-    plan=None,
-) -> torch.Tensor:
+def _validate_row_bounds(start: int, stop: int, out_features: int) -> None:
     if not isinstance(start, int) or not isinstance(stop, int):
         raise ValueError("OWQ row bounds must be integers.")
     if start < 0 or stop < start or stop > out_features:
         raise ValueError("OWQ row bounds are out of range.")
+    _validate_positive_int(stop - start, "out_features")
+
+
+def _decode_rows_validated(
+    qweight: torch.Tensor,
+    scales: torch.Tensor,
+    zero_points: torch.Tensor,
+    *,
+    start: int,
+    stop: int,
+    in_features: int,
+    bits: int,
+    dtype: torch.dtype,
+    plan=None,
+) -> torch.Tensor:
+    """Decode rows after validating the layout and row parameters."""
+
     rows = stop - start
-    _validate_positive_int(rows, "out_features")
     out = torch.empty((rows, in_features), dtype=dtype, device=qweight.device)
-    if zero_points is None:
-        zero_points = _unpack_zeros_unchecked(zeros, out_features)
-    zero_points = zero_points[start:stop]
     if plan is None:
         plan = _build_unpack_plan(bits, qweight.device)
     tile_rows = max(1, _DECODE_TILE_ELEMENTS // max(1, in_features))
     for row_start in range(0, rows, tile_rows):
         row_stop = min(row_start + tile_rows, rows)
-        codes = unpack_codes(
+        codes = _unpack_codes(
             qweight[start + row_start : start + row_stop],
             out_features=row_stop - row_start,
             in_features=in_features,
@@ -594,7 +605,7 @@ def _decode_rows(
         out[row_start:row_stop] = _reconstruct_codes_unchecked(
             codes,
             scales[start + row_start : start + row_stop],
-            zero_points[row_start:row_stop],
+            zero_points[start + row_start : start + row_stop],
             dtype=dtype,
         )
     return out
@@ -612,9 +623,9 @@ def decode_owq_rows(
     bits: int,
     dtype: torch.dtype = torch.float32,
     validate: bool = False,
-    zero_points: Optional[torch.Tensor] = None,
-    plan=None,
 ) -> torch.Tensor:
+    """Decode rows, optionally checking padding and scales outside the selection."""
+
     bits = _validate_batch_bits(bits)
     in_features = _validate_positive_int(in_features, "in_features")
     out_features = _validate_positive_int(out_features, "out_features")
@@ -625,20 +636,21 @@ def decode_owq_rows(
         if tuple(qweight.shape) != expected:
             raise ValueError(f"OWQ qweight must have shape {expected}, got {tuple(qweight.shape)}.")
         _validate_padding(qweight, in_features, bits)
-        zero_points = unpack_zeros(zeros, out_features, bits)
+    _validate_row_bounds(start, stop, out_features)
+    zero_points = unpack_zeros(zeros, out_features, bits)
+    if validate:
         _validate_rows(scales, zero_points, out_features, bits, device=qweight.device)
-    return _decode_rows(
+    else:
+        _validate_rows(scales[start:stop], zero_points[start:stop], stop - start, bits, device=qweight.device)
+    return _decode_rows_validated(
         qweight,
         scales,
-        zeros,
+        zero_points,
         start=start,
         stop=stop,
         in_features=in_features,
-        out_features=out_features,
         bits=bits,
         dtype=dtype,
-        zero_points=zero_points,
-        plan=plan,
     )
 
 
@@ -685,14 +697,13 @@ def decode_owq_weight(
             bits,
             device=qweight.device,
         )
-    decoded = _decode_rows(
+    decoded = _decode_rows_validated(
         qweight,
         scales,
-        zeros,
+        _unpack_zeros_unchecked(zeros, out_features),
         start=0,
         stop=out_features,
         in_features=in_features,
-        out_features=out_features,
         bits=bits,
         dtype=dtype,
     )
