@@ -236,18 +236,30 @@ def _pack_gptq_n(codes: torch.Tensor, bits: int) -> torch.Tensor:
     return words.to(torch.int32)
 
 
-def _fallback_tables(bits: int, seed: int, size: int):
+def _fallback_tables(bits: int, seed: int, in_features: int, out_features: int):
     generator = torch.Generator().manual_seed(seed)
-    groups = size // GROUP_SIZE
+    groups = in_features // GROUP_SIZE
     maxq = (1 << bits) - 1
     codes = torch.randint(
-        0, maxq + 1, (size, size), generator=generator, dtype=torch.int32
+        0,
+        maxq + 1,
+        (in_features, out_features),
+        generator=generator,
+        dtype=torch.int32,
     )
     zeros = torch.randint(
-        0, maxq + 1, (groups, size), generator=generator, dtype=torch.int32
+        0,
+        maxq + 1,
+        (groups, out_features),
+        generator=generator,
+        dtype=torch.int32,
     )
     scales = (
-        torch.rand((groups, size), generator=generator, dtype=torch.float32)
+        torch.rand(
+            (groups, out_features),
+            generator=generator,
+            dtype=torch.float32,
+        )
         * 0.5 + 0.5
     )
     scales[0, 0] = torch.nextafter(
@@ -257,13 +269,13 @@ def _fallback_tables(bits: int, seed: int, size: int):
     return codes, zeros, scales
 
 
-def _make_awq_marlin(cls, device, bits, seed):
-    size = 4096
-    codes, zeros, scales = _fallback_tables(bits, seed, size)
+def _make_awq_marlin(cls, device, bits, seed, in_features=4096, out_features=4096):
+    codes, zeros, scales = _fallback_tables(bits, seed, in_features, out_features)
     qweight, qzeros = pack_awq(codes, zeros, bits)
     layer = cls(
         bits=bits, group_size=GROUP_SIZE, desc_act=False, sym=False,
-        in_features=size, out_features=size, bias=True, dtype=torch.float16,
+        in_features=in_features, out_features=out_features, bias=True,
+        dtype=torch.float16,
         backend=BACKEND.MARLIN, register_buffers=True,
     ).to(device)
     generator = torch.Generator().manual_seed(seed + 1)
@@ -275,7 +287,7 @@ def _make_awq_marlin(cls, device, bits, seed):
         )
         layer.bias.copy_(
             torch.randn(
-                size, generator=generator, dtype=torch.float16
+                out_features, generator=generator, dtype=torch.float16
             ).to(device)
         )
         layer.post_init()
@@ -283,12 +295,12 @@ def _make_awq_marlin(cls, device, bits, seed):
     return layer
 
 
-def _make_gptq_marlin(cls, device, bits, seed):
-    size = 4096
-    codes, zeros, scales = _fallback_tables(bits, seed, size)
+def _make_gptq_marlin(cls, device, bits, seed, in_features=4096, out_features=4096):
+    codes, zeros, scales = _fallback_tables(bits, seed, in_features, out_features)
     layer = cls(
         bits=bits, group_size=GROUP_SIZE, desc_act=False, sym=False,
-        in_features=size, out_features=size, bias=True, dtype=torch.float16,
+        in_features=in_features, out_features=out_features, bias=True,
+        dtype=torch.float16,
         backend=BACKEND.MARLIN,
     ).to(device)
     generator = torch.Generator().manual_seed(seed + 1)
@@ -299,11 +311,12 @@ def _make_gptq_marlin(cls, device, bits, seed):
             scales.to(device), requires_grad=False
         )
         layer.g_idx.copy_(
-            torch.arange(size, device=device, dtype=torch.int32) // GROUP_SIZE
+            torch.arange(in_features, device=device, dtype=torch.int32)
+            // GROUP_SIZE
         )
         layer.bias.copy_(
             torch.randn(
-                size, generator=generator, dtype=torch.float16
+                out_features, generator=generator, dtype=torch.float16
             ).to(device)
         )
         layer.qzero_format(format=2)
@@ -348,6 +361,16 @@ def main() -> None:
     parser.add_argument("--skip-gemm", action="store_true")
     parser.add_argument("--skip-gemv", action="store_true")
     parser.add_argument("--skip-marlin", action="store_true")
+    parser.add_argument(
+        "--marlin-shapes",
+        default="4096x4096",
+        help="comma-separated KxN shapes for the Marlin fallback cases",
+    )
+    parser.add_argument(
+        "--marlin-rows",
+        default="64,512",
+        help="comma-separated token counts for the Marlin fallback cases",
+    )
     args = parser.parse_args()
 
     device = torch.device(args.device)
@@ -441,25 +464,28 @@ def main() -> None:
         torch.cuda.empty_cache()
 
     if not args.skip_marlin and device.type == "cuda":
+        marlin_shapes = [tuple(int(value) for value in shape.split("x")) for shape in args.marlin_shapes.split(",")]
+        marlin_rows = [int(rows) for rows in args.marlin_rows.split(",")]
         for label, base_cls, cand_cls, maker in [
             ("awq_marlin fallback", baseline["awq_marlin"], AwqMarlinLinear, _make_awq_marlin),
             ("gptq_marlin fallback", baseline["marlin"], MarlinLinear, _make_gptq_marlin),
         ]:
-            base_mod = maker(base_cls, device, 4, 20261231)
-            cand_mod = maker(cand_cls, device, 4, 20261231)
-            for rows in (64, 512):
-                x = torch.randn(
-                    rows, 4096, device=device, dtype=torch.float16
-                )
-                _run_case(
-                    f"{label} fp16 M={rows} 4096x4096",
-                    lambda m=base_mod, x=x: m(x),
-                    lambda m=cand_mod, x=x: m(x),
-                    device=device, rounds=args.rounds, iters=args.iters,
-                )
-                del x
-            del base_mod, cand_mod
-            torch.cuda.empty_cache()
+            for in_features, out_features in marlin_shapes:
+                base_mod = maker(base_cls, device, 4, 20261231, in_features, out_features)
+                cand_mod = maker(cand_cls, device, 4, 20261231, in_features, out_features)
+                for rows in marlin_rows:
+                    x = torch.randn(rows, in_features, device=device, dtype=torch.float16)
+                    _run_case(
+                        f"{label} fp16 M={rows} {in_features}x{out_features}",
+                        lambda m=base_mod, x=x: m(x),
+                        lambda m=cand_mod, x=x: m(x),
+                        device=device,
+                        rounds=args.rounds,
+                        iters=args.iters,
+                    )
+                    del x
+                del base_mod, cand_mod
+                torch.cuda.empty_cache()
 
     if not args.skip_cpu and not args.skip_gemv:
         in_features = out_features = 4096

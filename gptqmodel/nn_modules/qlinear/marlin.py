@@ -72,16 +72,46 @@ log = setup_logger()
 
 _MARLIN_MIN_CAPABILITY = (8, 0)
 _MARLIN_FALLBACK_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+_MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES = 48 * 1024 * 1024
+_MARLIN_FALLBACK_LARGE_WEIGHT_BYTES = 128 * 1024 * 1024
 _MARLIN_FALLBACK_CHUNK_BYTES = 16 * 1024 * 1024
 _MARLIN_FALLBACK_TILE_MAX_ROWS = 64
+_MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS = 128
+
+
+def _marlin_fallback_tile_budget(
+    in_features: int,
+    out_features: int,
+    rows: int,
+    family: str,
+) -> Optional[int]:
+    """Return the FP32 weight-tile budget in bytes, or ``None`` for the full path.
+
+    Ada keeps its original ``rows <= 64`` 32 MiB tile for every weight size.
+    Ada ``rows`` 65..128 and Blackwell ``rows`` 1..128 use a 48 MiB tile only
+    when the full FP32 weight is at least 128 MiB; smaller weights and larger
+    batches keep the legacy full-weight path so decode and prefill do not
+    regress outside the measured cells.
+    """
+
+    if family == "ada" and rows <= _MARLIN_FALLBACK_TILE_MAX_ROWS:
+        return _MARLIN_FALLBACK_WEIGHT_TILE_BYTES
+    if family not in ("ada", "blackwell"):
+        return None
+    if rows > _MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS:
+        return None
+    if in_features * out_features * 4 < _MARLIN_FALLBACK_LARGE_WEIGHT_BYTES:
+        return None
+    return _MARLIN_FALLBACK_LARGE_WEIGHT_TILE_BYTES
 
 
 def _marlin_fallback_tile_width(
-    in_features: int, out_features: int, pack_factor: int
+    in_features: int,
+    out_features: int,
+    pack_factor: int,
+    tile_bytes: int = _MARLIN_FALLBACK_WEIGHT_TILE_BYTES,
 ) -> int:
-    budget_columns = _MARLIN_FALLBACK_WEIGHT_TILE_BYTES // max(
-        1, in_features * 4
-    )
+    budget_columns = tile_bytes // max(1, in_features * 4)
     tile_width = max(
         pack_factor,
         (budget_columns // pack_factor) * pack_factor,
@@ -658,11 +688,19 @@ class MarlinLinear(GPTQQuantLinear):
         groups = self.g_idx
         if groups is None or groups.numel() == 0:
             groups = torch.arange(self.in_features, device=x.device, dtype=torch.int32) // self.group_size
-        # Keep the cheap architecture and row gate first: non-Ada families
-        # run the legacy path without paying for tile eligibility checks.
+        rows = self.input_rows(x)
+        tile_bytes = (
+            _marlin_fallback_tile_budget(
+                self.in_features,
+                self.out_features,
+                rows,
+                tuning_family(x.device),
+            )
+            if rows <= _MARLIN_FALLBACK_LARGE_TILE_MAX_ROWS
+            else None
+        )
         can_tile = (
-            self.input_rows(x) <= _MARLIN_FALLBACK_TILE_MAX_ROWS
-            and tuning_family(x.device) == "ada"
+            tile_bytes is not None
             and wide_bias_is_tileable(self.bias, self.out_features)
             and self.out_features % self.pack_factor == 0
             and not (
@@ -678,7 +716,10 @@ class MarlinLinear(GPTQQuantLinear):
         )
         if can_tile:
             tile_width = _marlin_fallback_tile_width(
-                self.in_features, self.out_features, self.pack_factor
+                self.in_features,
+                self.out_features,
+                self.pack_factor,
+                tile_bytes,
             )
 
             def weight_tile(start, stop):
