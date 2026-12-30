@@ -12,7 +12,7 @@ def _rotary_head_dim(config):
     head_dim = config.get("head_dim")
     if head_dim is None:
         head_dim = _positive_int(config.get("hidden_size"), "hidden_size") // _positive_int(
-            config.get("attention_heads"), "attention_heads"
+            config.get("attn_heads"), "attn_heads"
         )
     return _positive_int(head_dim, "head_dim")
 
@@ -97,7 +97,7 @@ def phimoe_config(config):
         "hidden_size": 4096,
         "intermediate_size": 6400,
         "layers_hidden": 32,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "vocab": 32064,
         **_SPARSEMIXER_DEFAULTS,
         **config,

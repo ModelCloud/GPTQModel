@@ -189,7 +189,7 @@ def test_fixture_replay_matches_all_frozen_cases():
 def test_config_release_defaults_and_validation():
     config = JetNemotronConfig()
     assert (config.vocab, config.hidden_size, config.intermediate_size) == (151936, 1536, 8960)
-    assert (config.layers_hidden, config.attention_heads, config.key_value_heads) == (28, 12, 2)
+    assert (config.layers_hidden, config.attn_heads, config.key_value_heads) == (28, 12, 2)
     assert config.max_position_embeddings == 32768
     assert config.rope_parameters["rope_theta"] == 1000000.0
     assert config.layer_types == ["full_attention"] * 28

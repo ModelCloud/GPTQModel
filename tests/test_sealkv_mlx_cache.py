@@ -603,12 +603,12 @@ def test_mlx_qwen3_generate_sealkv(monkeypatch, config, bits, book):
         cache_config = prompt_cache[0].config
         assert (cache_config.bits.key, cache_config.bits.value, cache_config.codebook) == (bits, bits, book)
         if config.balance:
-            attention = model.layers[0].self_attn
-            assert mx.any(attention.k_norm.weight != original_gain).item()
+            attn = model.layers[0].self_attn
+            assert mx.any(attn.k_norm.weight != original_gain).item()
             dense = copy(original)
             dense.model = copy(original.model)
             layer = copy(original.layers[0])
-            layer.self_attn = attention._upstream if bits == 2 else attention
+            layer.self_attn = attn._upstream if bits == 2 else attn
             dense.model.layers = [layer]
         else:
             dense = original

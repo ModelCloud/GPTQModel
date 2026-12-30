@@ -118,16 +118,16 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
         allowed = torch.ones(length, length, dtype=torch.bool).tril()[None, None] & mask[:, None, None, :].bool()
         probabilities = (scores / math.sqrt(dim)).masked_fill(~allowed, torch.finfo(torch.float64).min).softmax(-1)
         attention_weights.append(probabilities)
-        attention = (probabilities @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
-        attention = linear(attention, prefix + "self_attn.out")
+        attn = (probabilities @ v).transpose(1, 2).reshape(batch, length, c.hidden_size)
+        attn = linear(attn, prefix + "self_attn.out")
         residual = hidden
         if not c.new_decoder_architecture and not c.parallel_attn:
-            residual = residual + attention
+            residual = residual + attn
             mlp_input = norm(residual, prefix + "post_attn_layernorm")
         mlp = linear(F.gelu(linear(mlp_input, prefix + "mlp.up")), prefix + "mlp.down")
         hidden = residual + mlp
         if c.new_decoder_architecture or c.parallel_attn:
-            hidden = hidden + attention
+            hidden = hidden + attn
     logits = linear(norm(hidden, "transformer.final_layernorm"), "lm_head")
     return (logits, attention_weights) if return_attentions else logits
 
@@ -551,8 +551,8 @@ def test_eager_attention_uses_configured_scaling(dtype, scaling):
         param.data.mul_(0.5)
     hidden = torch.randn(1, 17, cfg.hidden_size, dtype=dtype) * 2
     batch, length, _ = hidden.shape
-    packed = attn.fused_qkv(hidden).reshape(batch, length, attn.num_kv_heads, attn.num_key_value_groups + 2, attn.head_dim)
-    query = packed[:, :, :, : attn.num_key_value_groups].reshape(batch, length, attn.num_heads, attn.head_dim).transpose(1, 2)
+    packed = attn.fused_qkv(hidden).reshape(batch, length, attn.key_value_heads, attn.num_key_value_groups + 2, attn.head_dim)
+    query = packed[:, :, :, : attn.num_key_value_groups].reshape(batch, length, attn.attn_heads, attn.head_dim).transpose(1, 2)
     key, value = (packed[:, :, :, idx].transpose(1, 2) for idx in (-2, -1))
     mask = torch.full((1, 1, length, length), torch.finfo(dtype).min, dtype=dtype).triu(1)
     effective_scale = attn.scaling if scaling is None else scaling
@@ -619,7 +619,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
 
             return _capture
 
-    monkeypatch.setattr(modeling_falcon, "ALL_ATTENTION_FUNCTIONS", _StubRegistry())
+    monkeypatch.setattr(modeling_falcon, "ALL_ATTN_FUNCTIONS", _StubRegistry())
     sdpa_attn(hidden, attention_mask=mask)
     assert captured == {"backend": "sdpa", "dropout": 0.5}
     sdpa_attn.eval()

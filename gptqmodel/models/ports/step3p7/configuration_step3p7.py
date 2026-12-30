@@ -331,13 +331,13 @@ class Step3p7VisionConfig(ModelingConfig):
             else layers if layers is not None else 47,
             "vision num_hidden_layers",
         )
-        attention_heads = _positive_int(
+        attn_heads = _positive_int(
             num_attention_heads
             if num_attention_heads is not None
             else heads if heads is not None else 16,
             "vision num_attention_heads",
         )
-        if hidden % attention_heads:
+        if hidden % attn_heads:
             raise ValueError("vision hidden_size must be divisible by attention heads")
 
         default_ratio = 8960 / 1536
@@ -394,7 +394,7 @@ class Step3p7VisionConfig(ModelingConfig):
 
         self.hidden_size = hidden
         self.layers_hidden = depth
-        self.attention_heads = attention_heads
+        self.attn_heads = attn_heads
         self.image_size = _positive_int(image_size, "vision image_size")
         self.patch_size = _positive_int(patch_size, "vision patch_size")
         self.num_channels = _positive_int(num_channels, "vision num_channels")
@@ -435,7 +435,7 @@ class Step3p7VisionConfig(ModelingConfig):
 
     @property
     def heads(self) -> int:
-        return self.attention_heads
+        return self.attn_heads
 
     @property
     def ls_init_value(self) -> float:
@@ -457,7 +457,7 @@ class Step3p7VisionConfig(ModelingConfig):
             {
                 "hidden_size": self.hidden_size,
                 "num_hidden_layers": self.layers_hidden,
-                "num_attention_heads": self.attention_heads,
+                "num_attention_heads": self.attn_heads,
                 "intermediate_size": self.intermediate_size,
                 "mlp_ratio": self.mlp_ratio,
                 "layer_scale_init_value": self.layer_scale_init_value,

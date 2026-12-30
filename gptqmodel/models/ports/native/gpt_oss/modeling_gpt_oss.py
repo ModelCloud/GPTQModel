@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.nn import rms_norm_with_float32_gain, topk_softmax
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
@@ -131,7 +131,7 @@ class GptOssAttn(LlamaAttn):
         super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.sinks = nn.Parameter(torch.empty(config.attention_heads))
+        self.sinks = nn.Parameter(torch.empty(config.attn_heads))
 
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
@@ -139,7 +139,7 @@ class GptOssAttn(LlamaAttn):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,

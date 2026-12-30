@@ -569,19 +569,19 @@ class Step3p7TextBaseConfig(ModelingConfig):
         return tuple(self.moe_layers_enum)
 
     @property
-    def sliding_attention_heads(self) -> int:
+    def sliding_attn_heads(self) -> int:
         if self.attention_other_setting is None:
-            return self.attention_heads
-        return int(self.attention_other_setting.get("num_attention_heads", self.attention_heads))
+            return self.attn_heads
+        return int(self.attention_other_setting.get("num_attention_heads", self.attn_heads))
 
     @property
-    def sliding_attention_key_value_heads(self) -> int:
+    def sliding_attn_key_value_heads(self) -> int:
         if self.attention_other_setting is None:
             return self.key_value_heads
         return int(self.attention_other_setting.get("num_attention_groups", self.key_value_heads))
 
     @property
-    def sliding_attention_head_dim(self) -> int:
+    def sliding_attn_head_dim(self) -> int:
         if self.attention_other_setting is None:
             return self.head_dim
         return int(self.attention_other_setting.get("head_dim", self.head_dim))

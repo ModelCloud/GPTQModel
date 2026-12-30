@@ -179,8 +179,8 @@ class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Molmo2Model(config)
-        self.vocab_size = config.text_config.vocab
-        self.lm_head = nn.Linear(config.text_config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.text_config.vocab
+        self.lm_head = nn.Linear(config.text_config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     def get_input_embeddings(self):
@@ -207,7 +207,7 @@ class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
             mm_encoder_outputs=mm_encoder_outputs, **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else self.loss_function(logits, labels, self.vocab_size)
+        loss = None if labels is None else self.loss_function(logits, labels, self.vocab)
         return Molmo2GenerationOutput(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, image_outputs=result.image_outputs,

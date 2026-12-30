@@ -28,7 +28,7 @@ from gptqmodel_torch.minicpm_layers import (
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -55,11 +55,11 @@ class MiniCPMAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        for name, heads in (("q", config.attention_heads), ("k", config.key_value_heads),
+        for name, heads in (("q", config.attn_heads), ("k", config.key_value_heads),
                             ("v", config.key_value_heads)):
             setattr(self, name, nn.Linear(config.hidden_size, heads * config.head_dim, bias=config.attention_bias))
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
@@ -70,7 +70,7 @@ class MiniCPMAttn(nn.Module):
         # The source pretraining_tp simulation only exists on its eager path.
         tp = c.pretraining_tp if c._attn_implementation == "eager" else 1
         projections = []
-        for module, heads in ((self.q, c.attention_heads), (self.k, c.key_value_heads),
+        for module, heads in ((self.q, c.attn_heads), (self.k, c.key_value_heads),
                               (self.v, c.key_value_heads)):
             value = _column_parallel(module, hidden_states, tp) if tp > 1 else module(hidden_states)
             projections.append(value.view(batch, length, heads, c.head_dim).transpose(1, 2))
@@ -79,7 +79,7 @@ class MiniCPMAttn(nn.Module):
         q, k = _rotate(q, cos, sin), _rotate(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             c._attn_implementation, eager_attn_forward
         )
         output, weights = attn_interface(
@@ -202,7 +202,7 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = MiniCPMModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -238,6 +238,6 @@ class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
             logits = self.lm_head(hidden_states / (self.config.hidden_size / self.config.dim_model_base)).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                       hidden_states=outputs.hidden_states, attentions=outputs.attentions)

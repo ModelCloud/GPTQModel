@@ -251,7 +251,7 @@ def _is_packed_sequence(position_ids, batch_size: int) -> bool:
     return bool((position_ids[:, 1:] != position_ids[:, :-1] + 1).any())
 
 
-def _flash_attention_forward(
+def _flash_attn_forward(
     query_states,
     key_states,
     value_states,
@@ -378,7 +378,7 @@ def _target_dtype(query: torch.Tensor, module: nn.Module) -> torch.dtype | None:
     return None
 
 
-def flash_attention_forward(
+def flash_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -422,7 +422,7 @@ def flash_attention_forward(
     if deterministic is None:
         deterministic = getattr(module, "_flash_attention_deterministic", None)
 
-    attn_output = _flash_attention_forward(
+    attn_output = _flash_attn_forward(
         query,
         key,
         value,
@@ -445,4 +445,4 @@ def flash_attention_forward(
     return attn_output, None
 
 
-__all__ = ["flash_attention_forward"]
+__all__ = ["flash_attn_forward"]

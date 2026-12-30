@@ -183,7 +183,7 @@ class KlearMoeForCausalLM(KlearModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = KlearModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -202,7 +202,7 @@ class KlearMoeForCausalLM(KlearModelBase, GenerationMixin):
             **kwargs,
         )
         logits = self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep))
-        loss = self.loss_function(logits, labels, self.vocab_size, **kwargs) if labels is not None else None
+        loss = self.loss_function(logits, labels, self.vocab, **kwargs) if labels is not None else None
         return MoeCausalLMOutputWithPast(
             loss=loss, logits=logits, cache=outputs.cache,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions, router_logits=outputs.router_logits,

@@ -8,7 +8,7 @@ from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2ModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class CTRLConfig(ModelingConfig):
@@ -33,7 +33,7 @@ class CTRLAttn(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.config = config
-        self.head_dim = config.n_embd // config.attention_heads
+        self.head_dim = config.n_embd // config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = True
         self.index = index
@@ -47,7 +47,7 @@ class CTRLAttn(nn.Module):
         query, key, value = (proj(x).view(shape).transpose(1, 2) for proj in (self.q, self.k, self.v))
         if cache is not None:
             key, value = cache.update(key, value, self.index)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, query, key, value, attention_mask, scaling=self.head_dim**-0.5, **kwargs)
         return self.out(context.reshape_as(x)), weights
 

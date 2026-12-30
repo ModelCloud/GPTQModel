@@ -17,7 +17,7 @@ _DECODER_CONFIGS = {
     "Qwen2ForCausalLM": Qwen2Config,
     "Qwen3ForCausalLM": Qwen3Config,
 }
-_ALLOWED_ATTENTION = (None, "eager", "sdpa")
+_ALLOWED_ATTN = (None, "eager", "sdpa")
 
 
 def normalize_block_config(config):
@@ -33,7 +33,7 @@ def normalize_attn_implementation(value):
     """Map the checkpoint's ``magi`` backend to SDPA and reject anything but eager/SDPA."""
     if value == "magi":
         return "sdpa"
-    if value not in _ALLOWED_ATTENTION:
+    if value not in _ALLOWED_ATTN:
         raise ValueError(f"LocateAnything supports eager or sdpa attention, got {value!r}")
     return value
 

@@ -66,8 +66,8 @@ def test_attention_split_accepts_fp8_attention():
     })
     assert config.activation_mode == NVFP4
     assert config.activation_recipe == "least_squares"
-    assert config.activation_attention_mode == FP8
-    assert config.activation_attention_recipe is None
+    assert config.activation_attn_mode == FP8
+    assert config.activation_attn_recipe is None
 
 
 def test_attention_split_inherits_nvfp4_recipe():
@@ -75,8 +75,8 @@ def test_attention_split_inherits_nvfp4_recipe():
         "mode": NVFP4, "recipe": "least_squares",
         "attention": {"mode": NVFP4},
     })
-    assert config.activation_attention_mode == NVFP4
-    assert config.activation_attention_recipe == "least_squares"
+    assert config.activation_attn_mode == NVFP4
+    assert config.activation_attn_recipe == "least_squares"
 
 
 def test_attention_split_rejects_fp8_recipe():
@@ -98,7 +98,7 @@ def test_attention_split_rejects_unknown_fields():
 
 
 def test_split_view_is_metadata_only(tmp_path):
-    from tests.models.w4a_quality_regression import prepare_attention_split_view
+    from tests.models.w4a_quality_regression import prepare_attn_split_view
 
     source = tmp_path / "source"
     source.mkdir()
@@ -109,7 +109,7 @@ def test_split_view_is_metadata_only(tmp_path):
         "activation": {"mode": NVFP4, "recipe": "lsq"},
     }))
     view = tmp_path / "view"
-    prepare_attention_split_view(source, view)
+    prepare_attn_split_view(source, view)
     assert (view / "model.safetensors").samefile(source / "model.safetensors")
     assert (view / "model.safetensors").read_bytes() == b"native-int4-weights"
     config = json.loads((view / "quantize_config.json").read_text())
@@ -125,7 +125,7 @@ def test_mlp_override_accepts_fp8_layers():
     })
     assert config.activation_mlp_fp8_layers == (0, 7)
     assert config.activation_mode == NVFP4
-    assert config.activation_attention_mode == FP8
+    assert config.activation_attn_mode == FP8
 
 
 def test_mlp_override_sorts_and_deduplicates_shape():
@@ -337,7 +337,7 @@ def test_quantize_config_stores_canonical_activation_dict():
         "attention": {"mode": FP8},
         "mlp": {"mode": FP8, "layers": [1, 3]},
     }
-    assert config.activation_attention_mode == FP8
+    assert config.activation_attn_mode == FP8
     assert config.activation_mlp_fp8_layers == (1, 3)
 
 

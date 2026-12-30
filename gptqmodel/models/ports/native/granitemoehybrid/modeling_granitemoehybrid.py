@@ -15,7 +15,7 @@ from ...runtime import (
     OutputRecorder,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
+    create_recurrent_attn_mask,
     merge_with_config_defaults,
 )
 from ..granitemoe import modeling_granitemoe as granite
@@ -164,7 +164,7 @@ class GraniteMoeHybridModel(GraniteMoeHybridModelBase):
             if isinstance(attention_mask, dict)
             else {
                 "full_attention": create_causal_mask(self.config, x, attention_mask, cache, position_ids),
-                "linear_attention": create_recurrent_attention_mask(self.config, x, attention_mask, cache),
+                "linear_attention": create_recurrent_attn_mask(self.config, x, attention_mask, cache),
             }
         )
         for idx, layer in enumerate(self.layers):

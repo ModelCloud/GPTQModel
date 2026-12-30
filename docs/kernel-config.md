@@ -218,8 +218,8 @@ flowchart TD
     B --> C{"KernelConfig validation"}
     C -- Invalid --> X["Raise TypeError or ValueError"]
     C -- Valid --> D["Store attention settings on model modules"]
-    D --> E["sdpa_attention_forward"]
-    D --> F["flash_attention_forward"]
+    D --> E["sdpa_attn_forward"]
+    D --> F["flash_attn_forward"]
     E --> G["use_gqa_in_sdpa<br/>Force native GQA or use the existing heuristic"]
     F --> H{"Explicit deterministic argument?"}
     H -- Yes --> I["_kernel_kwargs uses the call argument"]

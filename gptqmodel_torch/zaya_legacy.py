@@ -6,7 +6,7 @@ from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_check
 from .llama import _positive_int
 
 
-_ATTENTION_NAMES = {
+_ATTN_NAMES = {
     "conv_qk.0": "qkv_proj.conv_qk_depthwise",
     "conv_qk.1": "qkv_proj.conv_qk_grouped",
     "linear_q": "qkv_proj.q_proj",
@@ -39,7 +39,7 @@ def normalize_zaya_legacy_config(config):
     if paired_types is None:
         count = _positive_int(config["layers_hidden"], "layers_hidden")
         ffn, experts = config["ffn_hidden_size"], config["experts"]
-        query_heads, kv_heads = config["attention_heads"], config["key_value_heads"]
+        query_heads, kv_heads = config["attn_heads"], config["key_value_heads"]
     else:
         # The pretraining exports publish their physical layout in zaya_layers.
         count = len(paired_types)
@@ -76,7 +76,7 @@ def normalize_zaya_legacy_config(config):
         "sliding_window": next(iter(windows)) + 1 if windows else None,
         "experts": experts,
         "experts_per_token": config["moe_router_topk"],
-        "attention_heads": query_heads,
+        "attn_heads": query_heads,
         "key_value_heads": kv_heads,
         "head_dim": config.get("head_dim", config.get("kv_channels", 128)),
         "moe_intermediate_size": ffn // 2,
@@ -114,7 +114,7 @@ def _legacy_key(name, depth):
         if projection == "temp":
             return prefix + "self_attn.qk_norm.temp"
         owner, _, field = projection.rpartition(".")
-        mapped = _ATTENTION_NAMES.get(owner)
+        mapped = _ATTN_NAMES.get(owner)
         return prefix + f"self_attn.{mapped}.{field}" if mapped is not None else name
     router = "zaya_block.router."
     if expert_layer and leaf.startswith(router):

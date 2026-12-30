@@ -190,7 +190,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
         config.validate_output_vocab_size()
         super().__init__(config)
         self.model = Apertus1p5TextModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         # the LM head may be pruned to the text-only prefix of the vocabulary; input embeddings keep the
         # full vocabulary, and retained output ids equal their token ids
         self.lm_head = nn.Linear(config.hidden_size, config.output_vocab_size or config.vocab, bias=False)

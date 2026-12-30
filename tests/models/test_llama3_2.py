@@ -28,7 +28,7 @@ class TestLlama3_2(ModelTest):
     # Every calibration document's BOS token is an attention sink (#4393); exclude them from the
     # calibration statistics via `CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)])`. Most
     # concatenated windows start mid-document, so only the document-boundary BOS tokens go.
-    EXCLUDE_ATTENTION_SINKS = True
+    EXCLUDE_ATTN_SINKS = True
     EVAL_TASKS_SLOW = {
         "gsm8k_platinum_cot": {
             "chat_template": True,

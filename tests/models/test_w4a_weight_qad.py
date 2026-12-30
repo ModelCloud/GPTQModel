@@ -357,8 +357,8 @@ def test_qad_replay_config_forwards_mixed_policies(tmp_path):
     policy = _activation_replay_config(tmp_path)
     # The adapter used by weight/scale distillation must not collapse a mixed
     # stream back to all-NVFP4, or installation expects scales never fitted.
-    assert policy.activation_attention_mode == 'w4afp8'
-    assert policy.activation_attention_recipe is None
+    assert policy.activation_attn_mode == 'w4afp8'
+    assert policy.activation_attn_recipe is None
     assert policy.activation_mlp_fp8_layers == (0,)
 
 

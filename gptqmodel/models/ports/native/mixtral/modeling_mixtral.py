@@ -133,7 +133,7 @@ class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, indices])
         loss = None if labels is None else self.loss_function(logits=logits, labels=labels,
-                                                             vocab_size=self.vocab_size, **kwargs)
+                                                             vocab_size=self.vocab, **kwargs)
         aux_loss = None
         if output_router_logits:
             aux_loss = load_balancing_loss_func(out.router_logits, self.config.local_experts,

@@ -67,7 +67,7 @@ class RecurrentGemmaConfig(LlamaConfig):
 class RGLRU(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.heads = config.attention_heads
+        self.heads = config.attn_heads
         inner = config.lru_width // self.heads
         self.recurrent_param = nn.Parameter(torch.full((config.lru_width,), -3.0))
         for gate in ("input", "recurrent"):

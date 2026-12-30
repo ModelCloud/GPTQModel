@@ -404,7 +404,7 @@ RUNTIME_MOVES = {
             "TransformersKwargs",
             "can_return_tuple",
             "accepts_precomputed_kwargs",
-            "is_flash_attention_requested",
+            "is_flash_attn_requested",
             "is_numpy_array",
             "is_torch_device",
             "is_torch_dtype",
@@ -672,6 +672,8 @@ def _port_names(text):
         .replace("PretrainedModel", "Model")
         .replace("pretrained_model_name_or_path", "src")
         .replace("save_directory", "dst")
+        .replace("ALL_ATTENTION_FUNCTIONS", "ALL_ATTN_FUNCTIONS")
+        .replace("ALL_MASK_ATTENTION_FUNCTIONS", "ALL_MASK_ATTN_FUNCTIONS")
     )
 
 

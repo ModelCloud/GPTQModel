@@ -110,8 +110,8 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
     model = LlamaQModel.loader.build(config).eval()
     assert type(model) is MODEL_FOR_CAUSAL_LM_MAPPING[config.model_type]
     if model_type in ("cohere", "cohere2"):
-        attention = model.model.layers[0].self_attn
-        norm_weights = {"q_norm.weight", "k_norm.weight"} & attention.state_dict().keys()
+        attn = model.model.layers[0].self_attn
+        norm_weights = {"q_norm.weight", "k_norm.weight"} & attn.state_dict().keys()
         assert norm_weights == ({"q_norm.weight", "k_norm.weight"} if model_type == "cohere" else set())
     ids = torch.tensor([[3, 7, 5, 9], [0, 4, 8, 6]])
     mask = torch.tensor([[1, 1, 1, 1], [0, 1, 1, 1]])
@@ -187,7 +187,7 @@ def test_longllama_attention_memory_eviction_independent_oracle(positionals, sdp
 
     torch.manual_seed(247)
     model = local_model(mem_positionals=positionals, torch_attention=sdpa, mem_attention_grouping=grouping).double()
-    attention = model.model.layers[0].self_attn
+    attn = model.model.layers[0].self_attn
     x = torch.randn(2, 3, 32, dtype=torch.float64)
     old_k, old_v = (torch.randn(2, 4, 6, 8, dtype=x.dtype) for _ in range(2))
     old_pos = torch.arange(6).view(1, 1, 6, 1).expand(2, 1, -1, -1)
@@ -203,7 +203,7 @@ def test_longllama_attention_memory_eviction_independent_oracle(positionals, sdp
     mask[1, :, :, 0] = torch.finfo(x.dtype).min
     q, k, v = [
         F.linear(x, projection.weight).view(2, 3, 4, 8).transpose(1, 2)
-        for projection in (attention.q, attention.k, attention.v)
+        for projection in (attn.q, attn.k, attn.v)
     ]
     if positionals:
         q = _rotate_oracle(q, torch.arange(3).expand(2, -1))
@@ -219,10 +219,10 @@ def test_longllama_attention_memory_eviction_independent_oracle(positionals, sdp
     values = torch.cat((v, mem_v), dim=-2)
     total_mask = torch.cat((mask[..., 6:], mem_mask.expand(-1, -1, 3, -1)), dim=-1)
     probs = torch.softmax(((q @ keys.transpose(-1, -2)) / 8**0.5 + total_mask).float(), dim=-1).to(x.dtype)
-    expected = F.linear((probs @ values).transpose(1, 2).reshape(2, 3, 32), attention.out.weight)
+    expected = F.linear((probs @ values).transpose(1, 2).reshape(2, 3, 32), attn.out.weight)
     incoming = LongLlamaCacheLayer((old_k, old_v, old_pos), memory)
     with torch.inference_mode():
-        actual, _, successor = attention(
+        actual, _, successor = attn(
             x,
             attention_mask=mask,
             position_ids=positions,

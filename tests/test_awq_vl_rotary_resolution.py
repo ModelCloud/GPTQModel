@@ -49,7 +49,7 @@ class _Rotary(nn.Module):
         )
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, dim: int = 8):
         super().__init__()
         self.q_proj = nn.Linear(dim, dim)
@@ -63,7 +63,7 @@ class _Attention(nn.Module):
 class _Layer(nn.Module):
     def __init__(self, dim: int = 8, *, module_rotary: bool = False):
         super().__init__()
-        self.self_attn = _Attention(dim)
+        self.self_attn = _Attn(dim)
         if module_rotary:
             self.self_attn.rotary_emb = _Rotary(dim)
 
@@ -176,13 +176,13 @@ def test_prepare_module_forward_rebuilds_embeddings_for_a_nested_rotary():
 
     model = _MultimodalModel()
     processor = _processor(model)
-    attention = model.model.language_model.layers[0].self_attn
+    attn = model.model.language_model.layers[0].self_attn
     x = torch.randn(20, 8)
     stale = (torch.ones(1, 48, 8), torch.zeros(1, 48, 8))
 
     _, kwargs = processor._prepare_module_forward(
         x,
-        attention,
+        attn,
         {"position_ids": torch.arange(48).unsqueeze(0), "position_embeddings": stale},
     )
 

@@ -95,9 +95,9 @@ class _NemotronAttn(LlamaAttn):
 
     def __init__(self, config, idx):
         super().__init__(config, idx)
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.hidden_size = self.num_heads * self.head_dim
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.hidden_size = self.attn_heads * self.head_dim
         self.rotary_ndims = int(self.head_dim * config.rope_parameters["partial_rotary_factor"])
         self.qk_layernorm = False
 
@@ -159,7 +159,7 @@ class _Decoder(LlamaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = self._embedding(config)
         self.layers = nn.ModuleList(self.layer(config, i) for i in range(config.layers_hidden))
         self.norm = self._norm(config)
@@ -244,7 +244,7 @@ class _Head(LlamaModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = self.decoder(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -287,7 +287,7 @@ class HyperCLOVAXForCausalLM(_Head):
         loss = (
             None
             if labels is None
-            else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            else self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         )
         return CausalLMOutputWithPast(
             logits=logits,

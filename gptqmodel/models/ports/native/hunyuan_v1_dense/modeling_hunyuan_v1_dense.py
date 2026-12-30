@@ -7,7 +7,7 @@ from torch import nn
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
@@ -49,7 +49,7 @@ class HunYuanDenseV1Attn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,
@@ -94,8 +94,8 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(HunYuanDenseV1DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = HunYuanDenseV1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HunYuanDenseV1RotaryEmbedding(config)
@@ -112,8 +112,8 @@ class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1ModelBase,
     def __init__(self, config):
         super().__init__(config)
         self.model = HunYuanDenseV1Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

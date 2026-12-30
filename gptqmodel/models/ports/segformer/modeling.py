@@ -49,7 +49,7 @@ class SegformerLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         width = config.hidden_sizes[index]
-        heads = config.attention_heads[index]
+        heads = config.attn_heads[index]
         ratio = config.sr_ratios[index]
         self.input_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)

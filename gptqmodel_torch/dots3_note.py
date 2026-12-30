@@ -19,10 +19,10 @@ from .model_config import mla_config
 
 
 _TEXT_DEFAULTS = {
-    "attention_heads": 128, "q_lora_rank": 1024, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
+    "attn_heads": 128, "q_lora_rank": 1024, "kv_lora_rank": 512, "qk_nope_head_dim": 128,
     "qk_rope_head_dim": 64, "v_head_dim": 128,
 }
-_SLIDING_DEFAULTS = {**_TEXT_DEFAULTS, "attention_heads": 64, "kv_lora_rank": 1024, "qk_nope_head_dim": 192}
+_SLIDING_DEFAULTS = {**_TEXT_DEFAULTS, "attn_heads": 64, "kv_lora_rank": 1024, "qk_nope_head_dim": 192}
 _LAYOUTS = ("indexed_attention", "full_attention", "sliding_attention")
 
 
@@ -86,7 +86,7 @@ class _Dots3TextAttn(_IndexedAttn):
         self.kind = kind = config["layer_types"][index]
         layout, _ = config["attention_layouts"][kind]
         settings = {**config, **layout, "projection_norm_eps": config["rms_norm_eps"]}
-        width, heads, rank = settings["hidden_size"], layout["attention_heads"], layout["latent_projection"].query_rank
+        width, heads, rank = settings["hidden_size"], layout["attn_heads"], layout["latent_projection"].query_rank
         self.indexed_attention = kind == "indexed_attention"
         super().__init__(
             settings, index, heads, heads, layout["latent_projection"].rotary_dim, group, full_indexer=self.indexed_attention,
@@ -184,7 +184,7 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             window = _positive_int(settings.get("sliding_window_size", 512), "sliding_window")
         settings.update(
             sliding_window=window, head_dim=settings.get("qk_rope_head_dim", 64),
-            attention_heads=settings.get("attention_heads", 128), rope_parameters={}, rope_scaling=None,
+            attn_heads=settings.get("attn_heads", 128), rope_parameters={}, rope_scaling=None,
         )
         super().__init__(settings)
         self.attention_layouts = self.config.pop("attention_layouts")

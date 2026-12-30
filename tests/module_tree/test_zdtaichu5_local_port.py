@@ -91,15 +91,15 @@ def test_awq_scale_folds_preserve_hybrid_layer_output(kv_heads, bias, layout):
         if config_layer_type(model, index) == "linear_attention":
             # DeltaNet's b/a gates read the same normed input and are
             # compensated; out_proj reads a gated norm and has no source.
-            attention = [("input_layernorm", ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z"],
+            attn = [("input_layernorm", ["linear_attn.in_proj_qkv", "linear_attn.in_proj_z"],
                           ["linear_attn.in_proj_b", "linear_attn.in_proj_a"])]
         else:
-            attention = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
+            attn = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
             if kv_heads == 4:
                 # The sigmoid output gate multiplies per channel, so v -> out
                 # stays exact; GQA leaves v narrower than out.
-                attention.append(("self_attn.v", ["self_attn.out"], []))
-        assert checked == attention + mlp
+                attn.append(("self_attn.v", ["self_attn.out"], []))
+        assert checked == attn + mlp
 
 
 def config_layer_type(model, index):

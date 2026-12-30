@@ -55,7 +55,8 @@ def read_config_dict(src, **kwargs):
 
 _MODEL_FIELDS = {
     "num_hidden_layers": "layers_hidden",
-    "num_attention_heads": "attention_heads",
+    "num_attention_heads": "attn_heads",
+    "num_attention_heads_per_layer": "attn_heads_per_layer",
     "num_key_value_heads": "key_value_heads",
     "vocab_size": "vocab",
 }
@@ -158,6 +159,11 @@ class ModelingConfig(ConfigBase):
 
     @classmethod
     def _normalize_names(cls, options, target_fields):
+        for old, canonical in (("attention_heads", "attn_heads"), ("attention_heads_per_layer", "attn_heads_per_layer")):
+            if old in options:
+                value = options.pop(old)
+                if options.setdefault(canonical, value) != value:
+                    raise ValueError(f"Conflicting {canonical} and {old} configuration values")
         for name in cls._checkpoint_fields.keys() & options.keys():
             if name not in options:
                 continue

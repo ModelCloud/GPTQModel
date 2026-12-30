@@ -67,7 +67,7 @@ from gptqmodel_torch.gemma4_media import (
 from gptqmodel_torch.nn import scaled_embedding_ids
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     OutputRecorder,
     can_return_tuple,
@@ -312,7 +312,7 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
     def forward(self, pixel_values, pixel_position_ids, **kwargs):
         from ...runtime import create_bidirectional_mask
 
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result = self.encode_vision(
             pixel_values, pixel_position_ids, vision_mask_factory=create_bidirectional_mask, vision_attention=attn, **kwargs
         )

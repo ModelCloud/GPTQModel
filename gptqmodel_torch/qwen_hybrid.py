@@ -58,7 +58,7 @@ class _Attn(nn.Module):
         super().__init__()
         self.index = index
         width, self.dim = config["hidden_size"], config["head_dim"]
-        heads, kv_heads = config["attention_heads"], config["key_value_heads"]
+        heads, kv_heads = config["attn_heads"], config["key_value_heads"]
         self.repeats = heads // kv_heads
         query, kv = heads * self.dim, kv_heads * self.dim
         bias = config["attention_bias"]

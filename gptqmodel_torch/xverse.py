@@ -84,7 +84,7 @@ class StandaloneXverse(_StandaloneDecoder):
         self.layer_class = _XverseMoeLayer if count else _XverseLayer
         self.norm_class = self.layer_class.norm_class
         super().__init__(settings)
-        if self.head_dim * settings["attention_heads"] != settings["hidden_size"]:
+        if self.head_dim * settings["attn_heads"] != settings["hidden_size"]:
             raise ValueError("XVERSE head dimensions must cover hidden_size")
         if self.dispatch_full_prefill and self.head_dim <= 2:
             raise ValueError("XVERSE 256K requires a head dimension greater than two")

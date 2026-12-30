@@ -21,7 +21,7 @@ BailingHybridTopkRouter = mla.DeepseekV3TopkRouter
 class BailingHybridAttn(mla.DeepseekV3Attn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.g_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+        self.g_proj = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
 
 
 class BailingHybridForgetGate(nn.Module):
@@ -90,9 +90,9 @@ class BailingHybridDeltaAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
-        self.num_heads = config.linear_num_heads
+        self.attn_heads = config.linear_num_heads
         self.head_dim = config.linear_head_dim
-        width = self.num_heads * self.head_dim
+        width = self.attn_heads * self.head_dim
         self.conv_kernel_size = config.short_conv_kernel_size
         self.q = nn.Linear(config.hidden_size, width, bias=False)
         self.k = nn.Linear(config.hidden_size, width, bias=False)
@@ -106,7 +106,7 @@ class BailingHybridDeltaAttn(nn.Module):
             bias=False,
         )
         self.forget_gate = BailingHybridForgetGate(config)
-        self.b_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
+        self.b_proj = nn.Linear(config.hidden_size, self.attn_heads, bias=False)
         self.o_norm = BailingHybridRMSNormGated(self.head_dim, config.rms_norm_eps)
         self.out = nn.Linear(width, config.hidden_size, bias=False)
         self.g_proj = nn.Linear(config.hidden_size, width, bias=False)
@@ -121,13 +121,13 @@ class BailingHybridDeltaAttn(nn.Module):
                 state = cache.get_recurrent_state(self.layer_idx)
             qkv = cache.update_conv_state(qkv, self.layer_idx, conv_kernel_size=self.conv_kernel_size)
         mixed = F.silu(self.conv1d(qkv)[..., : qkv.size(-1)])[..., -length:].transpose(1, 2)
-        q, k, v = [t.unflatten(-1, (self.num_heads, self.head_dim)).float() for t in mixed.chunk(3, -1)]
+        q, k, v = [t.unflatten(-1, (self.attn_heads, self.head_dim)).float() for t in mixed.chunk(3, -1)]
         q, k = [t.contiguous() / (t.contiguous().square().sum(-1, keepdim=True) + 1e-6).sqrt() for t in (q, k)]
         q = q * self.head_dim**-0.5
         log_decay = self.forget_gate(x)
         beta = self.b_proj(x).sigmoid()
         if state is None:
-            state = q.new_zeros(batch, self.num_heads, self.head_dim, self.head_dim)
+            state = q.new_zeros(batch, self.attn_heads, self.head_dim, self.head_dim)
         outputs = []
         if length > 1 or cache is None or not cache.has_previous_state(self.layer_idx):
             y, state = chunk_kda(q, k, v, log_decay, beta, state)

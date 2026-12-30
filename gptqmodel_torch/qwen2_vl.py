@@ -224,7 +224,7 @@ class _Block(nn.Module):
         self.input_layernorm = norm(width, eps=norm_eps)
         self.post_attn_layernorm = norm(width, eps=norm_eps)
         self.self_attn = _Attn(
-            width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
+            width, config["attn_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )
         self.mlp = _VisionMLP(config, width, gated, bias=mlp_bias, post_activation_limit=post_activation_limit)
@@ -254,8 +254,8 @@ class _Vision(nn.Module):
         self.patch_embed = SpatiotemporalPatchEmbedding(
             config["in_channels"], width, config["temporal_patch_size"], patch, bias=False
         )
-        self.head_dim = width // config["attention_heads"]
-        if width % config["attention_heads"] or self.head_dim % 4:
+        self.head_dim = width // config["attn_heads"]
+        if width % config["attn_heads"] or self.head_dim % 4:
             raise ValueError("Vision rotary attention requires head width divisible by four")
         self.theta = config["rope_parameters"]["rope_theta"]
         self.window = config["attention_window"].pixels // (patch * self.merge) if windowed else None

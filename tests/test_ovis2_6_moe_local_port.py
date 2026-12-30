@@ -745,7 +745,7 @@ def test_independent_float64_navit_soft_vocabulary_and_image_merge(implementatio
 
 
 def test_vision_uses_tf5_attention_interface_and_config_return_dict(monkeypatch):
-    from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, ConfigBase, GradientCheckpointingLayer
+    from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS, ConfigBase, GradientCheckpointingLayer
 
     model = build(*CASES[0], implementation="sdpa")
     vit = model.visual_tokenizer.vit
@@ -755,8 +755,8 @@ def test_vision_uses_tf5_attention_interface_and_config_return_dict(monkeypatch)
         ConfigBase, "use_return_dict", property(lambda self: pytest.fail("use_return_dict")), raising=False
     )
     calls = []
-    sdpa = ALL_ATTENTION_FUNCTIONS["sdpa"]
-    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", lambda *a, **k: calls.append(a[1].shape) or sdpa(*a, **k))
+    sdpa = ALL_ATTN_FUNCTIONS["sdpa"]
+    monkeypatch.setitem(ALL_ATTN_FUNCTIONS, "sdpa", lambda *a, **k: calls.append(a[1].shape) or sdpa(*a, **k))
     grids = torch.tensor([[1, 4, 4], [1, 2, 4]])
     output = vit(torch.randn(24, 12), grids)
     assert output.last_hidden_state.shape == (24, 16)

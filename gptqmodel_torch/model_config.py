@@ -51,7 +51,7 @@ def telechat_config(config):
         str(config.get("dtype", config.get("torch_dtype", "float16"))).removeprefix("torch.")
         if policy == "modern" else "float16"
     )
-    heads = config.get("attention_heads")
+    heads = config.get("attn_heads")
     cfg = {
         "layer_norm_epsilon": 1e-5,
         "training_seqlen": 8192,
@@ -61,14 +61,14 @@ def telechat_config(config):
         "embed_layernorm": False,
         **config,
         "layers_hidden": config.get("layers_hidden"),
-        "attention_heads": heads,
+        "attn_heads": heads,
         "key_value_heads": config.get("key_value_heads") or heads,
         "hidden_size": config.get("n_embed", config.get("hidden_size")),
         "telechat_rope_policy": policy,
         "telechat_rope_precision": precision,
     }
     _positive_int(cfg["layers_hidden"], "n_layer")
-    heads = _positive_int(cfg["attention_heads"], "n_head")
+    heads = _positive_int(cfg["attn_heads"], "n_head")
     width = _positive_int(cfg["hidden_size"], "hidden_size")
     _positive_int(cfg.get("vocab"), "vocab")
     kv_heads = _positive_int(cfg["key_value_heads"], "key_value_heads")
@@ -214,7 +214,7 @@ def _rope_config(config):
             raise ValueError("LongRoPE requires at least two original positions")
         if scale is None:
             scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original))
-        width = attn_head_dim(config.get("head_dim"), config["hidden_size"], config["attention_heads"])
+        width = attn_head_dim(config.get("head_dim"), config["hidden_size"], config["attn_heads"])
         rope["longrope"] = LongRoPEConfig.from_parameters(scaling, width, rope["theta"], original, scale)
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
@@ -438,12 +438,12 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if config.get("pretraining_tp", 1) != 1:
         raise ValueError(f"Standalone{title} requires pretraining_tp=1")
     _positive_int(embedding_rows(config), "vocab")
-    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attention_heads"):
+    for name in ("hidden_size", "intermediate_size", "layers_hidden", "attn_heads"):
         _positive_int(config.get(name), name)
     for name in ("attention_bias", "mlp_bias", "tie_word_embeddings"):
         if name in config and type(config[name]) is not bool:
             raise ValueError(f"{name} must be a boolean")
-    hidden, heads = config["hidden_size"], config["attention_heads"]
+    hidden, heads = config["hidden_size"], config["attn_heads"]
     default_kv = {"mimo": 32, "mistral": 8, "qwen2": 32, "qwen3": 32}.get(family, heads)
     configured_kv = config.get("key_value_heads", default_kv)
     kv_heads = _positive_int(heads if configured_kv is None else configured_kv, "key_value_heads")
@@ -457,7 +457,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         _positive_int(config.get("loop_num", 2), "loop_num")
         window_tokens = _positive_int(config.get("loop_window_size", 64), "loop_window_size")
         if heads * head_dim != hidden:
-            raise ValueError("iquestloopcoder requires head_dim * attention_heads == hidden_size")
+            raise ValueError("iquestloopcoder requires head_dim * attn_heads == hidden_size")
         if _positive_int(config.get("max_position_embeddings", 8192), "max_position_embeddings") < window_tokens:
             raise ValueError("max_position_embeddings must be at least loop_window_size")
     uniform_attention = "sliding_attention" if window else "full_attention"

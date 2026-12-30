@@ -14,7 +14,7 @@ from ..native.internvl.modeling_internvl import (
     InternVLVisionModel,
 )
 from ..native.llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
+from ..runtime import ALL_ATTN_FUNCTIONS, can_return_tuple
 from .checkpoint import checkpoint_key, vision_checkpoint_key
 from .configuration import QianfanOCRConfig, QianfanOCRVisionConfig
 
@@ -24,10 +24,10 @@ class QianfanOCRVisionAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.head_dim = width // config.attention_heads
-        if self.head_dim * config.attention_heads != width:
+        self.head_dim = width // config.attn_heads
+        if self.head_dim * config.attn_heads != width:
             raise ValueError(
-                f"hidden_size ({width}) must be divisible by attention heads ({config.attention_heads})"
+                f"hidden_size ({width}) must be divisible by attention heads ({config.attn_heads})"
             )
         self.num_key_value_groups = 1
         self.is_causal = False
@@ -52,7 +52,7 @@ class QianfanOCRVisionAttn(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         q, k, v = self.project_qkv(hidden_states)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attend = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward,
         )
         features, weights = attend(

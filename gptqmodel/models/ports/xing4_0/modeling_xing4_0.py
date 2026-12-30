@@ -23,12 +23,12 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
 )
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
     DynamicCache,
-    FlashAttentionKwargs,
+    FlashAttnKwargs,
     GenerationMixin,
     GradientCheckpointingLayer,
     TransformersKwargs,
@@ -37,7 +37,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    is_flash_attention_requested,
+    is_flash_attn_requested,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -82,7 +82,7 @@ class Xing4_0RotaryEmbedding(RotaryEmbedding):
             post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
         """
         base = config.rope_parameters["rope_theta"]
-        dim = config.head_dim or config.hidden_size // config.attention_heads
+        dim = config.head_dim or config.hidden_size // config.attn_heads
 
         attention_factor = 1.0  # Unused in this type of RoPE
 
@@ -198,9 +198,9 @@ class Xing4_0Attn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
 
         self.q_lora_rank = config.q_lora_rank
         self.qk_rope_head_dim = config.qk_rope_head_dim
@@ -211,11 +211,11 @@ class Xing4_0Attn(nn.Module):
 
         self.is_causal = True
         if self.q_lora_rank is None:
-            self.q = nn.Linear(config.hidden_size, self.num_heads * self.qk_head_dim, bias=False)
+            self.q = nn.Linear(config.hidden_size, self.attn_heads * self.qk_head_dim, bias=False)
         else:
             self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
             self.q_a_layernorm = Xing4_0RMSNorm(config.q_lora_rank)
-            self.q_b_proj = nn.Linear(config.q_lora_rank, self.num_heads * self.qk_head_dim, bias=False)
+            self.q_b_proj = nn.Linear(config.q_lora_rank, self.attn_heads * self.qk_head_dim, bias=False)
 
         self.kv_a_proj_with_mqa = nn.Linear(
             config.hidden_size,
@@ -225,12 +225,12 @@ class Xing4_0Attn(nn.Module):
         self.kv_a_layernorm = Xing4_0RMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.num_heads * (self.qk_nope_head_dim + self.v_head_dim),
+            self.attn_heads * (self.qk_nope_head_dim + self.v_head_dim),
             bias=False,
         )
 
         self.out = nn.Linear(
-            self.num_heads * self.v_head_dim,
+            self.attn_heads * self.v_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
         )
@@ -243,7 +243,7 @@ class Xing4_0Attn(nn.Module):
             position_embeddings: tuple[torch.Tensor, torch.Tensor],
             attention_mask: torch.Tensor | None,
             cache: Cache | None = None,
-            **kwargs: Unpack[FlashAttentionKwargs],
+            **kwargs: Unpack[FlashAttnKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
         batch_size, seq_length = hidden_states.shape[:-1]
         query_shape = (batch_size, seq_length, -1, self.qk_head_dim)
@@ -277,10 +277,10 @@ class Xing4_0Attn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        if is_flash_attention_requested(self.config) and self.qk_head_dim != self.v_head_dim:
+        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.qk_head_dim - self.v_head_dim])
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
 
@@ -295,7 +295,7 @@ class Xing4_0Attn(nn.Module):
             **kwargs,
         )
 
-        if is_flash_attention_requested(self.config) and self.qk_head_dim != self.v_head_dim:
+        if is_flash_attn_requested(self.config) and self.qk_head_dim != self.v_head_dim:
             attn_output = attn_output[:, :, :, : self.v_head_dim]
 
         attn_output = attn_output.reshape(batch_size, seq_length, -1).contiguous()
@@ -423,7 +423,7 @@ class Xing4_0Model(Xing4_0ModelBase):
     def __init__(self, config: Xing4_0Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
@@ -497,7 +497,7 @@ class Xing4_0ForCausalLM(Xing4_0ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Xing4_0Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing

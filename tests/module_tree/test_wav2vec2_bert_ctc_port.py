@@ -134,13 +134,13 @@ def test_relative_key_bias_matches_dense_embedding():
         left_max_position_embeddings=2, right_max_position_embeddings=1,
         position_embeddings_type="relative_key",
     )
-    attention = Wav2Vec2BertAttn(config)
-    query = torch.randn(1, 2, 5, attention.head_dim)
+    attn = Wav2Vec2BertAttn(config)
+    query = torch.randn(1, 2, 5, attn.head_dim)
     positions = Wav2Vec2BertRelativePositions(config)(torch.empty(1, 5, 16))
     expected = torch.einsum(
-        "bhqd,qkd->bhqk", query, attention.relative_key_embedding(positions)
-    ) * attention.scaling
-    torch.testing.assert_close(attention.relative_bias(query, positions), expected)
+        "bhqd,qkd->bhqk", query, attn.relative_key_embedding(positions)
+    ) * attn.scaling
+    torch.testing.assert_close(attn.relative_bias(query, positions), expected)
 
 
 @pytest.fixture

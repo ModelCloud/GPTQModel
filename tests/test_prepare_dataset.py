@@ -22,9 +22,9 @@ class _StubTokenizer:
         if isinstance(text, list):
             raise ValueError("_StubTokenizer only supports string inputs")
         token_ids = [self._encode_char(ch) for ch in str(text)]
-        attention = [1] * len(token_ids)
+        attn = [1] * len(token_ids)
         input_tensor = torch.tensor([token_ids], dtype=torch.long)
-        mask_tensor = torch.tensor([attention], dtype=torch.long)
+        mask_tensor = torch.tensor([attn], dtype=torch.long)
         return {"input_ids": input_tensor, "attention_mask": mask_tensor}
 
     @staticmethod

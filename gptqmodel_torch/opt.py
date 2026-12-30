@@ -15,8 +15,8 @@ class _OPTAttn(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
-        self.heads = config["attention_heads"]
-        self.head_dim = width // self.heads
+        self.attn_heads = config["attn_heads"]
+        self.head_dim = width // self.attn_heads
         self.attend = attn
         if attention_bias is None:
             attention_bias = config.get("enable_bias", True)
@@ -26,7 +26,7 @@ class _OPTAttn(nn.Module):
 
     def forward(self, x, mask, cache):
         def heads(projection):
-            return projection(x).reshape(*x.shape[:2], self.heads, self.head_dim).transpose(1, 2)
+            return projection(x).reshape(*x.shape[:2], self.attn_heads, self.head_dim).transpose(1, 2)
 
         query, key, value = heads(self.q), heads(self.k), heads(self.v)
         if cache is not None:
@@ -94,7 +94,7 @@ class StandaloneOPT(_StandaloneDecoder):
             "vocab",
             "hidden_size",
             "ffn_dim",
-            "attention_heads",
+            "attn_heads",
             "layers_hidden",
             "max_position_embeddings",
         ):
@@ -102,7 +102,7 @@ class StandaloneOPT(_StandaloneDecoder):
         width = config["hidden_size"]
         embed = config.get("word_embed_proj_dim", width)
         _positive_int(embed, "word_embed_proj_dim")
-        if width % config["attention_heads"]:
+        if width % config["attn_heads"]:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         activations = {
             "relu": F.relu,

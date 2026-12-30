@@ -13,9 +13,9 @@ class _AttnProjections(nn.Module):
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
         super().__init__()
         width = config["hidden_size"]
-        self.heads = config["attention_heads"]
-        if width % self.heads:
-            raise ValueError("Attention hidden_size must be divisible by attention_heads")
+        self.attn_heads = config["attn_heads"]
+        if width % self.attn_heads:
+            raise ValueError("Attention hidden_size must be divisible by attn_heads")
         self.fused_qkv = nn.Linear(width, 3 * width, bias=qkv_bias) if fused_qkv else None
         if self.fused_qkv is None:
             self.k = nn.Linear(width, width, bias=qkv_bias)
@@ -239,7 +239,7 @@ def eager_gqa_forward(module, query, key, value, attention_mask, scaling, dropou
     return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 
-_ATTENTION_SCORE_ELEMENTS = 4 * 1024**2
+_ATTN_SCORE_ELEMENTS = 4 * 1024**2
 
 
 def _tile_mask(mask, start, stop, queries):
@@ -273,7 +273,7 @@ def tiled_eager_gqa(
         weights = query.new_empty((batch, heads, 0, keys)) if output_attentions else None
         return context.transpose(1, 2).contiguous(), weights
 
-    rows = max(1, _ATTENTION_SCORE_ELEMENTS // max(1, batch * heads * keys))
+    rows = max(1, _ATTN_SCORE_ELEMENTS // max(1, batch * heads * keys))
     if dropout > 0.0 and training:
         # Preserve the reference's single dropout draw over the full tensor.
         rows = max(rows, queries)
@@ -350,7 +350,7 @@ def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     # FP32 contractions can also change rounded results across CUDA prefill
     # and append shapes. Use FP64 there and keep the score budget in bytes.
     wide_dtype = torch.float64 if q.device.type == "cuda" else torch.float32
-    score_elements = _ATTENTION_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
+    score_elements = _ATTN_SCORE_ELEMENTS // (2 if wide_dtype == torch.float64 else 1)
     columns = keys + (sinks is not None)
     group_stride = max(1, min(kv_heads, score_elements // (batch * repeats * columns)))
     query_stride = max(1, score_elements // (batch * group_stride * repeats * columns))

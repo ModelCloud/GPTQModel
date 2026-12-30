@@ -34,7 +34,7 @@ class _Rotary(nn.Module):
         )
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, dim: int = 8):
         super().__init__()
         self.q_proj = nn.Linear(dim, dim)
@@ -48,7 +48,7 @@ class _Attention(nn.Module):
 class _Layer(nn.Module):
     def __init__(self, dim: int = 8):
         super().__init__()
-        self.self_attn = _Attention(dim)
+        self.self_attn = _Attn(dim)
 
     def forward(
         self,

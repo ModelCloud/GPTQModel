@@ -19,7 +19,7 @@ class SuperGlueConfig(ModelingConfig):
         super().__post_init__(**kwargs)
         if (
             self.hidden_size != 256
-            or self.attention_heads != 4
+            or self.attn_heads != 4
             or self.keypoint_detector_config not in (None, {}, {"model_type": "superpoint"})
         ):
             raise ValueError("SuperGlue requires the standard 256-channel SuperPoint detector")

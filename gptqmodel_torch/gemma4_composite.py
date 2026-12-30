@@ -22,7 +22,7 @@ class _VisionTower(VisionTowerLayers, nn.Module):
                 "hidden_size": 768,
                 "intermediate_size": 3072,
                 "layers_hidden": 16,
-                "attention_heads": 12,
+                "attn_heads": 12,
                 "key_value_heads": 12,
                 "head_dim": 64,
                 "hidden_activation": "gelu_pytorch_tanh",
@@ -68,7 +68,7 @@ class _AudioTower(AudioTowerLayers, nn.Module):
             **{
                 "hidden_size": 1024,
                 "layers_hidden": 12,
-                "attention_heads": 8,
+                "attn_heads": 8,
                 "hidden_act": "silu",
                 "subsampling_conv_channels": (128, 32),
                 "conv_kernel_size": 5,

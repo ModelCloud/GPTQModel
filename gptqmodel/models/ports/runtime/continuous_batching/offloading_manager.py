@@ -28,7 +28,7 @@ from math import ceil
 
 import torch
 
-from ..paged_attention_cache import CachePool, DistributedHelper, PagedAttentionCache
+from ..paged_attention_cache import CachePool, DistributedHelper, PagedAttnCache
 from .requests import FutureRequestState, RequestState, RequestStatus
 from .scheduler import Scheduler
 from .utils import is_psutil_available, logger, stream_context
@@ -60,7 +60,7 @@ class OffloadingManager:
 
     def __init__(
         self,
-        cache: PagedAttentionCache,
+        cache: PagedAttnCache,
         scheduler: Scheduler,
         cpu_offload_space_gib: float | None,
         safety_threshold: float,

@@ -24,7 +24,7 @@ _VISION_RENAMES = [
 ]
 
 #: Attention block names.
-_ATTENTION_RENAMES = [
+_ATTN_RENAMES = [
     (r"\.attn\.wq_du\.", ".self_attn.q.linear."),
     (r"\.attn\.wk_dv\.", ".self_attn.k.linear."),
     (r"\.attn\.wv_dv\.", ".self_attn.v.linear."),
@@ -82,7 +82,7 @@ _GATE_AND_EXPERT_RENAMES = [
 
 
 _RELEASE_RENAMES = tuple(
-    (pcre.compile(pattern), target) for pattern, target in (*_VISION_RENAMES, *_ATTENTION_RENAMES, *_GATE_AND_EXPERT_RENAMES)
+    (pcre.compile(pattern), target) for pattern, target in (*_VISION_RENAMES, *_ATTN_RENAMES, *_GATE_AND_EXPERT_RENAMES)
 )
 
 

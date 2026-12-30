@@ -17,7 +17,7 @@
 from huggingface_hub.dataclasses import strict
 from ...runtime import ConfigBase
 from ...runtime import auto_docstring
-from ...runtime import is_flash_attention_requested
+from ...runtime import is_flash_attn_requested
 from ...runtime import interval
 
 from ...configuration import ModelingConfig
@@ -128,7 +128,7 @@ class HrmTextConfig(ModelingConfig):
     @_attn_implementation.setter
     def _attn_implementation(self, value: str | dict | None):
         if value is not None and self.prefix_lm:
-            if is_flash_attention_requested(requested_attention_implementation=value):
+            if is_flash_attn_requested(requested_attention_implementation=value):
                 raise ValueError(
                     f"`attn_implementation={value!r}` is not supported when "
                     "`config.prefix_lm=True`: FlashAttention cannot represent the PrefixLM 4-D mask "

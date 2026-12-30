@@ -25,7 +25,7 @@ class DbrxQModel(BaseQModel):
                 "self_attn": ("fused_qkv:0", "out:1"),
                 "norm_2": ("norm_2:!",),
             },
-            "ffn:moe": {
+            "mlp:moe": {
                 "router": {"layer": ("layer:!",)},
                 "experts": {"#": ("gate:0", "up:0", "down:1")},
             },

@@ -140,9 +140,9 @@ def test_loaded_attention_keeps_its_policy(tiny_llama, monkeypatch, backend):
         v = torch.randn_like(k)
         if backend == "sdpa":
             mask = torch.ones(1, 1, 2, 2, dtype=torch.bool)
-            runtime_attention.sdpa_attention_forward(module, q, k, v, mask, **kwargs)
+            runtime_attention.sdpa_attn_forward(module, q, k, v, mask, **kwargs)
         else:
-            flash_attention.flash_attention_forward(module, q, k, v, None, **kwargs)
+            flash_attention.flash_attn_forward(module, q, k, v, None, **kwargs)
 
     first = load(policy)
     forward(first)

@@ -39,7 +39,7 @@ def test_released_owner_geometry_and_decoder_plan(width, vocab, head_saved, dige
     owners = {key.rsplit(".", 1)[0] for key in model.model.decoder.layers[0].state_dict()}
     dense = {"input_layernorm", "cross_attn_layer_norm", "pre_mlp_layernorm"}
     packed = {"mlp.up", "mlp.down"} | {
-        f"{attention}.{projection}" for attention in ("self_attn", "cross_attn") for projection in ("q", "k", "v", "out")
+        f"{attn}.{projection}" for attn in ("self_attn", "cross_attn") for projection in ("q", "k", "v", "out")
     }
     assert owners == dense | packed
     assert all(plan.find(name).quantize for name in packed)

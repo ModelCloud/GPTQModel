@@ -18,7 +18,7 @@ from gptqmodel_torch.inkling_ops import (
 )
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     DynamicCache,
     GenerationMixin,
@@ -81,20 +81,20 @@ class InklingAttn(nn.Module):
         self.layer_idx = layer_idx
         self.is_sliding = config.layer_types[layer_idx] == "hybrid_sliding"
         self.head_dim = config.sliding_attention.head_dim if self.is_sliding else config.head_dim
-        self.num_heads = config.sliding_attention.attention_heads if self.is_sliding else config.attention_heads
-        self.num_key_value_heads = config.sliding_attention.key_value_heads if self.is_sliding else config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads = config.sliding_attention.attn_heads if self.is_sliding else config.attn_heads
+        self.key_value_heads = config.sliding_attention.key_value_heads if self.is_sliding else config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.sliding_window = config.sliding_window_size if self.is_sliding else None
         self.rel_extent = min(config.rel_extent, self.sliding_window) if self.is_sliding else config.rel_extent
         self.scaling = 1 / self.head_dim
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        q = self.num_heads * self.head_dim
-        kv = self.num_key_value_heads * self.head_dim
+        q = self.attn_heads * self.head_dim
+        kv = self.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, q, bias=False)
         self.k = nn.Linear(config.hidden_size, kv, bias=False)
         self.v = nn.Linear(config.hidden_size, kv, bias=False)
-        self.r_proj = nn.Linear(config.hidden_size, self.num_heads * config.d_rel, bias=False)
+        self.r_proj = nn.Linear(config.hidden_size, self.attn_heads * config.d_rel, bias=False)
         self.out = nn.Linear(q, config.hidden_size, bias=False)
         self.k_sconv = InklingShortConvolution(kv, config.conv_kernel_size, layer_idx, 0)
         self.v_sconv = InklingShortConvolution(kv, config.conv_kernel_size, layer_idx, 1)
@@ -109,7 +109,7 @@ class InklingAttn(nn.Module):
         q = self.q_norm(self.q(hidden_states).reshape(shape)).transpose(1, 2)
         k = self.k_norm(self.k_sconv(self.k(hidden_states), cache, conv_mask).reshape(shape)).transpose(1, 2)
         v = self.v_sconv(self.v(hidden_states), cache, conv_mask).reshape(shape).transpose(1, 2)
-        r = self.r_proj(hidden_states).reshape(batch, length, self.num_heads, -1)
+        r = self.r_proj(hidden_states).reshape(batch, length, self.attn_heads, -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
         positions = torch.arange(length, device=r.device) + past
@@ -124,7 +124,7 @@ class InklingAttn(nn.Module):
             tau = tau.view(1, 1, -1, 1)
             q = (q.float() * tau).to(q.dtype)
             bias = (bias.float() * tau).to(bias.dtype)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,

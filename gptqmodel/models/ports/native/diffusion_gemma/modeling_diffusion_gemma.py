@@ -14,7 +14,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -103,7 +103,7 @@ class DiffusionGemmaAttn(nn.Module):
         value = self.v_norm(v).transpose(1, 2)
         if cache is not None:
             key, value = self.append_to_cache(cache, key, value)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self,
             query,

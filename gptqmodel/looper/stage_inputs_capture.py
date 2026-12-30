@@ -555,7 +555,7 @@ class StageInputsCapture:
                 batch_captured.clear()
                 if balanced_devices:
                     batch_device = balanced_devices[(batch_index - 1) % len(balanced_devices)]
-                if self.gptq_model.ATTENTION_MASKS_REQUIRED_FOR_INPUT:
+                if self.gptq_model.ATTN_MASKS_REQUIRED_FOR_INPUT:
                     forward_device = self.gptq_model.quantize_config.device
                 else:
                     forward_device = (

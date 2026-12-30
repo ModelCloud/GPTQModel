@@ -63,8 +63,8 @@ def test_bailing_packed_cache_and_dispatch(packed_bailing, mode, device, tmp_pat
     legacy, paths = packed_bailing
     check_packed_moe(paths[mode], tmp_path, device, 34 if legacy else 22)
     model = load_checkpoint(paths[mode], device=device)
-    attention = model.model.layers[0].self_attn
-    assert attention.fused_qkv_widths == (64, 32, 32)
+    attn = model.model.layers[0].self_attn
+    assert attn.fused_qkv_widths == (64, 32, 32)
     assert model.rotary_width == (16 if legacy else 8)
     gate = model.model.layers[-1].mlp.router
     if legacy:

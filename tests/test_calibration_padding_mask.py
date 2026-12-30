@@ -115,7 +115,7 @@ def _capture_qmodel(model):
     qmodel = BaseQModel.__new__(BaseQModel)
     qmodel.model = model
     qmodel.INPUT_EMBEDDING_EXTRA_ARGS = {}
-    qmodel.ATTENTION_MASKS_DTYPE = torch.long
+    qmodel.ATTN_MASKS_DTYPE = torch.long
     return qmodel
 
 

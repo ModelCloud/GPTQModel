@@ -34,7 +34,7 @@ def jamba_config(config):
         raise ValueError("Unsupported Jamba routing or sliding attention configuration")
     if cfg.get("attention_bias") or cfg.get("mlp_bias"):
         raise ValueError("Jamba requires bias-free attention and feed-forward projections")
-    heads = _positive_int(cfg["attention_heads"], "attention_heads")
+    heads = _positive_int(cfg["attn_heads"], "attn_heads")
     if cfg.get("head_dim") not in (None, cfg["hidden_size"] // heads):
         raise ValueError("Jamba uses hidden_size // num_attention_heads for its attention head width")
     mixer = cfg["mixer"]
@@ -125,7 +125,7 @@ def nemotron_h_config(config):
     cfg = {
         "vocab": 131072,
         "hidden_size": 4096,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "key_value_heads": 8,
         "intermediate_size": 21504,
         "ssm_state_size": 128,
@@ -199,7 +199,7 @@ def olmo_hybrid_config(config):
         "linear_a_log_min": 0.0, "linear_a_log_max": 16.0, **config,
     }
     _positive_int(settings.get("hidden_size"), "hidden_size")
-    _positive_int(settings.get("attention_heads"), "attention_heads")
+    _positive_int(settings.get("attn_heads"), "attn_heads")
     count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
     kinds = settings.get("layer_types")
     if kinds is None:
@@ -233,7 +233,7 @@ def zamba_config(config):
     ):
         raise ValueError("Zamba requires one shared bias-free non-rotary transformer block")
     size = cfg["hidden_size"]
-    heads = _positive_int(cfg["attention_heads"], "attention_heads")
+    heads = _positive_int(cfg["attn_heads"], "attn_heads")
     if cfg.get("attention_hidden_size") not in (None, 2 * size) or cfg.get("hidden_mamba_act", "silu") != "silu":
         raise ValueError("Unsupported Zamba memory or Mamba activation configuration")
     if cfg.get("sliding_window") is not None or cfg["hidden_act"] not in ("silu", "gelu"):
@@ -262,7 +262,7 @@ def zamba2_config(config):
         "use_shared_attention_adapter": False, "use_mem_rope": False, "mem_blocks": 1, **config,
     }
     width = _positive_int(cfg.get("hidden_size"), "hidden_size")
-    heads = _positive_int(cfg.get("attention_heads", 32), "attention_heads")
+    heads = _positive_int(cfg.get("attn_heads", 32), "attn_heads")
     count = _positive_int(cfg.get("layers_hidden"), "layers_hidden")
     memories = _positive_int(cfg["mem_blocks"], "mem_blocks")
     _positive_int(cfg["adapter_rank"], "adapter_rank")
@@ -299,7 +299,7 @@ def zamba2_config(config):
         raise ValueError("Zamba2 SSM heads must span the Mamba2 inner width")
     kv_heads = cfg.get("key_value_heads")
     cfg.update(
-        attention_heads=heads, head_dim=dim, attention_head_dim=dim,
+        attn_heads=heads, head_dim=dim, attention_head_dim=dim,
         key_value_heads=heads if kv_heads is None else kv_heads,
         intermediate_size=cfg.get("intermediate_size") or 4 * width,
         memory_owners=hybrid[:memories], hybrid_ordinals={index: n for n, index in enumerate(hybrid)},
@@ -349,10 +349,10 @@ def kimi_linear_config(config, *, k3=False):
     linear = {
         "short_conv_kernel_size": settings.get("linear_conv_kernel_dim", 4),
         "head_dim": settings.get("linear_head_dim", 128),
-        "attention_heads": settings.get("linear_num_heads", 32),
+        "attn_heads": settings.get("linear_num_heads", 32),
         **(settings.get("linear_attn_config") or {}),
     }
-    linear["key_value_heads"] = linear["attention_heads"]
+    linear["key_value_heads"] = linear["attn_heads"]
     set_kda_options(settings, linear)
     if k3:
         geometry = settings["linear_attn_config"]
@@ -407,11 +407,11 @@ def solar_open2_config(config):
     linear = {
         "short_conv_kernel_size": 4,
         "head_dim": settings["head_dim"],
-        "attention_heads": settings["attention_heads"],
+        "attn_heads": settings["attn_heads"],
         **(settings.get("linear_attn_config") or {}),
     }
     if linear.get("key_value_heads") is None:
-        linear["key_value_heads"] = linear["attention_heads"]
+        linear["key_value_heads"] = linear["attn_heads"]
     set_kda_options(settings, linear)
     if settings.get("layer_types") is None:
         count = _positive_int(settings.get("layers_hidden"), "layers_hidden")
@@ -430,7 +430,7 @@ _LARA_LAYER_PATTERN = ("linear_attention", "sliding_attention", "linear_attentio
 
 def lara_mini_config(config):
     settings = {
-        "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "attention_heads": 16,
+        "vocab": 151936, "hidden_size": 1024, "layers_hidden": 34, "attn_heads": 16,
         "key_value_heads": 4, "head_dim": 128, "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
         "sliding_window": 512,
         "moe_intermediate_size": 512, "shared_expert_intermediate_size": 512, "experts": 128,

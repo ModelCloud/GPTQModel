@@ -11,6 +11,11 @@ def test_attention_module_vocabulary():
     models = root / "gptqmodel" / "models"
     definitions = models / "definitions"
     legacy_names = (
+        "attention_heads",
+        "attention_heads_per_layer",
+        "num_attention_heads_per_partition",
+        "hidden_size_per_attention_head",
+        "swa_attention_heads",
         "crossattention",
         "core_attention",
         "attention_input",
@@ -45,9 +50,23 @@ def test_attention_module_vocabulary():
             source = path.read_text(encoding="utf-8")
             if not any(name in source for name in legacy_names):
                 continue
-            for node in ast.walk(ast.parse(source)):
+            tree = ast.parse(source)
+            external = set()
+            if path == root / "gptqmodel_torch/attention_keys.py":
+                for func in tree.body:
+                    if isinstance(func, ast.FunctionDef) and func.name == "resolve_post_attn_layernorm":
+                        external.update(ast.walk(func))
+            for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2:
+                    if node.func.id in {"getattr", "setattr", "hasattr", "delattr"}:
+                        key = node.args[1]
+                        if (node in external and node.func.id == "getattr"
+                                and isinstance(key, ast.Constant) and key.value == "post_attention_layernorm"):
+                            continue
+                        if isinstance(key, ast.Constant) and key.value in legacy_names:
+                            violations.append((str(path.relative_to(root)), node.lineno, key.value))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
                     if node.func.attr in {"register_buffer", "register_parameter", "add_module", "register_module"}:
                         key = node.args[0]
@@ -61,7 +80,7 @@ def test_attention_module_vocabulary():
     assert not violations
 
 
-def _long_attention_symbols(tree, *, bert_container=False, activation_config=False):
+def _long_attn_symbols(tree, *, bert_container=False, activation_config=False):
     # The activation schema has a serialized field called "attention".
     schema_fields = set()
     if activation_config:
@@ -82,7 +101,11 @@ def _long_attention_symbols(tree, *, bert_container=False, activation_config=Fal
                 yield node
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             # Configuration properties retain the names of their serialized fields.
-            if any(isinstance(d, ast.Name) and d.id == "property" or
+            if node.name in {
+                "attention_type", "full_attention_layers", "relative_attention_num_buckets",
+                "relative_attention_max_distance", "encoder_attention_heads", "decoder_cross_attention_heads",
+                "sliding_attention", "recurrent_attention",
+            } and any(isinstance(d, ast.Name) and d.id == "property" or
                    isinstance(d, ast.Attribute) and d.attr in {"setter", "deleter"} for d in node.decorator_list):
                 continue
             if "attention" in node.name.lower():
@@ -150,7 +173,7 @@ def test_model_attn_symbols():
                 "bert.py", "ports/bert_decoders/adapters.py", "ports/bert_decoders/prenorm.py",
                 "ports/native/roberta/modeling_roberta.py",
             }
-            for node in _long_attention_symbols(
+            for node in _long_attn_symbols(
                 ast.parse(source), bert_container=bert_container, activation_config=path == package / "quantization/config.py"
             ):
                 violations.append((str(path.relative_to(root)), node.lineno, source.splitlines()[node.lineno - 1]))
@@ -169,7 +192,7 @@ class SampleAttention:
         first_attention = self.layers[0].self_attn
         attention_output = self.attention_dropout(self.attn_input)
 """)
-    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9, 10, 10]
+    assert sorted(node.lineno for node in _long_attn_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9, 10, 10]
 
 
 def test_activation_schema_exception_does_not_allow_long_object_names():
@@ -184,4 +207,104 @@ class Stage:
         self.attention = {}
         self.attention_sink_positions = []
 """)
-    assert sorted(n.lineno for n in _long_attention_symbols(tree, activation_config=True)) == [5, 6, 9, 10]
+    assert sorted(n.lineno for n in _long_attn_symbols(tree, activation_config=True)) == [5, 6, 9, 10]
+
+
+def _long_attn_constants(tree):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            name = node.id
+        elif isinstance(node, ast.alias):
+            name = node.asname or node.name
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            name = node.attr
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id in {"getattr", "setattr", "hasattr", "delattr"} and len(node.args) >= 2
+              and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
+            name = node.args[1].value
+        else:
+            continue
+        if "ATTENTION" in name and name.isupper() and name not in {
+            "META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES", "META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS",
+        }:
+            yield node.lineno, name
+
+
+def test_attn_constant_contract():
+    tree = ast.parse("""
+ALL_ATTENTION_FUNCTIONS = {}
+from upstream import ALL_ATTENTION_FUNCTIONS as ALL_ATTN_FUNCTIONS
+obj.M2_ATTENTION_TABLE = framework.ALL_MASK_ATTENTION_FUNCTIONS
+getattr(obj, "OLD_ATTENTION_TABLE")
+""")
+    assert sorted(_long_attn_constants(tree)) == [
+        (2, "ALL_ATTENTION_FUNCTIONS"), (4, "M2_ATTENTION_TABLE"), (5, "OLD_ATTENTION_TABLE"),
+    ]
+
+
+def test_package_constants_use_attn():
+    root = Path(__file__).resolve().parents[1]
+    violations = []
+    for directory in ("gptqmodel", "gptqmodel_torch", "tests", "scripts"):
+        for path in (root / directory).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "ATTENTION" in source:
+                violations.extend((str(path.relative_to(root)), *item) for item in _long_attn_constants(ast.parse(source)))
+    assert not violations
+
+
+def test_runtime_and_test_helpers_use_attn():
+    root = Path(__file__).resolve().parents[1]
+    runtime = root / "gptqmodel/models/ports/runtime"
+    # Names consumed by framework generation and output protocols.
+    public = {
+        runtime / "generation_mixin.py": {"_prepare_attention_mask_for_generation"},
+        runtime / "generation_candidate.py": {"_prepare_attention_mask"},
+        runtime / "configuration.py": {"output_attentions", "validate_output_attentions"},
+        runtime / "outputs.py": {
+            "BaseModelOutputWithPastAndCrossAttentions", "BaseModelOutputWithPoolingAndCrossAttentions",
+            "BaseModelOutputWithNoAttention", "CausalLMOutputWithCrossAttentions",
+        },
+    }
+    violations = []
+    for directory in (runtime, root / "tests", root / "scripts"):
+        for path in directory.rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "attention" not in source.lower():
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if node.name.startswith("test_") or node.name in public.get(path, ()):
+                        continue
+                    if "attention" in node.name.lower():
+                        violations.append((str(path.relative_to(root)), node.lineno, node.name))
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == "attention":
+                    violations.append((str(path.relative_to(root)), node.lineno, node.id))
+    assert not violations
+
+
+def test_model_members_use_canonical_dimensions_and_fusions():
+    root = Path(__file__).resolve().parents[1]
+    violations = []
+    for directory in (root / "gptqmodel/models/ports", root / "gptqmodel_torch"):
+        for path in directory.rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if not any(token in source for token in ("self.num_", "self.vocab_size", "self.qkv", "self.gate_up")):
+                continue
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.Assign):
+                    continue
+                for target in node.targets:
+                    if not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                            and target.value.id == "self"):
+                        continue
+                    if target.attr in {"qkv", "gate_up"}:
+                        violations.append((str(path.relative_to(root)), node.lineno, target.attr))
+                    if isinstance(node.value, ast.Attribute) and (target.attr, node.value.attr) in {
+                        ("num_heads", "attn_heads"), ("num_attention_heads", "attn_heads"),
+                        ("num_key_value_heads", "key_value_heads"), ("num_kv_heads", "key_value_heads"),
+                        ("vocab_size", "vocab"), ("num_experts_per_tok", "experts_per_token"),
+                        ("num_layers", "layers_hidden"), ("num_shared_experts", "shared_experts"),
+                    }:
+                        violations.append((str(path.relative_to(root)), node.lineno, target.attr))
+    assert not violations

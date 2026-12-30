@@ -48,7 +48,7 @@ class ContextLayer(nn.Module):
         self.temperature = nn.Parameter(torch.ones(1, self.heads, 1))
         self.fused_qkv = nn.Linear(width, width * 3, bias=False)
         self.out = nn.Linear(width, width, bias=False)
-        self.gate_up = nn.Linear(width, 2 * cfg["intermediate_size"], bias=False)
+        self.fused_gate_up = nn.Linear(width, 2 * cfg["intermediate_size"], bias=False)
         self.down = nn.Linear(cfg["intermediate_size"], width, bias=False)
 
     def forward(self, x):
@@ -64,7 +64,7 @@ class ContextLayer(nn.Module):
 
         context = F.scaled_dot_product_attention(rotate(q) * self.temperature[..., None], rotate(k), v.transpose(1, 2))
         x = x + self.out(context.transpose(1, 2).flatten(2))
-        gate, up = self.gate_up(self.ffn_norm(x)).chunk(2, -1)
+        gate, up = self.fused_gate_up(self.ffn_norm(x)).chunk(2, -1)
         return x + self.down(F.silu(gate) * up)
 
 

@@ -73,7 +73,7 @@ class OlmoDeltaNetConfig(DeltaNetConfig):
 
     @classmethod
     def from_members(cls, config, members):
-        heads = config.get("attention_heads", config.get("num_attention_heads", cls.key_heads))
+        heads = config.get("attn_heads", config.get("num_attention_heads", cls.key_heads))
         if members.get("key_heads") is None:
             members["key_heads"] = heads
         if members.get("value_heads") is None:

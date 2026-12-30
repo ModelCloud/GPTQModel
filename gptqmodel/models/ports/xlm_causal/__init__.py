@@ -86,8 +86,8 @@ class _Attn(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.index = index
-        self.heads = config.attention_heads
-        self.width = config.emb_dim // self.heads
+        self.attn_heads = config.attn_heads
+        self.width = config.emb_dim // self.attn_heads
         self.q = nn.Linear(config.emb_dim, config.emb_dim)
         self.k = nn.Linear(config.emb_dim, config.emb_dim)
         self.v = nn.Linear(config.emb_dim, config.emb_dim)
@@ -95,7 +95,7 @@ class _Attn(nn.Module):
         self.dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden, allowed, cache):
-        shape = (*hidden.shape[:2], self.heads, self.width)
+        shape = (*hidden.shape[:2], self.attn_heads, self.width)
         q = self.q(hidden).reshape(shape).transpose(1, 2)
         k = self.k(hidden).reshape(shape).transpose(1, 2)
         v = self.v(hidden).reshape(shape).transpose(1, 2)

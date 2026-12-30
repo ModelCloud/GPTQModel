@@ -606,7 +606,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
                     not isinstance(mask, torch.Tensor)
                     or mask.ndim != 4
                     or mask.size(0) not in (1, x.size(0))
-                    or mask.size(1) not in (1, self.config["attention_heads"])
+                    or mask.size(1) not in (1, self.config["attn_heads"])
                     or mask.shape[-2:] != (length, keys)
                 ):
                     raise ValueError(f"Expected a complete 4-D {kind} mask for the supplied queries")

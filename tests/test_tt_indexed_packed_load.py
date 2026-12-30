@@ -13,7 +13,7 @@ from gptqmodel import BACKEND, GPTQModel, ShardConfig
 from gptqmodel.utils import tt_blockfloat_quant
 from gptqmodel.utils.tt_blockfloat_quant import save_blockfloat_model
 from gptqmodel.weight_loader import safe_open
-from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attention
+from tests.test_tt_blockfloat_reload_bias_5650 import _packed_attn
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 
 
@@ -22,7 +22,7 @@ NATIVE_QUERY = "model.layers.0.self_attn.q"
 
 
 def _save_fixture(path):
-    source, activation = _packed_attention()
+    source, activation = _packed_attn()
     save_blockfloat_model(source, str(path), tokenizer=build_wordlevel_tokenizer(32), shard=ShardConfig(layout="flat", max_shard_size=512))
     index = json.loads((path / "model.safetensors.index.json").read_text())["weight_map"]
     return activation, index

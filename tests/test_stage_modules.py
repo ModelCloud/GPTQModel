@@ -282,8 +282,8 @@ class _TinyModel(torch.nn.Module):
 
 
 class _TinyGptqModel:
-    ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-    ATTENTION_MASKS_DTYPE = torch.long
+    ATTN_MASKS_REQUIRED_FOR_INPUT = False
+    ATTN_MASKS_DTYPE = torch.long
     INPUT_EMBEDDING_EXTRA_ARGS = {}
     finalize_input_capture_example = BaseQModel.finalize_input_capture_example
     capture_first_layer_positional_inputs = BaseQModel.capture_first_layer_positional_inputs
@@ -1333,14 +1333,14 @@ def test_stage_inputs_capture_collects_real_inputs():
     stage = StageInputsCapture(looper, logger=None)
 
     hidden = torch.ones(1, 2, 3)
-    attention = torch.ones(1, 2)
+    attn = torch.ones(1, 2)
     position_ids = torch.arange(2).unsqueeze(0)
     extra = torch.tensor([5.0])
 
     dataset = [
         {
             "hidden_states": hidden.clone(),
-            "attention_mask": attention.clone(),
+            "attention_mask": attn.clone(),
             "position_ids": position_ids.clone(),
             "extra": extra.clone(),
         }
@@ -1350,7 +1350,7 @@ def test_stage_inputs_capture_collects_real_inputs():
 
     assert len(cache.layer_inputs) == 1
     assert torch.equal(cache.layer_inputs[0][0], hidden)
-    assert torch.equal(cache.attention_masks[0], attention.long())
+    assert torch.equal(cache.attention_masks[0], attn.long())
     assert torch.equal(cache.position_ids[0], position_ids)
     assert torch.equal(cache.layer_input_kwargs[0]["extra"], extra.unsqueeze(0))
     assert gptq_model._hook_started is True
@@ -2915,7 +2915,7 @@ def test_replay_layer_outputs_with_multi_device_plan_skips_moe_config():
     assert timer_records[0][1]["source"] == "model.layers.0:subset1/1"
 
 
-class _ToySelfAttention(torch.nn.Module):
+class _ToySelfAttn(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.q_proj = torch.nn.Linear(1, 1, bias=False)
@@ -2951,7 +2951,7 @@ class _ToyLlamaDecoderLayer(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.input_layernorm = torch.nn.Identity()
-        self.self_attn = _ToySelfAttention()
+        self.self_attn = _ToySelfAttn()
         self.post_attn_layernorm = torch.nn.Identity()
         self.mlp = _ToyMLP()
         self.forward_inputs = []

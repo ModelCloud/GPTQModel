@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -40,11 +40,11 @@ class PhiAttn(nn.Module):
         self.layer_idx = layer_idx
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
-        q_width = self.head_dim * config.attention_heads
+        q_width = self.head_dim * config.attn_heads
         kv_width = self.head_dim * config.key_value_heads
         self.rotary_ndims = int(self.head_dim * config.rope_parameters.get("partial_rotary_factor", 1.0))
         self.qk_layernorm = config.qk_layernorm
@@ -72,7 +72,7 @@ class PhiAttn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(
             self,
             query,
@@ -140,9 +140,9 @@ class PhiModelBase(NativeModelBase):
 class PhiModel(PhiModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.padding_idx = config.pad_token_id
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(PhiDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = PhiRotaryEmbedding(config)
         self.embed_dropout = nn.Dropout(config.embd_pdrop)
@@ -196,7 +196,7 @@ class PhiForCausalLM(SlicedCausalLMForward, PhiModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = PhiModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 

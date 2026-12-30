@@ -59,7 +59,7 @@ class VitsConfig(ModelingConfig):
             raise ValueError("VITS requires a single-speaker checkpoint without speaker conditioning")
         if not self.use_stochastic_duration_prediction or self.depth_separable_channels != 2:
             raise ValueError("VITS requires the two-channel stochastic MMS duration predictor")
-        if self.flow_size % 2 or self.hidden_size % self.attention_heads or self.window_size < 1:
+        if self.flow_size % 2 or self.hidden_size % self.attn_heads or self.window_size < 1:
             raise ValueError("Invalid VITS flow channels or relative attention geometry")
         if not self.upsample_rates or len(self.upsample_rates) != len(self.upsample_kernel_sizes):
             raise ValueError("Supply one VITS kernel size per upsampling stage")

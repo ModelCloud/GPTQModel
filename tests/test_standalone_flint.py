@@ -101,7 +101,7 @@ def test_standalone_flint_router_and_attention_match_reference_under_autocast():
         "hidden_size": 16,
         "intermediate_size": 24,
         "layers_hidden": 1,
-        "attention_heads": 4,
+        "attn_heads": 4,
         "key_value_heads": 2,
         "head_dim": 4,
         "experts": 4,

@@ -327,7 +327,10 @@ def _assert_same(want, got, where, depth=0, atol=None):
     if want is None or isinstance(want, (bool, int, float, str, torch.dtype, torch.device)):
         assert type(got) is type(want) and got == want, f"{where}: {got!r} != {want!r}"
         return
-    if type(got).__name__ != type(want).__name__ and not (
+    expected_type = type(want).__name__
+    if type(want).__module__ == "transformers.cache_utils" and expected_type.startswith("LinearAttention"):
+        expected_type = expected_type.replace("Attention", "Attn")
+    if type(got).__name__ != expected_type and not (
         isinstance(want, (Cache, RuntimeCache)) and isinstance(got, (Cache, RuntimeCache))
     ):
         raise AssertionError(f"{where}: {type(got).__name__} != {type(want).__name__}")
@@ -775,7 +778,7 @@ def test_token_level_dsa_separates_packed_documents(family, name, lengths):
         )
 
 
-def _glm5_next_indexed_attention_pair():
+def _glm5_next_indexed_attn_pair():
     family = "glm5_next"
     spec = json.loads((FIXTURES / f"{family}.json").read_text())
     config = spec["config"]
@@ -793,7 +796,7 @@ def _glm5_next_indexed_attention_pair():
 
 @pytest.mark.parametrize("lengths", [(4, 4), (2, 5, 3)])
 def test_glm5_next_indexed_attention_isolates_packed_samples(lengths):
-    oracle, port = _glm5_next_indexed_attention_pair()
+    oracle, port = _glm5_next_indexed_attn_pair()
     ids = torch.tensor([[22, 32, 42, 52, 19, 29, 39, 49, 17, 27]])[:, : sum(lengths)]
     boundaries = torch.tensor([0, *lengths], dtype=torch.int32).cumsum(0, dtype=torch.int32)
     packed_options = {
@@ -814,7 +817,7 @@ def test_glm5_next_indexed_attention_isolates_packed_samples(lengths):
 
 
 def test_glm5_next_indexed_attention_keeps_padded_cache_positions():
-    oracle, port = _glm5_next_indexed_attention_pair()
+    oracle, port = _glm5_next_indexed_attn_pair()
     ids = torch.tensor([[0, 0, 22, 32, 42, 52, 19, 29], [11, 21, 31, 41, 51, 61, 71, 81]])
     mask = ids != 0
     with torch.no_grad():

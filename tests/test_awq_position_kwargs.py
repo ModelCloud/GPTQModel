@@ -36,7 +36,7 @@ class _FakeRotary(nn.Module):
         return cos, sin
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, dim: int = 8, *, module_rotary: bool = False):
         super().__init__()
         self.proj = nn.Linear(dim, dim)
@@ -63,7 +63,7 @@ def _stale_position_ids(seq_len: int) -> dict:
 
 def test_stale_position_ids_are_rebuilt_for_the_replayed_sample():
     processor = _processor()
-    module = _Attention()
+    module = _Attn()
     x = torch.randn(20, 8)
 
     new_x, kwargs = processor._prepare_module_forward(
@@ -78,7 +78,7 @@ def test_stale_position_ids_are_rebuilt_for_the_replayed_sample():
 
 def test_matching_position_ids_are_preserved():
     processor = _processor()
-    module = _Attention()
+    module = _Attn()
     x = torch.randn(20, 8)
     captured = torch.arange(100, 120).unsqueeze(0)
 
@@ -91,7 +91,7 @@ def test_matching_position_ids_are_preserved():
 
 def test_mismatched_position_embeddings_are_dropped_without_rotary():
     processor = _processor()
-    module = _Attention()
+    module = _Attn()
     x = torch.randn(20, 8)
     stale = (torch.ones(1, 48, 8), torch.zeros(1, 48, 8))
 
@@ -110,7 +110,7 @@ def test_module_local_rotary_rebuilds_position_embeddings():
     """Nanbeige/DeciLM keep the rotary on the attention, not the model root."""
 
     processor = _processor()
-    module = _Attention(module_rotary=True)
+    module = _Attn(module_rotary=True)
     x = torch.randn(20, 8)
     stale = (torch.ones(1, 48, 8), torch.zeros(1, 48, 8))
 

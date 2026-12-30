@@ -19,7 +19,7 @@ from ..native.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
@@ -88,7 +88,7 @@ class IdeficsCrossAttn(nn.Module):
         q = self.q_norm(split_heads(self.q(hidden_states), self.head_dim).transpose(1, 2))
         k = self.k_norm(split_heads(self.k(image_states), self.head_dim).transpose(1, 2))
         v = split_heads(self.v(image_states), self.head_dim).transpose(1, 2)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         context, _ = attn(
             self, q, k, v, image_attention_mask,
             scaling=self.head_dim ** -0.5, dropout=self.config.dropout if self.training else 0,

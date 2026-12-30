@@ -61,11 +61,11 @@ def _tiny_model():
 def test_node_identity_and_embedding_replacement():
     model, _ = _tiny_model()
     embedding = model.model.token_embedding
-    attention = model.model.layers[0].self_attn
+    attn = model.model.layers[0].self_attn
     assert (embedding.node_name, embedding.node_path) == ("token_embedding", ".text.token_embedding")
-    assert attention.q.node_name == "q"
-    assert attention.q.node_path == ".text.layer.0.self_attn.q"
-    assert attention.query_gate.node_path == ".text.layer.0.self_attn.query_gate"
+    assert attn.q.node_name == "q"
+    assert attn.q.node_path == ".text.layer.0.self_attn.q"
+    assert attn.query_gate.node_path == ".text.layer.0.self_attn.query_gate"
     assert model.lm_head.node_path == ".text.lm_head"
 
     replacement = torch.nn.Embedding(model.config.vocab_size, model.config.hidden_size)

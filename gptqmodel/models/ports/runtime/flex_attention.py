@@ -35,7 +35,7 @@ else:
     AuxRequest = None
 
 
-class WrappedFlexAttention:
+class WrappedFlexAttn:
     """Compile flex attention once per training/eval mode."""
 
     _instance = None
@@ -63,14 +63,14 @@ class WrappedFlexAttention:
         return self._compiled_flex_attention
 
 
-def get_flex_attention_lse_kwargs(return_lse: bool) -> dict:
+def get_flex_attn_lse_kwargs(return_lse: bool) -> dict:
     """Request the LSE with the Torch-version-specific flex-attention API."""
     if _TORCH_FLEX_USE_AUX:
         return {"return_aux": AuxRequest(lse=True) if return_lse else None}
     return {"return_lse": return_lse}
 
 
-def compile_friendly_flex_attention(
+def compile_friendly_flex_attn(
     query: torch.Tensor,
     key: torch.Tensor,
     value: torch.Tensor,
@@ -80,7 +80,7 @@ def compile_friendly_flex_attention(
     if flex_attention is None:
         raise ImportError("PyTorch flex attention is not available on this device.")
     flex_attention_compiled = (
-        WrappedFlexAttention(training)() if not is_torchdynamo_compiling() else flex_attention
+        WrappedFlexAttn(training)() if not is_torchdynamo_compiling() else flex_attention
     )
     return flex_attention_compiled(query, key, value, **kwargs)
 
@@ -166,7 +166,7 @@ def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:
     return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
 
 
-def flex_attention_forward(
+def flex_attn_forward(
     module: torch.nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -219,7 +219,7 @@ def flex_attention_forward(
             "Please switch to a different device, e.g. CUDA"
         )
 
-    flex_attention_output = compile_friendly_flex_attention(
+    flex_attention_output = compile_friendly_flex_attn(
         query,
         key,
         value,
@@ -229,7 +229,7 @@ def flex_attention_forward(
         scale=scaling,
         kernel_options=kernel_options,
         training=module.training,
-        **get_flex_attention_lse_kwargs(return_lse),
+        **get_flex_attn_lse_kwargs(return_lse),
     )
 
     if return_lse:
@@ -260,10 +260,10 @@ def flex_attention_forward(
 
 
 __all__ = [
-    "WrappedFlexAttention",
-    "compile_friendly_flex_attention",
-    "flex_attention_forward",
-    "get_flex_attention_lse_kwargs",
+    "WrappedFlexAttn",
+    "compile_friendly_flex_attn",
+    "flex_attn_forward",
+    "get_flex_attn_lse_kwargs",
     "make_flex_block_causal_mask",
     "repeat_kv",
 ]

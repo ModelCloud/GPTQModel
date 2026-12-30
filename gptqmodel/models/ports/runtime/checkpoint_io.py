@@ -1386,7 +1386,10 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
         return model_embeds
     vocab_size = model_embeds.weight.shape[0]
     model.config.get_text_config().vocab_size = vocab_size
-    model.vocab_size = vocab_size
+    if hasattr(model, "vocab"):
+        model.vocab = vocab_size
+    else:
+        model.vocab_size = vocab_size
     model.tie_weights()
     return model_embeds
 

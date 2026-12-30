@@ -12,7 +12,7 @@ from gptqmodel_torch.gptj_ops import eager_attn_forward
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -51,8 +51,8 @@ class GPTJAttn(nn.Module):
         self.layer_idx = layer_idx
         self.is_causal = True
         self.embed_dim = config.n_embd
-        self.num_attention_heads = config.attention_heads
-        self.head_dim = self.embed_dim // config.attention_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // config.attn_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attn_pdrop
         self.rotary_dim = config.rotary_dim
@@ -64,7 +64,7 @@ class GPTJAttn(nn.Module):
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length, width = hidden_states.shape
-        shape = (batch, length, self.num_attention_heads, self.head_dim)
+        shape = (batch, length, self.attn_heads, self.head_dim)
         query = self.q(hidden_states).view(shape)
         key = self.k(hidden_states).view(shape)
         value = self.v(hidden_states).view(shape)
@@ -78,7 +78,7 @@ class GPTJAttn(nn.Module):
         value = value.transpose(1, 2)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(
             self,
             query.to(value.dtype),
@@ -95,13 +95,13 @@ class GPTJAttn(nn.Module):
 class GPTJMLP(nn.Module):
     def __init__(self, intermediate_size, config):
         super().__init__()
-        self.fc_in = nn.Linear(config.n_embd, intermediate_size)
-        self.fc_out = nn.Linear(intermediate_size, config.n_embd)
+        self.up = nn.Linear(config.n_embd, intermediate_size)
+        self.down = nn.Linear(intermediate_size, config.n_embd)
         self.act = ACT2FN[config.activation_function]
         self.dropout = nn.Dropout(config.resid_pdrop)
 
     def forward(self, hidden_states):
-        return self.dropout(self.fc_out(self.act(self.fc_in(hidden_states))))
+        return self.dropout(self.down(self.act(self.up(hidden_states))))
 
 
 class GPTJBlock(GradientCheckpointingLayer):
@@ -149,9 +149,9 @@ class GPTJModelBase(NativeModelBase):
 class GPTJModel(GPTJModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.embed_dim = config.n_embd
-        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab, self.embed_dim)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPTJBlock(config, i) for i in range(config.layers_hidden))
         self.final_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_epsilon)
@@ -213,7 +213,7 @@ class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTJModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=True)
         self.post_init()
 
@@ -244,7 +244,7 @@ class GPTJForCausalLM(GPTJModelBase, GenerationMixin):
         logits = self.lm_head(slice_logits_to_keep(result.last_hidden_state, logits_to_keep)).float()
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

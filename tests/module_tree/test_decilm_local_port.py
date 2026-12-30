@@ -149,8 +149,8 @@ def _nas_layouts():
         return full if kind == "full" else {"replace_with_linear" if kind == "linear" else "no_op": True}
 
     blocks = [
-        {"attention": part(attention, {"n_heads_in_group": 1}), "ffn": part(ffn, {"ffn_mult": 2.0})}
-        for attention in ("full", "linear", "no_op")
+        {"attention": part(attn, {"n_heads_in_group": 1}), "ffn": part(ffn, {"ffn_mult": 2.0})}
+        for attn in ("full", "linear", "no_op")
         for ffn in ("full", "linear", "no_op")
     ]
     # Grouped-query attention: `v_proj` is narrower than `o_proj`'s input.

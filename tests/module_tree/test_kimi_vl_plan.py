@@ -103,7 +103,7 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
     assert wrapper.calibration_vision_module == "vision_tower"
     assert wrapper.calibration_vision_input_keys == ("pixel_values", "image_grid_hws")
 
-    attention = {"self_attn.q", "self_attn.wkv_a", "self_attn.wkv_b", "self_attn.out"}
+    attn = {"self_attn.q", "self_attn.wkv_a", "self_attn.wkv_b", "self_attn.out"}
     dense = {"mlp.gate", "mlp.up", "mlp.down"}
     experts = {
         f"mlp.experts.{expert}.{projection}"
@@ -113,7 +113,7 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
     shared = {"mlp.shared_experts.gate", "mlp.shared_experts.up", "mlp.shared_experts.down"}
 
     for index, layer in enumerate(model.language_model.model.layers):
-        expected = attention | (dense if index == 0 else experts | shared)
+        expected = attn | (dense if index == 0 else experts | shared)
         found = set()
         for name, module in layer.named_modules():
             if not isinstance(module, torch.nn.Linear):

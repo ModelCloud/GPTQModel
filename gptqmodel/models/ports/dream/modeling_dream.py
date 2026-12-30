@@ -39,7 +39,7 @@ from ..native.qwen2.modeling_qwen2 import (
     repeat_kv,
 )
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     DynamicCache,
@@ -90,17 +90,17 @@ class DreamAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.attention_dropout = config.attention_dropout
-        self.q = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=True)
-        self.k = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
-        self.v = nn.Linear(self.hidden_size, self.num_key_value_heads * self.head_dim, bias=True)
-        self.out = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        self.q = nn.Linear(self.hidden_size, self.attn_heads * self.head_dim, bias=True)
+        self.k = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=True)
+        self.v = nn.Linear(self.hidden_size, self.key_value_heads * self.head_dim, bias=True)
+        self.out = nn.Linear(self.attn_heads * self.head_dim, self.hidden_size, bias=False)
         # Upstream fallback for callers that replay a layer with position_ids only.
         self.rotary_emb = DreamRotaryEmbedding(config=config)
 
@@ -128,7 +128,7 @@ class DreamAttn(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, dream_eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -208,7 +208,7 @@ class DreamBaseModel(DreamModelBase):
     def __init__(self, config: DreamConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
@@ -292,7 +292,7 @@ class DreamModel(DreamGenerationMixin, DreamModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = DreamBaseModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
@@ -342,7 +342,7 @@ class DreamModel(DreamGenerationMixin, DreamModelBase):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
+            loss = self.loss_function(logits, labels, self.vocab, **kwargs)
 
         return MaskedLMOutput(
             loss=loss,

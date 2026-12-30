@@ -200,7 +200,7 @@ class StandaloneZaya(HybridDecoder):
             config = normalize_zaya_legacy_config(config)
         settings = {
             "vocab": 262272, "hidden_size": 2048, "layers_hidden": 40,
-            "attention_heads": 8, "key_value_heads": 2, "head_dim": 128,
+            "attn_heads": 8, "key_value_heads": 2, "head_dim": 128,
             "rms_norm_eps": 1e-5, "tie_word_embeddings": True, "router_hidden_size": 256,
             "cca_time0": 2, "cca_time1": 2, "moe_intermediate_size": 2048, "experts": 16,
             "experts_per_token": 1, "partial_rotary_factor": 0.5, "residual_in_fp32": True, **config,

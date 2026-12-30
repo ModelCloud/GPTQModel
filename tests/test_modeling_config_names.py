@@ -119,18 +119,18 @@ def test_direct_native_constructor_normalizes_generic_config(omni_port):
 
 def test_query_and_key_value_counts_survive_save_and_alias_mutation(tmp_path):
     for kv in (1, 2, 8):
-        config = Qwen2Config(hidden_size=64, attention_heads=8, key_value_heads=kv)
-        assert vars(config)["attention_heads"] == 8 and vars(config)["key_value_heads"] == kv
+        config = Qwen2Config(hidden_size=64, attn_heads=8, key_value_heads=kv)
+        assert vars(config)["attn_heads"] == 8 and vars(config)["key_value_heads"] == kv
         assert not {"num_attention_heads", "num_key_value_heads"} & vars(config).keys()
         config.save(tmp_path)
         wire = json.loads((tmp_path / "config.json").read_text())
         assert wire["num_attention_heads"] == 8 and wire["num_key_value_heads"] == kv
-        assert {"attention_heads", "key_value_heads"}.isdisjoint(wire)
+        assert {"attn_heads", "key_value_heads"}.isdisjoint(wire)
         assert Qwen2Config.load(tmp_path).key_value_heads == kv
 
-    alias = GPT2Config(attention_heads=4)
+    alias = GPT2Config(attn_heads=4)
     alias.n_head = 8
-    assert alias.attention_heads == alias.num_attention_heads == 8
+    assert alias.attn_heads == alias.num_attention_heads == 8
     with pytest.raises(StrictDataclassFieldValidationError):
         alias.num_attention_heads = "invalid"
 
@@ -140,13 +140,13 @@ def test_shared_and_independent_model_counts():
     from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
     from gptqmodel.models.ports.native.whisper.configuration_whisper import WhisperConfig
 
-    whisper = WhisperConfig(attention_heads=4, decoder_attention_heads=8)
+    whisper = WhisperConfig(attn_heads=4, decoder_attention_heads=8)
     assert whisper.key_value_heads == whisper.encoder_attention_heads == 4
     assert whisper.to_dict()["decoder_attention_heads"] == 8
     with pytest.raises(ValueError, match="Conflicting"):
-        WhisperConfig(attention_heads=4, num_key_value_heads=2)
+        WhisperConfig(attn_heads=4, num_key_value_heads=2)
 
-    falcon = FalconConfig(attention_heads=8, configured_key_value_heads=4, multi_query=True)
+    falcon = FalconConfig(attn_heads=8, configured_key_value_heads=4, multi_query=True)
     assert falcon.configured_key_value_heads == 4 and falcon.key_value_heads == 1
     assert falcon.to_dict()["num_kv_heads"] == 4 and falcon.to_dict()["num_key_value_heads"] == 1
 
@@ -165,7 +165,7 @@ def test_nested_count_override_resolves_legacy_model_type_first():
         (Exaone4_5_Config, "exaone4_5_text", "exaone4"),
         (Kimi_K25Config, "kimi_k2", "deepseek_v3"),
     ):
-        text = {"model_type": released, "attention_heads": 8, "key_value_heads": 4}
+        text = {"model_type": released, "attn_heads": 8, "key_value_heads": 4}
         config = cls(text_config=text)
         assert text["model_type"] == released
         assert config.text_config.model_type == current
@@ -236,3 +236,21 @@ def test_inherited_image_generation_constructor_normalizes_nested_config(family,
         torch.testing.assert_close(
             actual(ids, use_cache=False).logits, reference(ids, use_cache=False).logits, atol=0, rtol=0,
         )
+
+
+def test_attn_heads_aliases_are_ingress_only():
+    from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
+
+    fields = {"attention_heads": 4, "num_attention_heads": 4, "attn_heads": 4}
+    config = Qwen2Config(**fields)
+    assert config.attn_heads == 4
+    assert vars(config).keys() & fields.keys() == {"attn_heads"}
+    assert config.to_dict().keys() & fields.keys() == {"num_attention_heads"}
+    assert model_dimensions(fields) == {"attn_heads": 4}
+    assert checkpoint_dimensions({"attn_heads": 4}) == {"num_attention_heads": 4}
+    for alias in ("attention_heads", "num_attention_heads"):
+        conflicting = {**fields, alias: 8}
+        with pytest.raises(ValueError, match="Conflicting"):
+            Qwen2Config(**conflicting)
+        with pytest.raises(ValueError, match="Conflicting"):
+            model_dimensions(conflicting)

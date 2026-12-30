@@ -24,7 +24,7 @@ from ..model_entry import TypedModelBase
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
@@ -32,7 +32,7 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     TransformersKwargs,
     Unpack,
     can_return_tuple,
@@ -344,7 +344,7 @@ class GigaChat35Attn(nn.Module):
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.v_head_dim = config.v_head_dim
-        self.num_attention_heads = config.num_attention_heads
+        self.attn_heads = config.num_attention_heads
         self.rope_interleave = config.rope_interleave
         self.gated_attention = config.gated_attention
         self.q_lora_rank = config.q_lora_rank
@@ -424,7 +424,7 @@ class GigaChat35Attn(nn.Module):
             q_states = self.q_b_proj(self.alpha_q * q_latent)
 
         q_states = q_states.view(
-            batch_size, seq_len, self.num_attention_heads, self.qk_head_dim
+            batch_size, seq_len, self.attn_heads, self.qk_head_dim
         ).transpose(1, 2)
         q_pass, q_rot = q_states.split(
             [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1
@@ -439,7 +439,7 @@ class GigaChat35Attn(nn.Module):
         expanded = expanded.view(
             batch_size,
             seq_len,
-            self.num_attention_heads,
+            self.attn_heads,
             self.qk_nope_head_dim + self.v_head_dim,
         ).transpose(1, 2)
         k_pass, value_states = expanded.split(
@@ -464,7 +464,7 @@ class GigaChat35Attn(nn.Module):
                 sin_heads,
                 input_interleaved=self.rope_interleave,
             )
-        k_rot = k_rot.expand(-1, self.num_attention_heads, -1, -1)
+        k_rot = k_rot.expand(-1, self.attn_heads, -1, -1)
 
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
@@ -475,7 +475,7 @@ class GigaChat35Attn(nn.Module):
             )
 
         attention_mask, row_valid = _prepare_attn_mask(attention_mask, key_states.shape[-2])
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(
@@ -512,7 +512,7 @@ class GigaChat35FullAttnCacheLayer(DynamicLayer):
     pass
 
 
-class GigaChat35LinearAttnCacheLayer(LinearAttentionLayer):
+class GigaChat35LinearAttnCacheLayer(LinearAttnLayer):
     is_croppable = False
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -733,7 +733,7 @@ class GigaChat35Model(GigaChat35ModelBase):
     def __init__(self, config: GigaChat35Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size, self.padding_idx
         )
@@ -849,7 +849,7 @@ class GigaChat35ForCausalLM(GigaChat35ModelBase, GenerationMixin):
         super().__init__(config)
         self._keys_to_ignore_on_load_unexpected = _mtp_ignore_patterns(config)
         self.model = GigaChat35Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
         describe_text_model(self)

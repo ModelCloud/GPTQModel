@@ -22,10 +22,10 @@ class Qwen2_5OmniVisionAttn(VisionAttn):
         nn.Module.__init__(self)
         width = config.hidden_size
         self.config = config
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = False
-        self.scaling = (width // self.num_heads) ** -0.5
+        self.scaling = (width // self.attn_heads) ** -0.5
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
         self.v = nn.Linear(width, width)
@@ -33,7 +33,7 @@ class Qwen2_5OmniVisionAttn(VisionAttn):
 
     def project(self, hidden_states):
         return tuple(
-            mod(hidden_states).reshape(hidden_states.size(0), self.num_heads, -1) for mod in (self.q, self.k, self.v)
+            mod(hidden_states).reshape(hidden_states.size(0), self.attn_heads, -1) for mod in (self.q, self.k, self.v)
         )
 
 

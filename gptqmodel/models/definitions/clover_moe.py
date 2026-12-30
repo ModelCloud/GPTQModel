@@ -8,7 +8,7 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
-_LINEAR_ATTENTION_LEAVES = {
+_LINEAR_ATTN_LEAVES = {
     "in_proj_qkv": "fused_qkv",
     "in_proj_z": "gate",
     "in_proj_a": "decay",
@@ -27,7 +27,7 @@ def checkpoint_key_for_load(name: str) -> str:
     prefix, separator, suffix = name.partition(".linear_attn.")
     if separator:
         leaf, dot, remainder = suffix.partition(".")
-        leaf = _LINEAR_ATTENTION_LEAVES.get(leaf, leaf)
+        leaf = _LINEAR_ATTN_LEAVES.get(leaf, leaf)
         return f"{prefix}.self_attn.{leaf}{dot}{remainder}"
     return canonicalize_checkpoint_key(name)
 

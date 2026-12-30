@@ -243,6 +243,7 @@ def _build_checkpoint_conversion_mapping():
         )
     step3p7.extend(
         [
+            step3p7_text_renamer(r"post_attention_layernorm\.", "post_attn_layernorm."),
             step3p7_text_renamer(r"mlp\.gate\.weight", "mlp.router.weight"),
             step3p7_text_renamer(
                 r"mlp\.gate\.e_score_correction_bias", "mlp.router_bias"

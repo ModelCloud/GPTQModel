@@ -21,7 +21,7 @@ from ..model_entry import TypedModelBase
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
 from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     Concatenate,
     DynamicCache,
     GenerationMixin,
@@ -50,18 +50,18 @@ class BeamAttn(nn.Module):
         self.config = c
         self.layer_idx = index
         self.head_dim = c.head_dim
-        self.num_key_value_groups = c.attention_heads // c.key_value_heads
+        self.num_key_value_groups = c.attn_heads // c.key_value_heads
         self.scaling = c.head_dim ** -0.5
         self.is_causal = True
         self.sliding_window = c.sliding_window if c.layer_types[index] == "sliding_attention" else None
-        q_width = c.attention_heads * c.head_dim
+        q_width = c.attn_heads * c.head_dim
         kv_width = c.key_value_heads * c.head_dim
         self.q = nn.Linear(c.hidden_size, q_width, bias=c.attention_bias)
         self.k = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
         self.v = nn.Linear(c.hidden_size, kv_width, bias=c.attention_bias)
         self.out = nn.Linear(q_width, c.hidden_size, bias=c.attention_bias)
         self.gate = nn.Linear(c.hidden_size, q_width, bias=False)
-        self.gate_bias = nn.Parameter(torch.zeros(c.attention_heads))
+        self.gate_bias = nn.Parameter(torch.zeros(c.attn_heads))
         self.q_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
         self.k_norm = BeamRMSNorm(c.head_dim, eps=c.rms_norm_eps)
 
@@ -81,7 +81,7 @@ class BeamAttn(nn.Module):
             q = (q.float() * positions).to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        fn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         gated = beam_attn_gate(attended, self.gate(x), self.gate_bias)

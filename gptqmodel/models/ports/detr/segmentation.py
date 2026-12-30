@@ -78,7 +78,7 @@ class DetrForSegmentation(DetrForObjectDetection):
 
     def build_heads(self, config):
         super().build_heads(config)
-        width, heads = config.hidden_size, config.attention_heads
+        width, heads = config.hidden_size, config.attn_heads
         if width % 128 or heads % 8:
             raise ValueError("DETR mask head requires width divisible by 128 and heads divisible by 8")
         self.bbox_attn = BoxAttn(width, heads)

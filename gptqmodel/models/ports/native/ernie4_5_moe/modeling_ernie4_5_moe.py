@@ -35,7 +35,7 @@ from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
 class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
     @staticmethod
     def compute_default_rope_parameters(config, **kwargs):
-        width = config.hidden_size // config.attention_heads
+        width = config.hidden_size // config.attn_heads
         powers = torch.arange(0, width, 2, dtype=torch.float32, device=kwargs.get("device"))
         return 1 / config.rope_parameters["rope_theta"] ** (powers / width), 1.0
 
@@ -43,7 +43,7 @@ class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
 class Ernie4_5_MoeAttn(Ernie4_5Attn):
     @staticmethod
     def attn_head_dim(config):
-        return config.hidden_size // config.attention_heads
+        return config.hidden_size // config.attn_heads
 
 
 class Ernie4_5_MoeMLP(ActivatedGatedMLP):
@@ -135,8 +135,8 @@ class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Ernie4_5_MoeDecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Ernie4_5_MoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Ernie4_5_MoeRotaryEmbedding(config)
@@ -172,10 +172,10 @@ class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoeModelBase, Gene
     def __init__(self, config):
         super().__init__(config)
         self.router_aux_loss_coef = config.router_aux_loss_coef
-        self.num_experts = config.moe_num_experts
-        self.num_experts_per_tok = config.moe_k
+        self.routed_experts = config.moe_num_experts
+        self.experts_per_token = config.moe_k
         self.model = Ernie4_5_MoeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=config.use_bias)
         self.post_init()
 

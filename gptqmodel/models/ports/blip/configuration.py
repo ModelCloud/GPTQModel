@@ -18,7 +18,7 @@ class BlipAttnConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
+        if self.attn_heads <= 0 or self.hidden_size % self.attn_heads:
             raise ValueError("BLIP attention heads must divide the hidden size")
 
 
@@ -65,7 +65,7 @@ class BlipVisionConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads <= 0 or self.hidden_size % self.attention_heads:
+        if self.attn_heads <= 0 or self.hidden_size % self.attn_heads:
             raise ValueError("BLIP vision attention heads must divide the hidden size")
         if self.patch_size <= 0 or self.image_size < self.patch_size or self.image_size % self.patch_size:
             raise ValueError("BLIP requires a square image size divisible by its patch size")

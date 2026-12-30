@@ -117,7 +117,7 @@ class Wav2Vec2EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = self.attn_class(width, config.attention_heads, config.attention_dropout, config=config,
+        self.self_attn = self.attn_class(width, config.attn_heads, config.attention_dropout, config=config,
                                        layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)

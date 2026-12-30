@@ -25,7 +25,7 @@ class MptAttn(nn.Module):
     def __init__(self, config, layer_idx=None, *, linear=nn.Linear):
         super().__init__()
         self.layer_idx = layer_idx
-        self.n_heads = config.attention_heads
+        self.n_heads = config.attn_heads
         self.head_dim = config.d_model // self.n_heads
         is_multiquery = getattr(config.attn_config, "attn_type", None) == "multiquery_attention"
         self.kv_heads = 1 if is_multiquery else self.n_heads

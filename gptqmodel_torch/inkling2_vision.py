@@ -61,7 +61,7 @@ class Inkling2LoopVisionRotary(nn.Module):
 class Inkling2LoopVisionAttn(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = config.attention_dropout
@@ -77,7 +77,7 @@ class Inkling2LoopVisionAttn(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
     ) -> torch.Tensor:
         tokens = hidden_states.shape[0]
-        shape = (tokens, self.num_heads, self.head_dim)
+        shape = (tokens, self.attn_heads, self.head_dim)
         query = self.q(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
         key = self.k(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)
         value = self.v(hidden_states).view(shape).transpose(0, 1).unsqueeze(0)

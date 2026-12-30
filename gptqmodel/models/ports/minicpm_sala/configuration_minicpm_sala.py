@@ -30,7 +30,7 @@ def _finite_positive(value, name):
 
 @dataclass(frozen=True)
 class _LightningConfig(FlatConfigGroup):
-    attention_heads: int = 0
+    attn_heads: int = 0
     key_value_heads: int = 0
     head_dim: int = 0
     scale: str = "1/sqrt(d)"
@@ -40,7 +40,7 @@ class _LightningConfig(FlatConfigGroup):
     output_gate: bool = False
 
     wire_fields = {
-        "lightning_nh": "attention_heads",
+        "lightning_nh": "attn_heads",
         "lightning_nkv": "key_value_heads",
         "lightning_head_dim": "head_dim",
         "lightning_scale": "scale",
@@ -60,7 +60,7 @@ class _LightningConfig(FlatConfigGroup):
         if head_dim is None:
             head_dim = config.get("hidden_size", 4096) // query_heads
         defaults = {
-            "attention_heads": query_heads,
+            "attn_heads": query_heads,
             "key_value_heads": kv_heads,
             "head_dim": head_dim,
             "scale": config.get("lightning_scale", "1/sqrt(d)"),
@@ -73,11 +73,11 @@ class _LightningConfig(FlatConfigGroup):
         return cls(**defaults)
 
     def __post_init__(self):
-        for name in ("attention_heads", "key_value_heads", "head_dim"):
+        for name in ("attn_heads", "key_value_heads", "head_dim"):
             _positive_int(getattr(self, name), f"lightning {name}")
         if self.head_dim % 2:
             raise ValueError("lightning head_dim must be even")
-        if self.attention_heads % self.key_value_heads:
+        if self.attn_heads % self.key_value_heads:
             raise ValueError("lightning attention heads must be a multiple of key/value heads")
         if self.scale not in ("1/sqrt(d)", "1/d", "1"):
             raise ValueError("lightning_scale must be one of '1/sqrt(d)', '1/d', or '1'")

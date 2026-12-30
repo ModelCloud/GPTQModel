@@ -44,7 +44,7 @@ class _MiMoV2FusedDecoder(_MiMoV2TextDecoder):
         for index, layer in enumerate(self.model.layers):
             sizes = layer.self_attn.fused_qkv_sizes
             geometry = self.config[layer.self_attn.kind]
-            if geometry.attention_heads % tp or geometry.key_value_heads % tp:
+            if geometry.attn_heads % tp or geometry.key_value_heads % tp:
                 raise ValueError("MiMo V2 Q and KV heads must divide the release tensor-parallel layout")
             widths = tuple(size // tp for size in sizes)
             rank_rows = sum(widths)

@@ -28,9 +28,10 @@ from gptqmodel.models.ports.mistral_large4 import (
 from gptqmodel.models.ports.mistral_large4.checkpoint import (
     decode_checkpoint_state_dict,
     from_external_state_dict,
+    mistral_large4_checkpoint_key_for_load,
     to_external_state_dict,
 )
-from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, TokenizersBackend
+from gptqmodel.models.ports.runtime import ALL_ATTN_FUNCTIONS, TokenizersBackend
 from gptqmodel.quantization import (
     AWQConfig,
     CalibrationConfig,
@@ -91,7 +92,7 @@ def _tokenizer():
 def _fixture_model():
     config = MistralLarge4Config.load(str(FIXTURE))
     model = MistralLarge4ForConditionalGeneration(config)
-    model.load_state_dict(_load("weights.safetensors"), strict=True)
+    model.load_state_dict(from_external_state_dict(_load("weights.safetensors")), strict=True)
     model.eval()
     return model
 
@@ -163,10 +164,22 @@ def test_config_defaults_validation_and_roundtrip():
             MistralLarge4Config(**overrides)
 
 
+@pytest.mark.parametrize("tower", ["language_model", "vision_tower"])
+def test_legacy_post_attn_layernorm_keys(tower):
+    legacy = f"model.{tower}.layers.0.post_attention_layernorm.weight"
+    canonical = f"model.{tower}.layers.0.post_attn_layernorm.weight"
+    weight = torch.ones(2)
+    assert mistral_large4_checkpoint_key_for_load(legacy) == canonical
+    assert mistral_large4_checkpoint_key_for_load(canonical) == canonical
+    assert from_external_state_dict({legacy: weight})[canonical] is weight
+    with pytest.raises(ValueError, match="Duplicate checkpoint key"):
+        from_external_state_dict({legacy: weight, canonical: weight.clone()})
+
+
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")
 def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
     original = _load("original.safetensors")
-    canonical = _load("weights.safetensors")
+    canonical = from_external_state_dict(_load("weights.safetensors"))
     converted = from_external_state_dict(original)
     assert set(converted) == set(canonical)
     for key, expected in canonical.items():
@@ -232,13 +245,13 @@ def test_indexed_attention_runs_sdpa_for_prefill_and_decode(monkeypatch):
         expected_decode = model(input_ids=new_token, cache=reference.cache, use_cache=True)
 
     calls = []
-    sdpa = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    sdpa = ALL_ATTN_FUNCTIONS["sdpa"]
 
     def record(module, q, k, v, attention_mask, **kwargs):
         calls.append((q.shape[2], k.shape[2], attention_mask.shape))
         return sdpa(module, q, k, v, attention_mask, **kwargs)
 
-    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", record)
+    monkeypatch.setitem(ALL_ATTN_FUNCTIONS, "sdpa", record)
     model.set_attn_implementation("sdpa")
     with torch.no_grad():
         actual = model(input_ids=prompt, attention_mask=mask, use_cache=True)

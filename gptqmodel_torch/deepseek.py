@@ -247,7 +247,7 @@ class StandaloneKimiK2(StandaloneDeepseekV3):
         index = super().normalize_checkpoint_index(index)
         # The runtime constructs its nonpersistent RoPE frequencies from config.
         # K2 also published a table sized for the full hidden width per query head.
-        full_head = self.config["hidden_size"] // self.config["attention_heads"]
+        full_head = self.config["hidden_size"] // self.config["attn_heads"]
         frequency_shapes = {(self.head_dim // 2,), (full_head // 2,)}
         rotary = set()
         for i in range(self.config["layers_hidden"]):

@@ -17,7 +17,7 @@ from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer, CLIPTextEmbeddings
 from ..native.roberta.modeling_roberta import RobertaAttn, RobertaCrossAttn, RobertaSelfAttn
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithCrossAttentions,
     DynamicCache,
@@ -64,8 +64,8 @@ class BlipVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.dropout = config.attention_dropout
@@ -73,8 +73,8 @@ class BlipVisionAttn(nn.Module):
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
-        q, k, v = self.fused_qkv(hidden_states).unflatten(-1, (3, self.heads, self.head_dim)).permute(2, 0, 3, 1, 4)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        q, k, v = self.fused_qkv(hidden_states).unflatten(-1, (3, self.attn_heads, self.head_dim)).permute(2, 0, 3, 1, 4)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.dropout if self.training else 0.0,
             **kwargs,

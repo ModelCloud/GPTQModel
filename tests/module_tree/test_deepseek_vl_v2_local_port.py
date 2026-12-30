@@ -137,12 +137,12 @@ def test_awq_scale_folds_preserve_real_text_decoder_output(mla, q_lora):
 
     if mla:
         q_in = "self_attn.q" if q_lora is None else "self_attn.q_a_proj"
-        attention = {("input_layernorm", (q_in, "self_attn.kv_a_proj_with_mqa"), ())}
+        attn = {("input_layernorm", (q_in, "self_attn.kv_a_proj_with_mqa"), ())}
         if q_lora is None:
             # Dense-Q MLA: the kv latent norm feeds only kv_b_proj.
-            attention.add(("self_attn.kv_a_layernorm", ("self_attn.kv_b_proj",), ()))
+            attn.add(("self_attn.kv_a_layernorm", ("self_attn.kv_b_proj",), ()))
     else:
-        attention = {("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"), ())}
+        attn = {("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"), ())}
     for index, layer in enumerate(model.language.model.layers):
         # AWQProcessor captures the MoE root input for the routed gate/up group.
         root = {}
@@ -156,7 +156,7 @@ def test_awq_scale_folds_preserve_real_text_decoder_output(mla, q_lora):
 
         checked = assert_awq_folds_neutral(DeepSeekVLV2QModel, model, layer, forward, scaling_provider=provider)
         groups = {(source, tuple(targets), tuple(consumers)) for source, targets, consumers in checked}
-        expected = set(attention)
+        expected = set(attn)
         if index == 0:
             expected |= {
                 ("post_attn_layernorm", ("mlp.gate", "mlp.up"), ()),

@@ -1778,7 +1778,7 @@ def resolve_calibration_attn_sinks(
 
     sink_policies = calibration.attention_sink
     staged_gsq = getattr(quantize_config, "gsq_training", None)
-    if calibration.has_attention_sink_weight:
+    if calibration.has_attn_sink_weight:
         method = getattr(quantize_config, "method", None)
         if method != METHOD.GPTQ:
             unsupported = f"method `{getattr(method, 'value', method)}`"
@@ -2178,9 +2178,9 @@ class BaseQModel(nn.Module):
     # native ``router`` (e.g. GPT-OSS, GraniteMoE, Llama4, PhiMoE) set ``"router"``.
     published_moe_router_name: str = "gate"
 
-    ATTENTION_MASKS_DTYPE = torch.bool # default to bool
+    ATTN_MASKS_DTYPE = torch.bool # default to bool
 
-    ATTENTION_MASKS_REQUIRED_FOR_INPUT: bool = False
+    ATTN_MASKS_REQUIRED_FOR_INPUT: bool = False
 
     INPUT_EMBEDDING_EXTRA_ARGS = None
 
@@ -3654,7 +3654,7 @@ class BaseQModel(nn.Module):
                     "QESC does not support `embed` quantization; calibrate the "
                     "decoder routers on an unquantized embedding endpoint."
                 )
-            if calibration.has_attention_sink_exclusion:
+            if calibration.has_attn_sink_exclusion:
                 raise ValueError(
                     "QESC does not support attention-sink token exclusion; "
                     "remove the excluding `SinkTokenPolicy` for this run."
@@ -3780,7 +3780,7 @@ class BaseQModel(nn.Module):
                             "embed_quant_config": embed_quant_config,
                             "checkpoint": checkpoint,
                             "attention_sink": (
-                                True if calibration.has_attention_sink_exclusion else None
+                                True if calibration.has_attn_sink_exclusion else None
                             ),
                         },
                     )
@@ -3942,7 +3942,7 @@ class BaseQModel(nn.Module):
         if lpcd is not None and lpcd.pair_modes and self.quantize_config.adapter is not None:
             raise ValueError("Alternating LPCD does not support EoRA adapters.")
         if any(option is not None and option.perccorr > 0 for option in (qep, lpcd)):
-            if rotation or calibration.has_attention_sink_weight:
+            if rotation or calibration.has_attn_sink_weight:
                 raise ValueError("QEP/LPCD do not support rotation or weighted sink tokens.")
 
         if rotation:
@@ -4176,7 +4176,7 @@ class BaseQModel(nn.Module):
                 self.ostquant_stats = apply_ostquant(self, prepared_calibration_dataset)
             if run_plan.weight_only:
                 if (
-                    calibration.has_attention_sink_exclusion
+                    calibration.has_attn_sink_exclusion
                     and not self.quantize_config.requires_calibration_dataset()
                 ):
                     log.warn(
@@ -4200,7 +4200,7 @@ class BaseQModel(nn.Module):
                 # absent for the default policy, so a default run never changes
                 # the serialized config.
                 sink_policies = calibration.attention_sink
-                if calibration.has_attention_sink_exclusion:
+                if calibration.has_attn_sink_exclusion:
                     self.quantize_config.meta_set(
                         key=META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS, value=True
                     )
@@ -4264,8 +4264,8 @@ class BaseQModel(nn.Module):
                 self.model, self.quantize_config.activation_mode,
                 self.quantize_config.activation_recipe,
                 global_scales=self.quantize_config.activation_global_scales,
-                attention_mode=self.quantize_config.activation_attention_mode,
-                attention_recipe=self.quantize_config.activation_attention_recipe,
+                attention_mode=self.quantize_config.activation_attn_mode,
+                attention_recipe=self.quantize_config.activation_attn_recipe,
                 mlp_fp8_layers=self.quantize_config.activation_mlp_fp8_layers,
                 fused_norms=bool(resolve_model_rotation(self.quantize_config)),
             )
@@ -4475,8 +4475,8 @@ class BaseQModel(nn.Module):
         if calibration.dataset is None:
             raise ValueError("Norm tuning requires CalibrationConfig.dataset.")
         if (
-            calibration.has_attention_sink_exclusion
-            or calibration.has_attention_sink_weight
+            calibration.has_attn_sink_exclusion
+            or calibration.has_attn_sink_weight
             or calibration.adapter_dataset is not None
         ):
             # Norm tuning distills whole-sequence logits; it has no per-row
@@ -5389,8 +5389,8 @@ class BaseQModel(nn.Module):
         if calibration.dataset is None:
             raise ValueError("EoRA generation requires CalibrationConfig.dataset.")
         if (
-            calibration.has_attention_sink_exclusion
-            or calibration.has_attention_sink_weight
+            calibration.has_attn_sink_exclusion
+            or calibration.has_attn_sink_weight
             or calibration.adapter_dataset is not None
         ):
             # Post-quantization generation has a single calibration pass and
@@ -5598,7 +5598,7 @@ class BaseQModel(nn.Module):
         self,
         example: Dict[str, Any],
     ) -> Dict[str, Any]:
-        if self.ATTENTION_MASKS_DTYPE is torch.long and "attention_mask" in example:
+        if self.ATTN_MASKS_DTYPE is torch.long and "attention_mask" in example:
             example["attention_mask"] = example["attention_mask"].long()
 
         return example

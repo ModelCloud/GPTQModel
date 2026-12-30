@@ -137,7 +137,7 @@ def test_configuration_defaults_and_released_values():
         "hidden_size": 4096,
         "intermediate_size": 13312,
         "layers_hidden": 32,
-        "attention_heads": 32,
+        "attn_heads": 32,
         "key_value_heads": 4,
         "head_dim": 128,
         "max_position_embeddings": 2048,
@@ -676,7 +676,7 @@ def test_logits_to_keep_loss_output_capture_and_attention_weights():
         assert len(captured.hidden_states) == config.layers_hidden + 1
         assert len(captured.attentions) == config.layers_hidden
         for weights in captured.attentions:
-            assert weights.shape == (1, config.attention_heads, 8, 8)
+            assert weights.shape == (1, config.attn_heads, 8, 8)
             assert torch.isfinite(weights).all()
 
 

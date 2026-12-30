@@ -565,11 +565,11 @@ def test_score_mask_limits_nll_to_its_targets():
 def test_score_mask_and_attention_mask_compose():
     logits = _logits(sequence=4, vocab=8, seed=13)
     ids = torch.randint(0, 8, (2, 4), generator=torch.Generator().manual_seed(14))
-    attention = torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0]])
+    attn = torch.tensor([[1, 1, 1, 1], [1, 1, 1, 0]])
     score = torch.tensor([[0, 0, 1, 1], [0, 1, 1, 1]], dtype=torch.bool)
 
     _total, count = mean_negative_log_likelihood(
-        logits, ids, attention_mask=attention, score_mask=score
+        logits, ids, attention_mask=attn, score_mask=score
     )
 
     # Row 0 scores positions 2 and 3; row 1 scores positions 1 and 2 (its pad
@@ -582,14 +582,14 @@ def test_negative_log_likelihood_tiles_match_the_full_reference(monkeypatch):
     logits = _logits(batch=1, sequence=65, vocab=vocab, seed=11)
     ids = torch.randint(0, vocab, (1, 65), generator=torch.Generator().manual_seed(12))
     ids[0, 5] = -100
-    attention = torch.ones_like(ids)
-    attention[0, 60:] = 0
+    attn = torch.ones_like(ids)
+    attn[0, 60:] = 0
     score = torch.ones_like(ids, dtype=torch.bool)
     score[0, 50:] = False
 
     keep = torch.ones((1, 64), dtype=torch.bool)
     keep &= ids[:, 1:] != -100
-    keep &= attention[:, 1:].bool()
+    keep &= attn[:, 1:].bool()
     keep &= score[:, 1:].bool()
     shifted = logits[:, :-1, :].reshape(-1, vocab).double()
     targets = ids[:, 1:].reshape(-1)
@@ -611,7 +611,7 @@ def test_negative_log_likelihood_tiles_match_the_full_reference(monkeypatch):
         logits,
         ids,
         ignore_index=-100,
-        attention_mask=attention,
+        attention_mask=attn,
         score_mask=score,
     )
 

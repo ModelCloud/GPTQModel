@@ -41,12 +41,12 @@ from ..model_entry import TypedModelBase
 from ..native.kimi_linear.modeling_kimi_linear import KimiLinearRMSNorm as KimiRMSNorm
 from ..native.kimi_linear.modeling_kimi_linear import eager_attn_forward
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CausalLMOutputWithPast,
     DynamicLayer,
-    FlashAttentionKwargs,
+    FlashAttnKwargs,
     GenerationMixin,
     TransformersKwargs,
     Unpack,
@@ -269,9 +269,9 @@ class KimiMLAAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
 
         self.attention_dropout = config.attention_dropout
 
@@ -296,13 +296,13 @@ class KimiMLAAttn(nn.Module):
             self.q_a_layernorm = KimiRMSNorm(self.q_lora_rank)
             self.q_b_proj = nn.Linear(
                 self.q_lora_rank,
-                self.num_heads * self.q_head_dim,
+                self.attn_heads * self.q_head_dim,
                 bias=False,
             )
         else:
             self.q = nn.Linear(
                 self.hidden_size,
-                self.num_heads * self.q_head_dim,
+                self.attn_heads * self.q_head_dim,
                 bias=False,
             )
         self.kv_a_proj_with_mqa = nn.Linear(
@@ -313,11 +313,11 @@ class KimiMLAAttn(nn.Module):
         self.kv_a_layernorm = KimiRMSNorm(self.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             self.kv_lora_rank,
-            self.num_heads * (self.q_head_dim - self.qk_rope_head_dim + self.v_head_dim),
+            self.attn_heads * (self.q_head_dim - self.qk_rope_head_dim + self.v_head_dim),
             bias=False,
         )
         self.out = nn.Linear(
-            self.num_heads * self.v_head_dim,
+            self.attn_heads * self.v_head_dim,
             self.hidden_size,
             bias=False,
         )
@@ -326,7 +326,7 @@ class KimiMLAAttn(nn.Module):
 
         self.use_output_gate = config.mla_use_output_gate
         if self.use_output_gate:
-            projection_size = self.num_heads * self.v_head_dim
+            projection_size = self.attn_heads * self.v_head_dim
             self.g_proj = nn.Linear(self.hidden_size, projection_size, bias=False)
 
         self.rotary_emb = None
@@ -369,7 +369,7 @@ class KimiMLAAttn(nn.Module):
         if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.q_head_dim - self.v_head_dim])
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
 
@@ -399,7 +399,7 @@ class KimiDeltaAttn(nn.Module):
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         key = prefix + "A_log"
         if key in state_dict:
-            state_dict[key] = ActiveKDAHeads(self.num_heads).convert({key: state_dict[key]}, [key], [key])[key]
+            state_dict[key] = ActiveKDAHeads(self.attn_heads).convert({key: state_dict[key]}, [key], [key])[key]
         return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def __init__(self, config: KimiLinearConfig, layer_idx: int):
@@ -411,16 +411,16 @@ class KimiDeltaAttn(nn.Module):
         linear = config.linear_attn_config
         self.conv_size = linear.conv_kernel
         self.head_dim = linear.head_dim
-        self.num_heads = linear.attention_heads
+        self.attn_heads = linear.attn_heads
         self.head_k_dim = self.head_dim
-        self.num_k_heads = self.num_heads
+        self.num_k_heads = self.attn_heads
 
         self.layer_idx = layer_idx
 
         assert self.mode in ["chunk", "fused_recurrent"], f"Not supported mode `{self.mode}`."
 
         projection_k_size = self.head_k_dim * self.num_k_heads
-        projection_size = self.head_dim * self.num_heads
+        projection_size = self.head_dim * self.attn_heads
 
         self.q = nn.Linear(self.hidden_size, projection_k_size, bias=False)
         self.k = nn.Linear(self.hidden_size, projection_k_size, bias=False)
@@ -442,14 +442,14 @@ class KimiDeltaAttn(nn.Module):
             activation="silu",
         )
 
-        self.A_log = torch.nn.Parameter(torch.log(torch.empty(self.num_heads, dtype=torch.float32).uniform_(1, 16)))
+        self.A_log = torch.nn.Parameter(torch.log(torch.empty(self.attn_heads, dtype=torch.float32).uniform_(1, 16)))
 
         self.f_a_proj = nn.Linear(self.hidden_size, self.head_dim, bias=False)
         self.f_b_proj = nn.Linear(self.head_dim, projection_size, bias=False)
 
         self.dt_bias = nn.Parameter(torch.zeros(projection_size, dtype=torch.float32))
 
-        self.b_proj = nn.Linear(self.hidden_size, self.num_heads, bias=False)
+        self.b_proj = nn.Linear(self.hidden_size, self.attn_heads, bias=False)
 
         self.use_full_rank_gate = linear.full_gate
         self.gate_lower_bound = linear.gate_lower_bound
@@ -524,16 +524,16 @@ class KimiDeltaAttn(nn.Module):
             cu_seqlens=cu_seqlens,
         )
         g = self.f_b_proj(self.f_a_proj(hidden_states))
-        g = g.unflatten(-1, (self.num_heads, self.head_dim))
+        g = g.unflatten(-1, (self.attn_heads, self.head_dim))
         beta = self.b_proj(hidden_states).float()
 
-        q, k = (x.unflatten(-1, (self.num_heads, self.head_k_dim)) for x in (q, k))
-        v = v.unflatten(-1, (self.num_heads, self.head_dim))
+        q, k = (x.unflatten(-1, (self.attn_heads, self.head_k_dim)) for x in (q, k))
+        v = v.unflatten(-1, (self.attn_heads, self.head_dim))
 
         if state_quant is not None:
             quantizer = quant_layer.leapquant_state(
                 batch_size,
-                self.num_heads,
+                self.attn_heads,
                 self.head_k_dim,
                 self.head_dim,
                 gate_dim=self.head_k_dim,
@@ -594,7 +594,7 @@ class KimiDeltaAttn(nn.Module):
             g = self.g_proj(hidden_states)
         else:
             g = self.g_b_proj(self.g_a_proj(hidden_states))
-        g = g.unflatten(-1, (self.num_heads, self.head_dim))
+        g = g.unflatten(-1, (self.attn_heads, self.head_dim))
         o = self.o_norm(o, g)
 
         o = o.flatten(-2)
@@ -619,7 +619,7 @@ class KimiMoEGate(nn.Module):
         super().__init__()
         self.config = config
         self.top_k = config.experts_per_token
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.routed_scaling_factor = config.routed_scaling_factor
         self.moe_router_activation_func = config.moe_router_activation_func
         self.num_expert_group = config.expert_group
@@ -629,11 +629,11 @@ class KimiMoEGate(nn.Module):
         self.moe_renormalize = config.moe_renormalize
         self.gating_dim = config.hidden_size
         self.weight = nn.Parameter(
-            torch.empty((self.num_experts, self.gating_dim)),
+            torch.empty((self.routed_experts, self.gating_dim)),
         )
 
         self.e_score_correction_bias = nn.Parameter(
-            torch.zeros(self.num_experts),
+            torch.zeros(self.routed_experts),
         )
         self.reset_parameters()
 
@@ -679,7 +679,7 @@ class KimiMoEGate(nn.Module):
                 .expand(
                     bsz * seq_len,
                     self.num_expert_group,
-                    self.num_experts // self.num_expert_group,
+                    self.routed_experts // self.num_expert_group,
                 )
                 .reshape(bsz * seq_len, -1)
             )  # [n, e]
@@ -714,7 +714,7 @@ class KimiSparseMoeBlock(nn.Module):
         super().__init__()
         self.config = config
         self.hidden_dim = config.hidden_size
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.top_k = config.experts_per_token
         self.moe_renormalize = config.moe_renormalize
 
@@ -864,7 +864,7 @@ class KimiDecoderLayer(nn.Module):
         cache: Cache | None = None,
         use_cache: bool | None = False,
         block_residual: torch.Tensor | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
+        **kwargs: Unpack[FlashAttnKwargs],
     ):
         if self.use_attn_residuals:
             return self._forward_attn_residual(
@@ -917,7 +917,7 @@ class KimiDecoderLayer(nn.Module):
         cache: Cache | None = None,
         use_cache: bool | None = False,
         block_residual: torch.Tensor | None = None,
-        **kwargs: Unpack[FlashAttentionKwargs],
+        **kwargs: Unpack[FlashAttnKwargs],
     ):
         batch_size, seq_len, hidden_size = hidden_states.shape
         prefix_sum = hidden_states
@@ -1026,7 +1026,7 @@ class KimiLinearModel(KimiModelBase):
     def __init__(self, config: KimiLinearConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
 
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(
@@ -1151,7 +1151,7 @@ class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = KimiLinearModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
 
         # Initialize weights and apply final processing
@@ -1186,7 +1186,7 @@ class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
 
         loss = None
         if labels is not None:
-            loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
+            loss = self.loss_function(logits, labels, self.vocab, **kwargs)
 
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 

@@ -62,7 +62,7 @@ def _kept_grid_truth(processor, provenance, batch_indices):
 
     cache = processor.inputs_cache
     calibration = getattr(processor, "calibration", None)
-    exclude_sinks = bool(calibration is not None and calibration.has_attention_sink_exclusion)
+    exclude_sinks = bool(calibration is not None and calibration.has_attn_sink_exclusion)
     truth = []
     for source_index, row_index in provenance:
         batch_index = batch_indices[source_index]

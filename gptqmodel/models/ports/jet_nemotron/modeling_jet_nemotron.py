@@ -21,7 +21,7 @@ from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import eager_attn_forward
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -325,14 +325,14 @@ class JetNemotronAttn(nn.Module):
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.head_dim = config.head_dim
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
-        self.q = nn.Linear(config.hidden_size, config.attention_heads * self.head_dim, bias=True)
+        self.q = nn.Linear(config.hidden_size, config.attn_heads * self.head_dim, bias=True)
         self.k = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=True)
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=True)
-        self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
+        self.out = nn.Linear(config.attn_heads * self.head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -351,7 +351,7 @@ class JetNemotronAttn(nn.Module):
                 k, v = k[:, :, -keep:, :], v[:, :, -keep:, :]
             else:
                 k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attn(

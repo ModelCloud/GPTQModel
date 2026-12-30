@@ -238,7 +238,7 @@ class SealKVMlxCache:
             chunks = self._compact_for_decode(chunks)
         return chunks
 
-    def can_attend_packed(self, attention_heads, key_value_heads, dtype):
+    def can_attend_packed(self, attn_heads, key_value_heads, dtype):
         return (
             self.head_dim == 128
             and self.config.bits.key in (2, 3)
@@ -247,8 +247,8 @@ class SealKVMlxCache:
             and dtype == self.dtype
             and dtype in (mx.bfloat16, mx.float16)
             and key_value_heads > 0
-            and attention_heads % key_value_heads == 0
-            and attention_heads // key_value_heads in (1, 2, 4)
+            and attn_heads % key_value_heads == 0
+            and attn_heads // key_value_heads in (1, 2, 4)
             and self._can_replay_spans(self._chunks)
         )
 

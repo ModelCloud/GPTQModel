@@ -54,8 +54,8 @@ class VitsAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_width = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_width = width // self.attn_heads
         self.scale = self.head_width ** -0.5
         self.dropout = nn.Dropout(config.attention_dropout)
         self.relative = VitsRelativePositions(config.window_size, self.head_width)
@@ -65,7 +65,7 @@ class VitsAttn(nn.Module):
         self.out = nn.Linear(width, width, bias=config.use_bias)
 
     def _heads(self, values):
-        return values.unflatten(-1, (self.heads, self.head_width)).transpose(1, 2)
+        return values.unflatten(-1, (self.attn_heads, self.head_width)).transpose(1, 2)
 
     def forward(self, state, attention_mask=None):
         query = self._heads(self.q(state)) * self.scale

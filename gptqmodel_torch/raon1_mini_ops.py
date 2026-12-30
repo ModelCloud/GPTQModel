@@ -305,7 +305,7 @@ class Raon1MiniMLA(nn.Module):
     def __init__(self, config, *, linear=nn.Linear) -> None:
         super().__init__()
         hidden = config.hidden_size
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.qk_nope = config.qk_nope_head_dim
         self.qk_pe = config.qk_rope_head_dim
         self.v_dim = config.v_head_dim
@@ -316,17 +316,17 @@ class Raon1MiniMLA(nn.Module):
         self.use_output_gate = config.mla_use_output_gate
         self.q_a_proj = linear(hidden, config.q_lora_rank, bias=False)
         self.q_a_layernorm = Raon1MiniRMSNorm(config.q_lora_rank, config.mla_latent_norm_eps)
-        self.q_b_proj = linear(config.q_lora_rank, self.num_heads * self.q_head_dim, bias=False)
+        self.q_b_proj = linear(config.q_lora_rank, self.attn_heads * self.q_head_dim, bias=False)
         self.kv_a_proj_with_mqa = linear(hidden, config.kv_lora_rank + self.qk_pe, bias=False)
         self.kv_a_layernorm = Raon1MiniRMSNorm(config.kv_lora_rank, config.mla_latent_norm_eps)
         self.kv_b_proj = linear(
             config.kv_lora_rank,
-            self.num_heads * (self.qk_nope + self.v_dim),
+            self.attn_heads * (self.qk_nope + self.v_dim),
             bias=False,
         )
         if self.use_output_gate:
-            self.g_proj = linear(hidden, self.num_heads * self.v_dim, bias=False)
-        self.out = linear(self.num_heads * self.v_dim, hidden, bias=False)
+            self.g_proj = linear(hidden, self.attn_heads * self.v_dim, bias=False)
+        self.out = linear(self.attn_heads * self.v_dim, hidden, bias=False)
 
     def forward(
         self,
@@ -338,13 +338,13 @@ class Raon1MiniMLA(nn.Module):
         batch, seq, _ = hidden.shape
         dtype = hidden.dtype
         q_lat = self.q_a_layernorm(self.q_a_proj(hidden))
-        q = self.q_b_proj(q_lat).reshape(batch, seq, self.num_heads, self.q_head_dim)
+        q = self.q_b_proj(q_lat).reshape(batch, seq, self.attn_heads, self.q_head_dim)
         kv_full = self.kv_a_proj_with_mqa(hidden)
         kv_lat, k_pe = torch.split(kv_full, [self.kv_lora_rank, self.qk_pe], dim=-1)
-        kv = self.kv_b_proj(self.kv_a_layernorm(kv_lat)).reshape(batch, seq, self.num_heads, self.qk_nope + self.v_dim)
+        kv = self.kv_b_proj(self.kv_a_layernorm(kv_lat)).reshape(batch, seq, self.attn_heads, self.qk_nope + self.v_dim)
         k_nope, value = torch.split(kv, [self.qk_nope, self.v_dim], dim=-1)
         key = torch.cat(
-            [k_nope, k_pe.unsqueeze(2).expand(batch, seq, self.num_heads, self.qk_pe)],
+            [k_nope, k_pe.unsqueeze(2).expand(batch, seq, self.attn_heads, self.qk_pe)],
             dim=-1,
         )
 
@@ -377,7 +377,7 @@ class Raon1MiniMLA(nn.Module):
                 is_causal=attention_mask is None and seq > 1,
                 scale=self.softmax_scale,
             )
-        context = context.transpose(1, 2).reshape(batch, seq, self.num_heads * self.v_dim)
+        context = context.transpose(1, 2).reshape(batch, seq, self.attn_heads * self.v_dim)
         if self.use_output_gate:
             # The training NoPE path evaluates the gate in the activation dtype.
             context = context * torch.sigmoid(self.g_proj(hidden))
@@ -440,7 +440,7 @@ class Raon1MiniMoE(nn.Module):
 
     def __init__(self, config, *, linear=nn.Linear, expert=None) -> None:
         super().__init__()
-        self.num_experts = config.experts
+        self.routed_experts = config.experts
         self.top_k = config.experts_per_token
         self.intermediate_size = config.moe_intermediate_size
         self.gate_beta = config.activation_situ_beta
@@ -457,7 +457,7 @@ class Raon1MiniMoE(nn.Module):
         flat = hidden.reshape(-1, dim)
         top, probs = self.router(flat)
         out = torch.zeros_like(flat, dtype=torch.float32)
-        hits = torch.bincount(top.flatten(), minlength=self.num_experts)
+        hits = torch.bincount(top.flatten(), minlength=self.routed_experts)
         for expert_index in hits.nonzero().flatten().tolist():
             rows, slots = torch.where(top == expert_index)
             values = self.experts[expert_index](flat.index_select(0, rows))

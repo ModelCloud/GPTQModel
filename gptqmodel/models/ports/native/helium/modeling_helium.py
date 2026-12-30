@@ -44,10 +44,10 @@ class HeliumAttn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.is_causal = True
         self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.attention_heads
+        query_width = self.head_dim * config.attn_heads
         kv_width = self.head_dim * config.key_value_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
@@ -93,8 +93,8 @@ class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(HeliumDecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = HeliumRotaryEmbedding(config)
@@ -111,8 +111,8 @@ class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin)
     def __init__(self, config):
         super().__init__(config)
         self.model = HeliumModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

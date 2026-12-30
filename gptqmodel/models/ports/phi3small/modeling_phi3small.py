@@ -96,10 +96,10 @@ class Phi3SmallAttn(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.qkv_width = (self.num_heads + 2 * self.num_key_value_heads) * self.head_dim
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attn_heads // self.key_value_heads
+        self.qkv_width = (self.attn_heads + 2 * self.key_value_heads) * self.head_dim
         self.is_dense = (
             config.dense_attention_every_n_layers is not None
             and (layer_idx + 1) % config.dense_attention_every_n_layers == 0
@@ -120,12 +120,12 @@ class Phi3SmallAttn(nn.Module):
         groups = projected.reshape(
             batch,
             length,
-            self.num_key_value_heads,
+            self.key_value_heads,
             self.num_key_value_groups + 2,
             self.head_dim,
         )
         q = groups[..., : self.num_key_value_groups, :].reshape(
-            batch, length, self.num_heads, self.head_dim
+            batch, length, self.attn_heads, self.head_dim
         )
         k = groups[..., self.num_key_value_groups, :]
         v = groups[..., self.num_key_value_groups + 1, :]
@@ -279,7 +279,7 @@ class Phi3SmallAttn(nn.Module):
                 if valid_queries.numel() == 0:
                     continue
                 offset = 0 if self.config.blocksparse_homo_head_pattern else head * max(
-                    1, stride // self.num_heads
+                    1, stride // self.attn_heads
                 )
                 key_head = key[batch_index, head]
                 value_head = value[batch_index, head]
@@ -453,7 +453,7 @@ class Phi3SmallAttn(nn.Module):
             )
             weights = None
 
-        context = context.transpose(1, 2).reshape(batch, length, self.num_heads * self.head_dim)
+        context = context.transpose(1, 2).reshape(batch, length, self.attn_heads * self.head_dim)
         return self.out(context), weights
 
 
@@ -580,7 +580,7 @@ class Phi3SmallModel(Phi3SmallModelBase):
         ):
             padding_idx = None
         self.padding_idx = padding_idx
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size, padding_idx=padding_idx
         )
@@ -684,7 +684,7 @@ class Phi3SmallModel(Phi3SmallModelBase):
             elif attention_mask.ndim == 4:
                 if attention_mask.shape[0] not in (1, batch):
                     raise ValueError("Phi3Small attention grid batch does not match input batch")
-                if attention_mask.shape[1] not in (1, self.config.attention_heads):
+                if attention_mask.shape[1] not in (1, self.config.attn_heads):
                     raise ValueError("Phi3Small attention grid head count is invalid")
                 if attention_mask.shape[-2] != 1 and attention_mask.shape[-2] < length:
                     raise ValueError("Phi3Small attention grid is shorter than the query sequence")
@@ -800,7 +800,7 @@ class Phi3SmallForCausalLM(Phi3SmallModelBase, GenerationMixin):
     def __init__(self, config: Phi3SmallConfig):
         super().__init__(config)
         self.model = Phi3SmallModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         dummy_mask = torch.zeros(config.vocab, dtype=torch.bool)
         for index in config.dummy_token_indices:

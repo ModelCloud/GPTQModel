@@ -982,7 +982,7 @@ def _is_recurrent_attn_layer_type(layer_type: Optional[str]) -> bool:
 
     ``transformers`` 5 maps each declared layer type to the function that builds
     its mask (``LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING``). The ``linear_attention``
-    and ``conv`` entries build the mask with ``create_recurrent_attention_mask``,
+    and ``conv`` entries build the mask with ``create_recurrent_attn_mask``,
     which returns ``None`` for an unpadded batch and a planar ``[batch, seq]``
     keep mask otherwise. Those mixers apply it with
     ``hidden * attention_mask[:, :, None]``, so they can never consume the
@@ -994,12 +994,12 @@ def _is_recurrent_attn_layer_type(layer_type: Optional[str]) -> bool:
     try:
         from gptqmodel.models.ports.runtime import (
             LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
-            create_recurrent_attention_mask,
+            create_recurrent_attn_mask,
         )
     except ImportError:  # pragma: no cover - older transformers
         return False
     builder = LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING.get(layer_type)
-    return builder is create_recurrent_attention_mask
+    return builder is create_recurrent_attn_mask
 
 
 # Portable Torch kernel that packs the *same* checkpoint layout as each AWQ
@@ -2760,7 +2760,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             return cached[1]
         masks = getattr(cache, "attention_masks", None) or []
         exclude_sinks = bool(
-            getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
+            getattr(getattr(self, "calibration", None), "has_attn_sink_exclusion", False)
         )
         lengths = []
         for b, batch_inputs in enumerate(layer_inputs):
@@ -3546,7 +3546,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             row_count,
             self.attn_sink_positions_for_batch(batch_index),
             exclude_sinks=bool(
-                getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
+                getattr(getattr(self, "calibration", None), "has_attn_sink_exclusion", False)
             ),
         )
         if structure is None:
@@ -3765,7 +3765,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 row_count,
                 self.attn_sink_positions_for_batch(batch_index),
                 exclude_sinks=bool(
-                    getattr(getattr(self, "calibration", None), "has_attention_sink_exclusion", False)
+                    getattr(getattr(self, "calibration", None), "has_attn_sink_exclusion", False)
                 ),
             )
             if structure is None:

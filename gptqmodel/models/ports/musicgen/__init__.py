@@ -62,7 +62,7 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         args = {
-            "embed_dim": config.hidden_size, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
+            "embed_dim": config.hidden_size, "num_heads": config.attn_heads, "dropout": config.attention_dropout,
             "is_decoder": True, "bias": False, "config": config, "layer_idx": index,
         }
         self.self_attn = BartAttn(**args, is_causal=True)

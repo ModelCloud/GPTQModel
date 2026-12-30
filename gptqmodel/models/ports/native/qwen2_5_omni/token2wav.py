@@ -329,8 +329,8 @@ class AdaptiveNorm(nn.Module):
 class DiTAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.heads = c.attention_heads
-        width = c.head_dim * self.heads
+        self.attn_heads = c.attn_heads
+        width = c.head_dim * self.attn_heads
         self.q = nn.Linear(c.hidden_size, width)
         self.k = nn.Linear(c.hidden_size, width)
         self.v = nn.Linear(c.hidden_size, width)
@@ -340,7 +340,7 @@ class DiTAttn(nn.Module):
         x = hidden_states
 
         def heads(proj):
-            return proj(x).reshape(*x.shape[:2], self.heads, -1).transpose(1, 2)
+            return proj(x).reshape(*x.shape[:2], self.attn_heads, -1).transpose(1, 2)
 
         q, k, v = heads(self.q), heads(self.k), heads(self.v)
         if position_embeddings is not None:
@@ -456,7 +456,7 @@ class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniModelBase):
         indices = torch.arange(length, device=x.device)
         positions = self.rotary_emb(x, indices[None].expand(x.size(0), -1))
         block = indices // self.config.block_size
-        diff = (block[None, :] - block[:, None]).expand(x.size(0), self.config.attention_heads, -1, -1)
+        diff = (block[None, :] - block[:, None]).expand(x.size(0), self.config.attn_heads, -1, -1)
         for layer in self.transformer_blocks:
             x = layer(x, t, positions, diff)
         return self.proj_out(self.norm_out(x, t))

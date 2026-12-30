@@ -75,7 +75,7 @@ def _assert_state_dict_leaves_declared(definition, layers):
 # --- DeepSeek-VL2: non-MLA checkpoints use LlamaAttention ---------------------
 
 
-class _NonMLAttention(nn.Module):
+class _NonMLAttn(nn.Module):
     """``LlamaAttention`` layout used when ``language_config.use_mla`` is false."""
 
     def __init__(self, hidden_size: int = 8):
@@ -86,7 +86,7 @@ class _NonMLAttention(nn.Module):
         self.o_proj = nn.Linear(hidden_size, hidden_size, bias=False)
 
 
-class _MLAttention(nn.Module):
+class _MLAttn(nn.Module):
     """MLA layout kept by the other DeepSeek-VL2 checkpoints."""
 
     def __init__(self, hidden_size: int = 8, rank: int = 4):
@@ -144,8 +144,8 @@ def _deepseek_vl_v2_fixture() -> nn.Module:
 
     layers = nn.ModuleList(
         [
-            _DecoderLayer(_NonMLAttention(), _DenseMLP()),
-            _DecoderLayer(_MLAttention(), _MoE()),
+            _DecoderLayer(_NonMLAttn(), _DenseMLP()),
+            _DecoderLayer(_MLAttn(), _MoE()),
         ]
     )
     shell = nn.Module()

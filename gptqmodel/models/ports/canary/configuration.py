@@ -29,15 +29,15 @@ class CanaryDecoderConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.attention_heads < 1 or self.hidden_size < 4 or self.hidden_size % 2:
+        if self.attn_heads < 1 or self.hidden_size < 4 or self.hidden_size % 2:
             raise ValueError("Canary needs positive attention heads and an even decoder width of at least four")
-        if self.hidden_size % self.attention_heads:
+        if self.hidden_size % self.attn_heads:
             raise ValueError("Canary decoder width must be divisible by its attention head count")
         if self.head_dim is None:
-            self.head_dim = self.hidden_size // self.attention_heads
+            self.head_dim = self.hidden_size // self.attn_heads
         if self.key_value_heads is None:
-            self.key_value_heads = self.attention_heads
-        if self.key_value_heads < 1 or self.attention_heads % self.key_value_heads:
+            self.key_value_heads = self.attn_heads
+        if self.key_value_heads < 1 or self.attn_heads % self.key_value_heads:
             raise ValueError("Canary query heads must be a multiple of its key/value heads")
         if self.head_dim < 1 or self.max_position_embeddings < 1:
             raise ValueError("Canary needs positive head width and position count")

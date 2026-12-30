@@ -74,7 +74,7 @@ class _VisionEmbeddings(nn.Module):
 class _VisionAttn(_AttnProjections):
     def forward(self, tokens, attention_mask=None):
         batch, length, width = tokens.shape
-        shape = (batch, length, self.heads, width // self.heads)
+        shape = (batch, length, self.attn_heads, width // self.attn_heads)
         q, k, v = (value.reshape(shape).transpose(1, 2) for value in self.project_qkv(tokens))
         attended = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask)
         return getattr(self, self.output_projection_name)(attended.transpose(1, 2).reshape_as(tokens))
@@ -397,7 +397,7 @@ class StandaloneLlava(_ImageTokenDecoder):
             "vocab": 32000,
             "hidden_size": 4096,
             "intermediate_size": 11008,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "layers_hidden": 32,
             **text_config,
         }

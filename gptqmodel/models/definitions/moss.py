@@ -21,7 +21,8 @@ class MossQModel(BaseQModel):
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Emit the published ``qkv_proj``/``out_proj``/``fc_in``/``fc_out`` leaves."""
         return (
-            name.replace(".self_attn.qkv.", ".self_attn.qkv_proj.")
+            name.replace(".self_attn.fused_qkv.", ".self_attn.qkv_proj.")
+            .replace(".self_attn.qkv.", ".self_attn.qkv_proj.")
             .replace(".self_attn.out.", ".self_attn.out_proj.")
             .replace(".mlp.up.", ".mlp.fc_in.")
             .replace(".mlp.down.", ".mlp.fc_out.")

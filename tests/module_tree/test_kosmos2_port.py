@@ -26,6 +26,8 @@ def test_released_checkpoint_geometry_and_plan():
         model = Kosmos2ForConditionalGeneration(Kosmos2Config())
     shapes = {key: list(tensor.shape) for key, tensor in model.state_dict().items() if key != "lm_head.weight"}
     assert len(shapes) == 885
+    # The published inventory pins the original checkpoint spelling.
+    shapes = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in shapes.items()}
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "c413f385345bb82fbb37b8f77c96b0871a7198fa2eef175a93080bf878363959"
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight

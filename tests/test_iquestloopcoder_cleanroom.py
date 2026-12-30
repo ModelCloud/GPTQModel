@@ -199,10 +199,10 @@ def test_integrated_replays_frozen_case(case, backend):
             _assert_tensor(hidden, expected["hidden"], atol=1e-5, rtol=1e-5, label="hidden")
             loss = model(input_ids=ids, labels=ids).loss
             _assert_tensor(loss, expected["loss"], atol=5e-6, rtol=5e-6, label="loss")
-            attention = torch.stack(
+            attn = torch.stack(
                 list(model(input_ids=ids, output_attentions=True).attentions)
             )
-            _assert_tensor(attention, expected["attention"], atol=2e-6, rtol=2e-6, label="attention")
+            _assert_tensor(attn, expected["attention"], atol=2e-6, rtol=2e-6, label="attention")
 
         cache = IQuestLoopCoderCache(config)
         _run_cached(cache, expected, "prefix", model, ids[:, :5])

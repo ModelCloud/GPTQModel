@@ -97,7 +97,7 @@ def test_conv1d_conversion_transposes_every_packed_projection(monkeypatch, tmp_p
             torch.testing.assert_close(state[target_owner + "." + suffix], tensor, atol=0, rtol=0)
 
 
-def _gpt2_attention_pair(implementation, dtype, *, reorder=False, attn_pdrop=0.0, resid_pdrop=0.0):
+def _gpt2_attn_pair(implementation, dtype, *, reorder=False, attn_pdrop=0.0, resid_pdrop=0.0):
     from transformers import GPT2Config
     from transformers.models.gpt2.modeling_gpt2 import GPT2Attention
 
@@ -121,7 +121,7 @@ def _gpt2_attention_pair(implementation, dtype, *, reorder=False, attn_pdrop=0.0
     local = _Attn(
         {
             "hidden_size": width,
-            "attention_heads": heads,
+            "attn_heads": heads,
             "scale_attn_weights": True,
             "reorder_and_upcast_attn": reorder,
             "attn_pdrop": attn_pdrop,
@@ -146,7 +146,7 @@ def _gpt2_attention_pair(implementation, dtype, *, reorder=False, attn_pdrop=0.0
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("reorder", [False, True])
 def test_standalone_gpt2_attention_matches_reference(implementation, dtype, reorder):
-    reference, local, hidden, mask = _gpt2_attention_pair(implementation, dtype, reorder=reorder)
+    reference, local, hidden, mask = _gpt2_attn_pair(implementation, dtype, reorder=reorder)
     reference.eval()
     local.eval()
     with torch.inference_mode():
@@ -156,7 +156,7 @@ def test_standalone_gpt2_attention_matches_reference(implementation, dtype, reor
 
 
 def test_standalone_gpt2_attention_dropout_matches_reference():
-    reference, local, hidden, mask = _gpt2_attention_pair(
+    reference, local, hidden, mask = _gpt2_attn_pair(
         "eager", torch.float16, attn_pdrop=0.5, resid_pdrop=0.5
     )
     reference.train()
@@ -170,7 +170,7 @@ def test_standalone_gpt2_attention_dropout_matches_reference():
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_standalone_gpt2_eager_causal_mask_without_padding_matches_reference(dtype):
-    reference, local, hidden, mask = _gpt2_attention_pair("eager", dtype)
+    reference, local, hidden, mask = _gpt2_attn_pair("eager", dtype)
     reference.eval()
     local.eval()
     with torch.inference_mode():

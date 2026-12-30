@@ -56,7 +56,7 @@ def nas_config(config):
             if part["no_op"] and part["replace_with_linear"]:
                 raise ValueError("A NAS subblock cannot be both no_op and linear")
         if not attn["no_op"] and not attn["replace_with_linear"]:
-            attn = _attn(attn, config["attention_heads"])
+            attn = _attn(attn, config["attn_heads"])
         if not ffn["no_op"] and not ffn["replace_with_linear"]:
             mult = ffn.get("ffn_mult")
             if type(mult) not in (float, int) or not math.isfinite(mult) or mult <= 0:
@@ -66,7 +66,7 @@ def nas_config(config):
         normalized.append({**block, "attention": attn, "ffn": ffn})
     return {
         "rms_norm_eps": 1e-6, **config, "sliding_window": None, "intermediate_size": config["hidden_size"],
-        "key_value_heads": config["attention_heads"], "block_configs": normalized,
+        "key_value_heads": config["attn_heads"], "block_configs": normalized,
     }
 
 
@@ -78,9 +78,9 @@ def decilm_config(config):
         )
     if config.get("sliding_window") is not None:
         raise ValueError("Dense DeciLM requires full causal attention")
-    heads = _positive_int(config.get("attention_heads", 32), "attention_heads")
+    heads = _positive_int(config.get("attn_heads", 32), "attn_heads")
     count = _positive_int(config.get("layers_hidden", 32), "layers_hidden")
-    config.setdefault("attention_heads", heads)
+    config.setdefault("attn_heads", heads)
     config.setdefault("layers_hidden", count)
     config.setdefault("hidden_size", 4096)
     config.setdefault("intermediate_size", 11008)

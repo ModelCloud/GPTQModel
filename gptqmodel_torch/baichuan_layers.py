@@ -38,7 +38,7 @@ class RMSNorm(nn.Module):
 class RotaryEmbedding(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.dim = config.hidden_size // config.attention_heads
+        self.dim = config.hidden_size // config.attn_heads
         self.fp32_rope = config.normalize_lm_head
         self.max_position_embeddings = config.max_position_embeddings
         # Only Baichuan 1 owns this checkpoint tensor. Baichuan 2's frequencies
@@ -77,8 +77,8 @@ class Attn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = config.hidden_size // self.attn_heads
         self.fused_qkv = linear(config.hidden_size, 3 * config.hidden_size, bias=False)
         self.out = linear(config.hidden_size, config.hidden_size, bias=False)
         self.has_rotary = config.position_embedding_type == "rope"
@@ -90,7 +90,7 @@ class Attn(nn.Module):
         batch, length, width = hidden_states.shape
         # Checkpoint rows are contiguous Q, K, V, each head-major (not QKV
         # interleaved per head, and not a Llama split-projection checkpoint).
-        q, k, v = [x.view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        q, k, v = [x.view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
                    for x in self.fused_qkv(hidden_states).chunk(3, dim=-1)]
         if self.has_rotary:
             if rotary_seq_len is None:

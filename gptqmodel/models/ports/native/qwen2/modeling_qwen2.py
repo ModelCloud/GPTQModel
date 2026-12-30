@@ -13,7 +13,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...residual_paths import lpcd_gqa
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     DynamicCache,
@@ -47,12 +47,12 @@ class Qwen2Attn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
         self.attention_dropout = config.attention_dropout
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
         self.is_causal = True
-        query_width = config.attention_heads * self.head_dim
+        query_width = config.attn_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
         self.q = nn.Linear(config.hidden_size, query_width, bias=qkv_bias)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=qkv_bias)
@@ -69,7 +69,7 @@ class Qwen2Attn(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -108,8 +108,8 @@ class Qwen2Model(Qwen2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, self.padding_idx)
         self.layers = nn.ModuleList(Qwen2DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.norm = Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Qwen2RotaryEmbedding(config)
@@ -151,7 +151,7 @@ class Qwen2ForCausalLM(Qwen2ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Qwen2Model(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

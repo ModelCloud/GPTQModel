@@ -15,15 +15,15 @@ def test_unlimited_ocr_loads_vision_qkv_split_into_canonical_roles(tmp_path):
     config = UnlimitedOcrConfig.from_dict(json.loads(fixture.read_text())["config"])
     torch.manual_seed(80)
     stock = UnlimitedOcrForConditionalGeneration(config).eval()
-    attention = "model.vision_tower.vision_encoder.encoder.layers.0.self_attn"
+    attn = "model.vision_tower.vision_encoder.encoder.layers.0.self_attn"
     with torch.no_grad():
         for offset, role in enumerate(("q", "k", "v"), 1):
-            stock.get_parameter(f"{attention}.{role}_proj.bias").fill_(offset / 32)
+            stock.get_parameter(f"{attn}.{role}_proj.bias").fill_(offset / 32)
     stock.save_pretrained(tmp_path)
 
     loaded = local_model_loader("unlimited_ocr").load(tmp_path)
     for role in ("q", "k", "v"):
         for field in ("weight", "bias"):
-            source = stock.get_parameter(f"{attention}.{role}_proj.{field}")
-            target = loaded.get_parameter(f"{attention}.{role}.{field}")
+            source = stock.get_parameter(f"{attn}.{role}_proj.{field}")
+            target = loaded.get_parameter(f"{attn}.{role}.{field}")
             torch.testing.assert_close(target, source, rtol=0, atol=0)

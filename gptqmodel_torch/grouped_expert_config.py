@@ -12,7 +12,7 @@ def grouped_expert_config(settings, rotary_fraction):
     settings = expert_layer_config(settings)
     settings["head_dim"] = attn_head_dim(
         settings["head_dim"], _positive_int(settings["hidden_size"], "hidden_size"),
-        _positive_int(settings["attention_heads"], "attention_heads"),
+        _positive_int(settings["attn_heads"], "attn_heads"),
     )
     settings["rotary_width"] = _partial_rotary_width(settings, settings["head_dim"], rotary_fraction)
     return settings
@@ -21,7 +21,7 @@ def grouped_expert_config(settings, rotary_fraction):
 def solar_open_config(config):
     settings = {
         "vocab": 196608, "hidden_size": 4096, "intermediate_size": 10240,
-        "layers_hidden": 48, "attention_heads": 64, "key_value_heads": 8, "head_dim": 128,
+        "layers_hidden": 48, "attn_heads": 64, "key_value_heads": 8, "head_dim": 128,
         "rms_norm_eps": 1e-5, "rope_theta": 1e6, "moe_intermediate_size": 1280,
         "experts_per_token": 8, "n_routed_experts": 128, "n_shared_experts": 1,
         "routed_scaling_factor": 1.0, "norm_topk_prob": True, "n_group": 1, "topk_group": 1,
@@ -39,7 +39,7 @@ def solar_open_config(config):
 def sarvam_config(config):
     return _fused_gqa_expert_config(config, "sarvam_moe", ("SarvamMoEForCausalLM",), {
         "vocab": 262144, "intermediate_size": 8192, "layers_hidden": 19,
-        "attention_heads": 64, "key_value_heads": 4, "head_dim": 64,
+        "attn_heads": 64, "key_value_heads": 4, "head_dim": 64,
         "rope_theta": 8000000.0, "moe_intermediate_size": 1024,
     })
 
@@ -47,7 +47,7 @@ def sarvam_config(config):
 def param2moe_config(config):
     return _fused_gqa_expert_config(config, "param2moe", ("Param2MoEForCausalLM", "Param2MoeForCausalLM"), {
         "vocab": 128000, "hidden_size": 2048, "intermediate_size": 9216, "layers_hidden": 21,
-        "attention_heads": 32, "key_value_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
+        "attn_heads": 32, "key_value_heads": 8, "head_dim": 64, "rope_theta": 500000.0,
         "max_position_embeddings": 32768, "tie_word_embeddings": True, "moe_intermediate_size": 2048,
         "n_shared_experts": 2, "n_routed_experts": 64,
     })
@@ -89,7 +89,7 @@ def hy_v3_config(config):
     config = model_dimensions(config)
     settings = {
         "vocab": 120832, "hidden_size": 4096, "intermediate_size": 13312,
-        "layers_hidden": 80, "attention_heads": 64, "key_value_heads": 8, "head_dim": 128,
+        "layers_hidden": 80, "attn_heads": 64, "key_value_heads": 8, "head_dim": 128,
         "enable_moe_fp32_combine": False, "enable_lm_head_fp32": False,
         "max_position_embeddings": 131072, "rms_norm_eps": 1e-5, "rope_theta": 11158840.0,
         "moe_intermediate_size": 1536, "experts_per_token": 8, "first_k_dense_replace": 1,
@@ -129,7 +129,7 @@ def hy_v3_config(config):
 def minicpm5_moe_config(config):
     settings = {
         "vocab": 130560, "hidden_size": 2048, "intermediate_size": 8192,
-        "layers_hidden": 28, "attention_heads": 32, "key_value_heads": 2, "head_dim": 128,
+        "layers_hidden": 28, "attn_heads": 32, "key_value_heads": 2, "head_dim": 128,
         "max_position_embeddings": 524288, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
         "moe_intermediate_size": 512, "experts_per_token": 16, "n_routed_experts": 160,
         "n_shared_experts": 1, "n_group": 1, "topk_group": 1, "norm_topk_prob": True,
@@ -168,7 +168,7 @@ def mixtral_config(config):
 
 def afmoe_config(config):
     config = {
-        "attention_heads": 16, "head_dim": 128, "dense_layers": 1, "rms_norm_eps": 1e-5,
+        "attn_heads": 16, "head_dim": 128, "dense_layers": 1, "rms_norm_eps": 1e-5,
         "experts": 64, "experts_per_token": 6, "shared_experts": 2, "moe_intermediate_size": 1408,
         "global_attn_every_n_layers": 4, "sliding_window": 1024, "mup_enabled": False,
         "score_func": "sigmoid", "route_norm": True, "route_scale": 1.0, **config,
@@ -247,7 +247,7 @@ def jetmoe_config(config):
     top_k = _positive_int(options["experts_per_token"], "experts_per_token")
     heads = _positive_int(options["key_value_heads"], "key_value_heads") * top_k
     if (
-        top_k > count or options.setdefault("attention_heads", heads) != heads
+        top_k > count or options.setdefault("attn_heads", heads) != heads
         or options.setdefault("head_dim", options["kv_channels"]) != options["kv_channels"]
         or options.get("activation_function", "silu") != "silu"
         or options.get("glu", True) is not True or options.get("bias", True) is not True
@@ -299,7 +299,7 @@ def _minimax_m3_layer_types(config, name, legacy, labels, default):
 
 def minimax_m3_text_config(config):
     config = {
-        "head_dim": 128, "attention_heads": 64, "key_value_heads": 4,
+        "head_dim": 128, "attn_heads": 64, "key_value_heads": 4,
         "local_experts": 128, "experts_per_token": 4, "rope_theta": 5e6, "rms_norm_eps": 1e-6,
         "dense_intermediate_size": 12288, "shared_intermediate_size": 3072, "swiglu_alpha": 1.702,
         "swiglu_limit": 7.0, "routed_scaling_factor": 2.0, **config,

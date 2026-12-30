@@ -105,7 +105,7 @@ def test_source_ignores_bias_metadata_and_optional_tied_embeddings(bias, tied):
     assert (model.diffusion_head.weight is model.encoder.token_embedding.weight) == tied
 
 
-ATTENTION_INPUT = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
+ATTN_INPUT = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
 VALUE_OUTPUT = ("self_attn.v", ["self_attn.out"])
 MLP_INPUT = ("post_attn_layernorm", ["mlp.gate", "mlp.up"])
 MLP_OUTPUT = ("mlp.up", ["mlp.down"])
@@ -114,9 +114,9 @@ MLP_OUTPUT = ("mlp.up", ["mlp.down"])
 @pytest.mark.parametrize("paradigm", ["bidirectional", "autoregressive", "block_diff"])
 @pytest.mark.parametrize(("kv", "hidden", "expected"), [
     # MHA with hidden == heads * head_dim: v_proj feeds o_proj column-for-column.
-    (4, 32, [ATTENTION_INPUT, VALUE_OUTPUT, MLP_INPUT, MLP_OUTPUT]),
+    (4, 32, [ATTN_INPUT, VALUE_OUTPUT, MLP_INPUT, MLP_OUTPUT]),
     # GQA: v_proj is narrower than o_proj's input, so the planner emits no v -> o fold.
-    (2, 24, [ATTENTION_INPUT, MLP_INPUT, MLP_OUTPUT]),
+    (2, 24, [ATTN_INPUT, MLP_INPUT, MLP_OUTPUT]),
 ])
 def test_awq_scale_folds_preserve_diffusion_model_output(paradigm, kv, hidden, expected):
     # Fold every emitted group into a real tri-mode decoder layer and compare the

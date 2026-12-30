@@ -47,7 +47,7 @@ def _config(**overrides):
         "max_position_embeddings": 128,
         "head_dim": 8,
         "hidden_size": 32,
-        "attention_heads": 4,
+        "attn_heads": 4,
         "rope_parameters": {"rope_type": "default", "rope_theta": 10000.0},
     }
     values.update(overrides)

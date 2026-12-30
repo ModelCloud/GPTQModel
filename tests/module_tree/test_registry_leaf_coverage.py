@@ -443,7 +443,7 @@ def _declared(plan: ModulePlan, path: str) -> bool:
 
     candidates = {path, canonicalize_checkpoint_key(path)}
     for candidate in tuple(candidates):
-        candidates.update(_attention_container_variants(candidate))
+        candidates.update(_attn_container_variants(candidate))
     for resolve in (attn_checkpoint_key_candidates, checkpoint_leaf_candidates,
                     moe_router_checkpoint_candidates):
         for candidate in tuple(candidates):
@@ -459,7 +459,7 @@ def _declared(plan: ModulePlan, path: str) -> bool:
     return False
 
 
-def _attention_container_variants(path: str):
+def _attn_container_variants(path: str):
     """Return the same path under every documented attention container."""
 
     containers = ("attention", "attn", "self_attention", "self_attn")

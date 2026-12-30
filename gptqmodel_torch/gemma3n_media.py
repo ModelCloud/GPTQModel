@@ -232,10 +232,10 @@ class Gemma3nMultimodalEmbedder(nn.Module):
     def __init__(self, multimodal_config, text_config):
         super().__init__()
         self.vocab_offset = multimodal_config.vocab_offset
-        self.vocab_size = multimodal_config.vocab
+        self.vocab = multimodal_config.vocab
         size = multimodal_config.hidden_size
         eps = multimodal_config.rms_norm_eps
-        self.embedding = nn.Embedding(self.vocab_size, size)
+        self.embedding = nn.Embedding(self.vocab, size)
         self.hard_embedding_norm = Gemma3nRMSNorm(size, eps)
         self.soft_embedding_norm = Gemma3nRMSNorm(size, eps)
         self.embedding_projection = nn.Linear(size, text_config.hidden_size, bias=False)
@@ -321,7 +321,7 @@ class MediaInputs:
             if per_layer_inputs is None:
                 per_layer_inputs = lookup(input_ids)
             for embedder in (self.embed_vision, self.embed_audio):
-                end = embedder.vocab_offset + embedder.vocab_size
+                end = embedder.vocab_offset + embedder.vocab
                 mask = (input_ids >= embedder.vocab_offset) & (input_ids < end)
                 features = embedder(input_ids=torch.where(mask, input_ids, end - 1))
                 inputs_embeds = torch.where(mask.unsqueeze(-1), features, inputs_embeds)
@@ -339,7 +339,7 @@ class MediaInputs:
         if audio is not None:
             features = audio.pooler_output.to(inputs_embeds)
             pad_id = torch.tensor(
-                [[self.embed_audio.vocab_offset + self.embed_audio.vocab_size - 1]], device=inputs_embeds.device
+                [[self.embed_audio.vocab_offset + self.embed_audio.vocab - 1]], device=inputs_embeds.device
             )
             padding = self.embed_audio(input_ids=pad_id)
             features = torch.where(audio.audio_mel_mask.unsqueeze(-1), padding, features)

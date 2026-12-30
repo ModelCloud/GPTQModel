@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Attention backends selected by ``config._attn_implementation``.
 
-Modeling code calls ``ALL_ATTENTION_FUNCTIONS.get_interface(...)`` with its own
+Modeling code calls ``ALL_ATTN_FUNCTIONS.get_interface(...)`` with its own
 eager implementation as the default. The SDPA and paged-eager backends live
 here so a port never imports ``transformers.modeling_utils``; flex attention
 is package-owned and the optional flash kernels are loaded on demand.
@@ -16,8 +16,8 @@ from torch import nn
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
 from ....utils.kernel import get_kernel_config
-from .flash_attention import flash_attention_forward
-from .flex_attention import flex_attention_forward
+from .flash_attention import flash_attn_forward
+from .flex_attention import flex_attn_forward
 
 
 logger = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ def create_position_bias_mask(position_bias, attention_mask, is_causal, query, k
     return (position_bias + attention_mask).contiguous()
 
 
-def sdpa_attention_forward(
+def sdpa_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -151,7 +151,7 @@ def sdpa_attention_forward(
     return attn_output.transpose(1, 2).contiguous(), None
 
 
-def eager_paged_attention_forward(module, query, key, value, attention_mask, scaling, **kwargs):
+def eager_paged_attn_forward(module, query, key, value, attention_mask, scaling, **kwargs):
     """Eager attention over a paged cache, including learned attention sinks."""
     if hasattr(module, "num_key_value_groups"):
         key = repeat_kv(key, module.num_key_value_groups)
@@ -185,21 +185,21 @@ def slice_logits_to_keep(hidden_states: torch.Tensor, logits_to_keep: int | torc
     return hidden_states[:, logits_to_keep, :]
 
 
-def attention_backend_name(implementation: str | None) -> str | None:
+def attn_backend_name(implementation: str | None) -> str | None:
     """Return the backend name without its paged-cache prefix."""
     return implementation.removeprefix("paged|") if implementation is not None else None
 
 
-class AttentionInterface(dict):
+class AttnInterface(dict):
     """Registry of attention backends keyed by ``config._attn_implementation``."""
 
     _global_mapping = {
-        "flash_attention_4": flash_attention_forward,
-        "flash_attention_3": flash_attention_forward,
-        "flash_attention_2": flash_attention_forward,
-        "flex_attention": flex_attention_forward,
-        "sdpa": sdpa_attention_forward,
-        "paged|eager": eager_paged_attention_forward,
+        "flash_attention_4": flash_attn_forward,
+        "flash_attention_3": flash_attn_forward,
+        "flash_attention_2": flash_attn_forward,
+        "flex_attention": flex_attn_forward,
+        "sdpa": sdpa_attn_forward,
+        "paged|eager": eager_paged_attn_forward,
     }
 
     def __init__(self):
@@ -208,8 +208,8 @@ class AttentionInterface(dict):
     def get_interface(self, attn_implementation: str | None, default):
         """Resolve a backend from the package-owned attention registry."""
         if attn_implementation != "paged|eager":
-            attn_implementation = attention_backend_name(attn_implementation)
+            attn_implementation = attn_backend_name(attn_implementation)
         return self.get(attn_implementation, default)
 
 
-ALL_ATTENTION_FUNCTIONS = AttentionInterface()
+ALL_ATTN_FUNCTIONS = AttnInterface()

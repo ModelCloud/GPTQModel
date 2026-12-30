@@ -367,10 +367,10 @@ def test_initialization_missing_and_saved_slots(tmp_path):
     save_file(state, tmp_path / "model.safetensors")
     shutil.copyfile(FIXTURES / "eager.json", tmp_path / "config.json")
     loaded = CloverMoeQModel.loader.load(tmp_path, attn_implementation="eager")
-    attention = loaded.model.layers[0].self_attn
-    assert not torch.equal(attention.conv.weight, initial_conv)
-    assert torch.equal(attention.o_norm.weight, torch.ones_like(attention.o_norm.weight))
-    assert torch.equal(attention.decay_bias, decay_bias)
+    attn = loaded.model.layers[0].self_attn
+    assert not torch.equal(attn.conv.weight, initial_conv)
+    assert torch.equal(attn.o_norm.weight, torch.ones_like(attn.o_norm.weight))
+    assert torch.equal(attn.decay_bias, decay_bias)
 
 
 def test_left_padding_keeps_eager_attention_gradients_finite():

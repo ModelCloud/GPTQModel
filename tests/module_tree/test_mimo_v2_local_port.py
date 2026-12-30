@@ -187,8 +187,8 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
             return MimoV2QModel.awq_get_modules_for_scaling(wrapper, module, {**features, **root}, kwargs)
 
         checked = assert_awq_folds_neutral(MimoV2QModel, model, layer, forward, scaling_provider=provider)
-        attention = {(source, tuple(targets)) for source, targets, _ in checked if targets[0].startswith("self_attn.")}
-        assert attention == {("input_layernorm", qkv)}, index
+        attn = {(source, tuple(targets)) for source, targets, _ in checked if targets[0].startswith("self_attn.")}
+        assert attn == {("input_layernorm", qkv)}, index
         assert any(source == "post_attn_layernorm" for source, _, _ in checked)
 
 

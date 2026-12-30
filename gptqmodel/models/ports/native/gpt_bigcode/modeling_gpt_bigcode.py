@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -47,16 +47,16 @@ class GPTBigCodeAttn(nn.Module):
         self.layer_idx = layer_idx
         self.is_cross_attention = is_cross_attention
         self.embed_dim = config.hidden_size
-        self.num_heads = config.attention_heads
-        self.head_dim = self.embed_dim // self.num_heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = self.embed_dim // self.attn_heads
         self.split_size = self.embed_dim
         self.is_causal = True
         self.scale_attn_weights = config.scale_attn_weights
         self.scaling = self.head_dim ** -0.5 if self.scale_attn_weights else 1.0
         self.multi_query = config.multi_query
-        self.kv_heads = 1 if config.multi_query else self.num_heads
+        self.kv_heads = 1 if config.multi_query else self.attn_heads
         self.kv_dim = self.kv_heads * self.head_dim
-        self.num_key_value_groups = self.num_heads // self.kv_heads
+        self.num_key_value_groups = self.attn_heads // self.kv_heads
         self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
         self.scale_attention_softmax_in_fp32 = config.scale_attention_softmax_in_fp32
         self.attn_pdrop = self.attn_dropout = config.attn_pdrop
@@ -89,11 +89,11 @@ class GPTBigCodeAttn(nn.Module):
             if self.multi_query:
                 query, key, value = map(heads, packed.split([self.embed_dim, self.kv_dim, self.kv_dim], dim=-1))
             else:
-                query, key, value = packed.unflatten(-1, (self.num_heads, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
+                query, key, value = packed.unflatten(-1, (self.attn_heads, 3 * self.head_dim)).transpose(1, 2).chunk(3, dim=-1)
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        backend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(self, query, key, value, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
@@ -153,10 +153,10 @@ class GPTBigCodeModelBase(NativeModelBase):
 class GPTBigCodeModel(GPTBigCodeModelBase):
     def __init__(self, config):
         super().__init__(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.multi_query = config.multi_query
         self.embed_dim = config.hidden_size
-        self.token_embedding = nn.Embedding(self.vocab_size, self.embed_dim)
+        self.token_embedding = nn.Embedding(self.vocab, self.embed_dim)
         self.wpe = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.drop = nn.Dropout(config.embd_pdrop)
         self.h = nn.ModuleList(GPTBigCodeBlock(config, i) for i in range(config.layers_hidden))
@@ -222,7 +222,7 @@ class GPTBigCodeForCausalLM(GPTBigCodeModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.transformer = GPTBigCodeModel(config)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 

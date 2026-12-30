@@ -39,7 +39,7 @@ class PPFormulaNetVisionConfig(ModelingConfig):
         super().__post_init__(**kwargs)
         if self.patch_size < 1 or self.image_size < self.patch_size or self.image_size % self.patch_size:
             raise ValueError("PP-FormulaNet image size must be a positive multiple of its patch size")
-        if self.attention_heads < 1 or self.hidden_size % self.attention_heads:
+        if self.attn_heads < 1 or self.hidden_size % self.attn_heads:
             raise ValueError("PP-FormulaNet vision heads must divide the hidden width")
         if self.output_channels != self.post_conv_in_channels:
             raise ValueError("PP-FormulaNet vision neck and projector channel counts must match")

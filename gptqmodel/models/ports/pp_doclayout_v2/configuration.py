@@ -82,7 +82,7 @@ class PPDocLayoutV2Config(RTDetrConfig):
             index < 0 or index >= order.classes for index in self.class_order
         ):
             raise ValueError("PP-DocLayoutV2 requires one threshold and reading class per label")
-        if (order.hidden_size % order.attention_heads or order.relation_bias_embed_dim % 2
+        if (order.hidden_size % order.attn_heads or order.relation_bias_embed_dim % 2
                 or not order.has_spatial_attention_bias or order.has_relative_attention_bias
                 or order.max_position_embeddings < self.queries + 4):
             raise ValueError("Unsupported reading order geometry")

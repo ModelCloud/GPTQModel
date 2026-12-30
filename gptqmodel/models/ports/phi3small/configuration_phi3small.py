@@ -130,9 +130,9 @@ class Phi3SmallConfig(ModelingConfig):
         ):
             _positive_int(name, value)
         if self.num_attention_heads % self.num_key_value_heads:
-            raise ValueError("Phi3Small key_value_heads must divide attention_heads")
+            raise ValueError("Phi3Small key_value_heads must divide attn_heads")
         if self.hidden_size % self.num_attention_heads:
-            raise ValueError("Phi3Small hidden_size must be divisible by attention_heads")
+            raise ValueError("Phi3Small hidden_size must be divisible by attn_heads")
         if self.head_dim % 2:
             raise ValueError("Phi3Small requires even head_dim for rotary embeddings")
         if not isinstance(self.blocksparse_num_local_blocks, int) or isinstance(

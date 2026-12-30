@@ -412,13 +412,13 @@ def independent_decoder(model, ids, positions):
     row = torch.arange(length)
     for index in range(config.num_hidden_layers):
         layer = body.layers[index]
-        attention = layer.self_attn
+        attn = layer.self_attn
         y = norm(x, layer.input_layernorm)
-        queries = linear(y, resolve_projection(attention, "q")).view(*ids.shape, heads, head_dim)
-        keys = linear(y, resolve_projection(attention, "k")).view(*ids.shape, kv_heads, head_dim)
-        values = linear(y, resolve_projection(attention, "v")).view(*ids.shape, kv_heads, head_dim).transpose(1, 2)
-        queries = rotate(norm(queries, attention.q_norm).transpose(1, 2))
-        keys = rotate(norm(keys, attention.k_norm).transpose(1, 2))
+        queries = linear(y, resolve_projection(attn, "q")).view(*ids.shape, heads, head_dim)
+        keys = linear(y, resolve_projection(attn, "k")).view(*ids.shape, kv_heads, head_dim)
+        values = linear(y, resolve_projection(attn, "v")).view(*ids.shape, kv_heads, head_dim).transpose(1, 2)
+        queries = rotate(norm(queries, attn.q_norm).transpose(1, 2))
+        keys = rotate(norm(keys, attn.k_norm).transpose(1, 2))
         keys = keys.repeat_interleave(heads // kv_heads, dim=1)
         values = values.repeat_interleave(heads // kv_heads, dim=1)
         scores = queries @ keys.transpose(-1, -2) / head_dim**0.5
@@ -427,7 +427,7 @@ def independent_decoder(model, ids, positions):
             permitted &= row[None, :] > row[:, None] - config.sliding_window
         scores = scores.masked_fill(~permitted, -torch.inf).softmax(-1)
         context = (scores @ values).transpose(1, 2).reshape(*ids.shape, heads * head_dim)
-        x = x + linear(context, resolve_projection(attention, "out"))
+        x = x + linear(context, resolve_projection(attn, "out"))
         y = norm(x, layer.post_attn_layernorm)
         mlp = layer.mlp
         gate = linear(y, resolve_projection(mlp, "gate"))

@@ -23,7 +23,7 @@ from gptqmodel.models.ports.runtime import (
     DynamicCompressedLayer,
     DynamicLayer,
     DynamicSlidingWindowLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     StaticLayer,
     snapshot_cache_storage,
 )
@@ -234,7 +234,7 @@ def test_snapshot_rejects_unsupported_cache_layer_representations():
         pass
 
     unsupported_slots = [
-        LinearAttentionLayer(),
+        LinearAttnLayer(),
         DynamicCompressedLayer(),
         StaticCompressedLayer(max_cache_len=8),
         Fp8QuantizedLayer(),

@@ -1479,7 +1479,7 @@ _QWEN4_ROOT_ALIASES = {
         "x.ple_embedding.w.layers.1.ple.ple_embedding.ngram_embedding.weight",
 }
 # Hand-written expected rewrites per MODEL_MAP key; every other key rewrites nothing.
-_VISION_BLOCK_ATTENTION_ALIAS = {
+_VISION_BLOCK_ATTN_ALIAS = {
     "model.visual.blocks.2.self_attn.fused_qkv.weight": "model.visual.blocks.2.attn.fused_qkv.weight",
 }
 _DECODER_FC_ALIAS = {
@@ -1489,7 +1489,7 @@ _DECODER_FC_ALIAS = {
 _MOSHI_ALIAS = {
     "model.layers.1.mlp.fused_gate_up.weight": "model.layers.1.mlp.fc1.weight",
 }
-_ENCODER_CROSS_ATTENTION_ALIAS = {
+_ENCODER_CROSS_ATTN_ALIAS = {
     **_DECODER_FC_ALIAS,
     "model.decoder.layers.1.cross_attn.q.weight": "model.decoder.layers.1.encoder_attn.q.weight",
 }
@@ -1539,12 +1539,12 @@ _DECLARED_LAZY_ALIASES = {
         "exaone4_5", "glm_ocr", "llava_onevision1_5", "mage_vl", "qwen2_5_omni",
         "qwen2_5_vl", "qwen2_5_vl_text", "qwen2_vl", "qwen2_vl_text",
         "qwen3_5_moe", "qwen3_vl", "qwen3_vl_moe",
-    ), _VISION_BLOCK_ATTENTION_ALIAS),
+    ), _VISION_BLOCK_ATTN_ALIAS),
     **dict.fromkeys((
         "bart", "bigbird_pegasus", "blenderbot", "blenderbot-small", "marian", "mbart",
         "musicgen", "musicgen_melody", "musicgen_decoder", "musicgen_melody_decoder", "mvp", "pegasus", "plbart",
         "prophetnet", "trocr", "whisper", "xglm",
-    ), _ENCODER_CROSS_ATTENTION_ALIAS),
+    ), _ENCODER_CROSS_ATTN_ALIAS),
     **dict.fromkeys(("biogpt", "opt"), _DECODER_FC_ALIAS),
     "moshi": _MOSHI_ALIAS,
     **dict.fromkeys(

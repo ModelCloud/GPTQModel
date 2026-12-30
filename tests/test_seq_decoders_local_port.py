@@ -106,8 +106,8 @@ def test_trocr_attention_scaling_matches_reference(dtype):
     reference = reference.to(dtype=dtype).eval()
     config = seq_decoders.TrOCRConfig(**spec)
     local = seq_decoders.TrOCRForCausalLM(config).to(dtype=dtype).eval()
-    attention = local.model.decoder.layers[0].self_attn
-    attention.load_state_dict(
+    attn = local.model.decoder.layers[0].self_attn
+    attn.load_state_dict(
         {
             "q.weight": reference.q_proj.weight,
             "q.bias": reference.q_proj.bias,
@@ -123,7 +123,7 @@ def test_trocr_attention_scaling_matches_reference(dtype):
 
     hidden = torch.randn(2, 8, 32, dtype=dtype)
     expected, _ = reference(hidden)
-    actual, _ = attention(hidden)
+    actual, _ = attn(hidden)
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
 

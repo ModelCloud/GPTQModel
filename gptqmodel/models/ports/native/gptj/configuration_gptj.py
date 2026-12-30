@@ -57,8 +57,8 @@ class GPTJConfig(ModelingConfig):
         "h.*.attn.k": "colwise",
         "h.*.attn.v": "colwise",
         "h.*.attn.out": "rowwise",
-        "h.*.mlp.fc_in": "colwise",
-        "h.*.mlp.fc_out": "rowwise",
+        "h.*.mlp.up": "colwise",
+        "h.*.mlp.down": "rowwise",
     }
     base_model_pp_plan = {
         "token_embedding": (["input_ids"], ["inputs_embeds"]),

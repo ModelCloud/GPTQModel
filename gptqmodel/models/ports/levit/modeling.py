@@ -89,7 +89,7 @@ class LevitStage(nn.Module):
         super().__init__()
         w = c.hidden_sizes[i]
         self.layers = nn.ModuleList(
-            LevitLayer(w, side, c.attention_heads[i], c.key_dim[i], c.attention_ratio[i], c.mlp_ratio[i])
+            LevitLayer(w, side, c.attn_heads[i], c.key_dim[i], c.attention_ratio[i], c.mlp_ratio[i])
             for _ in range(c.depths[i])
         )
         if i < 2:

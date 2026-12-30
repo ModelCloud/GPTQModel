@@ -25,7 +25,7 @@ class _Attn(nn.Module):
         super().__init__()
         self.index = index
         width = config["n_embd"]
-        self.head_dim = width // config["attention_heads"]
+        self.head_dim = width // config["attn_heads"]
         self.q = packed_linear(config, width, width, group, False)
         self.k = packed_linear(config, width, width, group, False)
         self.v = packed_linear(config, width, width, group, False)
@@ -51,15 +51,15 @@ class _MLP(nn.Module):
         width = config["n_embd"]
         inner = config.get("n_inner")
         inner = 4 * width if inner is None else _positive_int(inner, "n_inner")
-        self.fc_in = packed_linear(config, width, inner, group, True)
-        self.fc_out = packed_linear(config, inner, width, group, True)
+        self.up = packed_linear(config, width, inner, group, True)
+        self.down = packed_linear(config, inner, width, group, True)
         name = config.get("activation_function", "gelu_new")
         if name not in ("gelu_new", "gelu", "relu", "silu"):
             raise ValueError(f"Unsupported GPT-J activation_function {name!r}")
         self.act = ACT2FN[name]
 
     def forward(self, x):
-        return self.fc_out(self.act(self.fc_in(x)))
+        return self.down(self.act(self.up(x)))
 
 
 class _Block(nn.Module):
@@ -102,7 +102,7 @@ class StandaloneGPTJ(_StandaloneDecoder):
         if type(config.get("tie_word_embeddings", False)) is not bool:
             raise ValueError("tie_word_embeddings must be a boolean")
         width = _positive_int(config.get("n_embd", 4096), "n_embd")
-        heads = _positive_int(config.get("attention_heads", 16), "attention_heads")
+        heads = _positive_int(config.get("attn_heads", 16), "attn_heads")
         count = _positive_int(config.get("layers_hidden", 28), "layers_hidden")
         vocab = _positive_int(config.get("vocab", 50400), "vocab")
         if width % heads:
@@ -112,7 +112,7 @@ class StandaloneGPTJ(_StandaloneDecoder):
             raise ValueError("rotary_dim must be even and fit inside each GPT-J head")
         eps = _positive_float(config.get("layer_norm_epsilon", 1e-5), "layer_norm_epsilon")
         group = packed_group_size(config)
-        self.config = dict(config, n_embd=width, attention_heads=heads, hidden_size=width, vocab=vocab)
+        self.config = dict(config, n_embd=width, attn_heads=heads, hidden_size=width, vocab=vocab)
         self.rope = {"theta": 10000.0, "type": "default"}
         self.layer_windows = (None,) * count
         self.window = None

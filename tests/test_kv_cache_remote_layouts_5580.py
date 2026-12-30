@@ -107,7 +107,7 @@ def test_decilm_num_key_value_heads_per_layer_is_summed():
 def test_nemotron_nas_no_op_layers_cache_nothing_and_groups_set_kv_heads():
     """``block_configs[i].attention`` is the only layout Nemotron-NAS declares."""
 
-    def attention(n_heads_in_group, *, no_op=False, replace_with_linear=False):
+    def attn(n_heads_in_group, *, no_op=False, replace_with_linear=False):
         return {
             "attention": {
                 "n_heads_in_group": n_heads_in_group,
@@ -123,12 +123,12 @@ def test_nemotron_nas_no_op_layers_cache_nothing_and_groups_set_kv_heads():
         num_key_value_heads=None,
         head_dim=None,
         block_configs=[
-            attention(4),
-            attention(0, no_op=True),
-            attention(4),
-            attention(0, replace_with_linear=True),
-            attention(4),
-            attention(4),
+            attn(4),
+            attn(0, no_op=True),
+            attn(4),
+            attn(0, replace_with_linear=True),
+            attn(4),
+            attn(4),
         ],
     )
     estimate = _estimate(config)

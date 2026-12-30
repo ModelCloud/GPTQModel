@@ -77,7 +77,7 @@ class ChatGLMModel(ChatGLMModelBase):
         self.batch_first = config.rope_ratio is not None
         implementation = core_glm4 if self.batch_first else core
         self.embedding = Embedding(config, device=device)
-        self.num_layers = config.layers_hidden
+        self.layers_hidden = config.layers_hidden
         self.seq_length = config.seq_length
         rope_kwargs = {"rope_ratio": config.rope_ratio} if self.batch_first else {}
         self.rotary_pos_emb = implementation.RotaryEmbedding(
@@ -107,7 +107,7 @@ class ChatGLMModel(ChatGLMModelBase):
         """Prefix-tuning keys/values as an ordinary cache holding ``pre_seq_len`` positions."""
         tokens = torch.arange(self.pre_seq_len, device=device).unsqueeze(0).expand(batch_size, -1)
         prefix = self.dropout(self.prefix_encoder(tokens).to(dtype)).view(
-            batch_size, self.pre_seq_len, self.num_layers * 2,
+            batch_size, self.pre_seq_len, self.layers_hidden * 2,
             self.config.key_value_heads, self.config.kv_channels,
         ).permute(2, 0, 3, 1, 4)
         if cache is None:

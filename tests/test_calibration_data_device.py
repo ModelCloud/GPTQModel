@@ -208,8 +208,8 @@ class _StageCaptureModelDouble:
             compute_device_filter=compute_device_filter,
         )
         self.model = model
-        self.ATTENTION_MASKS_REQUIRED_FOR_INPUT = False
-        self.ATTENTION_MASKS_DTYPE = torch.long
+        self.ATTN_MASKS_REQUIRED_FOR_INPUT = False
+        self.ATTN_MASKS_DTYPE = torch.long
         self.INPUT_EMBEDDING_EXTRA_ARGS = None
         self.quant_region_timer = None
 

@@ -20,8 +20,8 @@ def test_audio_frontend_preserves_key_projection_shape(config_cls, extra, spatia
     config.save(tmp_path)
     restored = config_cls.load(tmp_path)
     assert restored.spatial_convolution is spatial
-    attention = OmniAudioAttn(restored)
-    assert ("k.bias" in attention.state_dict()) is spatial
+    attn = OmniAudioAttn(restored)
+    assert ("k.bias" in attn.state_dict()) is spatial
 
 
 @pytest.mark.parametrize("lengths", [(799,), (805,), (47, 805)])

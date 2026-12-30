@@ -296,8 +296,8 @@ def _audio_oracle(module, features, mask):
         ]
         scores = q @ k.transpose(-1, -2) / 2 + bias
         scores = scores.masked_fill(~valid[:, None, None], -torch.inf)
-        attention = scores.softmax(-1).masked_fill(~valid[:, None, None], 0)
-        x = x + linear((attention @ v).transpose(1, 2).reshape(z.shape), root + "self_attn.out")
+        attn = scores.softmax(-1).masked_fill(~valid[:, None, None], 0)
+        x = x + linear((attn @ v).transpose(1, 2).reshape(z.shape), root + "self_attn.out")
         z = norm(x, root + "conv.layer_norm").transpose(1, 2)
         first, gate = conv(z, root + "conv.glu.ext_pw_conv_1d").chunk(2, 1)
         z = (first + w[root + "conv.glu.b1"]) * F.silu(gate + w[root + "conv.glu.b2"])

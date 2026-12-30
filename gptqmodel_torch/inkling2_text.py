@@ -28,7 +28,7 @@ from .mixtral import iter_expert_routes
 from .model_config import _positive_float, _positive_int
 
 
-_PACKED_ATTENTION = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
+_PACKED_ATTN = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
 _FLOAT32_PARTS = (
     ".conv1d.", ".attn_input.", ".mlp_input.", ".final_input.", ".message_input.",
     ".forget_gate_proj.", ".message_gate_proj.", ".mlp.router.",
@@ -46,7 +46,7 @@ class _Architecture(SimpleNamespace):
 def _settings(source, *, looped):
     config = {
         "hidden_size": 2304 if looped else 4608,
-        "layers_hidden": 24 if looped else 48, "attention_heads": 24 if looped else 48,
+        "layers_hidden": 24 if looped else 48, "attn_heads": 24 if looped else 48,
         "key_value_heads": 8, "head_dim": 128, "sliding_window_size": 1024,
         "d_rel": 16, "rel_extent": 1024, "log_scaling_n_floor": 8192 if looped else 128000,
         "log_scaling_alpha": 0.1, "rms_norm_eps": 1e-6, "eos_token_id": 200006,
@@ -75,7 +75,7 @@ def _settings(source, *, looped):
     ):
         _positive_float(config[name], name)
     if config["head_dim"] is None:
-        config["head_dim"] = width // _positive_int(config["attention_heads"], "attention_heads")
+        config["head_dim"] = width // _positive_int(config["attn_heads"], "attn_heads")
     if config["scoring_func"] != "sigmoid" or any(config.get(name) for name in (
         "tie_word_embeddings", "q_bias", "o_bias", "n_shared_experts", "attention_bias", "mlp_bias",
     )):
@@ -191,7 +191,7 @@ class StandaloneInkling2Text(InklingDecoder):
         )
         if group is not None:
             for layer in backbone.layers:
-                for path in _PACKED_ATTENTION:
+                for path in _PACKED_ATTN:
                     attn = layer.self_attn
                     linear = attn.get_submodule(path)
                     parent, attr = path.rsplit(".", 1)

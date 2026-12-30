@@ -572,7 +572,7 @@ flowchart TD
     E --> F
     F --> G{"Attention weights requested?"}
     G -->|Yes| H["eager_gqa_forward"]
-    G -->|No| I["ALL_ATTENTION_FUNCTIONS resolves the selected backend"]
+    G -->|No| I["ALL_ATTN_FUNCTIONS resolves the selected backend"]
     H --> J["Zero padded attention rows and apply the output projection"]
     I --> J
 ```

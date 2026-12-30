@@ -13,7 +13,7 @@ from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     DynamicCache,
     GenerationMixin,
@@ -77,7 +77,7 @@ class Gemma3Attn(DenseGqaAttn):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -136,9 +136,9 @@ class Gemma3TextModel(Gemma3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = Gemma3TextScaledWordEmbedding(
-            self.vocab_size, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
+            self.vocab, config.hidden_size, self.padding_idx, config.hidden_size ** 0.5
         )
         self.layers = nn.ModuleList(Gemma3DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -180,8 +180,8 @@ class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Gemma3TextModel(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
     forward = Gemma2ForCausalLM.forward
@@ -250,7 +250,7 @@ class Gemma3Model(Gemma3ModelBase):
         self.vision_tower = NativeModel.build(config.vision_config)
         self.multi_modal_projector = Gemma3MultiModalProjector(config)
         self.language_model = Gemma3TextModel(config.text_config)
-        self.vocab_size = config.text_config.vocab
+        self.vocab = config.text_config.vocab
         self.post_init()
 
     @can_return_tuple
@@ -276,7 +276,7 @@ class Gemma3Model(Gemma3ModelBase):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if inputs_embeds is None:
             ids = input_ids
-            if self.config.image_token_id >= self.vocab_size:
+            if self.config.image_token_id >= self.vocab:
                 ids = ids.masked_fill(ids == self.config.image_token_id, 0)
             inputs_embeds = self.language_model.token_embedding(ids)
         encoded = mm_encoder_outputs or {}

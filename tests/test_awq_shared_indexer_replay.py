@@ -197,7 +197,7 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
     attn_inputs = []
     decoder_kwargs = []
 
-    def attention_hook(module, args, kwargs):
+    def attn_hook(module, args, kwargs):
         hidden_states = args[0] if args else kwargs["hidden_states"]
         attn_inputs.append(hidden_states.detach().clone())
 
@@ -211,7 +211,7 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
 
     handles = [
         consumer.self_attn.register_forward_pre_hook(
-            attention_hook, with_kwargs=True
+            attn_hook, with_kwargs=True
         ),
         consumer.register_forward_pre_hook(layer_hook, with_kwargs=True),
     ]
@@ -236,7 +236,7 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
     return attn_inputs, decoder_kwargs
 
 
-def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
+def _replay_shared_attn(qmodel, hf_model, consumer, feature_name, capture):
     """Run the consumer attention through the real AWQ feature assembly."""
 
     from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
@@ -296,7 +296,7 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
     return x, prepared_kwargs, output[0]
 
 
-def _reference_attention_output(consumer, capture):
+def _reference_attn_output(consumer, capture):
     attn_inputs, decoder_kwargs = capture
     outputs = []
     for x, kwargs in zip(attn_inputs, decoder_kwargs):
@@ -337,7 +337,7 @@ def test_glm_moe_dsa_shared_indexer_replay_is_per_batch(tmp_path):
     assert producer.self_attn.skip_topk is False
 
     capture = _capture_consumer_inputs(hf_model, consumer, batches=16, seq_len=8)
-    x, kwargs, output = _replay_shared_attention(
+    x, kwargs, output = _replay_shared_attn(
         gptq_model,
         hf_model,
         consumer,
@@ -352,7 +352,7 @@ def test_glm_moe_dsa_shared_indexer_replay_is_per_batch(tmp_path):
     assert output.shape == x.shape
     assert torch.isfinite(output).all()
 
-    reference = _reference_attention_output(consumer, capture)
+    reference = _reference_attn_output(consumer, capture)
     torch.testing.assert_close(output.float(), reference.float(), atol=1e-3, rtol=1e-3)
 
 
@@ -368,7 +368,7 @@ def test_glm5_next_shared_indexer_replay_is_per_batch(tmp_path):
     assert producer.self_attn.skip_topk is False
 
     capture = _capture_consumer_inputs(hf_model, consumer, batches=16, seq_len=8)
-    x, kwargs, output = _replay_shared_attention(
+    x, kwargs, output = _replay_shared_attn(
         gptq_model,
         hf_model,
         consumer,
@@ -381,7 +381,7 @@ def test_glm5_next_shared_indexer_replay_is_per_batch(tmp_path):
     assert output.shape == x.shape
     assert torch.isfinite(output).all()
 
-    reference = _reference_attention_output(consumer, capture)
+    reference = _reference_attn_output(consumer, capture)
     torch.testing.assert_close(output.float(), reference.float(), atol=1e-3, rtol=1e-3)
 
 

@@ -7,7 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.longcat_flash import _LongcatRouter, identity_expert_output
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ...runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from .configuration_longcat_flash import LongcatFlashConfig
@@ -41,7 +41,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attn):
             latent_q = self.q_a_layernorm(self.q_a_proj(hidden_states))
             query = self.q_b_proj(latent_q) * (self.config.hidden_size / self.q_lora_rank) ** 0.5
         q, qr = (
-            query.reshape(batch, length, self.num_heads, -1)
+            query.reshape(batch, length, self.attn_heads, -1)
             .transpose(1, 2)
             .split([self.qk_nope_head_dim, self.qk_rope_head_dim], -1)
         )
@@ -52,7 +52,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attn):
             kv, kr = cache.update(kv, kr, self.layer_idx)
         key, value = self.expand_kv(kv, kr)
         query = torch.cat((q, qr), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,
@@ -146,7 +146,7 @@ class LongcatFlashModel(LongcatFlashModelBase, mla.DeepseekV3Model):
     def __init__(self, config):
         LongcatFlashModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(LongcatFlashDecoderLayer(config, idx) for idx in range(config.layers_paired))
         self.norm = self.norm_class(config.hidden_size, config.rms_norm_eps)

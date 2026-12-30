@@ -10,7 +10,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     MoeCausalLMOutputWithPast,
     OutputRecorder,
     can_return_tuple,
@@ -81,7 +81,7 @@ def _eager_flint_attn(module, query, key, value, attention_mask, scaling, dropou
 class FlintAttn(LlamaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.sinks = nn.Parameter(torch.empty(config.attention_heads))
+        self.sinks = nn.Parameter(torch.empty(config.attn_heads))
         self.q_norm = FlintRMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = FlintRMSNorm(self.head_dim, config.rms_norm_eps)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
@@ -95,7 +95,7 @@ class FlintAttn(LlamaAttn):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attn)
         out, weights = attend(
             self,
             q,
@@ -189,7 +189,7 @@ class FlintForCausalLM(FlintModelBase, mixtral.MixtralForCausalLM):
         indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
         logits = self.lm_head(out.last_hidden_state[:, indices])
         loss = (
-            self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab_size, **kwargs)
+            self.loss_function(logits=logits, labels=labels, vocab_size=self.vocab, **kwargs)
             if labels is not None
             else None
         )

@@ -9,7 +9,7 @@ from typing import TypedDict, Unpack
 import torch
 
 
-__all__ = ["FlashAttentionKwargs", "TransformersKwargs", "Unpack", "accepts_precomputed_kwargs"]
+__all__ = ["FlashAttnKwargs", "TransformersKwargs", "Unpack", "accepts_precomputed_kwargs"]
 
 
 class TransformersKwargs(TypedDict, total=False):
@@ -28,7 +28,7 @@ class TransformersKwargs(TypedDict, total=False):
     seq_idx: torch.IntTensor | None
 
 
-class FlashAttentionKwargs(TypedDict, total=False):
+class FlashAttnKwargs(TypedDict, total=False):
     """Cumulative sequence lengths and maxima for packed flash attention."""
 
     cu_seq_lens_q: torch.LongTensor | None

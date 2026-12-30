@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
-from ..runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
+from ..runtime import ALL_ATTN_FUNCTIONS, OutputRecorder
 from ..t5.modeling import T5Attn, T5Encoder, T5ForConditionalGeneration, T5Layer, T5RelativeAttnBias
 from .configuration import LongT5Config, LongT5EncoderConfig
 
@@ -96,7 +96,7 @@ class LongT5EncoderAttn(T5Attn):
         padding = -length % block
 
         def split(projected):
-            return projected.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+            return projected.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
         def windows(projected):
             padded = F.pad(split(projected), (0, 0, block, block + padding))
@@ -122,12 +122,12 @@ class LongT5EncoderAttn(T5Attn):
         if implementation == "sdpa":
             query = query.masked_fill(encoder_layout.fully_masked[:, :, None, :, None].to(query.device), 0)
             bias = bias.to(query.dtype)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, softcapped_eager_attn)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(implementation, softcapped_eager_attn)
         context, weights = attend(
             self, query.flatten(0, 1), key.flatten(0, 1), value.flatten(0, 1), bias, scaling=1.0,
             dropout=self.config.dropout if self.training else 0.0, **kwargs,
         )
-        context = context.reshape(batch, -1, self.heads * self.head_dim)[:, :length]
+        context = context.reshape(batch, -1, self.attn_heads * self.head_dim)[:, :length]
         return self.out(context), None if weights is None else weights.unflatten(0, (batch, -1))
 
 

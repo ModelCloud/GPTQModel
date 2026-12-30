@@ -50,7 +50,7 @@ class IdeficsPerceiverConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if min(self.layers_hidden, self.attention_heads, self.latents, self.head_dim) <= 0:
+        if min(self.layers_hidden, self.attn_heads, self.latents, self.head_dim) <= 0:
             raise ValueError("IDEFICS Perceiver depth, latent count and attention dimensions must be positive")
 
     def to_dict(self):
@@ -91,7 +91,7 @@ class IdeficsConfig(LlamaConfig):
             raise ValueError("GPT-QModel requires an IDEFICS image-to-text generation checkpoint")
         if self.cross_layer_interval <= 0 or self.layers_hidden % self.cross_layer_interval:
             raise ValueError("IDEFICS cross-attention interval must divide the number of decoder layers")
-        if self.key_value_heads != self.attention_heads or self.head_dim * self.attention_heads != self.hidden_size:
+        if self.key_value_heads != self.attn_heads or self.head_dim * self.attn_heads != self.hidden_size:
             raise ValueError("IDEFICS requires full-width multihead self-attention")
         if self.additional_vocab < 0:
             raise ValueError("IDEFICS additional vocabulary must be nonnegative")

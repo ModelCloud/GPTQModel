@@ -50,7 +50,7 @@ def test_release_inventory_and_decoder_plan():
     layer = model.get_decoder().layers[0]
     owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
     expected = {
-        f"{attention}.{projection}" for attention in ("self_attn", "cross_attn")
+        f"{attn}.{projection}" for attn in ("self_attn", "cross_attn")
         for projection in ("q", "k", "v", "out")
     } | {"mlp.up", "mlp.down"}
     assert {name for name in owners if plan.find(name).quantize} == expected

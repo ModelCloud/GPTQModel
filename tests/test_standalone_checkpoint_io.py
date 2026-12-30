@@ -44,18 +44,18 @@ def _dense(tmp_path, tied=False):
     return source, weights
 
 
-_LEGACY_ATTENTION_NAMES = {
+_LEGACY_ATTN_NAMES = {
     "self_attn.q.": "self_attn.q_proj.",
     "self_attn.k.": "self_attn.k_proj.",
     "self_attn.v.": "self_attn.v_proj.",
 }
 
 
-def legacy_attention_names(weights):
+def legacy_attn_names(weights):
     """Retitle canonical attention slots for a family that still registers ``*_proj``."""
     renamed = {}
     for name, value in weights.items():
-        for canonical, hf in _LEGACY_ATTENTION_NAMES.items():
+        for canonical, hf in _LEGACY_ATTN_NAMES.items():
             if canonical in name:
                 name = name.replace(canonical, hf)
                 break

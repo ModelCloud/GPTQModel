@@ -6,7 +6,7 @@ from torch import nn
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
-from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
+from ..runtime import ALL_ATTN_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
 class PersimmonConfig(LlamaConfig):
@@ -34,7 +34,7 @@ class PersimmonAttn(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = index
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.hidden_size // config.attn_heads
         self.num_key_value_groups = 1
         self.is_causal = True
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size)
@@ -52,7 +52,7 @@ class PersimmonAttn(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attn = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attn(self, query, key, value, attention_mask,
                                      scaling=self.head_dim**-0.5,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
@@ -108,5 +108,5 @@ class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
         super().__init__(config)
         self.model = PersimmonModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
-        self.vocab_size = config.vocab
+        self.vocab = config.vocab
         self.post_init()

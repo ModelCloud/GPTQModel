@@ -5,7 +5,7 @@
 import torch
 from torch.nn import functional as F
 
-from .attention import _ATTENTION_SCORE_ELEMENTS
+from .attention import _ATTN_SCORE_ELEMENTS
 
 
 def _relative_position_table(q_size, k_size, rel_pos):
@@ -63,7 +63,7 @@ def grid_attn(projected, heads, rel_pos_h, rel_pos_w, *, dropout=0.0, output_att
         context = F.dropout(probs, p=dropout) @ v
         return context, probs.flatten(0, 1) if output_attentions else None
 
-    rows = max(1, _ATTENTION_SCORE_ELEMENTS // max(1, batch * heads * count))
+    rows = max(1, _ATTN_SCORE_ELEMENTS // max(1, batch * heads * count))
     if rows >= count or (not sdpa and (output_attentions or dropout)):
         # Keep requested weights and preserve the training dropout draw.
         result, weights = attend(0, count)

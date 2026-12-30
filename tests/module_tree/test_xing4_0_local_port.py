@@ -66,10 +66,10 @@ def test_real_live_decoder_plan_every_weight_owner_and_exclusion(device, qlora, 
                 quantized.add(owner)
             else:
                 assert {"!", "?"}.intersection(spec.flags), key
-        attention = ({"self_attn.q"} if qlora is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}) | {
+        attn = ({"self_attn.q"} if qlora is None else {"self_attn.q_a_proj", "self_attn.q_b_proj"}) | {
             "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
         mlp = {name for name, module in layer.mlp.named_modules() if isinstance(module, torch.nn.Linear) and name != "router"}
-        assert quantized == attention | {"mlp." + name for name in mlp}
+        assert quantized == attn | {"mlp." + name for name in mlp}
     assert plan.find("self_attn.q_a_proj").flags == ("0", "in=h")
     assert not plan.find("attn_hc").quantize
     assert not plan.find("mlp.router").quantize
@@ -104,8 +104,8 @@ def _routed_tiny_model(**kwargs):
 
 
 def _expected_xing_groups(layer, qlora, kv_latent):
-    attention = ["self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
-    groups = [("input_layernorm", attention)]
+    attn = ["self_attn.q" if qlora is None else "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"]
+    groups = [("input_layernorm", attn)]
     if kv_latent:
         groups.append(("self_attn.kv_a_layernorm", ["self_attn.kv_b_proj"]))
     if hasattr(layer.mlp, "router"):

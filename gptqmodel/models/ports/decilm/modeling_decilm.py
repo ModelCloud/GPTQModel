@@ -29,7 +29,7 @@ from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     CacheLayerMixin,
@@ -261,10 +261,10 @@ class DeciLMAttn(nn.Module):
     def __init__(self, config, part, layer_idx):
         super().__init__()
         self.config, self.part, self.layer_idx = config, part, layer_idx
-        self.num_heads = config.attention_heads
+        self.attn_heads = config.attn_heads
         self.head_dim = config.head_dim
         self.num_key_value_groups = part["n_heads_in_group"]
-        self.num_key_value_heads = self.num_heads // self.num_key_value_groups
+        self.num_key_value_heads = self.attn_heads // self.num_key_value_groups
         self.scaling = self.head_dim ** -0.5
         self.is_causal = True
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
@@ -277,7 +277,7 @@ class DeciLMAttn(nn.Module):
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
-        q = project(self.q, hidden_states, tp).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
+        q = project(self.q, hidden_states, tp).view(batch, length, self.attn_heads, self.head_dim).transpose(1, 2)
         k = project(self.k, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         v = project(self.v, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         seen = cache.get_seq_length(self.layer_idx) if cache is not None else 0
@@ -290,7 +290,7 @@ class DeciLMAttn(nn.Module):
             q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
             self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
         )
-        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,
+        attn_interface = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation,
                                                                     eager_attn_forward)
         output, weights = attn_interface(
             self, q, k, v, mask, dropout=self.config.attention_dropout if self.training else 0.0,

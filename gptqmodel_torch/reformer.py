@@ -26,12 +26,12 @@ def _settings(config):
         raise ValueError("Reformer's two-stream LM head cannot share the token embedding")
     settings = {
         "vocab": 320, "hidden_size": 256, "feed_forward_size": 512, "attention_head_size": 64,
-        "attention_heads": 12, "attn_layers": ("local", "lsh") * 3,
+        "attn_heads": 12, "attn_layers": ("local", "lsh") * 3,
         "hidden_act": "relu", "hidden_dropout_prob": 0.0, "layer_norm_eps": 1e-12,
         "max_position_embeddings": 4096,
         "use_cache": True, "pad_token_id": 0, **config,
     }
-    for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "attention_heads",
+    for name in ("vocab", "hidden_size", "feed_forward_size", "attention_head_size", "attn_heads",
                  "max_position_embeddings"):
         _positive_int(settings[name], name)
     _positive_float(settings["layer_norm_eps"], "layer_norm_eps")

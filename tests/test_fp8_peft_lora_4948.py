@@ -84,7 +84,7 @@ def _fp8_module(source: torch.nn.Linear, fp8_config: FP8Config) -> TorchFP8Linea
     return module.eval()
 
 
-def _fp8_attention_model():
+def _fp8_attn_model():
     """A tiny Llama whose ``q_proj``/``v_proj`` are FP8 modules."""
 
     model = _tiny_llama()
@@ -116,7 +116,7 @@ def test_peft_lora_wraps_the_fp8_kernel_and_trains(monkeypatch):
     from peft import LoraConfig, get_peft_model
 
     _force_gptq_dispatch(monkeypatch)
-    model = _fp8_attention_model()
+    model = _fp8_attn_model()
     fp8_weights = {
         id(module): module.weight.detach().clone()
         for module in model.modules()
@@ -172,7 +172,7 @@ def test_peft_lora_forward_matches_the_unadapted_fp8_forward(monkeypatch):
     from peft import LoraConfig, get_peft_model
 
     _force_gptq_dispatch(monkeypatch)
-    model = _fp8_attention_model()
+    model = _fp8_attn_model()
     input_ids = torch.randint(0, VOCAB, (1, 8))
     with torch.no_grad():
         before = model(input_ids=input_ids).logits.clone()

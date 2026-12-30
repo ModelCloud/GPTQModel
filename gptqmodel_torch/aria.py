@@ -152,7 +152,7 @@ class StandaloneAria(_ImageTokenDecoder):
             "channels": 3, "image_size": 980, "patch_size": 14, "hidden_act": "gelu_pytorch_tanh",
             "layer_norm_eps": 1e-6, **(config.get("vision_config") or {}), "vision_use_head": False,
         }
-        vision.setdefault("attention_heads", vision.get("attention_heads", 16))
+        vision.setdefault("attn_heads", vision.get("attn_heads", 16))
         kind = vision.get("model_type", "idefics3_vision")
         if kind not in ("idefics3_vision", "aria_vision_model"):
             raise ValueError(f"Unsupported Aria vision encoder {kind!r}")
@@ -162,7 +162,7 @@ class StandaloneAria(_ImageTokenDecoder):
             self.model.vision_tower.final_layernorm = nn.Identity()
         queries = config.get("projector_patch_to_query_dict") or {1225: 128, 4900: 256}
         self.model.multi_modal_projector = _AriaProjector(
-            vision["hidden_size"], vision["attention_heads"], text["hidden_size"], queries,
+            vision["hidden_size"], vision["attn_heads"], text["hidden_size"], queries,
         )
         self._text_config = self._attach_decoder(text, StandaloneAriaText).config
         self.patch_size = vision["patch_size"]

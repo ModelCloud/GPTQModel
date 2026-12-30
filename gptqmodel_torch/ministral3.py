@@ -40,7 +40,7 @@ class StandaloneMinistral3(_StandaloneDecoder):
             "hidden_size": 4096,
             "intermediate_size": 14336,
             "layers_hidden": 34,
-            "attention_heads": 32,
+            "attn_heads": 32,
             "key_value_heads": 8,
             "head_dim": 128,
             "max_position_embeddings": 262144,

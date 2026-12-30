@@ -139,7 +139,7 @@ class _EncoderLayer(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config["layer_norm_eps"]
         self.layer_norm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = _AudioAttn(width, config["attention_heads"], key_bias=True)
+        self.self_attn = _AudioAttn(width, config["attn_heads"], key_bias=True)
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _AudioFeedForward(config)
 
@@ -190,18 +190,18 @@ class StandaloneOmniAsr(_AudioTokenDecoder):
         self.config = config.copy()
         audio = {
             "model_type": "omniasr_audio", "conv_dim": (512,) * 7, "conv_bias": True, "hidden_size": 1024,
-            "hidden_act": "gelu", "intermediate_size": 4096, "attention_heads": 16, "layers_hidden": 24,
+            "hidden_act": "gelu", "intermediate_size": 4096, "attn_heads": 16, "layers_hidden": 24,
             "conv_pos_embeddings": 128, "conv_pos_embedding_groups": 16, "layer_norm_eps": 1e-5,
             **(config.get("audio_config") or {}),
         }
         text = {
             "model_type": "llama", "vocab": 11984, "hidden_size": 4096, "intermediate_size": 2816,
-            "layers_hidden": 12, "attention_heads": 8, "max_position_embeddings": 8192,
+            "layers_hidden": 12, "attn_heads": 8, "max_position_embeddings": 8192,
             **(config.get("text_config") or {}),
         }
         if audio["model_type"] != "omniasr_audio" or text["model_type"] != "llama":
             raise ValueError("OmniASR requires its waveform encoder and a Llama text decoder")
-        for key in ("hidden_size", "intermediate_size", "attention_heads", "layers_hidden",
+        for key in ("hidden_size", "intermediate_size", "attn_heads", "layers_hidden",
                     "conv_pos_embeddings", "conv_pos_embedding_groups"):
             _positive_int(audio[key], "audio " + key)
         _positive_float(audio["layer_norm_eps"], "audio layer_norm_eps")

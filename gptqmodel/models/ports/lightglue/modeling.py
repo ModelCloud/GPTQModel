@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import eager_gqa_forward
 
 from ..model_entry import TypedModelBase
-from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
+from ..runtime import ALL_ATTN_FUNCTIONS, can_return_tuple
 from ..superglue.modeling import Detector, MatchOutput
 from .checkpoint import normalize_checkpoint_state
 from .configuration import LightGlueConfig
@@ -57,7 +57,7 @@ class LightGlueAttn(nn.Module):
         valid = source(mask)
         additive = torch.zeros((q.size(0), 1, 1, valid.size(-1)), dtype=q.dtype, device=q.device)
         additive = additive.masked_fill(~valid[:, None, None, :], torch.finfo(q.dtype).min)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.implementation, eager_gqa_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.implementation, eager_gqa_forward)
         context, _ = attend(
             self, q, k, v, additive, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,

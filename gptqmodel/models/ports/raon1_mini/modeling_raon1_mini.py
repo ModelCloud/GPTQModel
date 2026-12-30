@@ -60,7 +60,7 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionLayer,
+    LinearAttnLayer,
     OutputRecorder,
     TransformersKwargs,
     can_return_tuple,
@@ -139,7 +139,7 @@ class Raon1MiniDecoderLayer(Raon1MiniLayer, GradientCheckpointingLayer):
 # ---------------------------------------------------------------------------------------------
 # cache
 # ---------------------------------------------------------------------------------------------
-class Raon1MiniRDACacheLayer(LinearAttentionLayer):
+class Raon1MiniRDACacheLayer(LinearAttnLayer):
     """RDA layer cache: raw (pre-conv) q|k|v window ``[B, 3*proj, K-1]`` and fp32 recurrent state ``[B, H, V, K]``.
 
     ``Raon1MiniShortConv`` already returns the exact ``K-1`` window (zero-padded on prefill, zero-width for

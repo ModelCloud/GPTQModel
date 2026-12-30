@@ -29,30 +29,30 @@ def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device
 
     config = {"model_type": "laguna", "hidden_size": 32, "layer_types": ["full_attention"], "gating": False}
     with torch.device("meta"):
-        attention = laguna_attention.LagunaAttn(config, 0, 4, 4, 8, None)
+        attn = laguna_attention.LagunaAttn(config, 0, 4, 4, 8, None)
     generator = torch.Generator().manual_seed(24)
     q, k, v = [torch.randn((1, 4, 7, 8), generator=generator).to(device, torch.bfloat16) for _ in range(3)]
-    full = attention.attend(q, k, v, None)
-    prefix = attention.attend(q[:, :, :3], k[:, :, :3], v[:, :, :3], None)
+    full = attn.attend(q, k, v, None)
+    prefix = attn.attend(q[:, :, :3], k[:, :, :3], v[:, :, :3], None)
     causal = torch.arange(7, device=device)[None, :] <= torch.arange(3, 7, device=device)[:, None]
-    suffix = attention.attend(q[:, :, 3:], k, v, causal)
+    suffix = attn.attend(q[:, :, 3:], k, v, causal)
     assert torch.equal(full, torch.cat((prefix, suffix), dim=2))
 
     grouped_mask = torch.ones((1, 4, 7, 7), device=device, dtype=torch.bool).tril_()
     grouped_mask[:, :, 0] = False
     grouped_mask[:, 2:, 1:, 0] = False
     k, v = k[:, ::2], v[:, ::2]
-    expected = attention.attend(q, k, v, grouped_mask)
+    expected = attn.attend(q, k, v, grouped_mask)
     math_calls = []
     math_attention = torch._scaled_dot_product_attention_math
 
-    def count_math_attention(*args, **kwargs):
+    def count_math_attn(*args, **kwargs):
         math_calls.append(args[0].shape[-2])
         return math_attention(*args, **kwargs)
 
-    monkeypatch.setattr(attention_math, "_ATTENTION_SCORE_ELEMENTS", 14)
-    monkeypatch.setattr(torch, "_scaled_dot_product_attention_math", count_math_attention)
-    sliced = attention.attend(q, k, v, grouped_mask)
+    monkeypatch.setattr(attention_math, "_ATTN_SCORE_ELEMENTS", 14)
+    monkeypatch.setattr(torch, "_scaled_dot_product_attention_math", count_math_attn)
+    sliced = attn.attend(q, k, v, grouped_mask)
     assert torch.equal(expected, sliced)
     assert sliced[:, :, 0].count_nonzero() == 0
     # A 14-element score budget splits this 4-head, 7-query, 7-key problem into
@@ -271,7 +271,8 @@ def test_released_laguna_checkpoint_inventories(
         model = StandaloneLaguna(config)
     shapes, packed = _source_shapes(model)
     released = {
-        name.replace(".mlp.shared_experts.", ".mlp.shared_expert.").replace(
+        name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+        .replace(".mlp.shared_experts.", ".mlp.shared_expert.").replace(
             ".mlp.router.e_score_correction_bias", ".mlp.experts.e_score_correction_bias",
         ): shape for name, shape in shapes.items()
     }

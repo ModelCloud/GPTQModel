@@ -13,7 +13,7 @@ from ..gigachat_configuration import GATING_TYPES, NORM_TYPES, ROPE_TYPES, valid
 from ..rope_parameters import RopeParameters
 
 
-_DEFAULT_FULL_ATTENTION_LAYERS = (3, 7, 11, 15, 19, 23, 27, 31, 35, 39)
+_DEFAULT_FULL_ATTN_LAYERS = (3, 7, 11, 15, 19, 23, 27, 31, 35, 39)
 _DEFAULT_YARN = {
     "rope_type": "yarn",
     "factor": 8.0,
@@ -174,7 +174,7 @@ class GigaChat35Config(ModelingConfig):
             derived = ["full_attention"] * self.num_hidden_layers
         else:
             requested = (
-                list(_DEFAULT_FULL_ATTENTION_LAYERS)
+                list(_DEFAULT_FULL_ATTN_LAYERS)
                 if self.full_attention_layers is None
                 else self.full_attention_layers
             )

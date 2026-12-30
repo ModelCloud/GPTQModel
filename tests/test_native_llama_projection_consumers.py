@@ -171,11 +171,11 @@ def test_awq_staged_gsq_affine_packer_defaults_follow_native_llama_projection_na
 
     model = _native_llama().eval()
     layer = model.model.layers[0]
-    attention = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out")
+    attn = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out")
     mlp = ("mlp.gate", "mlp.up", "mlp.down")
     records = {"attention": {"codes": {}, "scales": {}, "zeros": {}},
                "mlp": {"codes": {}, "scales": {}, "zeros": {}}}
-    for stage, names in (("attention", attention), ("mlp", mlp)):
+    for stage, names in (("attention", attn), ("mlp", mlp)):
         for name in names:
             linear = layer.get_submodule(name)
             groups = (linear.in_features + 31) // 32
@@ -190,7 +190,7 @@ def test_awq_staged_gsq_affine_packer_defaults_follow_native_llama_projection_na
 
     packed = pack_llama_affine_stages(layer, records, group_size=32, scale_dtype=torch.float16)
 
-    for name in (*attention, *mlp):
+    for name in (*attn, *mlp):
         assert isinstance(packed.get_submodule(name), AwqTorchLinear)
 
 

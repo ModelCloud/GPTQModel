@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import apply_rotary
 
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -48,8 +48,8 @@ class Wav2Vec2ConformerAttn(nn.Module):
         super().__init__()
         self.config = config
         width = config.hidden_size
-        self.heads = config.attention_heads
-        self.head_dim = width // self.heads
+        self.attn_heads = config.attn_heads
+        self.head_dim = width // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = False
         self.q = nn.Linear(width, width)
@@ -62,12 +62,12 @@ class Wav2Vec2ConformerAttn(nn.Module):
             self._init_relative_positions(config)
 
     def _init_relative_positions(self, config):
-        self.bias_u = nn.Parameter(torch.empty(self.heads, self.head_dim))
-        self.bias_v = nn.Parameter(torch.empty(self.heads, self.head_dim))
+        self.bias_u = nn.Parameter(torch.empty(self.attn_heads, self.head_dim))
+        self.bias_v = nn.Parameter(torch.empty(self.attn_heads, self.head_dim))
         self.relative_k_proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
 
     def split_heads(self, hidden_states):
-        return hidden_states.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+        return hidden_states.unflatten(-1, (self.attn_heads, self.head_dim)).transpose(1, 2)
 
     def relative_bias(self, q, positions):
         relative_k = self.split_heads(self.relative_k_proj(positions))
@@ -92,7 +92,7 @@ class Wav2Vec2ConformerAttn(nn.Module):
             bias_u = getattr(self, "bias_u", None)
             if bias_u is not None:
                 q = q + bias_u[:, None]
-        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, encoder_eager_attn
         )
         context, weights = attn(

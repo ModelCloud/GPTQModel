@@ -214,6 +214,8 @@ def test_released_aria_canonical_shapes(vision_kind, text_kind, digest):
         model = StandaloneAria(config)
     shapes, projections = _source_shapes(model)
     assert len(projections) == 5572
+    # The published inventory pins the original checkpoint spelling.
+    shapes = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in shapes.items()}
     observed = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert observed == digest
 
@@ -246,7 +248,7 @@ def test_aria_vision_projector_preserves_bf16_probability_rounding(device):
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
-        expected = _CrossAttn(SimpleNamespace(hidden_size=128, attention_heads=16))
+        expected = _CrossAttn(SimpleNamespace(hidden_size=128, attn_heads=16))
         actual = _VisionCrossAttn(128, 16)
         actual.load_state_dict(expected.state_dict())
         queries = torch.randn((2, 19, 128))

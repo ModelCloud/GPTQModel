@@ -581,9 +581,9 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
         "topk_group": 1,
     }
     source = tiny_model(**options)
-    attention = source.model.layers[1].self_attn
-    assert hasattr(attention, "q")
-    assert not hasattr(attention, "q_a_proj")
+    attn = source.model.layers[1].self_attn
+    assert hasattr(attn, "q")
+    assert not hasattr(attn, "q_a_proj")
     path = tmp_path / "source"
     source.save(path)
     write_tokenizer(path)

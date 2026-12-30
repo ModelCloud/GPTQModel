@@ -38,7 +38,7 @@ from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
     Qwen3_5MoeVisionModel as InternS2PreviewVisionModel,
 )
 from ..runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
     Cache,
@@ -91,7 +91,7 @@ class InternS2PreviewTimeSeriesAttn(nn.Module):
     ):
         super().__init__()
         self.embed_dim = embed_dim
-        self.num_heads = num_heads
+        self.attn_heads = num_heads
         self.dropout = dropout
         self.head_dim = embed_dim // num_heads
         self.config = config
@@ -127,7 +127,7 @@ class InternS2PreviewTimeSeriesAttn(nn.Module):
         key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
         value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
 
-        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attn_interface: Callable = ALL_ATTN_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attn_forward
         )
         attn_output, attn_weights = attn_interface(

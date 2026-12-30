@@ -64,7 +64,7 @@ class HunYuanVLVisionConfig(GroupedConfigMixin, ModelingConfig):
     PatchGridConfig = PatchGridConfig
     model_type = "hunyuan_vl_vision"
     base_config_key = "vision_config"
-    attribute_map = {"attention_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}
+    attribute_map = {"attn_heads": "num_attention_heads", "layer_norm_eps": "rms_norm_eps"}
 
     hidden_act: str = "gelu"
     hidden_size: int = 1152

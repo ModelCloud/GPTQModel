@@ -21,7 +21,7 @@ class _MageAttn(_VisionAttn):
 
     def forward(self, tokens, attention_mask=None):
         cos, sin, lengths = attention_mask
-        q, k, v = (item.reshape(tokens.size(0), self.heads, -1) for item in self.project_qkv(tokens))
+        q, k, v = (item.reshape(tokens.size(0), self.attn_heads, -1) for item in self.project_qkv(tokens))
         q, k = ((value * cos + rotate_adjacent_pairs(value) * sin).to(v.dtype) for value in (q.float(), k.float()))
         return self.proj(_segmented_vision_attn(q, k, v, lengths).reshape_as(tokens))
 
@@ -34,7 +34,7 @@ class _MageVision(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = _positive_int(config["hidden_size"], "vision hidden_size")
-        heads = _positive_int(config["attention_heads"], "vision num_attention_heads")
+        heads = _positive_int(config["attn_heads"], "vision num_attention_heads")
         depth = _positive_int(config["layers_hidden"], "vision num_hidden_layers")
         if width % (32 * heads):
             raise ValueError("Mage-VL vision head width must divide into 4:6:6 rotary sections")
@@ -121,7 +121,7 @@ class StandaloneMageVL(_ImageTokenDecoder):
         if text.get("model_type", "qwen3") != "qwen3":
             raise ValueError("Standalone Mage-VL requires the Qwen3 text backbone")
         vision = {
-            "hidden_size": 1024, "attention_heads": 16, "layers_hidden": 24, "channels": 3,
+            "hidden_size": 1024, "attn_heads": 16, "layers_hidden": 24, "channels": 3,
             "patch_size": 16, "spatial_merge_size": 2, "frame_windows_size": 4, "rope_theta": 10000.,
             "hidden_act": "gelu", "intermediate_size": 4096, "layer_norm_eps": 1e-6,
             "out_hidden_size": text["hidden_size"], **config["vision_config"],

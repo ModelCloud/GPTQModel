@@ -12,7 +12,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
-    ALL_ATTENTION_FUNCTIONS,
+    ALL_ATTN_FUNCTIONS,
     GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
@@ -41,16 +41,16 @@ class Exaone4Attn(nn.Module):
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
         self.scaling = self.head_dim ** -0.5
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
-        self.num_attention_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
+        self.num_key_value_groups = config.attn_heads // config.key_value_heads
+        self.attn_heads = config.attn_heads
+        self.key_value_heads = config.key_value_heads
         self.hidden_size = config.hidden_size
         self.sliding_window = config.sliding_window
         self.sliding_window_pattern = config.sliding_window_pattern
         self.is_sliding = config.layer_types[layer_idx] == "sliding_attention"
         self.is_causal = True
         self.attention_dropout = config.attention_dropout
-        query_width = self.head_dim * config.attention_heads
+        query_width = self.head_dim * config.attn_heads
         kv_width = self.head_dim * config.key_value_heads
         self.q = nn.Linear(config.hidden_size, query_width, bias=False)
         self.k = nn.Linear(config.hidden_size, kv_width, bias=False)
@@ -71,7 +71,7 @@ class Exaone4Attn(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attend = ALL_ATTN_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window if self.is_sliding else None,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -113,8 +113,8 @@ class Exaone4Model(Exaone4ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
-        self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(self.vocab_size, config.hidden_size, padding_idx=self.padding_idx)
+        self.vocab = config.vocab
+        self.token_embedding = nn.Embedding(self.vocab, config.hidden_size, padding_idx=self.padding_idx)
         self.layers = nn.ModuleList(Exaone4DecoderLayer(config, index) for index in range(config.layers_hidden))
         self.norm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = Exaone4RotaryEmbedding(config)
@@ -133,8 +133,8 @@ class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4ModelBase, GenerationMixi
     def __init__(self, config):
         super().__init__(config)
         self.model = Exaone4Model(config)
-        self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+        self.vocab = config.vocab
+        self.lm_head = nn.Linear(config.hidden_size, self.vocab, bias=False)
         self.post_init()
 
 

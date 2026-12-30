@@ -38,7 +38,7 @@ class LightGlueConfig(ModelingConfig):
         if any(detector.get(k, v) != v for k, v in expected.items()):
             raise ValueError("LightGlue requires the standard SuperPoint detector")
         if (
-            (self.hidden_size, self.descriptor_dim, self.attention_heads, self.intermediate_size) != (256, 256, 4, 512)
+            (self.hidden_size, self.descriptor_dim, self.attn_heads, self.intermediate_size) != (256, 256, 4, 512)
             or self.key_value_heads != 4
             or self.layers_hidden < 1
             or not self.attention_bias

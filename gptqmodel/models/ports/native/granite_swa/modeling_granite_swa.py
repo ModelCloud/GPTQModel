@@ -29,7 +29,7 @@ class GraniteSWAAttn(GraniteAttn):
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
-        self.sinks = nn.Parameter(torch.zeros(config.attention_heads))
+        self.sinks = nn.Parameter(torch.zeros(config.attn_heads))
         self.layer_type = config.layer_types[layer_idx]
         self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 
