@@ -70,6 +70,7 @@ class DinoV2LayerScale(nn.Module):
 
 class DinoV2Layer(GradientCheckpointingLayer):
     attn_class = DinoV2Attn
+    mlp_class = CLIPMLP
 
     def __init__(self, config):
         super().__init__()
@@ -77,7 +78,7 @@ class DinoV2Layer(GradientCheckpointingLayer):
         self.self_attn = self.attn_class(config, qkv_bias=config.qkv_bias)
         self.attn_scale = DinoV2LayerScale(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.mlp = CLIPMLP(config)
+        self.mlp = self.mlp_class(config)
         self.mlp_scale = DinoV2LayerScale(config)
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
