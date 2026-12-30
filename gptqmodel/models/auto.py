@@ -499,6 +499,7 @@ from .definitions.lw_detr import LwDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel, detr_definition  # noqa: E402
 from .definitions.pp_doclayout_v2 import PPDocLayoutV2QModel  # noqa: E402
+from .definitions.pp_doclayout_v3 import PPDocLayoutV3QModel  # noqa: E402
 from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
 from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
@@ -664,6 +665,7 @@ MODEL_MAP = {
     "detr": DetrQModel,
     "rt_detr": RTDetrQModel,
     "pp_doclayout_v2": PPDocLayoutV2QModel,
+    "pp_doclayout_v3": PPDocLayoutV3QModel,
     "rt_detr_v2": RTDetrV2QModel,
     "yolos": YolosQModel,
     "d_fine": DFineQModel,
