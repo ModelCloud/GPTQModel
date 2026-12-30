@@ -53,7 +53,11 @@ flowchart TD
     K --> L
     J -. Launch failure .-> M[Raise CUDA error]
     style M fill:#fcc,color:#111
-    R -->|No| W["Torch range-safe decode and reduction"]
+    R -->|No| W{"Range-safe prefill<br/>rows >= 2048?"}
+    W -->|No| U["Untiled range-safe decode and reduction"]
+    W -->|Yes| V{"Tiled plan eligible?"}
+    V -->|Yes| T["Bounded column tiles<br/>linear_wide_bias_tiled"]
+    V -->|No| U
 ```
 
 | Fused call | Before | After |
@@ -116,12 +120,24 @@ decode falls back, exactly as the fused GEMV/GEMM gate already does
 | `TritonV2Linear.forward` (`tritonv2.py:160-196`) | eval always calls `QuantLinearFunction` | `_decoded_weight_fits(x.dtype)` gate before the whole-weight decode; an overflowing decode takes `TorchLinear.forward` |
 | Triton decode `out_dtype` (`dequant.py:352`) | always `input.dtype` | unchanged for a fitting weight; not reached for an overflowing weight |
 | Torch wide branch (`torch.py:588`) | only `BACKEND.TORCH` | reused by the TritonV2 range fallback |
+| Overflowing prefill fallback (`tritonv2.py`) | full FP32 weight, activation and product | aligned 1024/2048-column tiles reduce bounded row chunks into one activation-dtype output |
 | Fused GEMV/GEMM gate (`torch.py:740`) | range-gated by #5606 | unchanged |
 
 The contract is finite-for-finite parity with `BACKEND.TORCH`. The 4-bit
 asymmetric fixture (code 15, zero 0, FP16 scale 8192, so the weight is 122880)
 returns 32 `NaN` values on the old FP16 path and `30720.0` on both backends
 after the gate; BF16 was already finite and is unchanged.
+
+### Range-safe prefill tiling
+
+An overflowing forward with at least 2048 rows and a full FP32 weight of at
+least 64 MiB now decodes aligned output-column tiles and reduces bounded row
+chunks into one preallocated activation-dtype output. The plan uses 2048-column
+tiles up to a 128 MiB full weight and 1024-column tiles above that, halving a
+tile wider than 128 MiB, with a 256 MiB activation/product chunk budget. Rows
+below 2048, small weights, activation planes above the chunk budget, adapters,
+planar layouts, autograd, `torch.compile`, ROCm and FP64 decodes keep the
+untiled path. See [TritonV2 range-safe fallback scratch](kernel-scratch-lifecycle.md#tritonv2-range-safe-fallback-scratch).
 
 ## Packed-load small-M GEMM
 
@@ -184,7 +200,7 @@ flowchart TD
 | Ada gate (`gptq_gemm.py:144-146`, `arch.py:70-71`) | `M <= 16`, `K <= 2048`, `N <= 2048` | `M <= 64`, no K/N caps |
 | Blackwell | no launch entry | `blackwell` entry, same kernel |
 | split-K | none | deterministic FP32 partials, `S` in `{2, 4, 8}` |
-| overflow decode (`tritonv2.py:185`) | `QuantLinearFunction` stores `inf`, GEMM returns `NaN` | parent wide decode, finite output |
+| overflow decode (`tritonv2.py:185`) | `QuantLinearFunction` stores `inf`, GEMM returns `NaN` | parent wide decode; prefill rows >= 2048 use bounded column tiles |
 
 ## Streaming dispatch precedence
 
@@ -279,6 +295,12 @@ No new kernel, dispatch class or environment switch is involved.
   both backends instead of 32 `NaN` values. The gate is selected by
   `_decoded_weight_fits`, not an environment switch, and retains packed
   weights.
+- **Range-safe prefill scratch:** overflowing TritonV2 prefill rows >= 2048
+  decode aligned output-column tiles and reduce bounded row chunks into one
+  activation-dtype output when the full FP32 weight is at least 64 MiB and the
+  FP32 activation plane fits the 256 MiB chunk budget. Decode and mid-batch
+  rows keep the untiled path unchanged; no dense weight or FP32 product
+  survives the call.
 - **Dense fallback scratch:** above the measured tile gates, `quant_matmul`
   decodes aligned output-column tiles and reduces bounded row chunks directly
   into one output; each tile is released before the next and no dense weight or
@@ -298,6 +320,10 @@ CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_range_safe_decode_5738.py
 CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_dense_scratch.py
+CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
+  /opt/venvs/cu130t/bin/python -m pytest -q tests/kernels/test_tritonv2_range_fallback_scratch.py
+CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
+  /opt/venvs/cu130t/bin/python scripts/bench_tritonv2_range_fallback_scratch.py --device cuda:0 --rows 2048,4096
 CUDA_VISIBLE_DEVICES=GPU-... PYTHONPATH=$PWD \
   /opt/venvs/cu130t/bin/python scripts/bench_tritonv2_dense_scratch.py --device cuda:0
 HIP_VISIBLE_DEVICES=1 PYTHONPATH=$PWD \

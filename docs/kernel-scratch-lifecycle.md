@@ -2925,6 +2925,107 @@ retained dense cache, and six peak ceilings. The six peak-ceiling cases fail on
 the base revision with 94.2, 94.4, 456.2, 72.1, 180.1 and 680.1 MiB peaks
 against bounds of 82, 64, 64, 56, 104 and 200 MiB.
 
+### TritonV2 range-safe fallback scratch
+
+When a decoded GPTQ weight exceeds the activation dtype's finite range,
+`TritonV2Linear.forward` leaves the Triton decode for the range-safe Torch
+fallback. The old fallback materialized the full FP32 `K x N` weight beside
+the full FP32 `M x K` activation and `M x N` product. Large prefill batches
+now decode aligned output-column tiles with `dequant(..., columns=...)` and
+reduce each tile through `linear_wide_bias_tiled` into one preallocated
+activation-dtype output. Every tile, its FP32 product slice and the activation
+promotion are released before the next tile; nothing dense is retained by the
+module.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-layer range-safe fallback"]
+        A["TritonV2Linear.forward<br/>overflowing decode"] --> B["dequant<br/>full K x N FP32 weight"]
+        B --> C["TorchLinear._forward_dequantized<br/>linear_wide_bias"]
+        C --> D["full M x K FP32 activation<br/>and full M x N FP32 product"]
+        D --> E["round once to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart TD
+    S["TritonV2Linear.forward<br/>overflowing decode"] --> G{"rows >= 2048 and input_scale is None?"}
+    G -->|"No"| U["untiled range-safe fallback"]:::fallback
+    G -->|"Yes"| P{"_wide_fallback_plan<br/>layout, bias, dtype and byte gates"}
+    P -->|"None"| U
+    P -->|"columns, chunk_bytes"| O["linear_wide_bias_tiled<br/>preallocated activation-dtype output"]
+    O --> L["for start in 0..N step columns"]
+    L --> D["dequant(columns=start:end)<br/>K x columns FP32 weight tile"]
+    D --> R["reduce bounded row chunk<br/>into output slice"]
+    R --> X["release weight tile and product"]
+    X --> L
+    L --> Z["return output"]
+    U --> Z
+    classDef fallback fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+The plan is a host-only shape decision: 2048-column tiles for a full FP32
+weight up to 128 MiB, 1024-column tiles above that, halved if a tile would
+exceed 128 MiB, and a 256 MiB activation/product chunk budget. Tiling starts
+at 2048 rows (the widest K shapes measured 2-3% slower at M=1536) and
+requires a full FP32 weight of at least 64 MiB; it also
+requires contiguous CUDA inputs and packed weights, a tileable bias, bits
+2/4/8 with 8/16/32-bit packing, v2 qzeros, `out_features` divisible by 32,
+one-dimensional `g_idx`, a FP32 decode dtype, matching devices, and 32-bit
+dense offsets. Batches whose FP32 activation plane would exceed the chunk
+budget stay untiled so the helper never repeats the promotion per column tile.
+Adapters, planar layouts, autograd, `torch.compile`, ROCm, and FP64 decodes
+keep the existing path.
+
+Measured on a shared RTX 4090 (SM 89, `CUDA_VISIBLE_DEVICES=3`, torch
+2.15.0+cu132, Triton 3.9.0) with
+[`scripts/bench_tritonv2_range_fallback_scratch.py`](../scripts/bench_tritonv2_range_fallback_scratch.py)
+using 4-bit gs=128 FP16 weights, 6 rounds, 8 iterations and a 3.0% A/A noise
+floor. Peak is the `torch.cuda.max_memory_allocated` delta around one call
+after warm-up; latency is the alternating `scripts/bench_ab.py` result. Decode
+and mid-batch rows below 2048 keep the untiled path unchanged (for example
+4096 x 4096 at M=1/64/512 stays at 72.2/74.1/88.1 MiB and 1.00x).
+
+| Shape (K x N) | M | Peak before (MiB) | Peak after (MiB) | Latency (candidate speedup) | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 2048 x 11008 | 2048 | 215.0 | 99.1 | 1.08x | effect |
+| 2048 x 11008 | 4096 | 344.0 | 174.1 | 1.06x | effect |
+| 4096 x 4096 | 2048 | 136.1 | 104.1 | 1.02x | within noise |
+| 4096 x 4096 | 4096 | 200.1 | 168.1 | 1.03x | effect |
+| 4096 x 11008 | 2048 | 301.0 | 107.1 | 1.05x | effect |
+| 4096 x 11008 | 4096 | 430.0 | 190.1 | 1.02x | within noise |
+| 11008 x 4096 | 2048 | 298.1 | 161.1 | 1.01x | within noise |
+| 11008 x 4096 | 4096 | 416.1 | 271.1 | 1.01x | within noise |
+| 14336 x 4096 | 2048 | 376.1 | 200.1 | 1.01x | within noise |
+| 14336 x 4096 | 4096 | 520.1 | 336.1 | 1.00x | within noise |
+| 28672 x 4096 | 2048 | 712.1 | 368.1 | 1.00x | within noise |
+| 28672 x 4096 | 4096 | 968.1 | 968.1 | 1.01x | within noise (untiled) |
+| 8192 x 8192 | 2048 | 392.1 | 144.1 | 1.02x | within noise |
+| 8192 x 8192 | 4096 | 520.1 | 248.1 | 1.00x | within noise |
+
+The 28672 x 4096 rows=4096 cell stays untiled because its FP32 activation
+plane is 448 MiB, above the 256 MiB chunk budget. Column tiles are bitwise
+identical to a full `dequant`; the tiled GEMM can move the final activation
+rounding by a few ULPs relative to the untiled GEMM. The authoritative parity
+test compares the tiled output against an independent FP64 Torch oracle across
+bits 2/4/8, pack dtypes 8/16/32, desc_act and bias, while a second test bounds
+drift against the untiled call to 16 activation-dtype ULPs. Autograd keeps the
+untiled path, CUDA graph capture/replay is bitwise equal, and no dense weight
+or FP32 product survives a call.
+
+[Tests](../tests/kernels/test_tritonv2_range_fallback_scratch.py) pin the tile
+plan, the peak ceilings (104.1 MiB against 116 MiB at M=2048 and 168.1 MiB
+against 184 MiB at M=4096 for 4096 x 4096), oracle parity, graph replay and the
+no-retained-weight invariant. The peak tests fail on the base revision at
+136.1 MiB and 200.1 MiB. Measurements cover SM 89 only; ROCm is excluded from
+the tiled path and was not measured.
+
+AWQ dense prefill and SINQ codebook reductions were audited in the same pass.
+AWQ column tiling reduced scratch but regressed latency on measured shapes, and
+SINQ codebook index/scale copies are smaller than the TritonV2 weight plane; both
+stay unchanged and are follow-up candidates on architectures where they measure
+faster.
+
 ## AWQ quantization scale folding and Triton GEMM scratch
 
 AWQ quantization writes its searched channel scale back into the live
