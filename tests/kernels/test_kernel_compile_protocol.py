@@ -37,11 +37,11 @@ from gptqmodel.nn_modules.qlinear._compile_support import (
     compile_level,
     compile_policy_is_justified,
     compile_policy_reason,
-    describe_kernel,
     graph_capture_safe,
     supports_compiled_generation,
 )
 from tests.kernels.compile_probe import graph_unsafe_constructs, protocol_kernels
+from tests.kernels.gen_compile_matrix import render
 
 
 MATRIX = Path(__file__).resolve().parents[2] / "docs" / "kernel-compile-matrix.md"
@@ -168,51 +168,11 @@ def test_compile_capable_kernels_pair_the_policy_with_a_reason(cls):
     assert compile_policy_is_justified(cls)
 
 
-def _matrix_rows():
-    rows = {}
-    for line in MATRIX.read_text(encoding="utf-8").splitlines():
-        if not line.startswith("| `"):
-            continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        kernel = cells[0].strip("`")
-        rows[kernel] = {
-            "level": cells[2].strip("`"),
-            "level_cpu": cells[3].strip("`"),
-            "graph_capture": cells[4].lower() == "yes",
-            "compiled_generation": cells[5].lower() == "yes",
-            "compiled_generation_reason": None if cells[6] == "-" else cells[6],
-        }
-    return rows
-
-
 def test_docs_matrix_matches_the_declarations():
-    rows = _matrix_rows()
-    declared = {cls.__name__: describe_kernel(cls) for cls in _kernels()}
-
-    assert set(rows) == set(declared), (
-        "docs/kernel-compile-matrix.md is out of sync with the registry; "
-        f"missing={sorted(set(declared) - set(rows))} "
-        f"stale={sorted(set(rows) - set(declared))}. "
+    assert MATRIX.read_text(encoding="utf-8") == render(), (
+        "docs/kernel-compile-matrix.md is out of sync with the generator. "
         "Regenerate it with `python -m tests.kernels.gen_compile_matrix`."
     )
-    for name, row in rows.items():
-        want = declared[name]
-        assert row["level"] == want["compile_level"], (
-            f"{name}: docs say {row['level']}, kernel declares {want['compile_level']}"
-        )
-        assert row["level_cpu"] == want["compile_level_cpu"], (
-            f"{name}: docs CPU level is {row['level_cpu']}, kernel declares "
-            f"{want['compile_level_cpu']}"
-        )
-        assert row["graph_capture"] is want["graph_capture"], (
-            f"{name}: docs graph capture is stale"
-        )
-        assert row["compiled_generation"] is want["compiled_generation"], (
-            f"{name}: docs compiled-generation policy is stale"
-        )
-        assert row["compiled_generation_reason"] == want["compiled_generation_reason"], (
-            f"{name}: docs policy reason is stale"
-        )
 
 
 def test_registry_does_not_depend_on_triton_being_installed():
