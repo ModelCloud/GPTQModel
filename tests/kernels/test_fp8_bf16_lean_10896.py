@@ -95,7 +95,7 @@ def test_fp8_bf16_lean_path_does_not_double_gemm_rows(rows, activation):
 
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         recorder = _WideGemmRows()
         with recorder:
             actual = kernel(x)
@@ -116,7 +116,7 @@ def test_fp8_bf16_lean_prescale_width_boundary(width, gemm_rows):
     x = torch.full((1, width * 2), 2.0**123, dtype=torch.bfloat16, device="cuda")[:, ::2]
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, 1) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         recorder = _WideGemmRows()
         with recorder:
             actual = kernel(x)
@@ -131,7 +131,7 @@ def test_fp8_bf16_zero_output_width_skips_prescale_and_preserves_gradients(monke
     kernel.weight_scale_inv.requires_grad_()
 
     def unexpected_prescale(*args, **kwargs):
-        pytest.fail("zero output width reached the Triton prescale")
+        pytest.fail("zero output width reached the CUDA prescale")
 
     monkeypatch.setattr(fp8_module, "fp8_lean_prescale", unexpected_prescale)
     x = torch.ones((2, 128), device="cuda", dtype=torch.bfloat16, requires_grad=True)
@@ -213,7 +213,7 @@ def test_fp8_bf16_mixed_range_keeps_small_term_between_cancelling_large_terms():
     x[:, :3] = torch.tensor([2.0**127, 2.0**-125, -(2.0**127)], dtype=x.dtype, device=x.device)
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         actual = kernel(x)
     # All codes and scales are one, so the exact sum is the middle term.
     torch.testing.assert_close(actual, torch.full_like(actual, 2.0**-125), rtol=0, atol=0)
@@ -247,7 +247,7 @@ def test_fp8_bf16_lean_path_is_cuda_graph_capturable():
     x = torch.ones((4, 256), dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         # Warm the path before capture, as a caller would.
         eager = kernel(x)
         extreme = x.clone()
@@ -294,7 +294,7 @@ def test_fp8_bf16_lean_broadcasts_singleton_metadata(operand):
     x = torch.ones((9, 128), dtype=torch.bfloat16, device="cuda")
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         actual = kernel(x)
     torch.testing.assert_close(actual, torch.full_like(actual, expected_value), rtol=0, atol=0)
 
@@ -308,7 +308,7 @@ def test_fp8_bf16_lean_preserves_bias_gradient_after_inference():
     x = torch.ones((9, 128), dtype=torch.bfloat16, device="cuda")
     with torch.no_grad():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         eager = kernel(x)
     actual = kernel(x)
     torch.testing.assert_close(actual, eager, rtol=0, atol=0)
@@ -340,6 +340,32 @@ def test_fp8_bf16_lean_preserves_finite_bias_cancellation(semantics):
     assert torch.count_nonzero(expected) == expected.numel()
     with torch.inference_mode():
         if not fp8_module.fp8_lean_epilogue_supported(x.device, x.shape[-1]) or not kernel._lean_epilogue_eligible(x):
-            pytest.skip("the Triton lean W8A16 epilogue is unavailable on this device")
+            pytest.skip("the CUDA lean W8A16 epilogue is unavailable on this device")
         actual = kernel(x)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@_CUDA
+@pytest.mark.parametrize("inverse", [False, True])
+def test_lean_cuda_strided_repairs(inverse):
+    if not fp8_module.fp8_lean_epilogue_supported(torch.device("cuda"), 3):
+        pytest.skip("requires native FP8 CUDA kernels")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        x = torch.tensor([[8, 1, -8], [4, 2, 1], [1, 2, 3]], device="cuda", dtype=torch.bfloat16)
+        codes = torch.arange(3 * 259, device="cuda").reshape(3, 259).to(torch.bfloat16).t()
+        product = torch.zeros((259, 3), device="cuda").t()
+        product[1] = float("inf")
+        product[2] = 3
+        restore = torch.tensor([-4., 1., 1.], device="cuda")
+        scale = torch.linspace(0.5, 1.5, 518, device="cuda")[::2]
+        bias = -(3 / scale if inverse else 3 * scale)
+        actual = fp8_module.fp8_lean_epilogue(
+            product, x, codes, scale, bias, restore, inverse=inverse, min_activation=0.5,
+        )
+        # Mixed row restores only its withheld middle term. The second
+        # row needs a full dot and the last row needs FP64 cancellation.
+        expected = product.double()
+        expected[0] = codes[:, 1]
+        expected[1] = codes.double() @ x[1].double()
+        expected = expected / scale if inverse else expected * scale
+        torch.testing.assert_close(actual, (expected + bias).bfloat16(), rtol=0, atol=0)

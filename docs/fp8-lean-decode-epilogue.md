@@ -79,12 +79,12 @@ uses FP64 scale and bias arithmetic for near cancellation. The prescale kernel
 withholds small terms at risk of underflow. The epilogue sums them separately
 in FP64 after the large-term GEMM has completed, preserving them when large
 terms cancel. Nonfinite results recompute the dot from the original operands.
-Both Triton kernels make these decisions on device, including during graph replay.
+Both native CUDA kernels make these decisions on device, including during graph replay.
 
 The prior Torch flow used `_prescale_lean_activations` to concatenate large
 and small BF16 contributions into a `2M`-row operand for one GEMM and restore
 each contribution in the epilogue. That flow serves compile traces, input
-widths beyond the Triton tile, unavailable Triton, and bias gradients. CPU
+widths beyond 32768, unavailable CUDA kernels, and bias gradients. CPU
 uses the portable dequantize-then-matmul path.
 
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
@@ -101,7 +101,7 @@ flowchart TD
     C -- "row or tensor, BF16 or range-safe FP16" --> D["_forward_lean_scaled_matmul<br/>cast codes, mm on .t(),<br/>FP32 reduction"]
     C -- "range-safe block" --> E["cast codes, in-place FP32-opmath divide,<br/>mm on .t()"]
     C -- "native cast not bit-exact, E8M0,<br/>autocast, zero scale, padded block,<br/>autograd, not range-safe" --> F["dequantize_weight<br/>reference path"]
-    D --> D1{"BF16, eager or captured, supported width and bias,<br/>CUDA prescale and Triton epilogue available"}
+    D --> D1{"BF16, eager or captured, supported width and bias,<br/>native CUDA kernels available"}
     D1 -- "yes" --> P["fp8_lean_prescale<br/>shift high-magnitude rows"]
     P --> D2["one M-row FP32 GEMM"]
     D2 --> S["fp8_lean_epilogue<br/>restore, scale and add bias"]
@@ -123,7 +123,7 @@ flowchart TD
 | Mechanism | Before | After |
 | --- | --- | --- |
 | BF16 row/tensor GEMM | `2M`-row operand from `_prescale_lean_activations` | `M`-row operand from `fp8_lean_prescale` in `_forward_lean_scaled_matmul`, `gptqmodel/nn_modules/qlinear/fp8.py:1387` |
-| BF16 range protection | Restore the large and small partial products | Restore shifted rows and repair exceptional elements in `fp8_lean_epilogue`, `gptqmodel/utils/fp8_lean_triton.py:218` |
+| BF16 range protection | Restore the large and small partial products | Restore shifted rows and repair exceptional elements in `fp8_lean_epilogue`, `gptqmodel/utils/fp8_lean_cuda.py` |
 | Torch BF16 fallback | `_prescale_lean_activations` | `_prescale_lean_activations`, `gptqmodel/nn_modules/qlinear/fp8.py:1501` |
 
 ## BF16 range-guard contract
@@ -132,14 +132,14 @@ flowchart TD
 | --- | --- |
 | Operation | `y = (x @ codes.T) / s` for inverse scales or `y = (x @ codes.T) * s` for multiplier scales, plus optional FP32 bias, rounded once to BF16. |
 | Regimes | Any `M` (decode `M=1` through large prefill); row and tensor scales; inverse and multiplier semantics; `K` from the layer's `in_features`. |
-| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with NVIDIA SM80+, CUDA Python bindings, NVRTC and Triton, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. |
+| Dispatch domain | A nonempty BF16 call on the row/tensor lean path, input width 1–32768, outside `torch.compile`, with NVIDIA SM80+, CUDA Python bindings and NVRTC, and a scalar or 1-D bias that requires no gradient. An absent bias is supported. |
 | Layouts | The `[out, in]` FP8 codes use a call-local BF16 cast. Activations and codes accept arbitrary 2-D strides. Scale and bias may be per output feature or broadcast from one element. Output is contiguous BF16 `[M, out]`. |
 | Numerics | One FP32 GEMM. Shifted rows and near bias cancellation use FP64 restore, scale and bias arithmetic. The epilogue sums withheld small terms separately and recomputes nonfinite elements in FP64 before rounding to BF16. |
 | Determinism | The repair is element-local, without atomics. The same input, layout and device use the same reduction order. The FP64 repair and the FP32 GEMM can use different reduction orders. |
 | Arch coverage | Native prescale tested on NVIDIA GB10. ROCm, older GPUs and installations without CUDA bindings use the Torch fallback. |
-| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. The FP64 dot repair runs only in tiles containing exceptional elements or shifted rows with small terms at risk. One CUDA block reduces each row on the current stream. Aligned 32768-wide rows use 128-bit loads and stores. Misaligned rows use scalar accesses. Non-unit column strides require a contiguous input copy. |
-| Runtime contract | No host sync or data-dependent Python branch; supports explicit CUDA-graph capture. `torch.compile` traces use the Torch fallback because the Triton launch is opaque to dynamo. |
-| Selectability | n/a; internal epilogue of `TorchFP8Linear`'s lean path. The Torch prescale path is the reference fallback when compiling or when Triton is unavailable. |
+| Resources | A temporary BF16 `[M, in]` operand, one FP32 restore factor per row, one FP32 `[M, out]` product, and a BF16 output. Each CUDA thread repairs its own output when a nonfinite dot or withheld terms require it. One CUDA block reduces each row on the current stream. Aligned 32768-wide rows use 128-bit loads and stores. Misaligned rows use scalar accesses. Non-unit column strides require a contiguous input copy. |
+| Runtime contract | No host sync or data-dependent Python branch; supports explicit CUDA-graph capture. `torch.compile` traces use the Torch fallback because the CUDA launch is opaque to dynamo. |
+| Selectability | n/a; internal epilogue of `TorchFP8Linear`'s lean path. The Torch prescale path is the reference fallback when compiling or when native CUDA is unavailable. |
 
 ## Failure and ambiguity contract
 
@@ -232,3 +232,19 @@ CUDA events measured 50 calls per implementation after 10 warmups, alternating
 the launch order. At 4096 features a single row took 49.63 µs versus 57.81 µs
 for Triton. At 4096 × 32768 the difference was small (2242.78 versus
 2255.71 µs). These measurements exclude GEMM and the output epilogue.
+
+### Native CUDA output epilogue
+
+The native kernel applies scale and optional bias to the FP32 product and
+writes BF16 output. It uses 64 threads per block for up to 16 rows and 256
+otherwise. Only the smaller launch unrolls the FP64 repair loop eightfold.
+Both kernels use the activation device and current stream. The lean path
+requires no Triton import.
+
+On NVIDIA GB10, the CUDA epilogue matched the Torch reference across 32
+ordinary cases (1, 16, 512 or 2048 rows, 4096 or 14336 outputs, both scale
+directions, with and without bias). At 4096 outputs with inverse scale and
+bias, one row took 50.90 µs versus 55.36 µs for Triton. For a mixed row
+with a nonfinite dot, the same shape took 237.92 µs versus 363.94 µs.
+CUDA events measured medians in alternating order after ten warmups, with
+50 calls per ordinary case and 15 per repair case. Timings exclude GEMM.
