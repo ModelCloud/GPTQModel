@@ -120,6 +120,11 @@ ran its own loop to completion. CUDA now tries all output rows of a
 projection together when the estimated workspace fits. Each row still
 stops independently and each scale still covers 128 input columns.
 
+The solver widens the weight slice to FP64 only for its matrix product.
+On CUDA, it releases the original FP32 Hessian after forming the FP64
+Gram matrix. Each re-encoding pass doubles the Gram entries in FP64
+before storing them in the private FP32 Hessian that GPTQ can modify.
+
 After allocating shared buffers, `_cuda_workspace_bytes` budgets half the
 driver's free bytes plus half the unused PyTorch reservation on the
 projection's device. For input width `d` and `m = d / 128` groups, allow

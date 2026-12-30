@@ -277,3 +277,16 @@ def test_unchanged_reencoding_stops_before_second_fit(monkeypatch):
     assert fits == [2]
     assert stats == {"tried": [2, 2], "accepted": [2, 0]}
     assert torch.equal(output, initial / 2) and loss == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_working_hessian_restores_fp32_bits_and_is_private(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    bits = torch.tensor([0, -2147483648, 1, -2147483647, 0x7f7fffff, 0x00800000], dtype=torch.int32, device=device)
+    hessian = bits.view(torch.float32).reshape(2, 3)
+    gram = hessian.double() * 0.5
+    restored = iq._working_hessian(None, gram)
+    assert torch.equal(restored.view(torch.int32), hessian.view(torch.int32))
+    restored.zero_()
+    assert torch.equal(gram, hessian.double() * 0.5)

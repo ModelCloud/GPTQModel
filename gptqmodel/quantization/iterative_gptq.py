@@ -186,14 +186,21 @@ class _FixedGrid(GPTQ):
         return self.factors[key]
 
 
-def _reencode(weight, hessian, steps, config, nsamples, factors):
+def _working_hessian(hessian, gram):
+    if hessian is not None:
+        return hessian.clone()
+    # Double before narrowing so the smallest FP32 subnormal survives.
+    return torch.mul(gram, 2, out=torch.empty_like(gram, dtype=torch.float32))
+
+
+def _reencode(weight, hessian, steps, config, nsamples, factors, gram=None):
     """Temporarily reflect the zero point for a negative step during search."""
     layer = nn.Linear(weight.shape[1], weight.shape[0], device="meta", bias=False)
     layer.weight = nn.Parameter(weight, requires_grad=False)
     task = _FixedGrid(layer, qcfg=config)
     task.quantizer.configure(perchannel=True)
     task.nsamples = nsamples
-    task.H = hessian.clone()
+    task.H = _working_hessian(hessian, gram)
     task.factors = factors
     midpoint = 1 << (config.bits - 1)
     negative = steps < 0
@@ -219,9 +226,10 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     steps = steps.half().float()
     if not bool(((steps > 0) & torch.isfinite(steps)).all()):
         raise ValueError("Iterative-GPTQ requires finite positive FP16 initial scales.")
-    target = weight.double()
-    weight_gram = target @ gram
-    current = _row_loss(target, gram, codes, steps)
+    # Only the matrix product needs a widened weight copy. Row losses
+    # subtract the original weights from FP64 reconstructions.
+    weight_gram = weight.double() @ gram
+    current = _row_loss(weight, gram, codes, steps)
     symmetric = config.iterative.mode == "symmetric"
     if symmetric:
         # Track a second incumbent to keep the signed search independent
@@ -232,7 +240,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
     while active.numel() and (cap is None or attempt < cap):
         tried = active.numel()
         if attempt:
-            proposal = _reencode(weight[active], hessian, steps[active], config, nsamples, factors)
+            proposal = _reencode(weight[active], hessian, steps[active], config, nsamples, factors, gram)
             # Each incumbent has already been fit on these codes. Repeating
             # that solve cannot improve an unchanged storage grid.
             changed = (proposal != codes[active]).any(dim=(1, 2)).nonzero().flatten()
@@ -248,7 +256,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
                 proposal, steps[active] if attempt else steps, gram,
                 weight_gram[active] if attempt else weight_gram, midpoint,
             )
-            loss = _row_loss(target[active] if attempt else target, gram, proposal, fit)
+            loss = _row_loss(weight[active] if attempt else weight, gram, proposal, fit)
             improved = loss < current[active]
             if not attempt:
                 # A one-ulp score fluctuation is not a new storage grid.
@@ -261,7 +269,7 @@ def _refine_rows(weight, hessian, gram, initial, steps, config, nsamples, factor
             current[selected] = loss[accept]
         if symmetric and selected.numel():
             candidate, positive, score = _symmetric_candidate(
-                codes[selected], steps[selected], current[selected], target[selected], gram,
+                codes[selected], steps[selected], current[selected], weight[selected], gram,
                 weight_gram[selected], midpoint,
             )
             improve = score < best_loss[selected]
@@ -331,6 +339,10 @@ class IterativeGPTQ(GPTQ):
 
         device = hessian.device
         gram = hessian.to(dtype=torch.float64, copy=True).mul_(0.5)
+        # The normalized FP64 Gram already contains every FP32 capture bit.
+        # Reconstruct directly into the scratch Hessian when a row retries.
+        if device.type == "cuda" and hessian.dtype == torch.float32:
+            hessian = None
         output = torch.empty_like(weight)
         refined = torch.empty_like(scales, device=device, dtype=torch.float32)
         exported_zeros = torch.empty_like(refined)
