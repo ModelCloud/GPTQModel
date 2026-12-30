@@ -185,7 +185,7 @@ def test_nvfp4_and_tt_block_float_kernels_use_the_package_jit_function():
         ),
         (
             tt_blockfloat_triton,
-            ("_decode_tile", "_gemv_partials", "_split_k_epilogue", "_gemm"),
+            ("_decode_tile", "_gemm"),
         ),
     )
     for module, names in bindings:

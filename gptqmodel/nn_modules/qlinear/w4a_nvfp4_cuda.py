@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Native W4A NVFP4 decode and accumulation on Blackwell."""
+"""Native W4A NVFP4 packing, decode and accumulation."""
 
 import ctypes
 import functools
 from pathlib import Path
 
 import torch
+
+from ...utils.rocm import IS_ROCM
 
 
 try:
@@ -104,3 +106,51 @@ def nvfp4_accumulate_group(both, group_scales, global_scale, bias, accumulator, 
                 accumulator.data_ptr(), output.data_ptr(), columns, rows)
         grid = ((columns + 255) // 256, min(rows, 65535), (rows + 65534) // 65535)
         _check(driver.cuLaunchKernel(kernel, *grid, 256, 1, 1, 0, stream, (args, _ACC), 0))
+
+
+_PACK = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 3
+_RECIPES = {"nvidia": 0, "nvidia_headroom": 0, "four_six": 1, "least_squares": 2,
+            "least_squares_headroom": 2, "least_squares_grid": 3}
+
+
+@functools.cache
+def _pack_kernel(device, dtype, recipe):
+    major, minor = torch.cuda.get_device_capability(device)
+    flags = [f"-arch=sm_{major}{minor}", "--fmad=false", f"-DTYPE={_TYPES.index(dtype)}", f"-DRECIPE={recipe}"]
+    return compile_cuda(_SOURCE.with_name("nvfp4_pack.cu"), b"cutlass_nvfp4_pack", flags)
+
+
+def nvfp4_pack_and_swizzle(x, global_scale, *, recipe="least_squares"):
+    """Encode E2M1 pairs with one swizzled E4M3 scale per sixteen inputs."""
+    from ...quantization.activation_floatx import normalize_nvfp4_recipe
+
+    if IS_ROCM:
+        raise NotImplementedError("NVFP4 activation packing is CUDA-only.")
+    recipe = normalize_nvfp4_recipe(recipe)
+    if x.ndim != 2 or x.shape[1] % 128 or not x.is_cuda:
+        raise ValueError("NVFP4 packing expects CUDA [tokens, K] with K divisible by 128.")
+    if global_scale.device != x.device or global_scale.numel() != 1 or global_scale.dtype != torch.float32:
+        raise ValueError("Expected one FP32 global scale on the activation device.")
+    if recipe not in _RECIPES:
+        raise ValueError(f"Unsupported NVFP4 scale recipe: {recipe}.")
+    mode = _RECIPES[recipe]
+    rows, width = x.shape
+    padded = (rows + 127) // 128 * 128
+    if driver is None and rows and width:
+        from .w4a_nvfp4 import _swizzle_scales, nvfp4_input
+
+        packed, local = nvfp4_input(x, global_scale, recipe=recipe)
+        return packed, torch.stack([_swizzle_scales(local[:, i:i + 8]) for i in range(0, width // 16, 8)])
+    packed = torch.empty((rows, width // 2), device=x.device, dtype=torch.uint8)
+    fill = rows <= 16 and width >= (1024 if mode >= 2 else 4096)
+    scales = (torch.zeros if fill else torch.empty)((width // 128, padded * 8), device=x.device, dtype=torch.float8_e4m3fn)
+    if rows and width:
+        x = x.contiguous()
+        with torch.cuda.device(x.device):
+            _, kernel = _pack_kernel(x.device, x.dtype, mode)
+            stream = torch.cuda.current_stream(x.device).cuda_stream
+            args = (x.data_ptr(), global_scale.data_ptr(), packed.data_ptr(), scales.data_ptr(), rows, width, padded)
+            count = rows if fill else padded
+            grid = (width // 128, min(count, 65535), (count + 65534) // 65535)
+            _check(driver.cuLaunchKernel(kernel, *grid, 128, 1, 1, 0, stream, (args, _PACK), 0))
+    return packed.view(torch.float4_e2m1fn_x2), scales

@@ -363,11 +363,11 @@ def test_sparse_input_column_survives_rotation_pack_and_reload():
     ("cuda_version", "hip_version", "expected"),
     [
         ("12.6", None, True),
-        (None, "6.3", True),
+        (None, "6.3", False),
         (None, None, False),
     ],
 )
-def test_kernel_gate_supports_cuda_and_hip(monkeypatch, cuda_version, hip_version, expected):
+def test_native_kernel_gate_only_supports_cuda(monkeypatch, cuda_version, hip_version, expected):
     from gptqmodel.quantization import llvq_codec as codec
 
     sentinel = object()
@@ -379,11 +379,11 @@ def test_kernel_gate_supports_cuda_and_hip(monkeypatch, cuda_version, hip_versio
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or not (torch.version.cuda or torch.version.hip),
-    reason="CUDA or ROCm required",
+    not torch.cuda.is_available() or not torch.version.cuda,
+    reason="NVIDIA CUDA required",
 )
-def test_triton_indexing_and_shortlist_match_reference(monkeypatch):
-    pytest.importorskip("triton")
+def test_cuda_indexing_and_shortlist_match_reference(monkeypatch):
+    pytest.importorskip("cuda.bindings")
     from gptqmodel.quantization import llvq_codec as codec
 
     tables = llvq_tables(torch.device("cuda"))
@@ -399,10 +399,20 @@ def test_triton_indexing_and_shortlist_match_reference(monkeypatch):
     assert torch.equal(kernels.walk(words | GAIN_BIT, None, tables), points)
     assert torch.equal(kernels.walk(points, cosets, tables), words)
 
+    # Large decode batches launch a single warp per block and can end on
+    # an incomplete warp. Reuse known boundary points as the expected values.
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        repeated = words.repeat(4)
+        assert repeated.numel() > 65536
+        assert torch.equal(kernels.walk(repeated, None, tables), points.repeat(4, 1))
+
     # Many ties cross the shortlist boundary, including a row of equal costs.
     rng = torch.Generator(device="cuda").manual_seed(6851)
     costs = torch.randint(-3, 4, (17, 4096), generator=rng, device="cuda").float()
     costs[0].zero_()
+    costs[0, 1::2] = -0.0
     expected = costs.argsort(dim=-1, stable=True)[:, :8]
     assert torch.equal(kernels.shortlist(costs, 8), expected)
 

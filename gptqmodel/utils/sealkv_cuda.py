@@ -23,6 +23,18 @@ except ImportError:
     _triton_knobs = None
 
 
+try:
+    from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
+except ImportError:
+    driver = None
+
+
+_ROTATE_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/rotate.cu"
+_ROTATE_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 9
+_SINGLE_TYPES = (ctypes.c_void_p,) * 3 + (ctypes.c_longlong,)
+_ROTATE_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
+
+
 _CAPABILITY_MAJOR = {}
 _SM_COUNT = {}
 _ENCODE_PROGRAMS_PER_SM = 16
@@ -196,32 +208,6 @@ if tl is not None:
             block = head // HEADS_PER_BLOCK
             return output_head * out_tokens + token_offset + block * TOKENS + row % TOKENS
         return row.to(tl.int64)
-
-    @jit
-    def _replay_kernel(
-        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
-        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
-        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset,
-    ):
-        row = tl.program_id(0)
-        col = tl.arange(0, D)
-        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, True, D, B, TOKENS, LOG_D)
-        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
-        tl.store(OUT + output_row * D + col, value)
-
-    @jit
-    def _replay_tile_kernel(
-        CODES, MEAN, SCALE, STEP, BOOK, SIGNS, OUT,
-        D: tl.constexpr, B: tl.constexpr, TOKENS: tl.constexpr, LOG_D: tl.constexpr,
-        HEADS_PER_BLOCK: tl.constexpr, out_tokens, token_offset, nrows, ROWS: tl.constexpr,
-    ):
-        row = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
-        col = tl.arange(0, D)
-        active = row < nrows
-        value = _replay_values(CODES, MEAN, SCALE, STEP, BOOK, SIGNS, row, col, active, D, B, TOKENS, LOG_D)
-        output_row = _replay_output_row(row, out_tokens, token_offset, TOKENS, HEADS_PER_BLOCK)
-        tl.store(OUT + (output_row * D)[:, None] + col[None, :], value, active[:, None])
-
 
     @jit
     def _select_replay_fields(select, left, right):
@@ -872,7 +858,19 @@ def replay_pairs(groups, key_bits, value_bits, book, signs, dtype, *, out, token
     return out
 
 
-def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0, tiled=False):
+_REPLAY_TYPES = (ctypes.c_void_p,) * 7 + (ctypes.c_longlong,) * 5
+
+
+@functools.cache
+def _replay_cuda_kernel(device, width, bits, dtype):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_ROTATE_SOURCE, b"cutlass_sealkv_replay", [
+        f"-arch=sm_{major}{minor}", "-DTYPE=2", f"-DOUTPUT={_ROTATE_DTYPES.index(dtype)}",
+        f"-DSCALE={width**-0.5}f", f"-DD={width}", f"-DREPLAY={bits}",
+    ])
+
+
+def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0):
     width = _check_replay_tables(book, signs, dtype)
     grouped = out is not None
     codes, mean, scale, step = _replay_fields(chunk, name, bits, width, signs.device, grouped)
@@ -884,20 +882,26 @@ def replay(chunk, name, bits, book, signs, dtype, *, out=None, token_offset=0, t
     if not codes.numel():
         return out
     nrows = codes.numel() // codes.shape[-1]
+    if driver is None:
+        from gptqmodel_torch.kv_codec import replay_rows
+
+        values = replay_rows(codes, mean, step, scale, bits, book, signs, dtype)
+        if grouped:
+            values = values.permute(1, 2, 0, 3, 4).flatten(2, 3)
+            out.narrow(-2, token_offset, values.shape[-2]).copy_(values)
+            return out
+        return values
     args = (
-        codes, mean, scale, step, book, signs, out, width, bits, tokens, width.bit_length() - 1,
+        codes.data_ptr(), mean.data_ptr(), scale.data_ptr(), step.data_ptr(),
+        book.data_ptr(), signs.data_ptr(), out.data_ptr(), nrows, tokens,
         batch * heads if grouped else 0, out.shape[-2], token_offset,
     )
-    with torch.cuda.device(codes.device):
-        if tiled:
-            # Amortize CTA overhead across adjacent token rows.
-            rows = min(16, 1024 // width)
-            warps = 2 if width >= 128 else 4
-            _replay_tile_kernel[((nrows + rows - 1) // rows,)](
-                *args, nrows, rows, num_warps=warps, enable_fp_fusion=False,
-            )
-        else:
-            _replay_kernel[(nrows,)](*args, enable_fp_fusion=False)
+    device = codes.device.index
+    with _device_context(device):
+        _, kernel = _replay_cuda_kernel(device, width, bits, dtype)
+        _check(driver.cuLaunchKernel(
+            kernel, (nrows + 3) // 4, 1, 1, 128, 1, 1, 0, _current_stream(device), (args, _REPLAY_TYPES), 0,
+        ))
     return out
 
 
@@ -1059,48 +1063,6 @@ if tl is not None:
                 partner = tl.gather(x, col ^ stride, 0)
             x = tl.where((col & stride) == 0, x + partner, partner - x)
         return x
-
-    @jit
-    def _rotate_vector(values, signs, col, LOG_D: tl.constexpr, INVERSE: tl.constexpr):
-        values = values.to(tl.float32)
-        if INVERSE:
-            values *= signs
-        values = _hadamard_vector(values, col, LOG_D) * ((1 << LOG_D) ** -0.5)
-        if not INVERSE:
-            values *= signs
-        return values
-
-    @jit
-    def _rotate_rows(
-        X, SIGNS, OUT, D: tl.constexpr, LOG_D: tl.constexpr, INVERSE: tl.constexpr,
-        strides=(), HEADS: tl.constexpr = 0, TOKENS: tl.constexpr = 0,
-        BATCHES: tl.constexpr = 0,
-    ):
-        row = tl.program_id(0)
-        col = tl.arange(0, D)
-        offset = row.to(tl.int64) * D + col
-        if BATCHES:
-            span = BATCHES * HEADS * TOKENS
-            group = row.to(tl.int64) // span
-            rem = row.to(tl.int64) % span
-            batch = rem // (HEADS * TOKENS)
-            head = (rem // TOKENS) % HEADS
-            token = rem % TOKENS
-            source = (
-                group * strides[0] + batch * strides[1] + head * strides[2]
-                + token * strides[3] + col * strides[4]
-            )
-        elif HEADS:
-            batch = row.to(tl.int64) // (HEADS * TOKENS)
-            head = row // TOKENS % HEADS
-            token = row % TOKENS
-            source = batch * strides[0] + head * strides[1] + token * strides[2] + col * strides[3]
-        else:
-            source = offset
-        values = tl.load(X + source)
-        signs = tl.load(SIGNS + col)
-        values = _rotate_vector(values, signs, col, LOG_D, INVERSE)
-        tl.store(OUT + offset, values)
 
     @jit
     def _unseal_tile(
@@ -1757,52 +1719,59 @@ def _rotation_input(rows, tokens=None):
     return rows, layout
 
 
-def rotate_for_sealing(rows, signs):
-    width = rows.shape[-1]
-    out = rows.new_empty(rows.shape, dtype=torch.float32)
-    rows, layout = _rotation_input(rows)
-    strides, batches, heads, tokens = layout if layout else ((), 0, 0, 0)
-    device = rows.device.index
-    with _device_context(device):
-        _launch(
-            _rotate_rows,
-            (rows.numel() // width,),
-            (rows, signs, out, width, width.bit_length() - 1, False, strides, heads, tokens, batches),
-            (
-                "rotate",
-                (_tensor_sig(rows), _tensor_sig(signs), (torch.float32, True)),
-                width,
-                width.bit_length() - 1,
-                False,
-                strides,
-                heads,
-                tokens,
-                batches,
-            ),
-            _current_stream(device),
-            device,
-        )
-    return out
-
-
-try:
-    from gptqmodel_torch._nvrtc import _check, compile_cuda, driver
-except ImportError:
-    driver = None
-
-
-_PAIR_SOURCE = Path(__file__).resolve().parents[2] / "gptqmodel_ext/sealkv/rotate.cu"
-_PAIR_TYPES = (ctypes.c_void_p,) * 4 + (ctypes.c_longlong,) * 9
-_PAIR_DTYPES = (torch.float32, torch.float16, torch.bfloat16)
-
-
 @functools.cache
-def _pair_kernel(device, dtype, width, strided):
+def _rotation_kernel(device, dtype, width, strided, output, inverse, single):
     major, minor = torch.cuda.get_device_capability(device)
-    return compile_cuda(_PAIR_SOURCE, b"cutlass_sealkv_rotate_pair", [
-        f"-arch=sm_{major}{minor}", f"-DTYPE={_PAIR_DTYPES.index(dtype)}",
+    return compile_cuda(_ROTATE_SOURCE, b"cutlass_sealkv_rotate", [
+        f"-arch=sm_{major}{minor}", f"-DTYPE={_ROTATE_DTYPES.index(dtype)}",
+        f"-DSINGLE={int(single)}", f"-DOUTPUT={_ROTATE_DTYPES.index(output)}", f"-DINVERSE={int(inverse)}",
         f"-DSCALE={width**-0.5}f", f"-DD={width}", f"-DSTRIDED={int(strided)}",
     ])
+
+
+def _rotate_into(rows, signs, out, device, stream, *, inverse=False, layout=()):
+    width = rows.shape[-1]
+    if not rows.numel():
+        return
+    if driver is None or rows.dtype not in _ROTATE_DTYPES or signs.dtype != torch.float32:
+        from gptqmodel_torch.kv_codec import _hadamard
+
+        y = _hadamard(rows.float() * signs if inverse else rows) * width**-0.5
+        out.copy_(y if inverse else y * signs)
+        return
+    nrows = rows.numel() // width
+    if layout:
+        strides, batches, heads, tokens = layout
+        if len(strides) == 4:
+            batches = rows.shape[0]
+            strides = (0, *strides)
+        args = (rows.data_ptr(), 0, signs.data_ptr(), out.data_ptr(), nrows, batches, heads, tokens, *strides)
+        types = _ROTATE_TYPES
+    else:
+        args = (rows.data_ptr(), signs.data_ptr(), out.data_ptr(), nrows)
+        types = _SINGLE_TYPES
+    _, kernel = _rotation_kernel(device, rows.dtype, width, bool(layout), out.dtype, inverse, not layout)
+    status, = driver.cuLaunchKernel(kernel, (nrows + 3) // 4, 1, 1, 128, 1, 1, 0, stream, (args, types), 0)
+    if status:
+        _check((status,))
+
+
+def rotate_for_sealing(rows, signs):
+    shape = rows.shape
+    width = shape[-1]
+    device = rows.device
+    if device.type != "cuda" or torch.version.hip is not None or width not in (8, 16, 32, 64, 128, 256):
+        raise ValueError("SealKV rotation requires CUDA rows of power-of-two width 8 through 256")
+    if signs.device != device or signs.numel() != width or not signs.is_contiguous():
+        raise ValueError("SealKV rotation needs one contiguous sign per column on the input device")
+    out = rows.new_empty(shape, dtype=torch.float32)
+    layout = ()
+    if not rows.is_contiguous():
+        rows, layout = _rotation_input(rows)
+    index = device.index
+    with _device_context(index):
+        _rotate_into(rows, signs, out, index, _current_stream(index), layout=layout)
+    return out
 
 
 def rotate_pair_for_sealing(rows_k, rows_v, signs):
@@ -1832,7 +1801,7 @@ def rotate_pair_for_sealing_stacked(
         raise ValueError("SealKV paired rotation requires CUDA rows of power-of-two width 8 through 256")
     if signs.device != rows_k.device or signs.numel() != width or not signs.is_contiguous():
         raise ValueError("SealKV rotation needs one contiguous sign per column on the input device")
-    if driver is None or rows_k.dtype not in _PAIR_DTYPES or signs.dtype != torch.float32:
+    if driver is None or rows_k.dtype not in _ROTATE_DTYPES or signs.dtype != torch.float32:
         # The single-row path also handles installations without CUDA bindings.
         for dest, src in zip(out, (rows_k, rows_v), strict=True):
             dest.copy_(rotate_for_sealing(src if tokens is None else src[..., :tokens, :], signs))
@@ -1849,9 +1818,9 @@ def rotate_pair_for_sealing_stacked(
     )
     args = (*pointers, out.data_ptr(), nrows, batches or 1, heads, token_count, *strides)
     with _device_context(device):
-        _, kernel = _pair_kernel(device, rows_k.dtype, width, bool(layout_k))
+        _, kernel = _rotation_kernel(device, rows_k.dtype, width, bool(layout_k), torch.float32, False, False)
         _check(driver.cuLaunchKernel(
-            kernel, (nrows + 3) // 4, 2, 1, 128, 1, 1, 0, _current_stream(device), (args, _PAIR_TYPES), 0,
+            kernel, (nrows + 3) // 4, 2, 1, 128, 1, 1, 0, _current_stream(device), (args, _ROTATE_TYPES), 0,
         ))
     return out
 
@@ -2372,20 +2341,7 @@ def _packed_attn(
         else:
             qr_ptr = out_ptr = None
         if rotated:
-            _launch(
-                _rotate_rows,
-                (batch * qheads,),
-                (q, signs, qr, dim, log_dim, False, (), 0, 0, 0),
-                ("rotate", (q_sig, signs_sig, qr_sig), dim, log_dim, False, (), 0, 0, 0),
-                stream,
-                device,
-                direct_ready=direct_ready,
-                direct_args=(
-                    (q_ptr, stable_ptrs[11], qr_ptr, dim, log_dim, False, (), 0, 0, 0)
-                    if stable_ptrs is not None
-                    else None
-                ),
-            )
+            _rotate_into(q, signs, qr, device, stream)
         tail_rows = tail_length if tail_length is not None else tail_k.shape[-2]
         append_len = len(append) if append else 0
         if append_len > 2:
@@ -2751,18 +2707,5 @@ def _packed_attn(
             direct_args=merge_ptr_args,
         )
         if rotated and not merge_rotates:
-            _launch(
-                _rotate_rows,
-                (batch * qheads,),
-                (merged, signs, out, dim, log_dim, True, (), 0, 0, 0),
-                ("rotate", (_FLOAT32_ALIGNED, signs_sig, (query.dtype, True)), dim, log_dim, True, (), 0, 0, 0),
-                stream,
-                device,
-                direct_ready=direct_ready,
-                direct_args=(
-                    (merged_ptr, stable_ptrs[11], out_ptr, dim, log_dim, True, (), 0, 0, 0)
-                    if stable_ptrs is not None
-                    else None
-                ),
-            )
+            _rotate_into(merged, signs, out, device, stream, inverse=True)
     return out
