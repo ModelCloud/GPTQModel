@@ -27,48 +27,12 @@ from .fp8_block_triton import (
     _launch_device,
     _triton_driver,
 )
+from .fp8_prescale import supported as prescale_supported
 from .triton_jit import jit as triton_jit
 
 
 if TRITON_AVAILABLE:
     import triton.language as tl
-
-    @triton_jit
-    def _prescale_bf16_rows(
-        x_ptr,
-        scaled_ptr,
-        restore_ptr,
-        features,
-        stride_m,
-        stride_k,
-        SAFE_MAX: tl.constexpr,
-        RESTORE: tl.constexpr,
-        SMALL_LIMIT: tl.constexpr,
-        BLOCK_K: tl.constexpr,
-    ):
-        row = tl.program_id(0)
-        k = tl.arange(0, BLOCK_K)
-        mask = k < features
-        x = tl.load(x_ptr + row * stride_m + k * stride_k, mask=mask, other=0).to(tl.float32)
-        magnitude = tl.abs(x)
-        largest = tl.max(magnitude, 0)
-        # Reduce the small-term predicate to one scalar before the shift is
-        # known, then recompute ``small`` from ``x`` below.  Keeping only the
-        # single ``x`` vector live across the reductions halves the register
-        # footprint, so a wide row no longer spills to device-local memory.
-        small_any = tl.max(
-            ((magnitude > 0.0) & (magnitude < SMALL_LIMIT)).to(tl.int32), 0
-        )
-        prescale = (largest > SAFE_MAX) & (largest < float("inf"))
-        # A negative restore value marks rows whose small terms are withheld
-        # from the GEMM and reduced separately in the epilogue.
-        mixed = prescale & (small_any != 0)
-        restore = tl.where(prescale, tl.where(mixed, -RESTORE, RESTORE), 1.0)
-        magnitude = tl.abs(x)
-        small = (magnitude > 0.0) & (magnitude < SMALL_LIMIT)
-        scaled = tl.where(prescale & small, 0.0, x) * tl.where(prescale, 1.0 / RESTORE, 1.0)
-        tl.store(scaled_ptr + row * features + k, scaled.to(tl.bfloat16), mask)
-        tl.store(restore_ptr + row, restore)
 
     @triton_jit
     def _fp8_lean_epilogue_kernel(
@@ -189,7 +153,7 @@ if TRITON_AVAILABLE:
 def fp8_lean_epilogue_supported(device: torch.device, in_features: int) -> bool:
     """Whether the BF16 lean epilogue/repair kernel may launch on *device*."""
 
-    return TRITON_AVAILABLE and device.type == "cuda" and 0 < in_features <= 32768
+    return TRITON_AVAILABLE and prescale_supported(device) and 0 < in_features <= 32768
 
 
 def _next_power_of_two(value: int) -> int:
@@ -198,36 +162,6 @@ def _next_power_of_two(value: int) -> int:
 
 _LEAN_LAUNCHERS: dict[tuple, tuple] = {}
 _LEAN_LAUNCHERS_MAX = 64
-
-
-def fp8_lean_prescale(
-    x: torch.Tensor, *, safe_exponent: int, min_activation: float
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Prepare one BF16 GEMM operand and a per-row power-of-two restore factor."""
-
-    rows, features = x.shape
-    scaled = torch.empty((rows, features), dtype=x.dtype, device=x.device)
-    restore = torch.empty(rows, dtype=torch.float32, device=x.device)
-    factor = 2.0 ** (128 - safe_exponent)
-    block_k = _next_power_of_two(features)
-    # A single row is one Triton program.  A wide block (up to the 32768
-    # element lean width) needs more warps so each thread holds fewer
-    # elements; four warps spilled 160 registers per thread at 32768.
-    num_warps = 4 if block_k <= 4096 else 8
-    with _launch_device(x.device):
-        _prescale_bf16_rows[(rows,)](
-            x,
-            scaled,
-            restore,
-            features,
-            *x.stride(),
-            SAFE_MAX=2.0**safe_exponent,
-            RESTORE=factor,
-            SMALL_LIMIT=min_activation * factor,
-            BLOCK_K=block_k,
-            num_warps=num_warps,
-        )
-    return scaled, restore
 
 
 def fp8_lean_epilogue(
@@ -415,5 +349,4 @@ def fp8_lean_epilogue(
 __all__ = [
     "fp8_lean_epilogue",
     "fp8_lean_epilogue_supported",
-    "fp8_lean_prescale",
 ]

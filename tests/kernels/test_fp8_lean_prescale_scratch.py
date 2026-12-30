@@ -1,31 +1,18 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Bounded launch scratch for the BF16 FP8 lean prescale kernel.
-
-``fp8_lean_prescale`` launches one Triton program per activation row and
-covers up to 32768 input features.  Keeping the whole row's magnitude and
-small-term predicate live across both reductions made the 32768-wide variant
-spill 160 registers per thread, reserving per-CTA local memory on the device.
-The kernel now reduces the small-term predicate to one scalar before the
-restore factor is known and recomputes ``small`` from the original vector, and
-the launch widens to eight warps for blocks above 4096 elements.
-"""
+"""Check native BF16 prescale correctness and CUDA local memory use."""
 
 from __future__ import annotations
 
 import pytest
 import torch
 
-from gptqmodel.utils.fp8_lean_triton import (
-    TRITON_AVAILABLE,
-    _prescale_bf16_rows,
-    fp8_lean_prescale,
-)
+from gptqmodel.utils.fp8_prescale import _check, _kernel, _layout, driver, fp8_lean_prescale, supported
 
 
-_TRITON_CUDA = pytest.mark.skipif(
-    not TRITON_AVAILABLE or not torch.cuda.is_available(),
-    reason="Triton CUDA runtime required",
+_CUDA = pytest.mark.skipif(
+    not torch.cuda.is_available() or not supported(torch.device("cuda")),
+    reason="Native CUDA prescale requires SM80+ and CUDA Python bindings",
 )
 
 _SAFE_EXPONENT = 100
@@ -50,7 +37,7 @@ def _oracle(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return scaled.to(torch.bfloat16), restore
 
 
-@_TRITON_CUDA
+@_CUDA
 @pytest.mark.parametrize("features", [1, 17, 4096, 14336, 32768])
 def test_fp8_lean_prescale_matches_torch_oracle_bitwise(features):
     torch.manual_seed(7 + features)
@@ -87,18 +74,24 @@ def test_fp8_lean_prescale_matches_torch_oracle_bitwise(features):
     )
 
 
-@_TRITON_CUDA
+@_CUDA
 def test_fp8_lean_prescale_wide_row_has_no_register_spills():
     x = torch.randn((4, 32768), dtype=torch.bfloat16, device="cuda")
     fp8_lean_prescale(x, safe_exponent=_SAFE_EXPONENT, min_activation=_MIN_ACTIVATION)
     torch.cuda.synchronize()
 
-    device_caches = getattr(_prescale_bf16_rows, "device_caches", None)
-    if not device_caches:
-        pytest.skip("this Triton build does not expose compiled kernel metadata")
-    compiled = [kernel for device in device_caches.values() for kernel in device[0].values()]
-    assert compiled, "the prescale kernel did not compile"
-    spills = [getattr(kernel, "n_spills", 0) for kernel in compiled]
-    assert max(spills) == 0, f"prescale kernel spilled {spills} registers"
-    warps = [kernel.metadata.num_warps for kernel in compiled]
-    assert max(warps) >= 8, f"wide prescale row launched with warps={warps}"
+    _, kernel = _kernel(x.device, *_layout(x))
+    attr = driver.CUfunction_attribute.CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+    assert _check(driver.cuFuncGetAttribute(attr, kernel)) == 0
+
+
+@_CUDA
+@pytest.mark.parametrize("step", [1, 2])
+def test_prescale_offset_and_strided_rows(step):
+    with torch.cuda.stream(torch.cuda.Stream()):
+        x = torch.randn((8, 8193), dtype=torch.bfloat16, device="cuda")[:, 1::step]
+        x[1, :3] = torch.tensor([2.0**126, -0.0, 1.0], device=x.device)
+        x[2, :2] = torch.tensor([2.0**126, float("nan")], device=x.device)
+        actual = fp8_lean_prescale(x, safe_exponent=_SAFE_EXPONENT, min_activation=_MIN_ACTIVATION)
+        torch.testing.assert_close(actual, _oracle(x), rtol=0, atol=0, equal_nan=True)
+        assert torch.signbit(actual[0][1, 1])
