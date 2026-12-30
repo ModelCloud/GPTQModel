@@ -33,13 +33,21 @@ def _relative(table, n):
 
 
 class SpatialAttn(nn.Module):
-    def __init__(self, d, heads, side):
+    def __init__(self, d, heads, side, *, attn_implementation="eager", dropout=0.0, fp32_softmax=False):
         super().__init__()
         self.heads = heads
+        self.attn_implementation = attn_implementation
+        self.dropout = dropout
+        self.fp32_softmax = fp32_softmax
         self.fused_qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * side - 1, d // heads))
         self.rel_pos_w = nn.Parameter(torch.zeros_like(self.rel_pos_h))
+
+    def set_attn_implementation(self, implementation):
+        if implementation not in ("eager", "sdpa"):
+            raise ValueError(f"ViTMatte/SAM attention does not support {implementation!r}")
+        self.attn_implementation = implementation
 
     def forward(self, x):
         b, h, w, d = x.shape
@@ -50,12 +58,28 @@ class SpatialAttn(nn.Module):
             .flatten(1, 2)
             .unbind()
         )
-        logits = (q * q.shape[-1] ** -0.5) @ k.transpose(-1, -2)
         grid = q.unflatten(1, (h, w))
         rows = torch.einsum("bijc,ikc->bijk", grid, _relative(self.rel_pos_h, h))
         cols = torch.einsum("bijc,jkc->bijk", grid, _relative(self.rel_pos_w, w))
-        scores = logits.reshape(-1, h, w, h, w) + rows.unsqueeze(-1) + cols.unsqueeze(-2)
-        result = scores.reshape_as(logits).softmax(-1) @ v
+        if self.attn_implementation == "sdpa":
+            bias = (rows.unsqueeze(-1) + cols.unsqueeze(-2)).reshape(q.shape[0], h * w, h * w)
+            bias = bias.reshape(b, self.heads, h * w, h * w)
+            result = F.scaled_dot_product_attention(
+                q.reshape(b, self.heads, h * w, -1),
+                k.reshape(b, self.heads, h * w, -1),
+                v.reshape(b, self.heads, h * w, -1),
+                attn_mask=bias,
+            ).reshape(q.shape)
+        else:
+            logits = (q * q.shape[-1] ** -0.5) @ k.transpose(-1, -2)
+            scores = logits.reshape(-1, h, w, h, w) + rows.unsqueeze(-1) + cols.unsqueeze(-2)
+            scores = scores.reshape_as(logits)
+            if self.fp32_softmax:
+                weights = scores.softmax(-1, dtype=torch.float32).to(q.dtype)
+            else:
+                weights = scores.softmax(-1)
+            weights = F.dropout(weights, p=self.dropout, training=self.training)
+            result = weights @ v
         tokens = result.unflatten(0, (b, self.heads)).transpose(1, 2).flatten(2)
         return self.out(tokens).reshape_as(x)
 
@@ -82,12 +106,22 @@ class MatteLayer(nn.Module):
         super().__init__()
         self.window = spec["window_size"] if index in spec["window_block_indices"] else 0
         self.input_layernorm = nn.LayerNorm(d, eps=1e-6)
-        self.self_attn = SpatialAttn(d, spec["num_attention_heads"], self.window or spec["image_size"] // 16)
+        self.self_attn = SpatialAttn(
+            d,
+            spec["num_attention_heads"],
+            self.window or spec["image_size"] // 16,
+            attn_implementation=spec.get("_attn_implementation", "eager"),
+            dropout=spec.get("attention_dropout", 0.0),
+            fp32_softmax=spec.get("_fp32_softmax", False),
+        )
         self.post_attn_layernorm = nn.LayerNorm(d, eps=1e-6)
         self.mlp = nn.Module()
         self.mlp.up = nn.Linear(d, 4 * d)
         self.mlp.down = nn.Linear(4 * d, d)
         self.residual = DetailResidual(d) if index in spec["residual_block_indices"] else nn.Identity()
+
+    def set_attn_implementation(self, implementation):
+        self.self_attn.set_attn_implementation(implementation)
 
     def _attend(self, x):
         s = self.window

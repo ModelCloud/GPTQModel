@@ -107,3 +107,21 @@ def test_vitmatte_normalizes_rgb_only_and_pads_after_rescaling():
     torch.testing.assert_close(x[0, :, 66, 40], torch.tensor([-1, 1 / 255, 1, 128 / 255]))
     assert not x[:, :, 67:].count_nonzero()
     assert not x[:, :, :, 41:].count_nonzero()
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_vitmatte_matches_reference(dtype):
+    oracle = pytest.importorskip("transformers", minversion="5.26.0")
+    config = json.loads(json.dumps(_TINY))
+    torch.manual_seed(41)
+    reference = oracle.VitMatteForImageMatting(oracle.VitMatteConfig(**config)).eval()
+    local = VitMatteForImageMatting(VitMatteConfig(**config)).eval()
+    weights = {checkpoint_key(name): value for name, value in reference.state_dict().items()}
+    local.load_state_dict(weights, strict=True)
+    reference = reference.to(dtype)
+    local = local.to(dtype)
+    pixels = torch.randn(1, 4, 64, 64, generator=torch.Generator().manual_seed(19)).to(dtype)
+    torch.testing.assert_close(
+        local(pixels).alphas.float(), reference(pixel_values=pixels).alphas.float(), atol=1e-6, rtol=1e-6
+    )
