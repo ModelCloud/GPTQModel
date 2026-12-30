@@ -99,6 +99,10 @@ def test_decode_matches_torch_reference(envelopes, shape):
     )
 
     split = mdbf_triton_decode_pair(signs, row_envelopes, rank_envelopes)
+    # Both modes share a kernel. The second launch must specialize to
+    # write the residual without changing the first plane.
+    torch.testing.assert_close(split[0], half_actual, rtol=0, atol=0)
+    torch.testing.assert_close(split[1], (actual - half_actual.float()).half(), rtol=0, atol=0)
     reconstructed = split[0].float() + split[1].float()
     torch.testing.assert_close(reconstructed, expected, rtol=1e-6, atol=1e-6)
 

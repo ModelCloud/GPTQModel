@@ -114,3 +114,32 @@ def test_gb10_grouped_model_experts_share_input_rotation():
         for x, layer in zip(tokens.split((18, 2)), experts, strict=True)
     ]
     torch.testing.assert_close(grouped(tokens, (18, 2)), torch.cat(outputs).float(), atol=2e-4, rtol=2e-4)
+
+
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("banks,splits", [(1, 7), (2, 1), (2, 4)])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_gb10_partial_reduction_handles_empty_expert_and_tail(monkeypatch, portable, banks, splits, dtype):
+    from gptqmodel.quantization import ftq_gb10
+
+    if portable:
+        monkeypatch.setattr(ftq_gb10, "driver", None)
+    elif ftq_gb10.driver is None:
+        pytest.skip("requires CUDA bindings")
+    groups = (19, 0, 5)
+    width = 37
+    with torch.cuda.stream(torch.cuda.Stream()):
+        # Exact binary fractions isolate routing and gating from reduction order.
+        p = torch.arange(banks * splits * 24 * width, device="cuda").reshape(banks, splits, 24, width)
+        partials = ((p % 29) - 14).float() / 16
+        bias = torch.arange(banks * 3 * width * 2, device="cuda").to(dtype).reshape(banks * 3, -1)[:, ::2]
+        plan = torch.tensor([(0, 0, 19), (0, 16, 19), (2, 19, 24)], device="cuda", dtype=torch.int32)
+        out = torch.empty((24, width), device="cuda", dtype=dtype)
+        for offsets in (None, bias):
+            ftq_gb10._reduce(partials, offsets, plan, out, groups, 16, len(plan))
+            expected = partials.double().sum(1)
+            if offsets is not None:
+                expected[:, :19] += offsets[::3, None].double()
+                expected[:, 19:] += offsets[2::3, None].double()
+            target = expected[0] if banks == 1 else F.silu(expected[0]) * expected[1]
+            torch.testing.assert_close(out, target.to(dtype), rtol=max(2e-6, torch.finfo(dtype).eps), atol=1e-6)

@@ -74,3 +74,6 @@ recursive-include gptqmodel_ext/fp8 *.cu
 recursive-include gptqmodel_ext/lora *.cu
 recursive-include gptqmodel_ext/leapquant *.cu
 recursive-include gptqmodel_ext/sealkv *.cu
+recursive-include gptqmodel_ext/ftq *.cu
+recursive-include gptqmodel_ext/llvq *.cu
+recursive-include gptqmodel_ext/tetra *.cu

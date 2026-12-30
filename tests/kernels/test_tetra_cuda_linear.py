@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tetra fused Triton kernel contract.
+"""Tetra fused CUDA kernel contract.
 
 The kernel applies the activation rotation and the packed 48-bit decode in the
 same launch and never writes the rotated activation or a dense weight to
@@ -15,11 +15,11 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.models._const import DEVICE
-from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
-from gptqmodel.nn_modules.qlinear.tetra_triton import (
-    TetraTritonLinear,
-    tetra_triton_forward,
+from gptqmodel.nn_modules.qlinear.tetra_cuda import (
+    TetraCudaLinear,
+    tetra_cuda_forward,
 )
+from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import FORMAT, METHOD, TetraConfig
 from gptqmodel.quantization.tetra import Tetra, TetraQuantResult, TetraRotation
 from gptqmodel.utils.backend import BACKEND
@@ -29,8 +29,8 @@ DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 SHAPES = ((24, 32), (48, 16), (120, 64), (125, 64), (576, 64), (384, 64))
 
 requires_gpu = pytest.mark.skipif(
-    tetra_triton_forward is None or not torch.cuda.is_available(),
-    reason="the fused Tetra kernel requires Triton and a CUDA or ROCm GPU",
+    not TetraCudaLinear.validate_once()[0],
+    reason="the fused Tetra kernel requires NVIDIA CUDA and NVRTC",
 )
 
 
@@ -58,7 +58,7 @@ def _build_pair(linear, result, dtype):
     }
     reference = TetraLinear(backend=BACKEND.TETRA_TORCH, **common)
     reference.pack(linear=linear, tetra_result=result)
-    fused = TetraTritonLinear(backend=BACKEND.TETRA_TRITON, **common)
+    fused = TetraCudaLinear(backend=BACKEND.TETRA_CUDA, **common)
     fused.pack(linear=linear, tetra_result=result)
     return reference, fused
 
@@ -133,7 +133,7 @@ def test_fused_chunk_mix_respects_rotation_bounds(in_features):
 @requires_gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two devices")
 def test_fused_launch_uses_input_device(monkeypatch):
-    from gptqmodel.nn_modules.qlinear import tetra_triton
+    from gptqmodel.nn_modules.qlinear import tetra_cuda
 
     with torch.cuda.device(0):
         device = torch.device("cuda", 1)
@@ -144,9 +144,9 @@ def test_fused_launch_uses_input_device(monkeypatch):
 
         def checked_launch(*args, **kwargs):
             assert torch.cuda.current_device() == device.index
-            return tetra_triton_forward(*args, **kwargs)
+            return tetra_cuda_forward(*args, **kwargs)
 
-        monkeypatch.setattr(tetra_triton, "tetra_triton_forward", checked_launch)
+        monkeypatch.setattr(tetra_cuda, "tetra_cuda_forward", checked_launch)
         with torch.inference_mode():
             torch.testing.assert_close(fused(x), reference(x), rtol=2e-3, atol=2e-3)
         assert torch.cuda.current_device() == 0
@@ -237,48 +237,46 @@ def test_fused_forward_retains_no_dense_weight():
             fused.out_features,
             fused.in_features,
         ):
-            pytest.fail(f"TetraTritonLinear retained a dense weight in `{name}`")
+            pytest.fail(f"TetraCudaLinear retained a dense weight in `{name}`")
     for name, _ in fused.named_buffers():
         assert name.split(".")[0] in allowed
     assert fused.clear_weight_cache() is None
 
 
 def test_declares_explicit_device_families():
-    assert TetraTritonLinear.SUPPORTS_DEVICES == [DEVICE.CUDA, DEVICE.ROCM]
-    assert DEVICE.CPU not in TetraTritonLinear.SUPPORTS_DEVICES
-    assert TetraTritonLinear.SUPPORTS_METHODS == [METHOD.TETRA]
-    assert TetraTritonLinear.SUPPORTS_FORMATS == {FORMAT.TETRA: 0}
-    assert TetraTritonLinear.SUPPORTS_BITS == [2]
+    assert TetraCudaLinear.SUPPORTS_DEVICES == [DEVICE.CUDA]
+    assert DEVICE.CPU not in TetraCudaLinear.SUPPORTS_DEVICES
+    assert TetraCudaLinear.SUPPORTS_METHODS == [METHOD.TETRA]
+    assert TetraCudaLinear.SUPPORTS_FORMATS == {FORMAT.TETRA: 0}
+    assert TetraCudaLinear.SUPPORTS_BITS == [2]
 
 
 def test_fused_shape_checks_row_and_chunk_mix_tiles():
-    pytest.importorskip("triton")
-    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
+    from gptqmodel.quantization.tetra_cuda_kernel import tetra_cuda_supported
 
-    assert tetra_triton_supported(4096)
-    assert not tetra_triton_supported(14336)
+    assert tetra_cuda_supported(4096)
+    assert not tetra_cuda_supported(14336)
 
     # Both rows pad to 2048. Only the odd width needs a 2048 x 2048 mix.
-    assert tetra_triton_supported(2048)
-    assert not tetra_triton_supported(1025)
-    assert tetra_triton_supported(127)
-    assert not tetra_triton_supported(129)
+    assert tetra_cuda_supported(2048)
+    assert not tetra_cuda_supported(1025)
+    assert tetra_cuda_supported(127)
+    assert not tetra_cuda_supported(129)
 
 
 @pytest.mark.parametrize("in_features", [0, -1])
 def test_fused_support_probe_rejects_nonpositive_widths(in_features):
-    pytest.importorskip("triton")
-    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
+    from gptqmodel.quantization.tetra_cuda_kernel import tetra_cuda_supported
 
-    assert not tetra_triton_supported(in_features)
+    assert not tetra_cuda_supported(in_features)
 
 
 @requires_gpu
 @pytest.mark.parametrize("in_features", [14336, 129])
 def test_oversize_tiles_take_the_portable_fallback(in_features):
-    from gptqmodel.quantization.tetra_triton_kernel import tetra_triton_supported
+    from gptqmodel.quantization.tetra_cuda_kernel import tetra_cuda_supported
 
-    assert not tetra_triton_supported(in_features)
+    assert not tetra_cuda_supported(in_features)
     linear = nn.Linear(in_features, 32, bias=True)
     result = _synthetic_result(in_features, 32)
     reference, fused = _build_pair(linear, result, torch.float16)
@@ -294,11 +292,13 @@ def test_explicit_backend_resolves_to_the_fused_kernel():
     from gptqmodel.utils import importer
 
     assert importer.get_kernel_for_backend(
-        BACKEND.TETRA_TRITON, METHOD.TETRA, FORMAT.TETRA
-    ) is TetraTritonLinear
-    assert importer.get_kernel_for_backend(
-        BACKEND.TRITON, METHOD.TETRA, FORMAT.TETRA
-    ) is TetraTritonLinear
+        BACKEND.TETRA_CUDA, METHOD.TETRA, FORMAT.TETRA
+    ) is TetraCudaLinear
+    from gptqmodel.utils.backend import normalize_backend
+
+    for old in ("tetra_triton", BACKEND.TRITON):
+        with pytest.raises(ValueError, match="tetra_cuda"):
+            normalize_backend(old, quant_method=METHOD.TETRA)
     auto_kernels = importer.get_auto_backend_kernel_mapping()
     assert auto_kernels[METHOD.TETRA][FORMAT.TETRA] == {BACKEND.TETRA_TORCH: TetraLinear}
 
@@ -326,28 +326,48 @@ def test_fused_tetra_reads_a_strided_bias_loaded_by_assignment():
 @requires_gpu
 @pytest.mark.skipif(torch.version.hip is not None, reason="tests NVIDIA prefill tiling")
 def test_cuda_prefill_reuses_packed_decode_across_rows(monkeypatch):
-    from gptqmodel.quantization import tetra_triton_kernel
+    from gptqmodel.quantization import tetra_cuda_kernel
 
     linear = nn.Linear(1024, 129, bias=True)
     reference, fused = _build_pair(linear, _synthetic_result(1024, 129), torch.bfloat16)
     reference, fused = reference.cuda(), fused.cuda()
     x = torch.randn(17, 1024, device="cuda", dtype=torch.bfloat16) * 0.125
     launched = []
-    kernel = tetra_triton_kernel.tetra_forward_kernel
+    kernel = tetra_cuda_kernel._kernel
 
-    class ObserveLaunch:
-        def __getitem__(self, grid):
-            def launch(*args, **kwargs):
-                launched.append((grid, kwargs["BLOCK_M"]))
-                return kernel[grid](*args, **kwargs)
-            return launch
+    def recorded(device, dtype, width, bm, tile):
+        launched.append((bm, tile))
+        return kernel(device, dtype, width, bm, tile)
 
-    monkeypatch.setattr(tetra_triton_kernel, "tetra_forward_kernel", ObserveLaunch())
+    monkeypatch.setattr(tetra_cuda_kernel, "_kernel", recorded)
     with torch.inference_mode():
         for rows in (1, 17):
             expected = reference(x[:rows])
             actual = fused(x[:rows])
             assert actual.dtype == x.dtype
             torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
-    # There are three output blocks. Prefill visits the partial fifth row tile.
-    assert launched == [((3,), 1), ((15,), 4)]
+    assert [bm for bm, _ in launched] == [1, 4]
+
+
+@requires_gpu
+@pytest.mark.parametrize("width", [1, 1536, 4096, 8192])
+def test_native_forward_stream_and_partial_tiles(width):
+    with torch.cuda.stream(torch.cuda.Stream()):
+        linear = nn.Linear(width, 33, bias=False)
+        reference, fused = _build_pair(linear, _synthetic_result(width, 33), torch.float32)
+        reference, fused = reference.cuda(), fused.cuda()
+        x = torch.randn(17, width * 2, device="cuda")[:, ::2]
+        with torch.inference_mode():
+            expected = reference(x)
+            actual = fused(x)
+        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@requires_gpu
+def test_native_forward_rejects_short_checkpoint_buffers():
+    linear = nn.Linear(49, 32, bias=True)
+    _, fused = _build_pair(linear, _synthetic_result(49, 32), torch.float32)
+    fused = fused.cuda()
+    fused.codes = fused.codes[:-1]
+    with pytest.raises(ValueError, match="Tetra CUDA requires"):
+        fused(torch.randn(1, 49, device="cuda"))
