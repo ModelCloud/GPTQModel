@@ -822,6 +822,10 @@ def _move_static_groups(groups, device: torch.device):
 #: rows, so a wide projection permutes through a bounded buffer instead of a
 #: second full-size copy of its FP32 weight.
 _PERMUTE_CHUNK_VALUES = 8 * 1024 * 1024
+# Cap the elementwise difference and absolute-value temporaries used by the
+# diagnostic reconstruction error. The values are the same; only the
+# reduction is chunked so a full rows x columns scratch is never allocated.
+_ERROR_CHUNK_ELEMENTS = 4 * 1024 * 1024
 
 
 def _permutation_scratch(weight):
@@ -865,6 +869,35 @@ def gather_symmetric_permutation(matrix: torch.Tensor, perm: torch.Tensor) -> to
         torch.index_select(matrix, 0, perm[start:stop], out=rows)
         torch.index_select(rows, 1, perm, out=result[start:stop])
     return result
+
+
+def _bounded_mean_abs_error(
+    value: torch.Tensor,
+    reference: torch.Tensor,
+) -> float:
+    """Mean absolute difference reduced over bounded row chunks."""
+
+    if value.shape != reference.shape:
+        raise ValueError(
+            f"mean-abs-error shape mismatch: {tuple(value.shape)} vs {tuple(reference.shape)}"
+        )
+    total = reference.numel()
+    rows = reference.shape[0] if reference.dim() > 0 else 0
+    if total == 0 or rows == 0:
+        return float("nan")
+    per_row = total // rows
+    step = max(1, _ERROR_CHUNK_ELEMENTS // max(1, per_row))
+    # Accumulate the chunk sums on-device and read one scalar at the end, so
+    # the bounded reduction does not add a host synchronization per chunk.
+    abs_sum = torch.zeros((), dtype=torch.float32, device=value.device)
+    for start in range(0, rows, step):
+        stop = min(start + step, rows)
+        abs_sum += (
+            (value[start:stop] - reference[start:stop])
+            .abs()
+            .sum(dtype=torch.float32)
+        )
+    return float(abs_sum.item()) / float(total)
 
 
 def recover_damped_hessian_factor(
@@ -3464,9 +3497,12 @@ class GPTQ:
         self.H = None
         if weight is None:
             W = self.clone_module(device=target_device)
+            # The clone is owned by this pass, so the quantized columns can
+            # overwrite it in place instead of allocating a second FP32 plane.
+            Q = W
         else:
             W = safe_move_to(weight, target_device, dtype=torch.float32)
-        Q = torch.empty_like(W)
+            Q = torch.empty_like(W)
         scale_chunks = []
         zero_chunks = []
         # The fallback narrows ``Q`` to the module dtype below, so a strategy
@@ -3586,8 +3622,19 @@ class GPTQ:
             scale_chunks.append(scale_block)
             zero_chunks.append(zero_block)
 
+        # The last block slice still views the FP32 source plane, so drop
+        # the loop locals before the diagnostic pass.  Otherwise ``del W``
+        # cannot release the clone and it stays resident beside the narrowed
+        # replay tensor.
+        if self.columns:
+            del block, dequant
+            if search_mse:
+                del weights
+            else:
+                del block_mod
         scale = torch.cat(scale_chunks, dim=1)
         zero = torch.cat(zero_chunks, dim=1)
+        del scale_chunks, zero_chunks
 
         if self._tp_pad_cols:
             valid_cols = self._original_columns
@@ -3602,11 +3649,12 @@ class GPTQ:
         group_size = effective_group_size if effective_group_size != -1 else self.columns
         g_idx = torch.arange(valid_cols, device=Q.device, dtype=torch.int32) // group_size
 
+        del W
         Q, scale = self._apply_drq(Q, scale, zero, g_idx)
         Q = self._narrow_reconstruction(Q)
 
         Q = safe_move_to(Q, self.module.weight.data.device)
-        mean_abs_err = (Q - self.module.weight.data).abs().mean().item()
+        mean_abs_err = _bounded_mean_abs_error(Q, self.module.weight.data)
         duration = time.time() - start_time
         avg_loss = f"fallback({strategy.value}): {mean_abs_err:.7f}"
         damp = 0.0
@@ -3720,13 +3768,13 @@ class GPTQ:
         weight = self.clone_module(device=target_device)
         inverse_permutation = None
         group_permutation = None
+        permutation = None
 
         if self.qcfg.static_groups:
             pass
         elif self.qcfg.desc_act:
             permutation = torch.argsort(diag, descending=True, stable=True)
             inverse_permutation = torch.argsort(permutation, stable=True)
-            weight = weight[:, permutation]
         elif self.qcfg.act_group_aware:
             local_perms, local_values = compute_local_perms(
                 diag, self.qcfg.group_size, return_values=True
@@ -3739,37 +3787,67 @@ class GPTQ:
             permutation = compose_final_perm(local_perms, group_permutation, self.qcfg.group_size)
             permutation = extend_perm_with_tail(permutation, self.columns)
             inverse_permutation = invert_perm(permutation)
-            weight = weight[:, permutation]
 
-        quantized = torch.empty_like(weight)
+        if permutation is not None:
+            # Permute the working weight in place through the bounded scratch
+            # instead of holding a second full FP32 projection.
+            scratch, chunk = _permutation_scratch(weight)
+            _apply_column_permutation(weight, permutation, scratch, chunk)
+            del scratch, chunk
+
+        # The processed columns are never read again, so the quantized value
+        # replaces the source column in place. Only the column error is
+        # accumulated for the reported loss.
+        quantized = weight
         scales = []
         zeros = []
         group_size = self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns
 
         for start_col in range(0, self.columns, group_size):
             end_col = min(start_col + group_size, self.columns)
-            block = weight[:, start_col:end_col]
+            block = quantized[:, start_col:end_col]
             self._fit_weight_params(block)
             quantized[:, start_col:end_col] = self.quantizer.quantize(block)
             scales.append(self.quantizer.scale)
             zeros.append(self.quantizer.zero)
 
+        if self.columns:
+            del block
         scale = torch.cat(scales, dim=1)
         zero = torch.cat(zeros, dim=1)
+        del scales, zeros
         base_group_index = torch.arange(self.columns, dtype=torch.int32, device=quantized.device) // group_size
         if self.qcfg.desc_act and not self.qcfg.static_groups:
             g_idx = base_group_index[inverse_permutation]
         else:
             g_idx = base_group_index
 
-        # The column error is the same sum in either frame, so it is taken
-        # here and scattered back: that lets the un-permutation run in place
-        # and keeps the unpermuted source table out of the peak.
-        column_error = (weight - quantized).square().sum(dim=0)
         if inverse_permutation is not None:
-            quantized = quantized[:, inverse_permutation]
-            column_error = column_error[inverse_permutation]
+            scratch, chunk = _permutation_scratch(quantized)
+            _apply_column_permutation(quantized, inverse_permutation, scratch, chunk)
+            del scratch, chunk
         del weight
+
+        # The column error is the same sum in either column frame, so take it
+        # after the in-place un-permutation. Reduce it in bounded row chunks so
+        # the full difference and square planes never coexist.
+        valid_cols = self._original_columns if self._tp_pad_cols else self.columns
+        column_error = torch.zeros(
+            self.columns, dtype=torch.float32, device=target_device
+        )
+        source_weight = self.module.weight.data
+        row_step = max(1, _ERROR_CHUNK_ELEMENTS // max(1, valid_cols))
+        for row_start in range(0, self.rows, row_step):
+            row_stop = min(row_start + row_step, self.rows)
+            quantized_rows = quantized[row_start:row_stop, :valid_cols]
+            source_rows = source_weight[:, row_start:row_stop].t().to(
+                device=target_device, dtype=torch.float32
+            )
+            column_error[:valid_cols] += (
+                (quantized_rows - source_rows).square().sum(dim=0)
+            )
+            del source_rows, quantized_rows
+        del source_weight
 
         if group_permutation is not None:
             full_group_count = self.columns // group_size

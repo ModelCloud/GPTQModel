@@ -4185,6 +4185,180 @@ for cache locality; the fused kernel alias is validated on SM89 (RTX 4090) and
 not on ROCm or other architectures. GPTAQ and FOEM use the bounded block
 scratch described in the next section. The peak budget test covers CUDA only.
 
+## GPTQ fallback and embedding quantization scratch
+
+Two GPTQ-family entry points bypass the block pass but still narrowed and
+reported an FP32 working plane.  `_fallback_quantize` cloned the module weight
+into FP32 `W`, allocated a separate FP32 `Q = empty_like(W)`, and then reduced
+`(Q - weight).abs().mean()` over the full plane.  The quantized columns can
+overwrite the owned clone, and the diagnostic mean-abs reduction streams
+bounded row chunks on device with one final host read.
+
+`_quantize_embedding` cloned the token table into an FP32 `(dim, vocab)` plane,
+allocated a second FP32 output, copied the full plane for `desc_act` and
+`act_group_aware`, gathered a second full un-permutation, and materialized full
+difference and square planes for `column_error`.  The working clone now
+receives quantized columns in place, both permutations run through
+`_permutation_scratch`, and the column error accumulates in bounded row chunks
+after the in-place un-permutation.  The embedding pass still keeps one full
+FP32 working plane for the narrowed replay copy; the extra output, permutation,
+difference and square planes are gone.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: two FP32 planes plus full diagnostics"]
+        direction TB
+        W0["module weight FP16"] --> C0["clone_module FP32 W"]
+        C0 --> Q0["empty_like Q FP32"]
+        W0 --> P0["full permuted copy"]
+        Q0 --> P1["full inverse-permuted copy"]
+        P0 --> D0["full difference and square planes"]
+        P1 --> D0
+        D0 --> E0["column_error"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+    style P1 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one working plane and bounded scratch"]
+        direction TB
+        W1["module weight FP16"] --> WK["clone_module FP32"]
+        WK --> Q1["quantized columns overwrite W"]
+        Q1 --> P2["bounded permutation scratch"]
+        P2 --> E1["bounded row-chunk column error"]
+        Q1 --> R1["narrowed replay copy"]
+        E1 --> L1["reported loss"]
+    end
+    style Q1 fill:#d9f7be,stroke:#237804
+    style P2 fill:#d9f7be,stroke:#237804
+    style E1 fill:#d9f7be,stroke:#237804
+```
+
+| Plane | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| Fallback working `W` | FP32 clone | FP32 clone | Fallback call only |
+| Fallback output `Q` | Separate FP32 `empty_like(W)` | Processed columns overwrite the owned clone | Fallback call only |
+| Fallback diagnostic | Full `(Q - weight)` and `abs` planes | At most 4M-element row chunk; one final host read | Diagnostic call only |
+| Embedding working plane | FP32 clone plus separate FP32 output | One FP32 working clone | Embedding call only |
+| Embedding permutation | Full `weight[:, perm]` and inverse copies | Bounded `_permutation_scratch` reuse | Each permutation only |
+| Embedding column error | Full difference and square planes | At most 4M-element row chunk | Error reduction only |
+
+Measured on an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, CUDA 13.2,
+Torch 2.15.0+cu132) on a shared host whose load average was 195-600 during the
+runs; device 0 was otherwise idle.  Peaks are the maximum
+`max_memory_allocated - baseline` over five fresh calls and were identical
+across two interleaved rounds; latency is the median synchronized wall time per
+round, shown as a range where the shared host moved it.  All payload digests
+matched the base tree bit for bit.
+
+| Case (FP16, 4-bit, group 128) | Before peak | After peak | Peak change | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fallback 14336 x 4096, CUDA | 574.34 MiB | **339.95 MiB** | -234.39 MiB (-40.8%) | 14.31-16.18 ms | 14.14-15.87 ms |
+| Embedding 32000 x 4096, `desc_act`, CUDA | 2016.42 MiB | **1000.00 MiB** | -1016.42 MiB (-50.4%) | 94.78-133.02 ms | 116.32-129.95 ms |
+| Fallback 4096 x 2048, CPU RSS | 124.21 MiB | **66.12 MiB** | -58.09 MiB (-46.8%) | 36.09 ms | 25.17 ms |
+| Embedding 4096 x 2048, `desc_act`, CPU RSS | 138.66 MiB | **98.45 MiB** | -40.21 MiB (-29.0%) | 82.79 ms | 82.72 ms |
+
+The latency ranges reflect shared-host load rather than a systematic change, and
+CPU RSS peaks are allocator-sensitive.  The payload digest matched in every run.
+The bounded diagnostic reduction accumulates in FP32, so the reported
+`fallback:` mean can differ in its last digits for FP16/BF16 modules while
+quantized weights, scales, zero points and group indices stay bitwise
+identical.  The embedding column error is reduced in bounded row chunks; in the
+measured cases its reported loss also matched, and quantized payloads matched
+bit for bit.
+
+```bash
+# Before/after peak and latency on the base and candidate trees:
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=<tree> /root/venv/bin/python \
+  scripts/bench_legacy_quant_scratch.py --case fallback --device cuda
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=<tree> /root/venv/bin/python \
+  scripts/bench_legacy_quant_scratch.py --case embed --device cuda
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=<tree> /root/venv/bin/python \
+  scripts/bench_legacy_quant_scratch.py --case fallback --device cpu
+```
+
+The regression tests are
+[tests/test_legacy_quant_memory.py](../tests/test_legacy_quant_memory.py).
+They pin the absence of a full FP32 fallback/embedding output plane, the
+bounded diagnostic subtraction, independent FP32-oracle parity for FP16, BF16
+and FP32 embeddings and all five fallback strategies, and CUDA peak budgets.
+On unmodified base `d80f3ba6c`, the allocation and bounded-reduction cases fail
+at their intended assertions (the full planes are observed, and the CUDA peaks
+are 328.20 MiB against the 204.80 MiB fallback budget and 290.25 MiB against
+the 140.80 MiB embedding budget).
+
+## RTN row-streamed quantization scratch
+
+Plain RTN used to widen the whole module weight into an FP32 clone and
+allocate a second full FP32 quantized plane before narrowing.  Rows are
+independent, so `RTN.quantize` now streams row chunks on CPU and CUDA: one
+bounded FP32 tile is widened, fitted and narrowed into the preallocated replay
+output, then released before the next tile.  The streamed path is selected for
+CPU/CUDA when MLX, GSQ and `SmoothRowCol(axis="col")` are inactive; MLX, GSQ,
+column-smoothed and other device-family paths keep the legacy clone flow.
+
+```mermaid
+flowchart TD
+    A["RTN.quantize"] --> B{"MLX, GSQ or column smoother?"}
+    B -- "Yes" --> L["Legacy clone_module FP32 W"]
+    L --> Q["empty_like FP32 Q"]
+    Q --> N["Narrow full plane"]
+    B -- "No, CPU or CUDA" --> R["Loop over bounded row chunks"]
+    R --> T["Widen one FP32 tile"]
+    T --> F["Fit and quantize into tile"]
+    F --> C["Copy narrowed rows into output"]
+    C --> D["Release tile before next chunk"]
+    D --> R
+    D --> E["Bounded mean-abs diagnostic"]
+```
+
+| Tensor | Before | After |
+| --- | --- | --- |
+| FP32 source copy | Full `rows x columns` clone | At most 16M elements (CUDA) or 1M (CPU) |
+| FP32 quantized output | Second full `rows x columns` plane | Chunk is overwritten in place |
+| Narrowed replay output | Full module-dtype plane | Full output, filled in bounded strips |
+| Diagnostic mean-abs | Full difference and absolute planes | Bounded row chunks, one host read |
+
+Measured on the same shared host and GPU lock as above.  Payload digests
+matched for every run.
+
+| Case (FP16, 4-bit, group 128) | Before peak | After peak | Peak change | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RTN 14336 x 4096, CUDA | 616.00 MiB | **246.25 MiB** | -369.75 MiB (-60.0%) | 9.64-10.25 ms | 8.02-16.86 ms |
+| RTN 4096 x 2048, CPU RSS | 123.63 MiB | **59.68 MiB** | -63.95 MiB (-51.7%) | 44.76 ms | 30.43 ms (-32.0%) |
+
+The CUDA latency moved between 8.02 ms and 16.86 ms across two interleaved
+rounds on the shared host; the CPU run was faster because the streamed tile
+avoids the legacy full-plane writes.  Across 35 CPU and 20 CUDA configurations
+(2/4/8 bits, symmetric/asymmetric, group 32/128/-1, row and column smoothing,
+MAD, percentile, outlier, softnorm, log and MSE shrink, Conv1d, Conv2d, GPT-2
+Conv1D and tensor-parallel padding, plus the BF16 8-bit asymmetric packing
+source), the quantized weight, scale, zero point, group index and pack source
+were bitwise identical to the base tree.  The reported `rtn:` diagnostic is
+reduced in bounded chunks: FP32 matches exactly, while FP16/BF16 can differ in
+the last reported decimal.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=<tree> /root/venv/bin/python \
+  scripts/bench_legacy_quant_scratch.py --case rtn --device cuda
+PYTHONPATH=<tree> /root/venv/bin/python \
+  scripts/bench_legacy_quant_scratch.py --case rtn --device cpu
+```
+
+The regression tests are
+[tests/test_legacy_quant_memory.py](../tests/test_legacy_quant_memory.py):
+independent FP32 oracle parity across FP16/BF16/FP32 and symmetric/asymmetric
+grids, streamed-versus-legacy parity across smoothers, layouts and the BF16
+packing source, absence of a full FP32 `empty_like`, and the CUDA peak budget.
+On unmodified base `d80f3ba6c`, the allocation and CUDA peak cases fail at their
+intended assertions (the CUDA peak is 352.00 MiB against the 256.00 MiB
+budget); the benchmark script also shows the CPU RSS delta halving.
+
 ## GPTAQ and FOEM quantization block scratch
 
 GPTAQ and FOEM share GPTQ's per-column solver, but their native-correction
@@ -4309,6 +4483,53 @@ plane, while FP16/BF16 modules halve it. The Hessian and `dXXT` ordering gather
 still allocates one replacement matrix, and the Hessian inverse workspace is
 unchanged. The peak and latency measurements cover SM 8.9 (RTX 4090) only;
 ROCm and other GPU families were not timed.
+
+### ResComp original-weight snapshot
+
+ResComp snapshots the pre-quantization working weight `W0` for its
+compensation-aware residual.  The snapshot was always an FP32 clone, even for
+an FP16/BF16 module whose source values already fit the module dtype.  It is
+now stored in the module dtype: dead columns are zeroed before the snapshot
+and the remaining values are exactly the widened module weights, so promotion
+at the per-column use site reproduces the FP32 arithmetic bit for bit while
+halving the resident snapshot plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before"]
+        A["FP32 working clone W"] --> B["W0 = W.clone() FP32"]
+    end
+    subgraph NEW["After"]
+        C["FP32 working clone W"] --> D{"module dtype FP32?"}
+        D -- "Yes" --> E["clone FP32"]
+        D -- "No" --> F["copy in FP16/BF16"]
+        F --> G["promote at use site"]
+    end
+```
+
+| Item | Before | After |
+| --- | --- | --- |
+| FP16/BF16 module snapshot | Full FP32 clone | Full module-dtype copy |
+| Snapshot values | FP32 | Exact module values, promoted at use |
+| Arithmetic at use site | FP32 | FP32 (unchanged) |
+| FP32 module snapshot | FP32 clone | FP32 clone (unchanged) |
+
+Measured on the same shared host and GPU lock.  The payload digest (quantized
+weight, scale, zero point and group index) matched bit for bit.
+
+| Case (FP16) | Before peak | After peak | Peak change | Before median | After median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Snapshot 14336 x 4096, CUDA | 224.00 MiB | **112.00 MiB** | -112.00 MiB (-50.0%) | 0.51-0.56 ms | 0.38 ms |
+| Snapshot 4096 x 2048, CPU RSS | 32.42 MiB | **16.04 MiB** | -16.38 MiB (-50.5%) | 4.00 ms | 1.54 ms (-61.5%) |
+| Full ResComp 14336 x 4096, CUDA | 1124.58 MiB | **1012.58 MiB** | -112.00 MiB (-10.0%) | 820.58-931.97 ms | 824.88-922.23 ms |
+| Full ResComp 2048 x 1024, CPU RSS | 83.33 MiB | **78.59 MiB** | -4.74 MiB (-5.7%) | 319.77 ms | 412.38 ms |
+
+The full-solver latency was noisy on the shared host; the CUDA ranges overlap
+and the CPU delta is within observed load variance.  The snapshot copy itself
+halves its bytes.
+The parity regression runs the fixed-grid solver with an FP32 snapshot and the
+module-dtype snapshot and asserts bitwise equality of the replay weight, scale,
+zero point, group index and reported loss for FP16 and BF16 modules.
 
 ## GSQ staged-training and fused-relaxation scratch
 
@@ -6360,6 +6581,56 @@ width; the PairSwap peak is bounded by chunking. The
 `test_admmq_solve_workspace_is_bounded_by_row_chunks` and
 `test_pairswap_workspace_bounds_large_pair_batches` fail on the unmodified base
 (12.02x and 13.04x matrix bytes) and pass after the change (8.89x and 5.92x).
+### PairSwap gradient residual
+
+The PairSwap refinement initializes its gradient with `(weight - quantized) @
+hessian`.  That expression materialized the full residual plane beside the
+gradient.  The gradient is now preallocated and the residual is built one
+bounded row chunk at a time with the matmul output written into the gradient
+slice.  The chunk width uses the existing `_WORK_CHUNK_BYTES` budget, so the
+solver's other scratch and the 32 MiB tile policy stay unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full residual then matmul"]
+        A["weight - quantized<br/>FP32 rows x columns"] --> B["matmul with H"]
+        B --> C["full gradient"]
+    end
+    subgraph NEW["After: chunked residual into preallocated gradient"]
+        D["empty_like gradient"] --> E["Loop over bounded row chunks"]
+        E --> F["residual = weight[chunk] - quantized[chunk]"]
+        F --> G["matmul out=gradient[chunk]"]
+        G --> E
+    end
+```
+
+| Plane | Before | After |
+| --- | --- | --- |
+| Gradient | Full FP32 `rows x columns` | Full FP32 `rows x columns` (unchanged) |
+| Residual | Full FP32 `rows x columns` | At most `_WORK_CHUNK_BYTES` (32 MiB) row chunk |
+
+Measured on the same shared host and GPU lock, with an FP32 8192 x 2048
+PairSwap call on CUDA and a 131072 x 128 call on CPU; the pair-swap seed and
+output digest matched bit for bit.
+
+| Case | Before peak | After peak | Peak change | Before median | After median |
+| --- | ---: | ---: | ---: | :---: | ---: |
+| PairSwap 8192 x 2048, CUDA | 232.25 MiB | **200.25 MiB** | -32.00 MiB (-13.8%) | 3.06-5.66 ms | 2.99-3.17 ms |
+| PairSwap 131072 x 128, CPU RSS | 232.35 MiB | **200.15 MiB** | -32.20 MiB (-13.9%) | 78.96 ms | 79.32 ms |
+
+The CPU latency was dominated by shared-host load; the CUDA call was unchanged
+across two interleaved rounds within the observed noise.  The benchmark case
+takes `--dtype float32`; with the default FP16 dtype the 32 MiB residual plane
+already fits one `_WORK_CHUNK_BYTES` chunk, so no peak change is expected.  The
+regression
+[`tests/test_admmq.py`](../tests/test_admmq.py) adds
+`test_pairswap_gradient_residual_is_chunked`, which shrinks
+`_WORK_CHUNK_BYTES` and asserts that the largest subtraction output is one
+chunk, then compares the result and flip count with the independent
+full-gradient host-decision reference on CPU and CUDA.  On unmodified base
+`d80f3ba6c` both device cases fail because the subtraction reaches the full
+`rows x columns` plane.
+
 ## SignRound calibration and solver scratch
 
 SignRound is a GPTQ-family weight-only quantizer whose calibration loop only
@@ -8584,6 +8855,18 @@ Scratch contract:
 
 ## Contracts
 
+- RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
+  FP32 clone or quantized plane survives beside the replay output, and the
+  diagnostic mean-abs reduction reads one scalar per call.
+- GPTQ fallback and embedding quantization keep one FP32 working plane;
+  diagnostic differences, embedding permutations and column-error squares are
+  bounded row chunks, and the embedding replay copy is the only extra full
+  plane.
+- ADMM-Q PairSwap builds its initial residual in `_WORK_CHUNK_BYTES` row
+  chunks into the preallocated gradient; no full residual plane survives.
+- A ResComp original-weight snapshot uses the module dtype for FP16/BF16
+  modules and promotes exactly at the per-column use site; the FP32 module
+  path still clones FP32.
 - Scratch is never a weight cache.  It is released or reused, never used to
   answer a later forward without recomputation.
 - ADMM-Q solve scratch is quantization-time only: the FP64 Hessian, eigen

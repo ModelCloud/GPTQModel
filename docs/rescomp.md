@@ -92,6 +92,33 @@ under `meta.rescomp`, and any per-module settings under `dynamic`. The
 reference recipe evaluates fake-quantized weights. GPT-QModel packs its
 chosen codes for the existing GPTQ inference kernels.
 
+## Original-weight snapshot storage
+
+`ResComp._capture_original_weight` keeps the pre-quantization working weight
+`W0` for the compensation-aware residual. The dead-column neutralization runs
+before the snapshot, so every value is exactly the widened module weight; for
+FP16 and BF16 modules the snapshot is stored in the module dtype and promoted
+to FP32 at the per-column use site. That promotion reproduces the previous
+FP32 clone arithmetic bit for bit and halves the resident snapshot plane. FP32
+modules still clone in FP32.
+
+| Module dtype | Before | After |
+| --- | --- | --- |
+| FP16/BF16 | Full FP32 snapshot | Full FP16/BF16 snapshot, promoted at use |
+| FP32 | Full FP32 clone | Full FP32 clone |
+
+On an RTX 4090 shared with other workers, the 14336 x 4096 FP16 snapshot plane
+fell from 224.00 MiB to 112.00 MiB (-50.0%), and the full 4-bit ResComp solve
+peak fell from 1124.58 MiB to 1012.58 MiB (-10.0%) with identical payload
+digests. Across two interleaved shared-host rounds full-solve latency was
+820.58-931.97 ms before and 824.88-922.23 ms after, within host noise; the
+snapshot copy itself measured 0.51-0.56 ms before and 0.38 ms after. The CPU
+snapshot RSS delta fell from 32.42 MiB to 16.04 MiB (-50.5%) on a 4096 x 2048
+FP16 layer. The
+tensor-lifetime contract and regression evidence are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot)
+and [tests/test_legacy_quant_memory.py](../tests/test_legacy_quant_memory.py).
+
 ## Limitations
 
 - Routed MoE experts whose quantized and full-precision token subsets differ

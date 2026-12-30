@@ -677,7 +677,18 @@ class ADMMQ(GPTQ):
             del code_group
 
         generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
-        gradient = (weight - quantized) @ hessian
+        # Build the initial residual gradient in bounded row chunks so the
+        # full difference plane never coexists with the gradient.
+        gradient = torch.empty_like(weight)
+        gradient_chunk = max(
+            1,
+            int(_WORK_CHUNK_BYTES // max(1, weight.shape[1] * weight.element_size())),
+        )
+        for start in range(0, weight.shape[0], gradient_chunk):
+            stop = min(start + gradient_chunk, weight.shape[0])
+            residual = weight[start:stop] - quantized[start:stop]
+            torch.matmul(residual, hessian, out=gradient[start:stop])
+            del residual
         batches_per_round = max(1, int(cfg.pairswap_batch))
         host_columns = torch.empty((batches_per_round, count, 2), dtype=torch.int64, device="cpu")
         flips = torch.zeros((), dtype=torch.int64, device=device)

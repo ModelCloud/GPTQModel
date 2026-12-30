@@ -16,8 +16,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
+from gptqmodel.quantization import admmq as admmq_mod
 from gptqmodel.quantization.admmq import (
     ADMMQ,
     _Grid,
@@ -903,6 +905,67 @@ def test_pairswap_workspace_bounds_large_pair_batches():
 
     assert flips > 0
     assert peak < 8 * initial.nbytes
+
+
+class _MaxSubNumel(TorchDispatchMode):
+    """Largest elementwise-subtraction output produced inside the block."""
+
+    def __init__(self):
+        super().__init__()
+        self.max_numel = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        if str(func) == "aten.sub.Tensor":
+            items = result if isinstance(result, (tuple, list)) else [result]
+            for item in items:
+                if isinstance(item, torch.Tensor):
+                    self.max_numel = max(self.max_numel, item.numel())
+        return result
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_gradient_residual_is_chunked(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    # Shrink the row budget so a tiny fixture exercises multiple residual
+    # chunks; the unmodified path still computes one full residual plane.
+    monkeypatch.setattr(admmq_mod, "_WORK_CHUNK_BYTES", 1024)
+    torch.manual_seed(17)
+    rows, columns = 64, 32
+    weight = (torch.randn(rows, columns) * 0.2).to(device)
+    x = torch.randn(16, columns, device=device)
+    x[:, 0] *= 8.0
+    hessian = _damped_hessian(x, 0.01)
+    config = _small_config(
+        group_size=16,
+        pairswap_mode="always",
+        pairswap_rounds=1,
+        pairswap_batch=1,
+        pairswap_pairs=2,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    grids = solver._fit_grids(weight)
+    initial = solver._project(weight, grids)
+
+    probe = _MaxSubNumel()
+    with probe:
+        actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+
+    # 1024 bytes / (32 columns * 4 bytes) = 8 rows per residual chunk.
+    assert probe.max_numel <= 8 * columns, (
+        f"PairSwap gradient residual reached {probe.max_numel} elements"
+    )
+    assert probe.max_numel < rows * columns
+
+    expected, expected_flips = _pairswap_reference(
+        solver, weight, initial.clone(), hessian, grids
+    )
+    assert flips == expected_flips
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])

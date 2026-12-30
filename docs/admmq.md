@@ -561,8 +561,15 @@ iterate, and passes caller-owned scratch into the objective, projection and
 early-stop computations. The RTN projection is recomputed only when the
 fallback is selected. PairSwap keeps integer codes in `INT16` and scores at
 most 128 pairs at a time while preserving its first-winner tie and NaN rules.
-The detailed tensor lifetimes, failure paths and before/after measurements are
-in [ADMM-Q solve scratch](kernel-scratch-lifecycle.md#admm-q-solve-scratch).
+Its initial gradient now preallocates the gradient plane and builds
+`(weight - quantized) @ hessian` from row chunks bounded by `_WORK_CHUNK_BYTES`
+instead of materializing a second full residual plane. On an 8192 x 2048 FP32
+PairSwap call this lowered the CUDA peak from 232.25 MiB to 200.25 MiB (-13.8%)
+with identical output digest and flip count; across two interleaved rounds on
+a shared host the latency ranged 3.06-5.66 ms before and 2.99-3.17 ms after.
+The detailed
+tensor lifetimes, failure paths and before/after measurements are in
+[ADMM-Q solve scratch](kernel-scratch-lifecycle.md#admm-q-solve-scratch).
 
 ## Cost and limitations
 
