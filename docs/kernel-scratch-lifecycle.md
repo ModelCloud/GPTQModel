@@ -2505,6 +2505,111 @@ The NVFP4 `post_init` packing path is pure Torch and was measured on SM 89 and
 SM 120; the NVFP4 forward GEMM remains gated to GB10 / SM 12.1 hardware.
 [Tests](../tests/kernels/test_w4a_packing_memory.py).
 
+## W4A NVFP4 portable fallback scratch
+
+The native W4A NVFP4 decode and group-accumulation kernels
+([`nvfp4.cu`](../gptqmodel_ext/fp8/nvfp4.cu)) keep no output-sized FP32
+scratch.  Their Torch fallbacks in
+[`w4a_nvfp4_cuda.py`](../gptqmodel/nn_modules/qlinear/w4a_nvfp4_cuda.py)
+are selected whenever the NVRTC driver is unavailable or a launch dimension
+exceeds the native grid (`width // 128 > 65535` for decode,
+`columns > 65535 * 256` for accumulation).  Those fallbacks used to build
+full-size FP32 planes beside the caller-owned output:
+
+- `nvfp4_decode` stacked low/high nibbles, materialized an int32 magnitude
+  plane, then multiplied separate FP32 value, block-scale and global-scale
+  planes for the whole `[rows, width]` operand.
+- `nvfp4_accumulate_group` materialized a full `[rows, columns]` FP32 total
+  plus an equally sized product plane before adding the accumulator, token
+  scale, bias and output cast.
+
+Rows are independent in both operations.  `_decode_portable` now fills one
+16 MiB-bounded, 128-row-aligned chunk at a time (budgeting ten bytes per
+element for the nibble, index, local-scale and optional decoded planes): it
+expands each packed byte through the same signed E2M1 lookup values as the
+native decoder, applies
+the block scale and global scale in place, and copies the rounded chunk into
+the preallocated output.  `_accumulate_portable` keeps its original
+single-pass formula while the whole FP32 total fits in 16 MiB; above that it
+processes row chunks, reusing the accumulator directly for the first group
+and one FP32 work plane for subsequent groups.  No chunk tensor, device lookup
+table or work plane survives the call; the only retained constant is the
+16-entry E2M1 format codebook in 64 bytes of pinned host memory, never a
+device tensor or weight data.  Neither helper adds a host sync or a persistent
+device cache.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size FP32 fallback planes"]
+        C0["packed codes + swizzled scales"] --> S0["stack low/high nibbles"]
+        S0 --> M0["int32 magnitude plane"]
+        M0 --> V0["FP32 value, local-scale and global-scale planes"]
+        B0["FP32 low/high plane products"] --> T0["full rows x columns total"]
+        T0 --> P0["separate product, token-scale and bias planes"]
+        P0 --> O0["copy to output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks, same arithmetic"]
+        C1["packed codes + swizzled scales"] --> Q1{"rows x width x 4 <= 16 MiB?"}
+        Q1 -- "yes" --> L1["one chunk"]
+        Q1 -- "no" --> R1["128-row-aligned row chunk"]
+        R1 --> D1["nibble lookup, local scale, global scale in place"]
+        L1 --> D1
+        D1 --> O1["copy into preallocated output"]
+        B1["FP32 low/high planes"] --> Q2{"rows x columns x 4 <= 16 MiB?"}
+        Q2 -- "yes" --> A1["single FP32 pass"]
+        Q2 -- "no" --> R2["row chunk"]
+        R2 --> A2["first group reuses accumulator<br/>later groups reuse one FP32 work plane"]
+        A2 --> O2["copy into output or accumulator"]
+        A1 --> O2
+    end
+```
+
+| Site | Previous transient | Current transient |
+| --- | --- | --- |
+| `nvfp4_decode` fallback | Full `[rows, width]` int32 nibble/magnitude planes and separate FP32 value, local-scale and global-scale planes | One 16 MiB-bounded row chunk: two uint8 nibble planes, one int32 lookup index plane, one chunked local-scale plane and, for FP16/BF16 outputs, one FP32 decoded plane |
+| `nvfp4_accumulate_group` fallback | Full `[rows, columns]` FP32 total plus a full product plane for every group | Original single pass while the full FP32 plane fits in 16 MiB; otherwise one chunk-sized FP32 work plane, with the first group writing into the accumulator |
+
+The decode table keeps signed zero and every E2M1 code, and multiplies in
+the same `value * local_scale * global_scale` order as the native kernel.
+The accumulation chunk path keeps the native per-element order
+`(low + 4 * high) * scale`, then adds the accumulator, global scale, token
+scale and bias.  Both paths are bitwise identical to the native kernels on
+every supported dtype and to an independent FP64 decode oracle and FP32
+accumulation oracle.  `nvfp4_pack_and_swizzle` already bounds activation
+encoding through `nvfp4_input`; its scale swizzle operates only on the small
+scale payload.
+
+Measured on a shared-host RTX 4090 (SM 89, GPU 1, torch 2.15.0+cu132,
+CUDA 13.2, Triton 3.9.0); GPU 0 carried another process and GPU 1 was idle at
+run time.  Peak is the `torch.cuda.max_memory_allocated` delta above
+preallocated operands; decode includes its returned output, while
+accumulation excludes the caller-owned accumulator and output.  Latency is
+the interleaved `scripts/bench_ab.py` median (8 rounds, 20 iterations; A/A
+noise floor 3%).  Command:
+
+```bash
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  scripts/bench_w4a_nvfp4_fallback_scratch.py --rounds 8 --iters 20
+```
+
+| Operation | Rows x columns / width | Before peak | After peak | Before median | After median | Change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `nvfp4_decode` fallback | 8 x 4096 | 0.66 MiB | 0.41 MiB | 0.0959 ms | 0.0634 ms | 1.51x faster |
+| `nvfp4_decode` fallback | 2048 x 4096 | 138.00 MiB | 39.88 MiB | 0.3740 ms | 0.3090 ms | 1.21x faster |
+| `nvfp4_decode` fallback | 2048 x 8192 | 276.00 MiB | 69.25 MiB | 1.4681 ms | 0.7979 ms | 1.84x faster |
+| `nvfp4_accumulate_group` fallback | 8 x 14336 | 0.88 MiB | 0.88 MiB | 0.0392 ms | 0.0393 ms | unchanged |
+| `nvfp4_accumulate_group` fallback | 2048 x 4096 | 64.00 MiB | 16.00 MiB | 0.2916 ms | 0.2514 ms | 1.16x faster |
+| `nvfp4_accumulate_group` fallback | 2048 x 14336 | 224.00 MiB | 15.97 MiB | 2.1762 ms | 0.8672 ms | 2.51x faster |
+
+The small decode row keeps its output-sized working set inside one chunk;
+the large prefill rows drop the extra planes that scaled with the full
+output.  [Tests](../tests/kernels/test_w4a_nvfp4_fallback_scratch.py),
+[Benchmark](../scripts/bench_w4a_nvfp4_fallback_scratch.py)
+
 ## TritonV2 and AWQ transient buffers
 
 Two Triton-backed linear paths kept an extra full-sized tensor alive while
@@ -11847,6 +11952,11 @@ The contract and selectability details for these reference kernels are in
 - W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
   fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
   FP32/INT64 scratch or redundant contiguous copy survives the call.
+- The W4A NVFP4 portable decode and group-accumulation fallbacks process
+  bounded row chunks (128-row-aligned for decode) into caller-owned outputs;
+  their old full-output FP32 value, product and total planes do not survive,
+  the only retained constant is a 64-byte host E2M1 format codebook, and
+  results stay bitwise identical to the native kernels.
 - Tetra and LLVQ portable forwards let the FP32 sign multiply promote
   FP16/BF16 activations, release the tile outputs after concatenation, and
   release the rotated activation before the final dtype cast; no activation or
