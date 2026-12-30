@@ -216,7 +216,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LayoutLM Base and document QA](#layoutlm-base) | `layoutlm` |
 | [LXMERT VQA](#lxmert-vqa) | `lxmert` |
 | [VisualBERT VQA](#visualbert-vqa), [VisualBERT NLVR2](#visualbert-nlvr2), [VisualBERT VCR](#visualbert-vcr) | `visual_bert` |
-| [LayoutLMv3 Base](#layoutlmv3-base) | `layoutlmv3` |
+| [LayoutLMv3 Base](#layoutlmv3-base), [FUNSD token classification](#layoutlmv3-funsd) | `layoutlmv3` |
 | [BridgeTower retrieval](#bridgetower-retrieval) | `bridgetower` |
 | [ViLT VQA](#vilt-vqa), [ViLT NLVR2](#vilt-nlvr2), [ViLT retrieval](#vilt-retrieval) | `vilt` |
 | [GroupViT scoring and segmentation](#groupvit-image-text-scoring) | `groupvit` |
@@ -1762,6 +1762,25 @@ and normalized RGB `pixel_values` shaped [batch, 3, 224, 224]. Read `model.model
 for text states followed by 197 image states. Prepare OCR, token alignment and pixels externally.
 GPTQ and plain AWQ pack six projections per encoder layer. Spatial embeddings, relative biases,
 patch projection and normalization stay dense. This profile excludes task heads.
+
+### LayoutLMv3 FUNSD
+
+Load the [FUNSD token classifier](https://huggingface.co/nielsr/layoutlmv3-finetuned-funsd/tree/2a5cf00b2faa7e246217036feb53b1511e9f2451)
+with `model = GPTQModel.load("nielsr/layoutlmv3-finetuned-funsd")`. Supply externally aligned
+token IDs, bounding boxes, an attention mask and optional page pixels as for
+[LayoutLMv3 Base](#layoutlmv3-base). Use the same inputs for calibration.
+`model.model(**inputs).logits` returns seven scores per input token, excluding page patches.
+Ignore special tokens and padding when mapping predictions back to OCR words.
+GPTQ and plain AWQ pack 72 encoder projections and keep the linear classifier dense.
+
+Check token labels on representative forms before deployment. In a CPU BF16 probe,
+calibration used four random page images with the same two ordinary tokens.
+With group size 32, GPTQ and AWQ matched both FP32 labels on that token sequence
+but only two of six on a second synthetic sequence. For a more conservative option,
+use `group_size=16` and `dynamic={r"-:^layoutlmv3[.]encoder[.]layer[.][0-9][.]": {}}`
+to pack only the final two blocks. GPTQ then matched six of six labels on the second
+sequence and AWQ matched five. These counts measure agreement with FP32 on synthetic
+inputs. They do not estimate accuracy on the FUNSD dataset.
 
 ### VisualBERT NLVR2
 

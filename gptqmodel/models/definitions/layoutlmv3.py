@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
+
 from ..local import LocalModelLoader
 from ..ports.chinese_clip.checkpoint import checkpoint_key
 from .vit import ViTQModel
@@ -26,3 +28,10 @@ class LayoutLMv3QModel(ViTQModel):
         "intermediate": ("up:2",),
         "output": ("down:3", "LayerNorm:!"),
     }]
+
+
+class LayoutLMv3TokenQModel(LayoutLMv3QModel):
+    loader = replace(
+        LayoutLMv3QModel.loader,
+        model_class="gptqmodel.models.ports.layoutlmv3.modeling.LayoutLMv3ForTokenClassification",
+    )
