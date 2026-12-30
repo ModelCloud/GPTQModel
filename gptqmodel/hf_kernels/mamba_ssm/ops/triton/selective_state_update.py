@@ -69,15 +69,20 @@ def selective_state_update(
     if z is not None and z.shape != x.shape:
         raise AssertionError("z shape mismatch for selective_state_update")
 
-    dA = torch.exp(rearrange(dt, "b h d -> b h d 1") * A)
+    dA = rearrange(dt, "b h d -> b h d 1") * A
+    dA.exp_()
     B = repeat(B, "b g n -> b (g h) n", h=nheads // ngroups)
     C = repeat(C, "b g n -> b (g h) n", h=nheads // ngroups)
     # The recurrent state is FP32; keep the input/B products and the state
     # readout in FP32 too. Half products here overflow before they are added
     # to the wide state (issue #4471), and narrowing the updated state before
     # the C readout can overflow a finite result.
+    updated_state = selected_state * dA
+    del dA
     dB = rearrange(dt.float(), "b h d -> b h d 1") * rearrange(B.float(), "b h n -> b h 1 n")
-    updated_state = selected_state * dA + dB * rearrange(x.float(), "b h d -> b h d 1")
+    dB.mul_(rearrange(x.float(), "b h d -> b h d 1"))
+    updated_state.add_(dB)
+    del dB
 
     if state_index is None:
         state.copy_(updated_state)

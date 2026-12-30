@@ -247,6 +247,8 @@ TesseraQ quantization broadcasts per-group scale and zero metadata over bounded 
 
 GPTVQ quantization reuses an owned Hessian, stores 4-bit indices as `uint8`, chunks selection, packing, decode and FP64 loss scratch, and keeps `GPTVQLinear` forward tiles on the direct decode path; see [GPTVQ quantization scratch](docs/kernel-scratch-lifecycle.md#gptvq-quantization-scratch).
 
+Vendored Mamba and causal-conv1d reference kernels bound selective-scan history, sequence windows, chunk-scan output staging and FP32 RMSNorm scratch in time chunks; see [hf_kernels scratch](docs/kernel-scratch-lifecycle.md#vendored-mamba-and-causal-conv1d-reference-scratch) and [kernel contracts](docs/hf-kernels.md).
+
 GPTAQ and FOEM reuse bounded block scratch, bound trailing propagation to one reusable product buffer, and keep FOEM's raw-weight plane in the module dtype; ResComp keeps its pre-quantization snapshot in the module dtype for FP16/BF16 modules and promotes it exactly at the per-column use site; see [GPTAQ and FOEM quantization block scratch](docs/kernel-scratch-lifecycle.md#gptaq-and-foem-quantization-block-scratch) and [ResComp original-weight snapshot](docs/kernel-scratch-lifecycle.md#rescomp-original-weight-snapshot).
 
 ADMM-Q quantization bounds its solve by filling the FP64 Hessian in row chunks, reusing iteration buffers and double-buffering the discrete iterate, scoring PairSwap in bounded chunks, and building its initial PairSwap residual in row chunks; see [ADMM-Q solve scratch](docs/kernel-scratch-lifecycle.md#admm-q-solve-scratch).
