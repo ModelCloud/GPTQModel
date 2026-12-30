@@ -290,3 +290,16 @@ def test_working_hessian_restores_fp32_bits_and_is_private(device):
     assert torch.equal(restored.view(torch.int32), hessian.view(torch.int32))
     restored.zero_()
     assert torch.equal(gram, hessian.double() * 0.5)
+
+
+@pytest.mark.parametrize("op", ["iterative_residuals_op", "iterative_group_dot_op"])
+def test_required_cuda_kernel_reports_build_failure(monkeypatch, op):
+    from gptqmodel.quantization import gptq_cuda
+
+    extension = gptq_cuda._ITERATIVE
+    monkeypatch.setattr(extension, "_op_cache", {})
+    monkeypatch.setattr(extension, "_namespace_cache", None)
+    monkeypatch.setattr(extension, "load", lambda: False)
+    monkeypatch.setattr(extension, "last_error_message", lambda: "CUDA compiler unavailable")
+    with pytest.raises(RuntimeError, match="CUDA compiler unavailable"):
+        getattr(gptq_cuda, op)()

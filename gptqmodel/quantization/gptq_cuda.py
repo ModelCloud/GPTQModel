@@ -1,4 +1,4 @@
-"""Optional native CUDA operations for GPTQ and Iterative-GPTQ."""
+"""Native CUDA operations for GPTQ and Iterative-GPTQ."""
 
 from pathlib import Path
 
@@ -97,10 +97,10 @@ _ITERATIVE = TorchOpsJitExtension(
 
 
 def iterative_residuals_op():
-    """Return the optional FP32 G128 candidate scorer."""
-    return _ITERATIVE.op("residuals") if _ITERATIVE.load() else None
+    """Load the required FP32 G128 candidate scorer."""
+    return _ITERATIVE.op("residuals")
 
 
 def iterative_group_dot_op():
-    """Return the optional FP64 G128 group contraction."""
-    return _ITERATIVE.op("group_dot") if _ITERATIVE.load() else None
+    """Load the required FP64 G128 group contraction."""
+    return _ITERATIVE.op("group_dot")

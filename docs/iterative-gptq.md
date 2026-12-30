@@ -181,9 +181,11 @@ change stop before another solve.
 
 ### CUDA scoring and refinement
 
-On NVIDIA CUDA, the first eligible operation builds a cached extension with
-two kernels. A missing compiler or failed build leaves the eager path
-available. The initial build can outweigh savings on a single projection.
+On NVIDIA CUDA, Iterative-GPTQ requires both JIT kernels and uses them
+automatically for supported operations. The first eligible operation loads
+the cached extension or builds it with the CUDA toolchain. A build or load
+failure stops quantization and reports the error. CPU runs need no CUDA
+toolchain. The initial build can outweigh savings on a single projection.
 The solver keeps its per-row stopping decisions and bounded fallback in
 Python and uses PyTorch for matrix multiplication and linear solves.
 
@@ -195,7 +197,7 @@ the complete solver against the eager path with both export modes.
 | Inputs | NVIDIA CUDA FP32 weight rows of 128 columns, W3/W4 affine candidates, squared error, optional per-column weights and finite code bounds |
 | Output | Contiguous FP32 normalized squared residuals for one candidate chunk, on the input device and current stream |
 | Numerics | Round to nearest even, separate multiply and subtract, preserve PyTorch reduction order and first-minimum selection |
-| Fallback | Use the eager scorer on other layouts, devices, exponents or unavailable CUDA builds |
+| Fallback | Use the eager scorer on unsupported layouts, devices or exponents |
 
 During refinement, the second CUDA operation contracts each contiguous FP64
 projection with its corresponding 128 signed INT8 codes. Each warp reduces

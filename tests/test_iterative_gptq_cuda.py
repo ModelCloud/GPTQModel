@@ -17,8 +17,6 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.version.h
 def ops():
     residuals = gptq_cuda.iterative_residuals_op()
     dot = gptq_cuda.iterative_group_dot_op()
-    if residuals is None or dot is None:
-        pytest.skip("Iterative CUDA extension unavailable")
     return residuals, dot
 
 
