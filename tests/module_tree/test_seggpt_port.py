@@ -95,6 +95,27 @@ def test_seggpt_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     with torch.inference_mode():
         args = {k: v.bfloat16() for k, v in inputs.items()}
         torch.testing.assert_close(packed(**args).pred_masks, working(**args).pred_masks, atol=0, rtol=0)
+        batch = {k: torch.cat((v, v if k == "pixel_values" else v.flip(-1))) for k, v in args.items()}
+        result = packed(**batch, feature_ensemble=True).pred_masks
+        torch.testing.assert_close(result, working(**batch, feature_ensemble=True).pred_masks, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("index, expected", [(0, [2, 2, 13, 13]), (2, [7.5] * 4)])
+def test_ensemble_shares_query_attention_within_each_stream(index, expected):
+    from gptqmodel.models.ports.seggpt.modeling import PromptLayer
+
+    layer = PromptLayer(SegGptConfig(**_TINY), index)
+    delta = torch.tensor([1., 3., 9., 17.])[:, None, None, None].expand(-1, 4, 2, 32)
+    layer.self_attn.register_forward_hook(lambda *args: delta)
+    with torch.no_grad():
+        for parameter in layer.parameters():
+            parameter.zero_()
+        x = torch.randn_like(delta)
+        result = layer(x, feature_ensemble=True) - x
+        torch.testing.assert_close(result[:, :2], delta[:, :2])
+        shared = torch.tensor(expected, dtype=x.dtype)[:, None, None, None]
+        torch.testing.assert_close(result[:, 2:], shared.expand_as(result[:, 2:]))
+        torch.testing.assert_close(layer(x), x + delta)
 
 
 def test_merge_pairs_the_same_example_across_streams():

@@ -50,10 +50,22 @@ class PromptLayer(MatteLayer):
             index,
             grid_shape=tuple(size // c.patch_size for size in c.image_size),
         )
+        self.streams = 2 if index <= c.merge_index else 1
         self.merge = index == c.merge_index
 
-    def forward(self, hidden_states, **kwargs):
-        x = super().forward(hidden_states)
+    def forward(self, hidden_states, feature_ensemble=False, **kwargs):
+        if feature_ensemble and hidden_states.shape[0] > self.streams:
+            # The upper grid belongs to the prompt. Pool only the query attention
+            # across examples, keeping image and mask streams independent.
+            delta = self._attend(self.input_layernorm(hidden_states))
+            prompt, query = delta.chunk(2, dim=1)
+            groups = query.unflatten(0, (self.streams, -1))
+            shared = groups.mean(1, keepdim=True).expand_as(groups).flatten(0, 1)
+            x = hidden_states + torch.cat((prompt, shared), dim=1)
+            y = self.mlp.up(self.post_attn_layernorm(x).flatten(1, 2))
+            x = x + self.mlp.down(F.gelu(y)).reshape_as(x)
+        else:
+            x = super().forward(hidden_states)
         if self.merge:
             # Keep the stream transition inside the replayed block during calibration.
             image, mask = x.chunk(2, 0)
@@ -118,8 +130,8 @@ class SegGptForImageSegmentation(TypedModelBase):
         labels=None,
         **kwargs,
     ):
-        if feature_ensemble or labels is not None or bool_masked_pos is not None:
-            raise NotImplementedError("SegGPT supports single-prompt inference with the query half masked")
+        if labels is not None or bool_masked_pos is not None:
+            raise NotImplementedError("SegGPT supports inference with the query half masked")
         if embedding_type not in (None, "instance", "semantic"):
             raise ValueError("Expected instance or semantic prompt type")
         if (
@@ -131,7 +143,7 @@ class SegGptForImageSegmentation(TypedModelBase):
         x = self.embeddings(pixel_values, prompt_pixel_values, prompt_masks, embedding_type)
         features = []
         for i, layer in enumerate(self.encoder.layers):
-            x = layer(x)
+            x = layer(x, feature_ensemble=feature_ensemble) if feature_ensemble else layer(x)
             if i in self.config.intermediate_hidden_state_indices:
                 features.append(self.encoder.layernorm(x))
         return SegGptOutput(pred_masks=self.decoder(features))
