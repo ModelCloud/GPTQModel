@@ -20,6 +20,8 @@ from ...quantization import FORMAT, METHOD
 from ...quantization.owq_codec import (
     LAYOUT_ID,
     OWQ_BITS,
+    _build_unpack_plan,
+    _unpack_zeros_unchecked,
     decode_owq_rows,
     decode_owq_weight,
     pack_codes,
@@ -315,7 +317,9 @@ class OWQLinear(WeightOnlyQuantLinear):
                 self.bias = None
 
     def clear_weight_cache(self) -> None:
-        """OWQ retains no decoded weight cache."""
+        """OWQ retains no decoded weight cache; drop the unpack plan."""
+
+        self._unpack_plan = None
 
     # ------------------------------------------------------------------ packing
     def pack(self, linear: nn.Module = None, *, owq_result=None, **kwargs):
@@ -424,6 +428,7 @@ class OWQLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------ validation
     def _load_from_state_dict(self, *args, **kwargs):
         self._packed_validated = False
+        self._unpack_plan = None
         super()._load_from_state_dict(*args, **kwargs)
 
     def _validate_loaded_state(self) -> None:
@@ -464,7 +469,16 @@ class OWQLinear(WeightOnlyQuantLinear):
         )
         return decoded.to(dtype=target)
 
-    def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+        zero_points: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        plan = getattr(self, "_unpack_plan", None)
+        if plan is None or plan[0].device != self.owq_qweight.device:
+            plan = _build_unpack_plan(self.bits, self.owq_qweight.device)
+            self._unpack_plan = plan
         return decode_owq_rows(
             self.owq_qweight,
             self.owq_scales,
@@ -476,6 +490,8 @@ class OWQLinear(WeightOnlyQuantLinear):
             bits=self.bits,
             dtype=torch.float32,
             validate=False,
+            zero_points=zero_points,
+            plan=plan,
         )
 
     # ------------------------------------------------------------------ forward
@@ -494,6 +510,7 @@ class OWQLinear(WeightOnlyQuantLinear):
             self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features).to(torch.float32)
+        zero_points = _unpack_zeros_unchecked(self.owq_zeros, self.out_features)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         weak_indices = (
             self.owq_weak_indices.to(torch.long)
@@ -513,7 +530,7 @@ class OWQLinear(WeightOnlyQuantLinear):
             selected: Optional[torch.Tensor],
             selected_activations: Optional[torch.Tensor],
         ) -> torch.Tensor:
-            weight = self._decoded_rows(start, stop)
+            weight = self._decoded_rows(start, stop, zero_points)
             y = torch.nn.functional.linear(activations, weight)
             del weight
             if selected is not None:

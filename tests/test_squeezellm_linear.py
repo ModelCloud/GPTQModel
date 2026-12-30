@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import squeezellm_tensor_rules
@@ -19,6 +20,16 @@ from gptqmodel.quantization.squeezellm_codec import (
     packed_words,
 )
 from gptqmodel.utils.backend import BACKEND
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def test_kernel_declarations_and_validation():
@@ -234,6 +245,40 @@ def test_dense_rows_without_residuals_and_sparse_rows():
     torch.testing.assert_close(
         module(x).to(torch.float64), expected, rtol=1e-4, atol=1e-4
     )
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize(
+    ("sparse_rows", "expected_has_residuals"),
+    [((), False), ((0, 2, 5), True)],
+)
+def test_forward_tiles_without_scalar_reads(device, sparse_rows, expected_has_residuals):
+    torch.manual_seed(61)
+    in_features, out_features = 33, 7
+    module, result, codes, linear = _packed_module(
+        3,
+        in_features,
+        out_features,
+        sparse_rows=sparse_rows,
+        bias=True,
+        seed=67,
+    )
+    assert (result.vals.numel() > 0) is expected_has_residuals
+    module = module.to(device)
+    module.DECODE_TILE_VALUES = 2 * in_features  # 2 rows per tile, 4 tiles
+    x = torch.randn(4, in_features, device=device)
+    expected = _expected_linear_fp64(
+        x,
+        _expected_weight_fp64(result, codes).to(device),
+        linear.bias.to(device),
+    )
+    with torch.no_grad():
+        module(x)
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            out = module(x)
+    torch.testing.assert_close(out.to(torch.float64), expected, rtol=1e-4, atol=1e-4)
+    assert recorder.reads == 0
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])

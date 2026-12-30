@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import CalibrationConfig, SinkTokenPolicy
 from gptqmodel.looper.checkpoint_modules import packed_module_config, restore_packed_module
@@ -48,6 +49,23 @@ from gptqmodel.quantization.rptq_codec import (
 )
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
+
+
+class _DispatchRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.scalar_reads = 0
+        self.repeat_interleave = 0
+        self.cat = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        name = str(func)
+        if name == "aten._local_scalar_dense.default":
+            self.scalar_reads += 1
+        elif "repeat_interleave" in name:
+            self.repeat_interleave += 1
+        elif name.startswith("aten.cat"):
+            self.cat += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _config(**kwargs):
@@ -477,6 +495,60 @@ def test_module_forward_on_device(device, activation_bits):
     )
     actual = module(x)
     torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize(
+    ("activation_bits", "activation_dynamic", "expected_reads"),
+    [(16, False, 0), (4, False, 0), (4, True, 1)],
+)
+def test_forward_reuses_cluster_metadata_and_streams_tiles(
+    device, activation_bits, activation_dynamic, expected_reads
+):
+    linear, inputs, result, module = _make_fixture(
+        activation_bits=activation_bits,
+        activation_dynamic=activation_dynamic,
+        bits=4,
+        clusters=4,
+        rows=12,
+        columns=16,
+    )
+    module = module.to(device)
+    module.DECODE_TILE_VALUES = 4 * module.in_features  # 3 tiles
+    x = inputs.to(device)
+    with torch.no_grad():
+        expected = module(x)
+        recorder = _DispatchRecorder()
+        with recorder:
+            actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert recorder.scalar_reads == expected_reads
+    assert recorder.repeat_interleave == 0
+    assert recorder.cat == 0
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_forward_streaming_detaches_grad_input(device):
+    linear, inputs, result, module = _make_fixture(
+        activation_bits=16,
+        activation_dynamic=False,
+        bits=4,
+        clusters=4,
+        rows=12,
+        columns=16,
+    )
+    module = module.to(device)
+    module.DECODE_TILE_VALUES = 4 * module.in_features  # 3 tiles
+    x = inputs.to(device)
+    with torch.no_grad():
+        reference = module(x)
+    grad_input = x.clone().requires_grad_(True)
+    recorder = _DispatchRecorder()
+    with recorder:
+        out = module(grad_input)
+    assert not out.requires_grad
+    assert recorder.cat == 0
+    torch.testing.assert_close(out, reference, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(

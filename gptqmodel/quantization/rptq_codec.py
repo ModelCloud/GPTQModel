@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from math import gcd
+from typing import Optional
 
 import torch
 
@@ -640,6 +641,8 @@ def _quantize_dequantize_activations_dynamic_fp32_inplace(
     values: torch.Tensor,
     bounds: torch.Tensor,
     bits: int,
+    *,
+    bounds_list: Optional[list[int]] = None,
 ) -> torch.Tensor:
     """Mutating FP32 fast path for an owned activation tensor.
 
@@ -654,7 +657,15 @@ def _quantize_dequantize_activations_dynamic_fp32_inplace(
         raise ValueError(f"RPTQ activations must be 2-D [rows, in_features], got {tuple(values.shape)}.")
     if bits == 16:
         return values
-    bounds_list = _dynamic_activation_bounds(bounds, values.shape[1])
+    if bounds_list is None:
+        bounds_list = _dynamic_activation_bounds(bounds, values.shape[1])
+    elif (
+        not bounds_list
+        or bounds_list[0] != 0
+        or bounds_list[-1] != values.shape[1]
+        or any(bounds_list[index] >= bounds_list[index + 1] for index in range(len(bounds_list) - 1))
+    ):
+        raise ValueError("RPTQ cluster bounds must cover the activation width monotonically.")
     work = values.to(torch.float32)
     if not bool(torch.isfinite(work).all()):
         raise ValueError("RPTQ activations must be finite.")

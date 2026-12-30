@@ -3,10 +3,21 @@
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.nn_modules.qlinear.owq import OWQLinear
 from gptqmodel.quantization.config import OWQConfig
 from gptqmodel.quantization.owq import OWQ
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _quantized_result(dtype, out_features=5, in_features=36, bits=3, weak=2):
@@ -219,3 +230,22 @@ def test_checkpoint_rejects_codes_that_overflow_fp32_decode():
     bad_module.load_state_dict(state)
     with pytest.raises(ValueError, match="FP32"):
         bad_module.post_init()
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("bits", [3, 4])
+@pytest.mark.parametrize("rows_per_tile", [1, 2])
+def test_forward_decodes_tiles_without_scalar_reads(device, bits, rows_per_tile):
+    linear, result = _quantized_result(
+        torch.float32, out_features=7, in_features=35, bits=bits, weak=2
+    )
+    module = _module_for(result, linear, torch.float32).to(device).eval()
+    module.DECODE_TILE_VALUES = rows_per_tile * module.in_features
+    x = torch.randn(5, module.in_features, device=device)
+    with torch.no_grad():
+        expected = module(x)
+        recorder = _ScalarReadRecorder()
+        with recorder:
+            actual = module(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert recorder.reads == 0
