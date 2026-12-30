@@ -8,12 +8,12 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.models.definitions.wavlm import WavLMCTCQModel
+from gptqmodel.models.definitions.wavlm import WavLMCTCQModel, WavLMXVectorQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
 from gptqmodel.models.ports.wavlm.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wavlm.configuration import WavLMConfig
-from gptqmodel.models.ports.wavlm.modeling import WavLMForCTC
+from gptqmodel.models.ports.wavlm.modeling import WavLMForCTC, WavLMForXVector
 
 
 def test_released_base_ctc_checkpoint_inventory():
@@ -132,3 +132,68 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert output.sequences.shape == (2, 39)
     assert torch.isfinite(output.logits).all()
     assert len(packed.processor.batch_decode(output.sequences)) == 2
+
+
+def speaker_config(**kwargs):
+    return WavLMConfig(**settings(
+        architectures=["WavLMForXVector"], num_labels=5, tdnn_dim=(12, 16), tdnn_kernel=(3, 3),
+        tdnn_dilation=(1, 2), xvector_output_dim=8, **kwargs,
+    ))
+
+
+@pytest.mark.parametrize("weighted", (False, True))
+@torch.no_grad()
+def test_speaker_vectors_match_explicit_dilated_windows(weighted):
+    with torch.random.fork_rng():
+        torch.manual_seed(4)
+        model = WavLMForXVector(speaker_config(use_weighted_layer_sum=weighted)).eval()
+        if weighted:
+            model.layer_weights.copy_(torch.tensor([-1., 0., 1.]))
+    batch = Wav2Vec2FeatureExtractor(return_attention_mask=True)(waveforms(), sampling_rate=16000)
+    result = model(**batch, output_hidden_states=True, labels=torch.tensor([1, 2]))
+    state = result.hidden_states[-1]
+    if weighted:
+        state = sum(w * h for w, h in zip(model.layer_weights.softmax(0), result.hidden_states, strict=True))
+    frames = model.projector(state)
+    for layer, offset in zip(model.tdnn, (1, 2), strict=True):
+        windows = torch.cat((frames[:, :-2 * offset], frames[:, offset:-offset], frames[:, 2 * offset:]), -1)
+        frames = layer.kernel(windows).relu()
+    # The acoustic frontend yields 39 and 24 frames. The TDNN emits 33,
+    # and the shorter utterance pools 24 - (3 - 1) - (3 - 1) frames.
+    stats = torch.stack([torch.cat((row.mean(0), row.std(0))) for row in (frames[0], frames[1, :20])])
+    expected = model.embedding_projection(stats)
+    torch.testing.assert_close(result.embeddings, expected)
+    torch.testing.assert_close(result.logits, model.classifier(expected))
+    assert torch.isfinite(result.loss)
+    with pytest.raises(ValueError, match="two time-delay frames"):
+        model(torch.ones(1, 33))
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_speaker_round_trip(tmp_path, method):
+    config = speaker_config(use_weighted_layer_sum=True)
+    dense = WavLMForXVector(config).eval()
+    weights = dense.state_dict()
+    for slot in ("weight", "bias"):
+        weights[f"feature_extractor.{slot}"] = weights.pop(f"embedding_projection.{slot}")
+    dense.save(tmp_path, state_dict=weights)
+    Wav2Vec2FeatureExtractor(return_attention_mask=True, do_normalize=False).save(tmp_path)
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
+    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    assert type(model) is WavLMXVectorQModel
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    path = tmp_path / "packed"
+    model.save(path)
+    restored = GPTQModel.load(path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    assert type(restored) is WavLMXVectorQModel
+    assert sum(hasattr(module, "qweight") for module in restored.model.modules()) == 12
+    for key, value in dense.state_dict().items():
+        if not key.startswith("wavlm."):
+            actual = restored.model.state_dict()[key]
+            torch.testing.assert_close(actual, value.to(actual), rtol=0, atol=0)
+    batch = restored.processor(waveforms(), sampling_rate=16000)
+    torch.testing.assert_close(batch.input_values[0], waveforms()[0])
+    output = restored(**batch.to(dtype=torch.bfloat16))
+    assert output.embeddings.shape == (2, 8)
+    assert torch.isfinite(output.embeddings).all()

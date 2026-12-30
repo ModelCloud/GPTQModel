@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""WavLM CTC with content-conditioned relative bias."""
+"""WavLM acoustic models with content-conditioned relative bias."""
 
 import torch
 from torch import nn
@@ -17,6 +17,7 @@ from ..wav2vec2.modeling import (
     Wav2Vec2Model,
     Wav2Vec2PositionEmbedding,
 )
+from ..wav2vec2.xvector import XVectorModel
 from .configuration import WavLMConfig
 
 
@@ -125,6 +126,14 @@ class WavLMModel(Wav2Vec2Model):
 
 
 class WavLMForCTC(Wav2Vec2ForCTC):
+    config_class = WavLMConfig
+    base_model_prefix = "wavlm"
+    acoustic_model_class = WavLMModel
+    _supports_sdpa = False
+    _no_split_modules = ["WavLMEncoderLayer"]
+
+
+class WavLMForXVector(XVectorModel):
     config_class = WavLMConfig
     base_model_prefix = "wavlm"
     acoustic_model_class = WavLMModel
