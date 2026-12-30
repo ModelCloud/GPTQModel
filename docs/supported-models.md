@@ -163,7 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
-| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2 and HuBERT CTC, [Wav2Vec2 keyword spotting](#wav2vec2-keyword-spotting) | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -3852,6 +3852,20 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Wav2Vec2 keyword spotting
+
+Load the [SUPERB keyword classifier](https://huggingface.co/superb/wav2vec2-base-superb-ks/tree/372e0486cd83e6f0c05c20a27262e9ca09450d24)
+with `model = GPTQModel.load("superb/wav2vec2-base-superb-ks", convert_bin=True)`.
+DataShoal converts the released PyTorch ZIP weights to safetensors once.
+Pass 16 kHz mono samples to `inputs = model.processor(waveform, sampling_rate=16000)`.
+Read the predicted label with `model.model.config.id2label[model(**inputs).logits.argmax(-1).item()]`
+for a single clip. The classifier pools valid frames into 12 command, silence
+and unknown scores. It uses no transcript tokenizer.
+
+For calibration, supply one processor result per clip. GPTQ and plain AWQ
+pack six projections in each of the 12 encoder blocks. The convolutional
+frontend, layer weights, projector and classifier stay dense.
 
 ### Audio Spectrogram Transformer
 

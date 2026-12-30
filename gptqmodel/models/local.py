@@ -281,6 +281,11 @@ def local_model_loader_for_config(payload):
 
         return videomae_definition(payload.get("architectures")).loader
 
+    if payload.get("model_type") == "wav2vec2":
+        from .definitions.wav2vec2 import wav2vec2_definition
+
+        return wav2vec2_definition(payload.get("architectures")).loader
+
     if payload.get("model_type") == "segformer":
         from .definitions.segformer import segformer_definition
 
