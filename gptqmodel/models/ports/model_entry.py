@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalize generic package configs at the native model constructor boundary."""
+"""Normalize external and generic package configs at the native model constructor boundary."""
 
 from functools import wraps
 
 from .configuration import ModelingConfig
-from .runtime import ConfigBase, ModelBase
+from .runtime import ModelBase
 
 
 class TypedModelBase(ModelBase):
@@ -14,15 +14,19 @@ class TypedModelBase(ModelBase):
 
     @classmethod
     def _normalize_constructor_config(cls, config):
-        if isinstance(config, ConfigBase) and not isinstance(config, ModelingConfig):
-            family = cls.config_class
-            if family is not None and issubclass(family, ModelingConfig):
-                return family.from_dict(
-                    config.to_dict(),
-                    attn_implementation=config._attn_implementation,
-                    experts_implementation=config._experts_implementation,
-                )
-        return config
+        if isinstance(config, ModelingConfig):
+            return config
+        family = cls.config_class
+        if family is None or not issubclass(family, ModelingConfig):
+            return config
+        to_dict = getattr(config, "to_dict", None)
+        if not callable(to_dict):
+            return config
+        return family.from_dict(
+            to_dict(),
+            attn_implementation=getattr(config, "_attn_implementation", None),
+            experts_implementation=getattr(config, "_experts_implementation", None),
+        )
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
