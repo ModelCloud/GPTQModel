@@ -1251,9 +1251,14 @@ def _row_copy_shapes(shapes, columns):
     return [shape[0] for shape in shapes if len(shape) == 2 and shape[-1] == columns]
 
 
-def test_drq_capture_copies_only_selected_rows_to_cpu():
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="No accelerator"))],
+)
+def test_drq_capture_copies_only_selected_rows_to_cpu(device):
     columns = 256
-    rows = torch.arange(4096 * columns, dtype=torch.float32).reshape(4096, columns).to(torch.float16)
+    values = torch.arange(-2048, 2048, dtype=torch.float16)
+    rows = values[:, None].expand(-1, columns).contiguous().to(device)
     capture = DRQCapture(columns, capacity=32, seed=42)
     recorder = _CpuCopyRecorder()
     with recorder:
@@ -1263,8 +1268,10 @@ def test_drq_capture_copies_only_selected_rows_to_cpu():
     assert final.shape == (32, columns)
     assert final.dtype == torch.float32
     copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
-    assert copied_rows, "expected the retained rows to be copied to CPU"
-    assert max(copied_rows) <= 32
+    assert sum(copied_rows) == 32
+    keep = torch.argsort(drq._row_priority(torch.arange(len(values)), capture.seed), stable=True)[:32]
+    expected = values[keep].float()[:, None].expand(-1, columns)
+    torch.testing.assert_close(final, expected, rtol=0, atol=0)
 
 
 def test_drq_capture_copies_only_new_survivors_when_reservoir_is_full():
@@ -1343,23 +1350,6 @@ def test_drq_capture_promotes_mixed_batches(monkeypatch, device, first_dtype, pr
     capture.add(first)
     capture.add(second)
     torch.testing.assert_close(capture.finalize(), expected, rtol=0, atol=0)
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
-def test_drq_capture_gpu_copies_only_selected_rows_to_cpu():
-    columns = 256
-    rows = torch.arange(4096 * columns, dtype=torch.float32, device="cuda").reshape(4096, columns).to(torch.float16)
-    capture = DRQCapture(columns, capacity=32, seed=42)
-    recorder = _CpuCopyRecorder()
-    with recorder:
-        capture.add(rows)
-    final = capture.finalize()
-    assert final is not None
-    assert final.shape == (32, columns)
-    assert final.device.type == "cpu"
-    copied_rows = _row_copy_shapes(recorder.copied_shapes, columns)
-    assert copied_rows
-    assert max(copied_rows) <= 32
 
 
 # ---------------------------------------------------------------------------
