@@ -218,6 +218,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
+| [SAM ViT-B](#sam-vit-b) | `sam` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large), [DPT Large ADE20K](#dpt-large-ade20k) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -1687,6 +1688,24 @@ For GPTQ or plain AWQ, provide calibration rows with one prepared crop
 `[1, 3, 256, 192]` per row. The 72 encoder projections are eligible for packing.
 The padded patch convolution and the simple heatmap decoder remain dense.
 The port covers single-expert inference without flip augmentation.
+
+### SAM ViT-B
+
+[Segment Anything](https://huggingface.co/facebook/sam-vit-base) accepts
+`pixel_values` from the image processor. Resize prompt coordinates to the
+1024-pixel longest edge and use the top-left origin of the padded image.
+Pass `input_points` shaped [batch, prompts, clicks, 2] with matching
+`input_labels` (1 for foreground, 0 for background), or `input_boxes`
+shaped [batch, prompts, 4] with x and y corner pairs. Use
+`model.model.get_image_embeddings(pixel_values)` once and pass
+`image_embeddings` instead of pixels for repeated prompts.
+
+The decoder returns three 256 × 256 mask logits and IoU scores per prompt,
+or one when `multimask_output=False`. Upsample to the padded size, crop
+padding and resize to the source image before thresholding at zero.
+For calibration, supply image batches. GPTQ and plain AWQ pack the fused
+QKV, output and two MLP projections in each of 12 vision blocks.
+The neck, prompt encoder and two-way mask decoder stay dense.
 
 ### ViTMatte Small
 

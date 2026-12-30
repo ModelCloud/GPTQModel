@@ -817,6 +817,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.swiftformer.configuration.SwiftFormerConfig": ["swiftformer"],
     "gptqmodel.models.ports.convnext.configuration.ConvNextV2Config": ["convnextv2"],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": ["hiera"],
+    "gptqmodel.models.ports.sam.configuration.SamConfig": ["sam"],
     "gptqmodel.models.ports.vitmatte.configuration.VitMatteConfig": ["vitmatte"],
     "gptqmodel.models.ports.vitpose.configuration.VitPoseConfig": ["vitpose"],
     "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": ["mobilevit"],

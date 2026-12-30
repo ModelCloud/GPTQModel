@@ -4119,6 +4119,7 @@ class MODALITY(str, Enum):
     VIDEO_CLASSIFICATION = "video_classification"
     IMAGE_CLASSIFICATION = "image_classification"
     MASKED_IMAGE_MODELING = "masked_image_modeling"
+    INSTANCE_SEGMENTATION = "instance_segmentation"
     SEMANTIC_SEGMENTATION = "semantic_segmentation"
     KEYPOINT_MATCHING = "keypoint_matching"
     IMAGE_TO_DEPTH = "image_to_depth"

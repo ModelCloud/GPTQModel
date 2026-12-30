@@ -516,6 +516,7 @@ layout alone does not authorize it.
 | `rt_detr` | `RTDetrQModel` | RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
+| `sam` | `SamQModel` | Sam uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
