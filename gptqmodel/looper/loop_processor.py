@@ -1079,6 +1079,9 @@ class LoopProcessor:
         if not torch.is_tensor(keep_mask) or keep_mask.ndim != 2:
             return inp
         inp = align_single_head_capture(inp, keep_mask)
+        all_kept = getattr(tls, "all_kept", None)
+        if all_kept:
+            return inp
         # A flattened `[B*S, H]` full grid still carries the batch geometry, so
         # filter it with the calibration mask exactly like `[B, S, H]`. It used
         # to keep its padding rows: only sinks were removed, which made the

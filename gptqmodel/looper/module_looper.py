@@ -1639,6 +1639,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 return
 
             keep = self._get_processor_mask(processor)
+            mask_tls = getattr(processor, "_mask_tls", None)
+            all_kept = getattr(mask_tls, "all_kept", None) if mask_tls is not None else None
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
             timer = self.gptq_model.quant_region_timer
@@ -1652,7 +1654,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     # GPTQ needs the original [B, S, H] activations so it can
                     # apply each sample's keep-mask without losing batch boundaries.
                     if not preserve_batch_keep_mask and keep is not None and x.dim() >= 3:
-                        xk = apply_keep_mask_bt(x, keep)
+                        xk = apply_keep_mask_bt(x, keep, all_kept=all_kept)
                         if isinstance(inputs, tuple):
                             new_inputs = (xk,) + tuple(inputs[1:])
                         else:
@@ -1672,7 +1674,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                         and keep is not None
                         and y0.dim() >= 3
                     ):
-                        yk = apply_keep_mask_bt(y0, keep)
+                        yk = apply_keep_mask_bt(y0, keep, all_kept=all_kept)
                         if isinstance(output, tuple):
                             new_output = (yk,) + tuple(output[1:])
                         else:
@@ -1683,7 +1685,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                     and keep is not None
                     and output.dim() >= 3
                 ):
-                    new_output = apply_keep_mask_bt(output, keep)
+                    new_output = apply_keep_mask_bt(output, keep, all_kept=all_kept)
             except Exception:
                 new_output = output
             try:
@@ -1712,6 +1714,8 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
 
             # Get mask using TLS (thread-safe)
             keep = self._get_processor_mask(processor)
+            mask_tls = getattr(processor, "_mask_tls", None)
+            all_kept = getattr(mask_tls, "all_kept", None) if mask_tls is not None else None
             preserve_batch_keep_mask = getattr(processor, "preserve_batch_keep_mask", False)
 
             timer = self.gptq_model.quant_region_timer
@@ -1723,7 +1727,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
                 if isinstance(inputs, (tuple, list)) and len(inputs) > 0 and torch.is_tensor(inputs[0]):
                     x = inputs[0]
                     if not preserve_batch_keep_mask and keep is not None and x.dim() >= 3:
-                        xk = apply_keep_mask_bt(x, keep)
+                        xk = apply_keep_mask_bt(x, keep, all_kept=all_kept)
                         if isinstance(inputs, tuple):
                             new_inputs = (xk,) + tuple(inputs[1:])
                         else:
