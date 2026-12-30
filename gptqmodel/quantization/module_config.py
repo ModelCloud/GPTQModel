@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 
+from .aaac_codec import scale_type_for_group_size
 from .config import (
     FORMAT,
     FORMAT_FIELD_CODE,
@@ -260,6 +261,13 @@ def resolve_module_constructor_config(
         elif format == FORMAT.RPTQ:
             if "activation_bits" in overrides:
                 options["activation_bits"] = overrides["activation_bits"]
+        elif format == FORMAT.AAAC:
+            if "selection_group_size" in overrides:
+                options["selection_group_size"] = overrides["selection_group_size"]
+            if "group_size" in overrides:
+                options["scale_type"] = scale_type_for_group_size(tmp_group_size)
+            if "scale_type" in overrides:
+                options["scale_type"] = overrides["scale_type"]
 
     return ModuleConstructorConfig(
         bits=tmp_bits,
@@ -372,6 +380,12 @@ def module_constructor_config(
             "index_bits": module.index_bits,
             "group_columns": module.group_columns,
             "group_rows": module.group_rows,
+        }
+    elif quant_type == "aaac":
+        options = {
+            "selection_group_size": module.selection_group_size,
+            "scale_type": module.scale_type,
+            "layout_version": module.layout_version,
         }
     if quant_type == "qqq":
         kind = "qqq"

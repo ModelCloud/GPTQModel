@@ -109,6 +109,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.clipseg.configuration.CLIPSegConfig": [
+        "clipseg"
+    ],
     "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
         "clover_moe"
     ],
@@ -829,6 +832,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Next_Config": [
         "ovis2_6_next"
     ],
+    "gptqmodel.models.ports.owlv2.configuration.Owlv2Config": [
+        "owlv2"
+    ],
+    "gptqmodel.models.ports.owlvit.configuration.OwlViTConfig": [
+        "owlvit"
+    ],
     "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
         "paddleocr_vl"
     ],
@@ -1039,6 +1048,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": [
         "swin"
+    ],
+    "gptqmodel.models.ports.swin2sr.configuration.Swin2SRConfig": [
+        "swin2sr"
     ],
     "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": [
         "swinv2"

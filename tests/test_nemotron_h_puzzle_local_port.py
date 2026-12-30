@@ -324,6 +324,44 @@ def test_left_padding_causality_replay_and_cache_reset():
             hidden = replay
 
 
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_captured_puzzle_replay_matches_native_layers_with_padding(implementation):
+    model = varied_model(tiny_config(attn_implementation=implementation))
+    wrapped = NemotronHPuzzleQModel(model=model, quantized=False, quantize_config=None)
+    padding = torch.tensor([[0, 0, 1, 1, 1, 1, 1], [0, 1, 1, 1, 1, 1, 1]])
+    layers = model.model.layers
+    device = TOKENS.device
+    native = []
+
+    def record(layer, args, kwargs, output):
+        native.append((args, kwargs, output))
+
+    hooks = [layer.register_forward_hook(record, with_kwargs=True) for layer in layers]
+    try:
+        model(TOKENS, attention_mask=padding, use_cache=False)
+    finally:
+        for hook in hooks:
+            hook.remove()
+
+    args, kwargs, _ = native[0]
+    wrapped.begin_input_capture_example({"attention_mask": padding}, device)
+    try:
+        captured = wrapped.capture_layer_type_replay_kwargs(args, kwargs, device, kwargs.copy())
+    finally:
+        wrapped.end_input_capture_example()
+
+    hidden = args[0]
+    for layer, (_, native_kwargs, expected) in zip(layers, native, strict=True):
+        replay = wrapped.prepare_layer_replay_kwargs(layer, [hidden], captured.copy(), device)
+        if layer.block_type == "moe":
+            assert replay["attention_mask"] is None
+        else:
+            torch.testing.assert_close(replay["attention_mask"], native_kwargs["attention_mask"])
+        hidden = layer(hidden, **replay)
+        torch.testing.assert_close(hidden, expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("kv_heads", [1, 2, 4])
 def test_greedy_generation_matches_independent_full_decoder_oracle(kv_heads):
     model = varied_model(tiny_config(num_key_value_heads=kv_heads, n_group=2, topk_group=1))

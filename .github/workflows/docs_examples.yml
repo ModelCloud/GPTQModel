@@ -1,0 +1,65 @@
+name: Docs Examples
+
+# Pull-request gate for `tests/test_docs_contract_refs.py`. The nightly unit
+# matrix runs every docs example; this job runs the static checks (every block
+# compiles, imports resolve, contract refs and skip-lists are current) and the
+# examples on the pages this PR adds or edits, so a new page cannot land with
+# a broken example. Running all of them would not fit the guard's execution
+# budget on a 4-core hosted runner.
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - "tests/test_docs_contract_refs.py"
+      - ".github/workflows/docs_examples.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-examples-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  docs-examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      # The PR merge commit; its first parent is the base branch.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      # Core runtime only: a copied example must run without the test-only
+      # Transformers manifest (tests/test_ci_release_runtime.py keeps
+      # requirements/test.txt in the unit-test workflow).
+      - name: Install CPU runtime
+        run: |
+          python -m pip install uv
+          uv pip install --system --torch-backend cpu -r requirements.txt pytest
+
+      - name: Static docs checks
+        run: python -m pytest -o addopts= -o log_cli=false -q -p no:cacheprovider -m "not docs_blocks" tests/test_docs_contract_refs.py
+
+      - name: Examples on changed pages
+        run: |
+          git diff --name-only --diff-filter=AMR HEAD^1 HEAD -- 'docs/*.md' > pages.txt
+          # Collected ids are relative to the pytest rootdir (tests/); pass them from the repo root.
+          python -m pytest -o addopts= -o log_cli=false -q -p no:cacheprovider --collect-only -m docs_blocks \
+            tests/test_docs_contract_refs.py \
+            | sed -n 's#^\(tests/\)\{0,1\}test_docs_contract_refs\.py::#tests/test_docs_contract_refs.py::#p' > examples.txt
+          test -s examples.txt
+          : > selected.txt
+          while read -r page; do
+            grep -F "::test_doc_python_example_runs[${page}::" examples.txt >> selected.txt || true
+          done < pages.txt
+          echo "changed pages: $(wc -l < pages.txt); examples to run: $(wc -l < selected.txt)"
+          if [ -s selected.txt ]; then
+            xargs -a selected.txt -d '\n' python -m pytest -o addopts= -o log_cli=false -q -p no:cacheprovider
+          fi

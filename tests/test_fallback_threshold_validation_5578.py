@@ -25,7 +25,9 @@ CONFIG_CLASSES = [
     config_module.ParoConfig,
     config_module.QQQConfig,
     config_module.ReCastConfig,
+    config_module.AffineQuantConfig,
     config_module.RPTQConfig,
+    config_module.AAACConfig,
 ]
 
 BAD_THRESHOLDS = [

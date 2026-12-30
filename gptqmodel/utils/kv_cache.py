@@ -40,6 +40,7 @@ into a total that looks authoritative.
 from collections.abc import Mapping as _MappingABC
 from collections.abc import Sequence as _SequenceABC
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any, Optional, Sequence, Tuple
 
 import torch
@@ -699,6 +700,15 @@ def _mla_dims(source: Any, layer_cfg: Any) -> Optional[int]:
         return None
 
 
+def _attn_dimension(value: Any, *, default: Optional[int] = None) -> Optional[int]:
+    """Read an integer shape, with None and integer zero as unset values."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        return None
+    return int(value) or default
+
+
 def _gqa_dims(
         source: Any,
         layer_cfg: Any,
@@ -717,15 +727,19 @@ def _gqa_dims(
         # view. Guessing ``hidden_size // heads`` here is what made Gemma 4
         # report 210 KiB/token, so report unknown instead.
         return None
-    kv_heads = kv_heads or heads
-    if not head_dim and heads and hidden:
+    heads = _attn_dimension(heads)
+    if heads is None:
+        return None
+    kv_heads = _attn_dimension(kv_heads, default=heads)
+    head_dim = _attn_dimension(head_dim, default=0)
+    if kv_heads is None or head_dim is None:
+        return None
+    if head_dim == 0:
+        hidden = _attn_dimension(hidden)
+        if hidden is None:
+            return None
         head_dim = hidden // heads
-    if not (heads and kv_heads and head_dim):
-        return None
-    try:
-        return 2 * int(kv_heads) * int(head_dim)
-    except (TypeError, ValueError):
-        return None
+    return 2 * kv_heads * head_dim if head_dim else None
 
 
 _HYBRID_TYPES = frozenset({"hybrid"})

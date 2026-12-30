@@ -112,7 +112,9 @@ if torch.cuda.is_available() and torch.version.hip is None:
     if torch.cuda.get_device_capability() >= (8, 9):
         from gptqmodel.quantization.awq.quantize.clip_cuda import try_clip_cuda
         from gptqmodel.utils.macaq_triton import dequantize_mxfp4, quantize_mxfp4
-        from gptqmodel.utils.nvfp4_triton import nvfp4_w4a16_linear
+        from gptqmodel.utils.nvfp4_triton import mxfp8_w8a16_linear, nvfp4_w4a16_linear
+        from gptqmodel.quantization.awq.modules.dequant import awq_dequantize
+        from gptqmodel.quantization.paro.modules.dequant import paro_dequantize
 
         row = x.new_ones((1, 128), dtype=torch.float16)
         clipped = row.clone()
@@ -124,6 +126,13 @@ if torch.cuda.is_available() and torch.version.hip is None:
         weights = row.new_full((16, 64), 0x22, dtype=torch.uint8)
         factors = weights.new_full((16, 8), 56)
         torch.testing.assert_close(nvfp4_w4a16_linear(row, weights, factors), row.new_full((1, 16), 128))
+        mx_codes = weights.new_full((16, 128), 56)
+        mx_scales = weights.new_full((16, 4), 127)
+        torch.testing.assert_close(mxfp8_w8a16_linear(row, mx_codes, mx_scales), row.new_full((1, 16), 128))
+        words = weights.new_full((128, 4), 0x11111111, dtype=torch.int32)
+        for decode in (awq_dequantize, paro_dequantize):
+            dense = decode(words, row.new_ones((1, 32)), words.new_zeros((1, 4)))
+            torch.testing.assert_close(dense, row.new_ones((128, 32)))
         q, scales = fp8_pack(x.half())
         torch.testing.assert_close(q.float() * scales[:, None], x)
         words = torch.full((1, 16), 0x11111111, device=x.device, dtype=torch.int32)

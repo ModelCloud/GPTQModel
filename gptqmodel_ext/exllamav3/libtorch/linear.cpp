@@ -198,16 +198,7 @@ int64_t bc_linear_exl3_run_guarded
                     "EXL3 GEMM requires 16-byte aligned buffers");
     }
 
-    // The rotated input is written for the duration of this call only, like the
-    // unguarded path (#4619). The accumulation buffer stays FP32 so the split-K
-    // partial sums keep their precision (#5331); `y` receives the epilogue's
-    // single rounded result.
-    at::Tensor xh = at::empty_like(x);
-    at::Tensor accum = at::empty_like(y, y.options().dtype(at::kFloat));
-
     Exl3Guard guard;
-    guard.row_amax = at::empty({rows}, x.options().dtype(at::kDouble));
-    guard.out = y;
     guard.mode = int(guard_mode);
     guard.bound = bound;
     if (bias)
@@ -226,6 +217,55 @@ int64_t bc_linear_exl3_run_guarded
             default: return -1;
         }
     }
+
+    const int64_t size_k = x.size(-1);
+    const int64_t size_n = y.size(-1);
+
+    // The rotated input and the FP32 accumulation buffer are written for the
+    // duration of this call only, like the unguarded path (#4619).  The
+    // accumulation buffer stays FP32 so the split-K partial sums keep their
+    // precision (#5331); `y` receives the epilogue's single rounded result.
+    // Tile the rows on CUDA exactly as the unguarded path does, so a Q4NX
+    // prefill cannot grow both buffers with the whole batch: one rotated tile
+    // and one FP32 accumulation tile stay live, and the per-row guard bound is
+    // computed per tile.  Each row is independent, so the kernel result does
+    // not depend on the row tile.
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
+    int64_t row_chunk = (16LL * 1024 * 1024) / (std::max<int64_t>(1, size_n) * 4);
+    row_chunk = std::min<int64_t>(1024, std::max<int64_t>(64, row_chunk));
+    row_chunk &= ~15LL;
+    if (rows > row_chunk && rows >= 128)
+    {
+        const int64_t chunks = (rows + row_chunk - 1) / row_chunk;
+        const int64_t per_chunk = (rows + chunks - 1) / chunks;
+        const at::Tensor x2d = x.view({rows, size_k});
+        at::Tensor y2d = y.view({rows, size_n});
+        at::Tensor xh = at::empty({per_chunk, size_k}, x.options());
+        at::Tensor accum = at::empty({per_chunk, size_n}, y.options().dtype(at::kFloat));
+        at::Tensor row_amax = at::empty({per_chunk}, x.options().dtype(at::kDouble));
+        int64_t dispatch = 0;
+        for (int64_t start = 0; start < rows; start += per_chunk)
+        {
+            const int64_t count = std::min(per_chunk, rows - start);
+            const at::Tensor xc = x2d.narrow(0, start, count);
+            at::Tensor yc = y2d.narrow(0, start, count);
+            const at::Tensor xhc = xh.narrow(0, 0, count);
+            at::Tensor ac = accum.narrow(0, 0, count);
+            Exl3Guard tile_guard = guard;
+            tile_guard.row_amax = row_amax.narrow(0, 0, count);
+            tile_guard.out = yc;
+            dispatch = exl3_gemm(xc, trellis, ac, suh, xhc, svh, mcg, mul1,
+                                 /*fp16_gemv=*/false, /*int8_gemv=*/0, fused_gemm, q4nx,
+                                 /*r4nx=*/false, &tile_guard);
+        }
+        return dispatch;
+    }
+#endif
+
+    guard.row_amax = at::empty({rows}, x.options().dtype(at::kDouble));
+    guard.out = y;
+    at::Tensor xh = at::empty_like(x);
+    at::Tensor accum = at::empty_like(y, y.options().dtype(at::kFloat));
 
     return exl3_gemm(x, trellis, accum, suh, xh, svh, mcg, mul1,
                      /*fp16_gemv=*/false, /*int8_gemv=*/0, fused_gemm, q4nx,

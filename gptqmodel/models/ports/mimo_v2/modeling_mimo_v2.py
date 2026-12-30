@@ -568,7 +568,6 @@ class MiMoVisionAttn(nn.Module):
         window_size: int = -1,
     ):
         super().__init__()
-        self.dim = dim
         self.attn_heads = attn_heads
         self.kv_heads = kv_heads if kv_heads is not None else attn_heads
         self.head_dim = head_dim if head_dim is not None else dim // attn_heads

@@ -327,8 +327,16 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.ReCastConfig(device=d), "cpu", False, False, BACKEND.RECAST_TORCH),
     (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(device=d), "cpu", False, False, BACKEND.AFFINEQUANT_TORCH),
+    (lambda d: qconfig.AffineQuantConfig(device=d), "cuda:0", False, False, BACKEND.AFFINEQUANT_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cpu", False, False, BACKEND.GPTVQ_TORCH),
     (lambda d: qconfig.GPTVQConfig(device=d), "cuda:0", False, False, BACKEND.GPTVQ_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "cpu", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "cuda:0", False, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.AAACConfig(device=d), "rocm", True, False, BACKEND.AAAC_TORCH),
+    (lambda d: qconfig.SpQRConfig(device=d), "cpu", False, False, BACKEND.SPQR_TORCH),
+    (lambda d: qconfig.SpQRConfig(device=d), "cuda:0", False, False, BACKEND.SPQR_TORCH),
+    (lambda d: qconfig.SpQRConfig(device=d), "rocm", True, False, BACKEND.SPQR_TORCH),
 ]
 
 
@@ -362,6 +370,7 @@ def test_default_pack_backend_rejects_non_gemm_awq_on_npu(monkeypatch):
         (lambda d: qconfig.AWQConfig(format=FORMAT.GEMV, device=d), "cpu", None, BACKEND.AWQ_TORCH),
         (lambda d: qconfig.ParoConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.PARO_CUDA),
         (lambda d: qconfig.GPTQConfig(device=d), "cpu", BACKEND.GPTQ_TRITON, BACKEND.GPTQ_TRITON),
+        (lambda d: qconfig.SpQRConfig(device=d), "cpu", BACKEND.AUTO, BACKEND.SPQR_TORCH),
     ],
 )
 def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, device, requested, expected):

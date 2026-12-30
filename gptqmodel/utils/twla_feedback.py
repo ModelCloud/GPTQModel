@@ -13,8 +13,11 @@ unit column stride; ``hinv`` is ``[cols, cols]`` in float32 on the same device.
 The op returns no tensor and updates ``work`` in place: valid columns apply the
 sequential feedback update, invalid or nonfinite diagonals are skipped, and
 columns at and beyond ``end`` accumulate the same column-order updates as the
-Torch fallback.  CUDA/ROCm requires ``count <= 1024``; the caller chooses the
-Torch fallback outside the admitted domain.
+Torch fallback.  Columns inside ``[start, end)`` are consumed to compute the
+sequential errors and are intermediate scratch whose final contents callers
+must not rely on.  CPU handles any block width; CUDA/ROCm splits blocks wider
+than 1024 columns into consecutive 1024-column chunks with identical
+per-column arithmetic, so no global scratch is allocated for any width.
 """
 
 from __future__ import annotations

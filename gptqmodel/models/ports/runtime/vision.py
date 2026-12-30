@@ -375,10 +375,10 @@ def deformable_bilinear_sample(memory, spatial_shapes, sampling_locations, weigh
     ):
         feature = flat.reshape(batch * heads, head_width, height, width)
         grid = 2 * xy - 1
-        if feature.device.type == "cpu" and feature.dtype in {torch.float16, torch.bfloat16}:
-            feature, grid = feature.float(), grid.float()
-        else:
-            grid = grid.to(feature.dtype)
+        grid = grid.to(feature.dtype)
+        if feature.device.type == "cpu":
+            feature = feature.contiguous()
+            grid = grid.contiguous()
         sampled.append(F.grid_sample(feature, grid, align_corners=False).to(memory.dtype))
     weighted = torch.cat(sampled, dim=-1) * weights.transpose(1, 2).flatten(0, 1).unsqueeze(1)
     return weighted.sum(-1).reshape(batch, heads * head_width, -1).transpose(1, 2).contiguous()

@@ -13,8 +13,10 @@ from gptqmodel.looper.llvq_processor import LLVQ
 from gptqmodel.nn_modules.qlinear.llvq_torch import LLVQLinear
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
+from gptqmodel.nn_modules.qlinear.spqr import SpQRLinear
 from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
 from gptqmodel.quantization.config import TetraConfig
+from gptqmodel.quantization.spqr import fit_spqr_weight
 from gptqmodel.quantization.tetra import Tetra
 from gptqmodel.utils.backend import BACKEND
 
@@ -252,12 +254,56 @@ def test_effective_weight_available_on_fresh_modules():
         NVFP4Linear(bits=4, in_features=64, out_features=4, bias=False),
         TetraLinear(bits=2, in_features=48, out_features=4, bias=False),
         LLVQLinear(bits=2, in_features=48, out_features=4, bias=False),
+        SpQRLinear(bits=3, in_features=48, out_features=4, bias=False),
     )
     for module in cases:
         weight = module.effective_weight()
         assert weight.shape == (module.out_features, module.in_features)
         assert weight.dtype == torch.float32
         assert torch.isfinite(weight).all()
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_spqr_effective_weight_matches_packed_decode(device):
+    torch.manual_seed(7)
+    linear = nn.Linear(32, 5, bias=True)
+    with torch.no_grad():
+        linear.weight[0, 3] = 5.0
+    weight = linear.weight.detach().float()
+    result = fit_spqr_weight(
+        weight,
+        hessian=None,
+        outlier_relative_threshold=0.2,
+        simplified_outliers=True,
+    )
+    module = SpQRLinear(
+        bits=result.bits,
+        in_features=result.in_features,
+        out_features=result.out_features,
+        bias=True,
+        row_group_size=result.row_group_size,
+        layout_version=result.layout_version,
+        dtype=torch.float32,
+    ).to(device)
+    module.pack(linear=linear, spqr_result=result)
+
+    effective = _assert_no_new_persistent_weight(module, lambda: module.effective_weight())
+    assert effective.shape == (result.out_features, result.in_features)
+    assert effective.dtype == torch.float32
+    assert effective.device == module.spqr_qweight.device
+    torch.testing.assert_close(
+        effective, result.quantized_weight.to(device), rtol=1e-6, atol=1e-6
+    )
+
+    effective64 = module.effective_weight(dtype=torch.float64)
+    assert effective64.dtype == torch.float64
+    torch.testing.assert_close(
+        effective64, effective.to(torch.float64), rtol=0, atol=1e-6
+    )
+
+    x = torch.randn(4, linear.in_features, generator=torch.Generator()).to(device)
+    reference = x.float() @ effective.float().T + module.bias.float()
+    torch.testing.assert_close(module(x), reference, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("device", _devices())

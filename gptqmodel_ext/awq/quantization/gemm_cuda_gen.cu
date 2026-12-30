@@ -21,6 +21,7 @@
 #include <cublas_v2.h>
 #include <cstdlib>
 #include <type_traits>
+#include <optional>
 
 
 // Pack two half values.
@@ -60,6 +61,24 @@ template <>
 __device__ __forceinline__ void store_accum_value<nv_bfloat16>(nv_bfloat16* ptr, float value)
 {
   *ptr = __float2bfloat16(value);
+}
+
+// Optional bias fused into the FP32 split-K reduction before the single
+// output rounding. A non-null pointer is either FP16 or FP32 as selected by
+// bias_is_float.
+// Contract: docs/awq-native-gemv-bias-epilogue.md
+__device__ __forceinline__ float load_splitk_bias(
+    const void* bias, int64_t col, bool bias_is_float)
+{
+  if (bias == nullptr)
+  {
+    return 0.0f;
+  }
+  if (bias_is_float)
+  {
+    return reinterpret_cast<const float*>(bias)[col];
+  }
+  return __half2float(reinterpret_cast<const half*>(bias)[col]);
 }
 
 template <typename scalar_t>
@@ -203,8 +222,11 @@ template <typename output_t>
 __global__ void cutlass_reduce_splitk_fp32_to_output_kernel(
     const float* __restrict__ partials,
     output_t* __restrict__ out,
+    const void* __restrict__ bias,
+    bool bias_is_float,
     int split_k_iters,
-    int64_t total_elements)
+    int64_t total_elements,
+    int64_t out_cols)
 {
   int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   int64_t stride = static_cast<int64_t>(blockDim.x) * gridDim.x;
@@ -217,6 +239,10 @@ __global__ void cutlass_reduce_splitk_fp32_to_output_kernel(
     {
       acc += partials[split_idx * total_elements + idx];
     }
+    if (bias != nullptr)
+    {
+      acc += load_splitk_bias(bias, idx % out_cols, bias_is_float);
+    }
     store_accum_value(out + idx, acc);
   }
 }
@@ -225,41 +251,47 @@ template <typename output_t>
 void launch_reduce_splitk_fp32_to_output(
     const float* partials,
     output_t* out,
+    const void* bias,
+    bool bias_is_float,
     int split_k_iters,
-    int64_t total_elements)
+    int64_t total_elements,
+    int64_t out_cols)
 {
   const int threads = 256;
   const int64_t wanted_blocks = (total_elements + threads - 1) / threads;
   const int blocks = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(wanted_blocks, 4096)));
   const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   cutlass_reduce_splitk_fp32_to_output_kernel<output_t><<<blocks, threads, 0, stream>>>(
-      partials, out, split_k_iters, total_elements);
+      partials, out, bias, bias_is_float, split_k_iters, total_elements, out_cols);
 }
 
 void reduce_splitk_fp32_into(
     const torch::Tensor& partials,
     torch::Tensor& out,
-    int split_k_iters)
+    int split_k_iters,
+    const void* bias = nullptr,
+    bool bias_is_float = false)
 {
   TORCH_CHECK(out.is_contiguous(), "AWQ split-K reduction output must be contiguous");
   const int64_t total_elements = out.numel();
+  const int64_t out_cols = out.size(-1);
   const float* partials_ptr = partials.data_ptr<float>();
   switch (out.scalar_type())
   {
   case at::kHalf:
     launch_reduce_splitk_fp32_to_output(
         partials_ptr, reinterpret_cast<half*>(out.data_ptr<at::Half>()),
-        split_k_iters, total_elements);
+        bias, bias_is_float, split_k_iters, total_elements, out_cols);
     break;
   case at::kBFloat16:
     launch_reduce_splitk_fp32_to_output(
         partials_ptr, reinterpret_cast<nv_bfloat16*>(out.data_ptr<at::BFloat16>()),
-        split_k_iters, total_elements);
+        bias, bias_is_float, split_k_iters, total_elements, out_cols);
     break;
   case at::kFloat:
     launch_reduce_splitk_fp32_to_output(
         partials_ptr, reinterpret_cast<float*>(out.data_ptr<float>()),
-        split_k_iters, total_elements);
+        bias, bias_is_float, split_k_iters, total_elements, out_cols);
     break;
   default:
     TORCH_CHECK(false, "AWQ split-K reduction does not support output dtype ", out.scalar_type());
@@ -269,31 +301,42 @@ void reduce_splitk_fp32_into(
 void maybe_reduce_splitk_fp32_into(
     const torch::Tensor& partials,
     torch::Tensor& out,
-    bool fused_splitk_reduce)
+    bool fused_splitk_reduce,
+    const void* bias = nullptr,
+    bool bias_is_float = false)
 {
   // The fused reduce is a kernel choice, not an environment switch: the caller
   // passes it from KernelConfig so the same shape always takes the same path.
   if (!fused_splitk_reduce)
   {
+    TORCH_CHECK(bias == nullptr,
+                "AWQ fused bias requires the fused split-K reduction");
     auto reduced = partials.sum(0);
     out.copy_(reduced.scalar_type() == out.scalar_type() ? reduced : reduced.to(out.scalar_type()));
     return;
   }
-  reduce_splitk_fp32_into(partials, out, static_cast<int>(partials.size(0)));
+  reduce_splitk_fp32_into(
+      partials, out, static_cast<int>(partials.size(0)), bias, bias_is_float);
 }
 
 torch::Tensor maybe_reduce_splitk_fp32_to_output(
     torch::Tensor out_feats_tensor,
     at::ScalarType output_dtype,
-    bool fused_splitk_reduce)
+    bool fused_splitk_reduce,
+    const void* bias = nullptr,
+    bool bias_is_float = false)
 {
   if (!fused_splitk_reduce)
   {
+    TORCH_CHECK(bias == nullptr,
+                "AWQ fused bias requires the fused split-K reduction");
     return out_feats_tensor.sum(0).to(output_dtype);
   }
   auto options = torch::TensorOptions().dtype(output_dtype).device(out_feats_tensor.device());
   at::Tensor result = torch::empty({out_feats_tensor.size(1), out_feats_tensor.size(2)}, options);
-  reduce_splitk_fp32_into(out_feats_tensor, result, static_cast<int>(out_feats_tensor.size(0)));
+  reduce_splitk_fp32_into(
+      out_feats_tensor, result, static_cast<int>(out_feats_tensor.size(0)),
+      bias, bias_is_float);
   return result;
 }
 
@@ -1319,7 +1362,8 @@ torch::Tensor gemmv2_forward_cuda(
     torch::Tensor _zeros,
     int group_size,
     int split_k_iters,
-    bool fp32_output)
+    bool fp32_output,
+    const std::optional<torch::Tensor>& _bias)
 {
     // Validate the flattened GEMV ABI before allocating or launching. The
     // caller handles empty batches because this kernel requires M > 0.
@@ -1367,6 +1411,26 @@ torch::Tensor gemmv2_forward_cuda(
     TORCH_CHECK(_scaling_factors.size(0) == num_out_channels &&
                     _scaling_factors.size(1) == packed_groups * 8,
                 "AWQ GEMMV2 scale shape does not match input channels.");
+    const void* bias = nullptr;
+    bool bias_is_float = false;
+    if (_bias.has_value()) {
+      const torch::Tensor& bias_tensor = *_bias;
+      TORCH_CHECK(bias_tensor.is_cuda() &&
+                      bias_tensor.device() == _in_feats.device(),
+                  "AWQ GEMMV2 bias must be on the same CUDA device.");
+      TORCH_CHECK(bias_tensor.dim() == 1 &&
+                      bias_tensor.size(0) == num_out_channels,
+                  "AWQ GEMMV2 bias must be a 1D tensor of length n.");
+      TORCH_CHECK(bias_tensor.is_contiguous(),
+                  "AWQ GEMMV2 bias must be contiguous.");
+      TORCH_CHECK(bias_tensor.scalar_type() == at::kHalf ||
+                      bias_tensor.scalar_type() == at::kFloat,
+                  "AWQ GEMMV2 bias must be float16 or float32.");
+      bias_is_float = bias_tensor.scalar_type() == at::kFloat;
+      bias = bias_is_float
+                 ? static_cast<const void*>(bias_tensor.data_ptr<float>())
+                 : static_cast<const void*>(bias_tensor.data_ptr<at::Half>());
+    }
     // Follow the input tensor's device even when it is not the current device.
     const at::cuda::OptionalCUDAGuard device_guard(device_of(_in_feats));
 
@@ -1410,7 +1474,8 @@ torch::Tensor gemmv2_forward_cuda(
     {
       at::Tensor partials = torch::empty({split_k_iters, num_in_feats, num_out_channels}, options);
       launch_chunk(num_in_feats, in_feats, partials.data_ptr<float>());
-      return maybe_reduce_splitk_fp32_to_output(partials, output_dtype, true);
+      return maybe_reduce_splitk_fp32_to_output(
+          partials, output_dtype, true, bias, bias_is_float);
     }
 
     auto result_options = torch::TensorOptions().dtype(output_dtype).device(_in_feats.device());
@@ -1421,7 +1486,8 @@ torch::Tensor gemmv2_forward_cuda(
       at::Tensor partials = torch::empty({split_k_iters, rows, num_out_channels}, options);
       launch_chunk(rows, in_feats + start * num_in_channels, partials.data_ptr<float>());
       at::Tensor out_slice = result.narrow(0, start, rows);
-      reduce_splitk_fp32_into(partials, out_slice, split_k_iters);
+      reduce_splitk_fp32_into(
+          partials, out_slice, split_k_iters, bias, bias_is_float);
     }
     return result;
 }

@@ -176,11 +176,24 @@ flowchart TD
     D --> E["Round to the activation dtype"]
 ```
 
-CUDA scans outputs on the device. Only groups with nonfinite outputs enter
-the recovery loop. Each dot product uses bounded tiles. The Torch path keeps
-the same finite coefficients and computes the wide correction when needed.
+CUDA SM80+ scans outputs on the device in `cutlass_hadamard_repair` and repairs
+only failed entries in place, allocating no tensor scratch. SM90+ uses
+`cvt.rn.bf16.f64`; SM80/SM89 convert through FP32 with round-to-nearest-even
+because the direct BF16 conversion is SM90-only. The non-native fallback
+(CPU, ROCm, pre-SM80 or tracing) releases the transformed plane before repair
+and streams FP64 recovery rows in `_REPAIR_TILE_ELEMENTS` tiles, skipping
+finite CPU tiles and using one device-side scan on CUDA. The finite
+coefficients and output dtype stay unchanged; see
+[mixed Hadamard repair scratch](kernel-scratch-lifecycle.md#mixed-hadamard-repair-scratch).
 This recovery can cost more when many outputs overflow, and the usual CUDA
 path incurs one additional launch.
+
+The native launcher (`gptqmodel_ext/hadamard/hadamard.cpp`) allocates only the
+output plane. When a width is not vector-aligned it copies only the valid
+columns into the padded output buffer and the kernel zero-fills the tail, so no
+separate padded input staging survives the call. Row-strided views whose rows
+are not vector-aligned take element-wise loads instead of faulting. See
+[native fast Hadamard launcher staging](kernel-scratch-lifecycle.md#native-fast-hadamard-launcher-staging).
 
 ## Placement after packed checkpoint load
 

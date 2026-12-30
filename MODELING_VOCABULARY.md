@@ -392,6 +392,7 @@ forward path use the canonical leaf.
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
 | Routing | `router`, `experts`, `shared_experts` | A routed expert population and a shared population are separate concepts. |
 | Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
+| Swin2SR reconstruction | `first_convolution`, `conv_after_body`, `upscale` | Extract shallow RGB features, project deep features before residual addition, and specify the integer pixel shuffle factor per spatial axis. |
 | Patch coordinate embeddings | `row_embedding`, `column_embedding` | Learn independent additive embeddings for each axis of the patch grid. |
 | State-space block | `mixer`, `conv`, `dt_proj`, `state` | Qualify the state when more than one recurrence exists. |
 | Quantized linear parameters | `weight`, `bias`, `qweight`, `qzeros`, `scales`, `g_idx` | Parameter leaves describe storage, not a second module identity. |
@@ -575,7 +576,8 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
 | `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. Store this ratio as `self.kv_groups` in both native and standalone modules. |
 | `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
-| `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
+| `head_dim` | Channels per query/key head. Use `self.head_dim` even when a published config supplies `attention_head_size` or `dim_head`. |
+| `key_head_dim`, `value_head_dim` | Per-head key and value widths when defined separately. Keep the whole layer’s `hidden_size` distinct from these widths. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |
@@ -752,6 +754,9 @@ buffer, scaling, or phase plumbing.
 | --- | --- |
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
+| `extract_layers`, `reduces`, `reduce_dim` | CLIPSeg selects the outputs of zero-based vision blocks in reverse list order. Each linear map projects its selected tokens to the common mask decoder width. |
+| `conditional_embeddings`, `film_mul`, `film_add`, `conditional_layer` | CLIPSeg projects one prompt vector per image to a channel-wise scale and offset. These modulate every token entering the specified zero-based decoder block. |
+| `transposed_convolution` | CLIPSeg maps the decoded patch grid back to a single-channel foreground logit image. |
 | `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
 | `reassembly`, `laterals`, `fusion`, `depth_head`, `predicted_depth` | Depth Anything reassembles selected patch tokens into spatial feature maps, projects them to a shared width, and fuses them from coarse to fine before predicting a relative depth map. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
@@ -779,6 +784,7 @@ buffer, scaling, or phase plumbing.
 | `additional_vocab`, `additional_embedding`, `additional_output` | IDEFICS stores text and added token weights separately. The added vocabulary counts the extra embedding and output rows appended after the base vocabulary. |
 | `image_embeds_position_mask` | A per-token keep mask marking the Kosmos-2 prompt slots whose ordinary token embeddings are replaced by image latents. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
+| `objectness_head`, `objectness_logits` | OWLv2 scores each patch independently of text queries. The output axes are image and flattened patch index. |
 | `video_tower` | A separate vision encoder for the video frames, as in Video-LLaVA. The image tower uses the `vision_tower` module path. |
 | `encoder_feature_layers` | Granite Speech Plus's zero-based block indices. Concatenate those block inputs in execution order before the final encoder output along the feature axis. |
 | `head_dim_padding` | Zero channels appended to each Moonshine attention head for the attention operation. Scaling and the output projection use the unpadded width. |

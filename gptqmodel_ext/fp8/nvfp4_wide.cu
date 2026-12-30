@@ -44,6 +44,20 @@ __device__ double wide_dot(
     const float* global, const void* bias, Index row, Index col, Index k,
     Index scale_stride, Index bias_stride) {
     double dot = 0.;
+#if MXFP8
+    for (Index base = 0; base < k; base += 32) {
+        unsigned raw = scales[col * scale_stride + base / 32];
+        if (raw == 255) return __uint_as_float(0x7fc00000);
+        // E8M0 scales include 2^-127. Construct the power of two in FP64.
+        double scale = __longlong_as_double((Index(raw) + 896) << 52);
+        #pragma unroll 4
+        for (int i = 0; i < 32; ++i) {
+            double w = e4m3(weight[col * k + base + i]) * scale;
+            dot += double(expand(x[row * k + base + i])) * w;
+        }
+    }
+    double y = dot;
+#else
     for (Index base = 0; base < k; base += 16) {
         unsigned raw = scales[col * scale_stride + base / 16];
         float scale = e4m3(CLAMP && !raw ? 1u : raw);
@@ -55,6 +69,7 @@ __device__ double wide_dot(
         }
     }
     double y = __dmul_rn(dot, double(*global));
+#endif
 #if BIAS == 1
     y += ((const float*)bias)[col * bias_stride];
 #elif BIAS == 2
@@ -63,18 +78,7 @@ __device__ double wide_dot(
     return y;
 }
 
-extern "C" __global__ void cutlass_nvfp4_wide(
-    const Input* x, const unsigned char* weight, const unsigned char* scales,
-    const float* global, const void* bias, Output* out,
-    Index n, Index k, Index scale_stride, Index bias_stride) {
-    Index row = blockIdx.x;
-    Index col = (Index(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x;
-    if (col >= n) return;
-    Index index = row * n + col;
-#if REPAIR
-    if (isfinite(out[index])) return;
-#endif
-    double y = wide_dot(x, weight, scales, global, bias, row, col, k, scale_stride, bias_stride);
+__device__ void store_wide(Output* out, Index index, double y) {
 #if REPAIR || INPUT == 0
     out[index] = float(y);
 #elif INPUT == 1
@@ -87,7 +91,39 @@ extern "C" __global__ void cutlass_nvfp4_wide(
 #endif
 }
 
-#if GEMM
+#if !GEMM
+extern "C" __global__ void cutlass_nvfp4_wide(
+    const Input* x, const unsigned char* weight, const unsigned char* scales,
+    const float* global, const void* bias, Output* out,
+    Index n, Index k, Index scale_stride, Index bias_stride) {
+    Index row = blockIdx.x;
+    Index col = (Index(blockIdx.z) * gridDim.y + blockIdx.y) * blockDim.x + threadIdx.x;
+    if (col >= n) return;
+    Index index = row * n + col;
+#if REPAIR
+    if (isfinite(out[index])) return;
+#endif
+    double y = wide_dot(x, weight, scales, global, bias, row, col, k, scale_stride, bias_stride);
+    store_wide(out, index, y);
+}
+
+#else
+#if MXFP8
+__device__ unsigned decode_mx_pair(unsigned short pair, float scale) {
+    unsigned w;
+    float lo, hi;
+    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(w) : "h"(pair));
+    asm("cvt.f32.f16 %0, %1;" : "=f"(lo) : "h"((unsigned short)w));
+    asm("cvt.f32.f16 %0, %1;" : "=f"(hi) : "h"((unsigned short)(w >> 16)));
+#if INPUT == 1
+    asm("cvt.rn.f16x2.f32 %0, %1, %2;" : "=r"(w) : "f"(hi * scale), "f"(lo * scale));
+#else
+    asm("cvt.rn.bf16x2.f32 %0, %1, %2;" : "=r"(w) : "f"(hi * scale), "f"(lo * scale));
+#endif
+    return w;
+}
+
+#else
 // The E2M1 magnitudes are exact high bytes of halfs. PRMT looks up both
 // nibbles, then inserts a zero low byte for each half.
 __device__ unsigned decode_pair(unsigned pair, unsigned scale) {
@@ -105,7 +141,13 @@ __device__ unsigned decode_pair(unsigned pair, unsigned scale) {
     return w;
 }
 
+#endif
+
+#if MXFP8
+extern "C" __global__ void cutlass_mxfp8_mma(
+#else
 extern "C" __global__ void cutlass_nvfp4_mma(
+#endif
     const Input* x, const unsigned char* weight, const unsigned char* scales,
     const float* global, const float* bias, Output* out,
     Index n, Index k, Index scale_stride, Index rows) {
@@ -126,12 +168,22 @@ extern "C" __global__ void cutlass_nvfp4_mma(
         for (int j = 0; j < 2; ++j) {
             Index c = col + j * 8 + lane / 4;
             if (c >= n) c = col;
+#if MXFP8
+            unsigned raw = scales[c * scale_stride + base / 32];
+            // Outside these ranges E4M3 * E8M0 may round or overflow in
+            // the MMA operand. A NaN sentinel requests FP64 for that column.
+            bool exact = INPUT == 1 ? (raw >= 112 && raw <= 134) : (raw >= 3 && raw <= 246);
+            float scale = __uint_as_float(exact ? raw << 23 : 0x7fc00000u);
+            auto p = (const unsigned short*)(weight + c * k + base) + lane % 4;
+            unsigned b0 = decode_mx_pair(p[0], scale), b1 = decode_mx_pair(p[4], scale);
+#else
             unsigned raw = scales[c * scale_stride + base / 16];
             unsigned scale;
             unsigned short dup = (CLAMP && !raw ? 1u : raw) * 257;
             asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(scale) : "h"(dup));
             auto p = weight + (c * k + base) / 2 + lane % 4;
             unsigned b0 = decode_pair(p[0], scale), b1 = decode_pair(p[4], scale);
+#endif
 #if INPUT == 1
             asm("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
 #else
@@ -147,11 +199,22 @@ extern "C" __global__ void cutlass_nvfp4_mma(
             Index row = m + lane / 4 + i / 2 * 8;
             Index c = col + j * 8 + lane % 4 * 2 + i % 2;
             if (row >= rows || c >= n) continue;
-            float v = acc[j][i] * *global;
+            float v = acc[j][i];
+#if !MXFP8
+            v *= *global;
+#endif
 #if BIAS
             v += bias[c];
 #endif
-            if (!isfinite(v)) v = float(wide_dot(x, weight, scales, global, bias, row, c, k, scale_stride, 1));
+            if (!isfinite(v)) {
+                double y = wide_dot(x, weight, scales, global, bias, row, c, k, scale_stride, 1);
+#if MXFP8
+                store_wide(out, row * n + c, y);
+                continue;
+#else
+                v = float(y);
+#endif
+            }
 #if INPUT == 1
             asm("cvt.rn.f16.f32 %0, %1;" : "=h"(out[row * n + c]) : "f"(v));
 #else

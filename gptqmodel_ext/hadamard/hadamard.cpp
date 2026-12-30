@@ -12,6 +12,9 @@
 #include <c10/cuda/CUDAGuard.h>
 #endif
 #include <c10/cuda/CUDAStream.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <vector>
 
 #include "fast_hadamard_transform.h"
@@ -49,6 +52,53 @@ void fast_hadamard_transform_40N_cuda(HadamardParamsBase &params, cudaStream_t s
 
 namespace gptqmodel_hadamard {
 
+struct HadamardPlan {
+    torch::Tensor result;
+    torch::Tensor input;
+    torch::Tensor output;
+};
+
+// The vector width used by the kernel's row loads/stores.  The plain kernel
+// uses eight elements per vector for 16-bit inputs and four for FP32; the
+// 12N/20N/28N/40N kernels always use four.
+inline int hadamard_align(at::ScalarType dtype, int multiple) {
+    if (multiple > 1) { return 4; }
+    return dtype == at::ScalarType::Float ? 4 : 8;
+}
+
+// Allocate the output and, when the width is not vector-aligned, reuse it as
+// the padded input staging buffer instead of allocating a second padded plane.
+inline HadamardPlan prepare_hadamard(
+    const at::Tensor &x,
+    const torch::IntArrayRef shapes_og,
+    const int dim_og,
+    const int align,
+    const int batch_size) {
+    if (batch_size == 0) {
+        auto empty = at::empty(shapes_og, x.options());
+        return {empty, x, x};
+    }
+    if (dim_og % align == 0) {
+        auto result = at::empty(shapes_og, x.options());
+        auto output = result.view({batch_size, dim_og});
+        return {result, x, output};
+    }
+    const int padded_dim = dim_og + (align - dim_og % align);
+    auto buffer = at::empty({batch_size, padded_dim}, x.options());
+    const int64_t row_bytes = static_cast<int64_t>(align) * x.element_size();
+    const bool input_aligned = (x.stride(0) % align == 0)
+        && (reinterpret_cast<uintptr_t>(x.data_ptr()) % row_bytes == 0);
+    auto input = x;
+    if (!input_aligned) {
+        // Only the valid columns are copied; the kernel masks the padding tail
+        // as zeros instead of reading it.
+        buffer.narrow(1, 0, dim_og).copy_(x);
+        input = buffer;
+    }
+    auto result = buffer.narrow(1, 0, dim_og).reshape(shapes_og);
+    return {result, input, buffer};
+}
+
 void set_hadamard_params(HadamardParamsBase &params,
                          const size_t batch,
                          const size_t dim,
@@ -60,7 +110,10 @@ void set_hadamard_params(HadamardParamsBase &params,
 
     params.batch = batch;
     params.dim = dim;
-    params.log_N = int(ceil(std::log2(dim / multiple)));
+    // The kernel may be handed the unpadded width: zero-pad internally to the
+    // next supported width and keep the smallest vector width available.
+    const int min_log_n = multiple == 1 ? 3 : 2;
+    params.log_N = std::max(min_log_n, int(ceil(std::log2(double(dim) / double(multiple)))));
 
     params.x_ptr = x.data_ptr();
     params.out_ptr = out.data_ptr();
@@ -71,243 +124,54 @@ void set_hadamard_params(HadamardParamsBase &params,
 }
 
 
-torch::Tensor fast_hadamard_transform(torch::Tensor x, double scale) {
-    auto input_type = x.scalar_type();
-    TORCH_CHECK(input_type == at::ScalarType::Float || input_type == at::ScalarType::Half || input_type == at::ScalarType::BFloat16);
-
-    TORCH_CHECK(x.is_cuda(), "fast_hadamard_transform expects a CUDA tensor");
-
-    const auto shapes_og = x.sizes();
-    const int dim_og = x.size(-1);
-    x = x.reshape({-1, dim_og});
-    if (x.stride(-1) != 1) { x = x.contiguous(); }
-    const auto sizes = x.sizes();
-    const int batch_size = sizes[0];
-
-    CHECK_SHAPE(x, batch_size, dim_og);
-    TORCH_CHECK(x.stride(1) == 1);
-
-    if (dim_og % 8 != 0) {
-        x = torch::nn::functional::pad(x, torch::nn::functional::PadFuncOptions({0, 8 - dim_og % 8}));
-    }
-    const int dim = x.size(1);
-
-    TORCH_CHECK(dim % 8 == 0, "fast_hadamard_transform only supports hidden dimension divisible by 8 for now");
-    TORCH_CHECK(dim <= 32768, "fast_hadamard_transform only supports hidden dimension at most 32768 for now");
-
-    at::Tensor out = torch::empty_like(x);
-    if (batch_size == 0) {
-        // A zero-row batch would launch a zero-sized grid, which the CUDA
-        // runtime rejects with `invalid argument`. There is nothing to
-        // transform, so return the (empty) output directly.
-        return out.reshape(shapes_og);
-    }
-
-    HadamardParamsBase params;
-    set_hadamard_params(params, batch_size, dim, 1, x, out, scale);
-
 #if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 6)
-    c10::DeviceGuard device_guard(x.device());
+using HadamardDeviceGuard = c10::DeviceGuard;
 #else
-    at::cuda::CUDAGuard device_guard{x.device()};
+using HadamardDeviceGuard = at::cuda::CUDAGuard;
 #endif
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
-    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(x.scalar_type(), "fast_hadamard_transform", [&] {
-        fast_hadamard_transform_cuda<input_t>(params, stream);
-    });
-    if (dim_og % 8 != 0) {
-        out = out.index({torch::indexing::Slice(), torch::indexing::Slice(torch::indexing::None, dim_og)});
-    }
-    return out.reshape(shapes_og);
+
+#define DEFINE_HADAMARD_OP(NAME, MAX_DIM, MULTIPLE, LAUNCH)                          \
+torch::Tensor NAME(torch::Tensor x, double scale) {                                 \
+    auto input_type = x.scalar_type();                                              \
+    TORCH_CHECK(input_type == at::ScalarType::Float                                 \
+        || input_type == at::ScalarType::Half                                       \
+        || input_type == at::ScalarType::BFloat16);                                 \
+    TORCH_CHECK(x.is_cuda(), #NAME " expects a CUDA tensor");                       \
+    const std::vector<int64_t> shapes_og = x.sizes().vec();                         \
+    const int dim_og = x.size(-1);                                                  \
+    TORCH_CHECK(dim_og > 0, #NAME " requires a positive hidden dimension");         \
+    TORCH_CHECK(dim_og <= MAX_DIM,                                                  \
+        #NAME " only supports hidden dimension at most " #MAX_DIM " for now");     \
+    HadamardDeviceGuard device_guard(x.device());                                   \
+    x = x.reshape({-1, dim_og});                                                    \
+    if (x.stride(-1) != 1) { x = x.contiguous(); }                                  \
+    const auto sizes = x.sizes();                                                   \
+    const int batch_size = sizes[0];                                                \
+    CHECK_SHAPE(x, batch_size, dim_og);                                             \
+    TORCH_CHECK(x.stride(1) == 1);                                                  \
+    if (batch_size == 0) {                                                          \
+        return at::empty(torch::IntArrayRef(shapes_og), x.options());               \
+    }                                                                               \
+    auto plan = prepare_hadamard(                                                   \
+        x, torch::IntArrayRef(shapes_og), dim_og,                                   \
+        hadamard_align(input_type, MULTIPLE), batch_size);                          \
+    HadamardParamsBase params;                                                      \
+    set_hadamard_params(params, batch_size, dim_og, MULTIPLE,                       \
+        plan.input, plan.output, scale);                                            \
+    auto stream = at::cuda::getCurrentCUDAStream().stream();                        \
+    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(input_type, NAME, [&] {                  \
+        LAUNCH<input_t>(params, stream);                                            \
+    });                                                                             \
+    return plan.result;                                                             \
 }
 
-torch::Tensor fast_hadamard_transform_12N(torch::Tensor x, double scale) {
-    auto input_type = x.scalar_type();
-    TORCH_CHECK(input_type == at::ScalarType::Float || input_type == at::ScalarType::Half || input_type == at::ScalarType::BFloat16);
+DEFINE_HADAMARD_OP(fast_hadamard_transform, 32768, 1, fast_hadamard_transform_cuda)
+DEFINE_HADAMARD_OP(fast_hadamard_transform_12N, 12288, 12, fast_hadamard_transform_12N_cuda)
+DEFINE_HADAMARD_OP(fast_hadamard_transform_20N, 20480, 20, fast_hadamard_transform_20N_cuda)
+DEFINE_HADAMARD_OP(fast_hadamard_transform_28N, 28672, 28, fast_hadamard_transform_28N_cuda)
+DEFINE_HADAMARD_OP(fast_hadamard_transform_40N, 40960, 40, fast_hadamard_transform_40N_cuda)
 
-    TORCH_CHECK(x.is_cuda(), "fast_hadamard_transform_12N expects a CUDA tensor");
-
-    const auto shapes_og = x.sizes();
-    const int dim_og = x.size(-1);
-    x = x.reshape({-1, dim_og});
-    if (x.stride(-1) != 1) { x = x.contiguous(); }
-    const auto sizes = x.sizes();
-    const int batch_size = sizes[0];
-
-    CHECK_SHAPE(x, batch_size, dim_og);
-    TORCH_CHECK(x.stride(1) == 1);
-
-    if (dim_og % (4 * 12) != 0) {
-        x = torch::nn::functional::pad(x, torch::nn::functional::PadFuncOptions({0, (4 * 12) - dim_og % (4 * 12)}));
-    }
-    const int dim = x.size(1);
-
-    TORCH_CHECK(dim % (4 * 12) == 0, "fast_hadamard_transform_12N only supports hidden dimension divisible by 48 for now");
-    TORCH_CHECK(dim <= 12 * 1024, "fast_hadamard_transform_12N only supports hidden dimension at most 12288 for now");
-
-    at::Tensor out = torch::empty_like(x);
-    if (batch_size == 0) {
-        return out.reshape(shapes_og);
-    }
-
-    HadamardParamsBase params;
-    set_hadamard_params(params, batch_size, dim, 12, x, out, scale);
-
-#if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 6)
-    c10::DeviceGuard device_guard(x.device());
-#else
-    at::cuda::CUDAGuard device_guard{x.device()};
-#endif
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
-    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(x.scalar_type(), "fast_hadamard_transform", [&] {
-        fast_hadamard_transform_12N_cuda<input_t>(params, stream);
-    });
-    if (dim_og % (4 * 12) != 0) {
-        out = out.index({torch::indexing::Slice(), torch::indexing::Slice(torch::indexing::None, dim_og)});
-    }
-    return out.reshape(shapes_og);
-}
-
-torch::Tensor fast_hadamard_transform_20N(torch::Tensor x, double scale) {
-    auto input_type = x.scalar_type();
-    TORCH_CHECK(input_type == at::ScalarType::Float || input_type == at::ScalarType::Half || input_type == at::ScalarType::BFloat16);
-
-    TORCH_CHECK(x.is_cuda(), "fast_hadamard_transform_20N expects a CUDA tensor");
-
-    const auto shapes_og = x.sizes();
-    const int dim_og = x.size(-1);
-    x = x.reshape({-1, dim_og});
-    if (x.stride(-1) != 1) { x = x.contiguous(); }
-    const auto sizes = x.sizes();
-    const int batch_size = sizes[0];
-
-    CHECK_SHAPE(x, batch_size, dim_og);
-    TORCH_CHECK(x.stride(1) == 1);
-
-    if (dim_og % (4 * 20) != 0) {
-        x = torch::nn::functional::pad(x, torch::nn::functional::PadFuncOptions({0, (4 * 20) - dim_og % (4 * 20)}));
-    }
-    const int dim = x.size(1);
-
-    TORCH_CHECK(dim % (4 * 20) == 0, "fast_hadamard_transform_20N only supports hidden dimension divisible by 80 for now");
-    TORCH_CHECK(dim <= 20 * 1024, "fast_hadamard_transform_20N only supports hidden dimension at most 20480 for now");
-
-    at::Tensor out = torch::empty_like(x);
-    if (batch_size == 0) {
-        return out.reshape(shapes_og);
-    }
-
-    HadamardParamsBase params;
-    set_hadamard_params(params, batch_size, dim, 20, x, out, scale);
-
-#if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 6)
-    c10::DeviceGuard device_guard(x.device());
-#else
-    at::cuda::CUDAGuard device_guard{x.device()};
-#endif
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
-    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(x.scalar_type(), "fast_hadamard_transform", [&] {
-        fast_hadamard_transform_20N_cuda<input_t>(params, stream);
-    });
-    if (dim_og % (4 * 20) != 0) {
-        out = out.index({torch::indexing::Slice(), torch::indexing::Slice(torch::indexing::None, dim_og)});
-    }
-    return out.reshape(shapes_og);
-}
-
-torch::Tensor fast_hadamard_transform_28N(torch::Tensor x, double scale) {
-    auto input_type = x.scalar_type();
-    TORCH_CHECK(input_type == at::ScalarType::Float || input_type == at::ScalarType::Half || input_type == at::ScalarType::BFloat16);
-
-    TORCH_CHECK(x.is_cuda(), "fast_hadamard_transform_28N expects a CUDA tensor");
-
-    const auto shapes_og = x.sizes();
-    const int dim_og = x.size(-1);
-    x = x.reshape({-1, dim_og});
-    if (x.stride(-1) != 1) { x = x.contiguous(); }
-    const auto sizes = x.sizes();
-    const int batch_size = sizes[0];
-
-    CHECK_SHAPE(x, batch_size, dim_og);
-    TORCH_CHECK(x.stride(1) == 1);
-
-    if (dim_og % (4 * 28) != 0) {
-        x = torch::nn::functional::pad(x, torch::nn::functional::PadFuncOptions({0, (4 * 28) - dim_og % (4 * 28)}));
-    }
-    const int dim = x.size(1);
-
-    TORCH_CHECK(dim % (4 * 28) == 0, "fast_hadamard_transform_28N only supports hidden dimension divisible by 112 for now");
-    TORCH_CHECK(dim <= 28 * 1024, "fast_hadamard_transform_28N only supports hidden dimension at most 28672 for now");
-
-    at::Tensor out = torch::empty_like(x);
-    if (batch_size == 0) {
-        return out.reshape(shapes_og);
-    }
-
-    HadamardParamsBase params;
-    set_hadamard_params(params, batch_size, dim, 28, x, out, scale);
-
-#if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 6)
-    c10::DeviceGuard device_guard(x.device());
-#else
-    at::cuda::CUDAGuard device_guard{x.device()};
-#endif
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
-    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(x.scalar_type(), "fast_hadamard_transform", [&] {
-        fast_hadamard_transform_28N_cuda<input_t>(params, stream);
-    });
-    if (dim_og % (8 * 28) != 0) {
-        out = out.index({torch::indexing::Slice(), torch::indexing::Slice(torch::indexing::None, dim_og)});
-    }
-    return out.reshape(shapes_og);
-}
-
-torch::Tensor fast_hadamard_transform_40N(torch::Tensor x, double scale) {
-    auto input_type = x.scalar_type();
-    TORCH_CHECK(input_type == at::ScalarType::Float || input_type == at::ScalarType::Half || input_type == at::ScalarType::BFloat16);
-
-    TORCH_CHECK(x.is_cuda(), "fast_hadamard_transform_40N expects a CUDA tensor");
-
-    const auto shapes_og = x.sizes();
-    const int dim_og = x.size(-1);
-    x = x.reshape({-1, dim_og});
-    if (x.stride(-1) != 1) { x = x.contiguous(); }
-    const auto sizes = x.sizes();
-    const int batch_size = sizes[0];
-
-    CHECK_SHAPE(x, batch_size, dim_og);
-    TORCH_CHECK(x.stride(1) == 1);
-
-    if (dim_og % (4 * 40) != 0) {
-        x = torch::nn::functional::pad(x, torch::nn::functional::PadFuncOptions({0, (4 * 40) - dim_og % (4 * 40)}));
-    }
-    const int dim = x.size(1);
-
-    TORCH_CHECK(dim % (4 * 40) == 0, "fast_hadamard_transform_40N only supports hidden dimension divisible by 160 for now");
-    TORCH_CHECK(dim <= 40 * 1024, "fast_hadamard_transform_40N only supports hidden dimension at most 40960 for now");
-
-    at::Tensor out = torch::empty_like(x);
-    if (batch_size == 0) {
-        return out.reshape(shapes_og);
-    }
-
-    HadamardParamsBase params;
-    set_hadamard_params(params, batch_size, dim, 40, x, out, scale);
-
-#if TORCH_VERSION_MAJOR > 2 || (TORCH_VERSION_MAJOR == 2 && TORCH_VERSION_MINOR >= 6)
-    c10::DeviceGuard device_guard(x.device());
-#else
-    at::cuda::CUDAGuard device_guard{x.device()};
-#endif
-    auto stream = at::cuda::getCurrentCUDAStream().stream();
-    DISPATCH_ITYPE_FLOAT_AND_HALF_AND_BF16(x.scalar_type(), "fast_hadamard_transform", [&] {
-        fast_hadamard_transform_40N_cuda<input_t>(params, stream);
-    });
-    if (dim_og % (8 * 40) != 0) {
-        out = out.index({torch::indexing::Slice(), torch::indexing::Slice(torch::indexing::None, dim_og)});
-    }
-    return out.reshape(shapes_og);
-}
+#undef DEFINE_HADAMARD_OP
 
 } // namespace gptqmodel_hadamard
 

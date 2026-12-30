@@ -169,7 +169,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
-| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector) | `unispeech-sat` |
+| [UniSpeech-SAT CTC](#unispeech-sat-ctc), [UniSpeech-SAT XVector](#unispeech-sat-xvector), [diarization](#unispeech-sat-diarization) | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -207,6 +207,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [TimeSformer Base](#timesformer-video-classification) | `timesformer` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
+| [CLIPSeg RD64 refined](#clipseg-rd64-refined) | `clipseg` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -228,7 +229,10 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LeViT-128S](#levit-128s) | `levit` |
 | [MobileViT XX-Small](#mobilevit-xx-small), [DeepLabV3 MobileViT Small](#deeplabv3-mobilevit-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny), [Swin Base SimMIM](#swin-base-simmim) | `swin` |
+| [Swin2SR Lightweight](#swin2sr-lightweight) | `swin2sr` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
+| [OWL-ViT Base Patch32](#owl-vit-base-patch32) | `owlvit` |
+| [OWLv2 Base Patch16 Ensemble](#owlv2-base-patch16-ensemble) | `owlv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [DEIMv2 Nano](#deimv2-nano) | `deimv2` |
@@ -299,7 +303,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
-| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector) | `wavlm` |
+| [WavLM CTC](#wavlm-ctc), [WavLM XVector](#wavlm-xvector), [WavLM frame classification](#wavlm-frame-classification) | `wavlm` |
 | Whisper audio-to-text, standalone decoder and audio classification | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -1118,6 +1122,23 @@ flowchart LR
     D --> F[Class token and patch mean] --> G[Dense classifier]
 ```
 
+### Swin2SR Lightweight
+
+[Swin2SR Lightweight ×2](https://huggingface.co/caidas/swin2SR-lightweight-x2-64/tree/07e8e61492ce6daf4f34c651622960faf110c17f)
+doubles both dimensions of an RGB image. Load it with
+`model = GPTQModel.load("caidas/swin2SR-lightweight-x2-64", device="cpu")`.
+For a PIL image, use `model(**model.processor(image)).reconstruction` and
+crop the result to `[..., :2 * image.height, :2 * image.width]`. The processor
+rescales pixels and pads the bottom and right symmetrically to the next
+multiple of eight, including one extra window for aligned dimensions.
+
+Calibrate with processor output dictionaries. CPU GPTQ and plain AWQ with
+`bits=4, group_size=-1` pack all 24 MLP expansion projections. The 60-channel
+attention and contraction outputs stay dense because the 4-bit AWQ format
+packs eight output channels per word. No scales are folded across residual
+additions. The convolutional paths, position bias networks and normalization
+also stay dense. The supported head uses direct pixel shuffle.
+
 ### SwinV2 Tiny
 
 [Microsoft SwinV2 Tiny](https://huggingface.co/microsoft/swinv2-tiny-patch4-window8-256/tree/40213dad8563a5a916d434a1291443c0fa6358f0)
@@ -1552,6 +1573,26 @@ prediction errors over those positions. Use dictionaries containing
 72 attention and MLP projections in the 12 encoder blocks. The patch
 embedding, normalization layers and complete reconstruction decoder stay dense.
 
+### CLIPSeg RD64 refined
+
+[CIDAS CLIPSeg RD64 refined](https://huggingface.co/CIDAS/clipseg-rd64-refined/tree/999e0328d9e10b484360c477313983f9afdd7050)
+produces one foreground mask per image. Load it with
+`model = GPTQModel.load("CIDAS/clipseg-rd64-refined", device="cpu")`.
+Use `pixels = model.processor(images, return_tensors="pt").pixel_values`
+for the target images and apply the same processor to the prompt images.
+Call `model.model(pixel_values=pixels, conditional_pixel_values=prompts).logits`.
+Each mask contains 352 × 352 logits. Apply sigmoid to get probabilities.
+
+Supply one prompt per target. Text prompts use externally prepared CLIP
+`input_ids` and an optional `attention_mask`. Precomputed prompts use
+`conditional_embeddings` with shape `[batch, 512]`. Pass exactly one prompt
+type. The processor handles images only.
+
+For calibration, supply rows containing `pixel_values` from the image
+processor. GPTQ and plain AWQ pack the six attention and feed-forward
+projections in each of the 12 vision blocks. The text encoder, projection
+heads and mask decoder stay dense. AWQ applies no scale folds.
+
 ### ViT image classification
 
 [Google ViT Base Patch16 224](https://huggingface.co/google/vit-base-patch16-224/tree/3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3)
@@ -1922,6 +1963,37 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### OWL-ViT Base Patch32
+
+Load [google/owlvit-base-patch32](https://huggingface.co/google/owlvit-base-patch32/tree/cbc355fb364588351c5d51c7f74465e8e7ec6f72)
+for text-guided object detection. With a PIL image, call
+`detector = GPTQModel.load("google/owlvit-base-patch32", device="cpu")` and
+`inputs = detector.processor(images=image, text=["a photo of a dog", "a photo of a cat"])`.
+Tokenicer prepares the CLIP queries. Run `outputs = detector(**inputs)`, then use
+`detector.processor.post_process_grounded_object_detection(outputs, threshold=0.1, target_sizes=[(image.height, image.width)])`
+to get scores, zero-based query indices and corner coordinates in pixels.
+For multiple images, supply a common list of queries or equal-length lists per image.
+
+Calibrate with image-only rows from `detector.processor(images=image)`. GPTQ and
+plain AWQ quantize 72 vision encoder projections. The text tower, embeddings,
+normalization, CLIP output projections and detection heads stay dense.
+Image-guided queries and AWQ scale folding are outside this profile.
+
+### OWLv2 Base Patch16 Ensemble
+
+Load [google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble/tree/cfd3195ba4ea9592eec887ded089f4c08eff231d)
+with `GPTQModel.load("google/owlv2-base-patch16-ensemble", device="cpu")`.
+Use the [OWL-ViT text query workflow](#owl-vit-base-patch32). Tokenicer handles
+CLIP prompts. The image processor pads the bottom or right edge to a square
+and resizes to 960 × 960. Provide the original height and width when decoding
+boxes. The decoder uses the longer edge to scale both axes. Each of the 3,600
+patches also receives a query-independent score in `outputs.objectness_logits`.
+
+Use image-only calibration rows. GPTQ and plain AWQ quantize the 72 linear
+projections in the vision encoder. The text encoder, embeddings, normalization,
+CLIP output projections, box head, class head and objectness head remain dense.
+This profile covers text-guided detection with square padding.
 
 ### YOLOS Tiny
 
@@ -3410,19 +3482,36 @@ calibrate with waveform batches. Both methods pack 72 encoder projections
 and keep the waveform frontend, layer weighting, time-delay layers,
 statistics pooling and speaker head dense.
 
-<details>
-<summary>How UniSpeech-SAT selects the speaker or transcription head</summary>
+### UniSpeech-SAT diarization
 
-Previously `unispeech-sat` selected the CTC loader for every checkpoint.
-Both dense and packed loads now use the declared architecture to select
-the waveform processor and output head.
+Load [Base Plus SD](https://huggingface.co/microsoft/unispeech-sat-base-plus-sd/tree/5aba16d1c7a91748fd0f08d26d57587a426aa765)
+with `model = GPTQModel.load("microsoft/unispeech-sat-base-plus-sd", convert_bin=True)`.
+Prepare mono audio with
+`inputs = model.processor(audio=waveforms, sampling_rate=16_000, padding=True)`.
+The processor preserves amplitudes and returns a padding mask. It needs no tokenizer.
+
+`model(**inputs).logits.sigmoid()` gives two independent speaker activity
+scores per frame. Each frame spans 400 samples and starts 320 samples after
+the previous one. For padded batches, keep only frames that fit within each
+original waveform. The two speaker slots are local to the recording.
+GPTQ and plain AWQ pack 72 encoder projections. The frontend, learned layer
+mixture and frame classifier stay dense.
+
+<details>
+<summary>How UniSpeech-SAT selects a task head</summary>
+
+The previous loader treated frame classification as a CTC mismatch.
+Dense and packed loads now select the waveform processor and output
+head from the checkpoint architecture.
 
 ```mermaid
 flowchart TD
-    A["local_model_loader_for_config and select_model_definition"] --> B{"unispeech_sat_definition receives only UniSpeechSatForXVector?"}
-    B -->|Yes| C["UniSpeechSatXVectorQModel"]
+    A["local_model_loader_for_config and select_model_definition"] --> B{"Single architecture in unispeech_sat_definition"}
+    B -->|UniSpeechSatForAudioFrameClassification| I["UniSpeechSatFrameClassificationQModel"]
+    I --> J["Wav2Vec2AudioProcessor and UniSpeechSatForAudioFrameClassification"]
+    B -->|UniSpeechSatForXVector| C["UniSpeechSatXVectorQModel"]
     C --> D["Wav2Vec2AudioProcessor and UniSpeechSatForXVector"]
-    B -->|No| E["UniSpeechSatCTCQModel"]
+    B -->|Other| E["UniSpeechSatCTCQModel"]
     E --> F{"DecoderCheckpointLoader accepts the architecture?"}
     F -->|Yes| G["UniSpeechSatProcessor and UniSpeechSatForCTC"]
     F -->|No| H["Reject mismatched checkpoint"]
@@ -3572,6 +3661,22 @@ For calibration, supply processor batches as rows. GPTQ and plain AWQ pack
 the 72 attention and MLP projections in the acoustic encoder. The relative
 position gates, learned layer mixture, time-delay network, statistics
 pooling and speaker projections stay dense.
+
+### WavLM frame classification
+
+Load [WavLM Base Plus SD](https://huggingface.co/microsoft/wavlm-base-plus-sd/tree/5bd86f0662bd55704109a794c6a1b1790ea0f91a)
+with `model = GPTQModel.load("microsoft/wavlm-base-plus-sd", convert_bin=True)`.
+DataShoal converts the legacy weights once. Pass mono waveforms to
+`inputs = model.processor(waveforms, sampling_rate=16000)` and keep the mask
+when batching different lengths. Use `model(**inputs).logits.sigmoid()` for
+per-frame speaker activity. Both speakers can be active at once. Each
+400-sample window advances by 320 samples (20 ms). Ignore trailing frames
+that extend into padding. The model assigns two speaker slots within a clip.
+Linking identities across clips is up to the caller.
+
+Use processor batches for calibration. GPTQ and plain AWQ pack the same 72
+encoder projections as WavLM XVector. The relative position gates, learned
+layer mixture and frame classifier stay dense.
 
 ### Whisper
 

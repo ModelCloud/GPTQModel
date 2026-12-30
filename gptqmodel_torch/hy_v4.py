@@ -98,7 +98,7 @@ class _HyV4Indexer(_Indexer):
             mask = mask[:, 0]
         if mask is None or mask.dtype == torch.bool:
             return super().mask_scores(scores, mask, causal)
-        allowed = causal & (mask != torch.finfo(mask.dtype).min)
+        allowed = causal & (mask > torch.finfo(mask.dtype).min)
         return (scores + mask).masked_fill(~allowed, -torch.inf)
 
 

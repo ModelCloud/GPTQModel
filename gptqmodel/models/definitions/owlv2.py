@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.owlv2.checkpoint import checkpoint_key
+from .owlvit import OwlViTQModel
+
+
+class Owlv2QModel(OwlViTQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.owlv2.configuration.Owlv2Config",
+        model_class="gptqmodel.models.ports.owlv2.modeling.Owlv2ForObjectDetection",
+        processor_class="gptqmodel.models.ports.owlv2.processing.Owlv2Processor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load

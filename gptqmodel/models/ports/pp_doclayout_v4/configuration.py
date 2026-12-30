@@ -28,6 +28,7 @@ class PPDocLayoutV4Config(RTDetrConfig):
     s2r_learnable_b: bool = False
     use_s2r: bool = True
     global_pointer_head_size: int = 64
+    gp_dropout_value: float = 0.1
 
     def _normalize_backbone(self):
         if isinstance(self.backbone_config, LayoutBackboneConfig):

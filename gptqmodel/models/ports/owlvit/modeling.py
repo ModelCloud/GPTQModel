@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Text-conditioned patch detection on dual CLIP encoders."""
+
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from ..d_fine.decoder import RegressionHead
+from ..model_entry import TypedModelBase
+from ..native.clip.modeling_clip import CLIPModel
+from ..runtime import ModelOutput, can_return_tuple
+from .checkpoint import normalize_checkpoint_state
+from .configuration import OwlViTConfig
+
+
+@dataclass
+class OwlViTObjectDetectionOutput(ModelOutput):
+    logits: torch.Tensor | None = None
+    objectness_logits: torch.Tensor | None = None
+    pred_boxes: torch.Tensor | None = None
+    text_embeds: torch.Tensor | None = None
+    image_embeds: torch.Tensor | None = None
+    class_embeds: torch.Tensor | None = None
+    text_model_output: ModelOutput | None = None
+    vision_model_output: ModelOutput | None = None
+
+
+class OwlViTBoxHead(RegressionHead):
+    activation = staticmethod(F.gelu)
+
+    def __init__(self, hidden_size, output_dim=4):
+        super().__init__(hidden_size, hidden_size, output_dim, 3)
+
+
+class OwlViTClassHead(nn.Module):
+    def __init__(self, width, query_dim):
+        super().__init__()
+        self.dense0 = nn.Linear(width, query_dim)
+        self.logit_shift = nn.Linear(width, 1)
+        self.logit_scale = nn.Linear(width, 1)
+
+    def forward(self, features, queries, mask):
+        patches = self.dense0(features)
+        patches = patches / (patches.norm(dim=-1, keepdim=True) + 1e-6)
+        queries = queries / (queries.norm(dim=-1, keepdim=True) + 1e-6)
+        similarities = patches @ queries.transpose(1, 2)
+        scale = F.elu(self.logit_scale(features)) + 1
+        scores = (similarities + self.logit_shift(features)) * scale
+        return scores.masked_fill(~mask[:, None], torch.finfo(scores.dtype).min), patches
+
+
+def _box_bias(grid, device):
+    # Patch coordinates use the lower-right corner. Saturate unit coordinates
+    # smoothly so that the final row and column still accept residuals.
+    height, width = grid
+    y, x = torch.meshgrid(torch.arange(1, height + 1, device=device),
+                          torch.arange(1, width + 1, device=device), indexing="ij")
+    priors = torch.stack((x / width, y / height, torch.ones_like(x) / width, torch.ones_like(y) / height), dim=-1)
+    return (torch.log(priors + 1e-4) - torch.log(1 - priors + 1e-4)).flatten(0, 1)
+
+
+class OwlViTForObjectDetection(TypedModelBase):
+    config_class = OwlViTConfig
+    base_model_prefix = "owlvit"
+    main_input_name = "pixel_values"
+    input_modalities = ("image", "text")
+    _supports_sdpa = True
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.owlvit = CLIPModel(config)
+        # OWL pools at the largest token ID, matching the legacy CLIP pooling mode.
+        self.owlvit.text_model.eos_token_id = 2
+        width = config.vision_config.hidden_size
+        self.layer_norm = nn.LayerNorm(width, eps=config.vision_config.layer_norm_eps)
+        self.class_head = OwlViTClassHead(width, config.projection_dim)
+        self.box_head = OwlViTBoxHead(width)
+        self.objectness_head = self._make_objectness_head(width)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.owlvit.text_model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.owlvit.text_model.set_input_embeddings(value)
+
+    def _make_objectness_head(self, width):
+        return None
+
+    @can_return_tuple
+    def forward(self, input_ids, pixel_values, attention_mask=None, interpolate_pos_encoding=False, use_cache=False):
+        batch = pixel_values.size(0)
+        if not batch or input_ids.ndim != 2 or not input_ids.numel() or input_ids.size(0) % batch:
+            raise ValueError("Provide the same positive number of text queries per image")
+        vision = self.owlvit.vision_model(pixel_values, interpolate_pos_encoding=interpolate_pos_encoding)
+        tokens = self.owlvit.vision_model.final_layernorm(vision.last_hidden_state)
+        features = self.layer_norm(tokens[:, 1:] * tokens[:, :1])
+        text = self.owlvit.text_model(input_ids, attention_mask=attention_mask)
+        queries = F.normalize(self.owlvit.text_projection(text.pooler_output), dim=-1).unflatten(0, (batch, -1))
+        mask = input_ids[:, 0].gt(0).reshape(batch, -1)
+        logits, classes = self.class_head(features, queries, mask)
+        patch = self.config.vision_config.patch_size
+        grid = tuple(size // patch for size in pixel_values.shape[-2:])
+        boxes = self.box_head(features)
+        return OwlViTObjectDetectionOutput(
+            logits=logits, pred_boxes=(boxes + _box_bias(grid, boxes.device).to(boxes.dtype)).sigmoid(),
+            objectness_logits=None if self.objectness_head is None else self.objectness_head(features.detach()).squeeze(-1),
+            text_embeds=queries, class_embeds=classes,
+            image_embeds=features.unflatten(1, grid), text_model_output=text, vision_model_output=vision,
+        )

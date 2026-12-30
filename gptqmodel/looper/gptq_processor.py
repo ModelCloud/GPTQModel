@@ -58,6 +58,7 @@ from ..quantization.config import (
     _normalize_gptaq,
     _normalize_jointq,
     _normalize_magr,
+    _normalize_osaq,
     _normalize_qronos,
     _normalize_rescomp,
     apply_scalar_module_overrides,
@@ -180,6 +181,7 @@ def clone_gptq_config_for_module(
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
         qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
         qcfg_clone.astro = _normalize_astro(resolved_cfg.get("astro", qcfg_clone.astro))
+        qcfg_clone.osaq = _normalize_osaq(resolved_cfg.get("osaq", qcfg_clone.osaq))
         qcfg_clone.qronos = _normalize_qronos(
             resolved_cfg.get("qronos", qcfg_clone.qronos)
         )
@@ -190,6 +192,7 @@ def clone_gptq_config_for_module(
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
         qcfg_clone.validate_astro()
+        qcfg_clone.validate_osaq()
         qcfg_clone.validate_qronos()
         qcfg_clone.validate_drq()
         qcfg_clone.validate_rescomp()
@@ -214,6 +217,23 @@ def _drq_requested(config: Any) -> bool:
         if values.get("drq") not in (None, False):
             return True
     return False
+
+
+def _osaq_requested(config: Any) -> bool:
+    """Whether the run-level config or any active dynamic rule enables OSAQ."""
+
+    if getattr(config, "osaq", None) is not None:
+        return True
+    dynamic = getattr(config, "dynamic", None)
+    if not isinstance(dynamic, dict):
+        return False
+    for pattern, values in dynamic.items():
+        if str(pattern).startswith("-:") or not isinstance(values, dict):
+            continue
+        if values.get("osaq") not in (None, False):
+            return True
+    return False
+
 
 def _capture_payload(value: Any) -> Any:
     """Detach one captured tensor for a quantizer; pass ``None`` through.
@@ -1164,6 +1184,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             entry["module"] = module.full_name
             entry["layer_index"] = module.layer_index
             module.state["drq_diagnostics"] = entry
+        osaq_diagnostics = getattr(g, "osaq_diagnostics", None)
+        if osaq_diagnostics is not None:
+            entry = dict(osaq_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["osaq_diagnostics"] = entry
 
         if PAIR_CAPTURE_STATE_KEY in module.state:
             module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
@@ -1301,6 +1327,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             and self.qcfg.activation_mode is None
             and getattr(self.qcfg, "gsq", None) is None
             and not _drq_requested(self.qcfg)
+            and not _osaq_requested(self.qcfg)
             and not self.calculate_w_wq_diff
         )
 
@@ -1567,6 +1594,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             return "magr"
         if qcfg.astro is not None:
             return "astro"
+        if qcfg.osaq is not None:
+            return "osaq"
         return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:

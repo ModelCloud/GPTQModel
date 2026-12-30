@@ -1,0 +1,7 @@
+CLIPSeg segmentation is independently implemented from the architecture in
+Lüddecke and Ecker, Image Segmentation Using Text and Image Prompts (arXiv:2112.10003).
+The port uses GPT-QModel's CLIP encoders and ViT image processor.
+Behavioral reference: Transformers 5.26.0, transformers.models.clipseg
+CLIPSegForImageSegmentation and ViTImageProcessor.
+Config, image processing and safetensors inventory: CIDAS/clipseg-rd64-refined
+revision 999e0328d9e10b484360c477313983f9afdd7050.

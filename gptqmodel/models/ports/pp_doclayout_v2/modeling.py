@@ -93,17 +93,22 @@ class ReadingOrder(nn.Module):
         self.fused_qk = nn.Linear(config.hidden_size, 2 * config.global_pointer_head_size)
 
     def relation_bias(self, boxes, valid, dtype):
-        start, end = boxes.float().chunk(2, dim=-1)
+        compute_dtype = torch.float32 if boxes.dtype == torch.float16 else boxes.dtype
+        boxes = boxes.to(compute_dtype)
+        start, end = boxes.chunk(2, dim=-1)
         center = (start + end) / 2
-        size = (end - start).clamp_min(1e-3) + 1e-5
+        width = (end - start).clamp_min(1e-3)
         delta = (center.unsqueeze(2) - center.unsqueeze(1)).abs()
-        distance = (delta / size.unsqueeze(2)).log1p()
-        ratio = (size.unsqueeze(2) / size.unsqueeze(1)).log()
+        source = width.unsqueeze(2) + 1e-5
+        target = width.unsqueeze(1) + 1e-5
+        distance = torch.log(delta / source + 1.0)
+        ratio = torch.log(source / target)
         geometry = torch.cat((distance, ratio), dim=-1)
         dim = self.config.relation_bias_embed_dim
-        exponent = torch.arange(dim // 2, device=boxes.device, dtype=torch.float32) * (4 / dim)
-        phase = geometry.unsqueeze(-1) * self.config.relation_bias_scale / self.config.relation_bias_theta ** exponent
-        features = torch.cat((phase.sin(), phase.cos()), dim=-1).flatten(-2).movedim(-1, 1)
+        frequencies = torch.arange(0, dim, 2, device=boxes.device, dtype=torch.float32) / (dim // 2)
+        inverse_frequency = (1.0 / (self.config.relation_bias_theta ** frequencies)).to(compute_dtype)
+        embedding = (geometry * self.config.relation_bias_scale).unsqueeze(-1) * inverse_frequency
+        features = torch.cat((embedding.sin(), embedding.cos()), dim=-1).flatten(-2).movedim(-1, 1)
         bias = self.relation_projection(features.to(dtype))
         return bias.masked_fill(~valid[:, None, None, :], torch.finfo(dtype).min)
 
@@ -133,14 +138,14 @@ class PPDocLayoutV2ForObjectDetection(RTDetrV2ForObjectDetection):
     def forward(self, pixel_values, pixel_mask=None, labels=None, **kwargs):
         outputs = super().forward(pixel_values, pixel_mask=pixel_mask, labels=labels, return_dict=True)
         scores, classes = outputs.logits.sigmoid().max(-1)
-        mask = scores > scores.new_tensor(self.config.class_thresholds)[classes]
+        mask = scores >= scores.new_tensor(self.config.class_thresholds)[classes]
         # Match the released query permutation, including the unselected tail.
         indices = mask.int().argsort(dim=-1, descending=True)
         active = mask.gather(1, indices)
         for key in ("logits", "pred_boxes"):
             value = outputs[key]
             outputs[key] = value.gather(1, indices.unsqueeze(-1).expand_as(value))
-        corners = center_to_corners_format(outputs.pred_boxes) * 1000
+        corners = (center_to_corners_format(outputs.pred_boxes) * 1000).clamp_(0.0, 1000.0)
         order = classes.new_tensor(self.config.class_order)[classes.gather(1, indices) * active]
-        order_logits = self.reading_order(corners * active.unsqueeze(-1), order, active)
+        order_logits = self.reading_order(corners * active.unsqueeze(-1), order, mask)
         return PPDocLayoutV2DetectionOutput(**outputs, order_logits=order_logits)

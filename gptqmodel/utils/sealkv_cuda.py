@@ -404,6 +404,57 @@ def _encode_scratch(
     )
 
 
+_FIT_SCALE_SOURCE = _ENCODE_SOURCE.with_name("fit_scale.cu")
+_FitArgs = ctypes.c_uint64 * 6
+
+
+@functools.cache
+def _fit_scale_kernel(device, width, bits):
+    major, minor = torch.cuda.get_device_capability(device)
+    return compile_cuda(_FIT_SCALE_SOURCE, b"cutlass_sealkv_fit_scale", [
+        f"-arch=sm_{major}{minor}", f"-DB={bits}", f"-DD={width}",
+    ])
+
+
+def _fit_scale(normalized, payload, book, scale, bits, width, rows, row_base, device, stream, pointer_cache=None):
+    """Fit the value scales in place without changing the encoded payload."""
+    # The packet owns raw addresses, never scratch tensors. Compare the live
+    # pointers so a replacement storage invalidates a cached launch.
+    packet = pointer_cache[1] if pointer_cache is not None else None
+    key = (device, width, bits, rows, row_base, normalized.data_ptr(), payload.data_ptr(), book.data_ptr(), scale.data_ptr())
+    if packet is not None and packet[1] == key:
+        kernel, params = packet[2], packet[3]
+    else:
+        if (payload.dtype != torch.uint8 or scale.dtype != torch.bfloat16
+                or payload.device != normalized.device or scale.device != normalized.device
+                or not payload.is_contiguous() or not scale.is_contiguous()
+                or payload.numel() < (row_base + rows) * (width * bits // 8) or scale.numel() < row_base + rows):
+            raise ValueError("SealKV fitting requires contiguous packed codes and BF16 scales covering the output rows")
+        if driver is None:
+            from gptqmodel_torch.kv_codec import _unpack_codes
+
+            raw = payload.view(-1, width * bits // 8).narrow(0, row_base, rows)
+            symbols = _unpack_codes(raw, bits, width)
+            windows = sum(symbols.roll(-i, -1) << (i * bits) for i in range((10 + bits - 1) // bits))
+            values = book[windows & 1023]
+            numerator = (normalized.view(-1, width)[:rows] * values).sum(-1)
+            denominator = values.square().sum(-1)
+            target = scale.view(-1).narrow(0, row_base, rows)
+            fitted = target * numerator / denominator.clamp_min(1e-30)
+            target.copy_(torch.where(denominator > 0, fitted, target).clamp_min(0))
+            return
+        _, kernel = _fit_scale_kernel(device, width, bits)
+        args = _FitArgs(*key[5:], row_base, rows)
+        handle = ctypes.c_void_p(ctypes.addressof(args))
+        params = ctypes.addressof(handle)
+        if pointer_cache is not None:
+            # Hold both ctypes objects while the address can be reused.
+            pointer_cache[1] = ((), key, kernel, params, handle, args)
+    status, = driver.cuLaunchKernel(kernel, (rows + 3) // 4, 1, 1, 128, 1, 1, 0, stream, params, 0)
+    if status:
+        _check((status,))
+
+
 def center_encode(
     rotated, mean, bits, book, *, out=None, fit_scale=False, arena=None, slot=0, name="k",
     internal_aligned=False, pointer_cache=None,
@@ -515,28 +566,7 @@ def center_encode(
             enable_fp_fusion=False,
         )
         if fit_scale:
-            if pointer_cache is not None:
-                fit_ptrs = _cached_encode_pointers(
-                    pointer_cache, 1, (normalized, payload, book, scale), (0,),
-                )
-                fit_args = (*fit_ptrs, row_base, width, bits, offset_output)
-            else:
-                fit_args = None
-            _launch(
-                _fit_scale_block,
-                (rows,),
-                (normalized, payload, book, scale, row_base, width, bits, offset_output),
-                (
-                    "fit_scale",
-                    _FIT_SCALE_SIGNATURE
-                    if internal_aligned
-                    else _tensor_signature((normalized, payload, book, scale)),
-                    width, bits, offset_output,
-                ),
-                stream,
-                device,
-                direct_args=fit_args,
-            )
+            _fit_scale(normalized, payload, book, scale, bits, width, rows, row_base, device, stream, pointer_cache)
     if targets is not None:
         return targets
     if arena_mode:
@@ -699,28 +729,7 @@ def center_encode_pair(
             enable_fp_fusion=False,
         )
         if fit_scale:
-            if pointer_cache is not None:
-                fit_ptrs = _cached_encode_pointers(
-                    pointer_cache, 1, (normalized_v, payload_v, book, scale_v), (0,),
-                )
-                fit_args = (*fit_ptrs, row_base, width, value_bits, offset_output)
-            else:
-                fit_args = None
-            _launch(
-                _fit_scale_block,
-                (rows,),
-                (normalized_v, payload_v, book, scale_v, row_base, width, value_bits, offset_output),
-                (
-                    "fit_scale",
-                    _FIT_SCALE_SIGNATURE
-                    if internal_aligned
-                    else _tensor_signature((normalized_v, payload_v, book, scale_v)),
-                    width, value_bits, offset_output,
-                ),
-                stream,
-                device,
-                direct_args=fit_args,
-            )
+            _fit_scale(normalized_v, payload_v, book, scale_v, value_bits, width, rows, row_base, device, stream, pointer_cache)
     if targets is not None:
         return targets
     if arena_mode:
@@ -885,34 +894,6 @@ if tl is not None:
     @jit
     def _maximum_propagating_nan(a, b):
         return tl.maximum(a, b, propagate_nan=tl.PropagateNan.ALL)
-
-    @jit(do_not_specialize=["ROW_BASE"])
-    def _fit_scale_block(
-        NORMALIZED, CODES, BOOK, SCALE, ROW_BASE,
-        D: tl.constexpr, B: tl.constexpr, OFFSET_SCALE: tl.constexpr,
-    ):
-        # Least-squares value scale for one 16-token block row:
-        # s = scale * (n . c) / (c . c) with r = scale * n and c = book[code].
-        row = tl.program_id(0)
-        out_row = row + ROW_BASE if OFFSET_SCALE else row
-        col = tl.arange(0, D)
-        nbytes: tl.constexpr = D * B // 8
-        byte = col * B // 8
-        shift = col * B % 8
-        base = CODES + out_row.to(tl.int64) * nbytes
-        window = tl.load(base + byte).to(tl.int32)
-        window |= tl.load(base + (byte + 1) % nbytes).to(tl.int32) << 8
-        if B == 3:
-            extra = tl.load(base + (byte + 2) % nbytes, shift == 7, 0)
-            window |= extra.to(tl.int32) << 16
-        code = (window >> shift) & 1023
-        value = tl.load(BOOK + code)
-        normalized = tl.load(NORMALIZED + row.to(tl.int64) * D + col)
-        numerator = tl.sum(normalized * value, 0)
-        denominator = tl.sum(value * value, 0)
-        scale = tl.load(SCALE + out_row)
-        fitted = tl.where(denominator > 0, scale * numerator / tl.maximum(denominator, 1e-30), scale)
-        tl.store(SCALE + out_row, tl.maximum(fitted, 0.0))
 
     @jit(do_not_specialize=["OUT_ROW_BASE", "OUT_HEAD_BASE", "NROWS"])
     def _center_encode_block(
@@ -1926,12 +1907,6 @@ def _tensor_sig(tensor):
 
 
 _FLOAT32_ALIGNED = (torch.float32, True)
-_FIT_SCALE_SIGNATURE = (
-    (torch.float32, True),
-    (torch.uint8, True),
-    (torch.float32, True),
-    (torch.bfloat16, True),
-)
 _ENCODE_SIGNATURE = (
     (torch.float32, True),
     (torch.float32, True),

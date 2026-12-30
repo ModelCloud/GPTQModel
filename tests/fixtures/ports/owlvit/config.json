@@ -1,0 +1,42 @@
+{
+  "architectures": [
+    "OwlViTForObjectDetection"
+  ],
+  "initializer_factor": 1.0,
+  "logit_scale_init_value": 2.6592,
+  "model_type": "owlvit",
+  "projection_dim": 512,
+  "return_dict": true,
+  "text_config": {
+    "bos_token_id": 0,
+    "eos_token_id": 2,
+    "hidden_act": "quick_gelu",
+    "hidden_size": 512,
+    "intermediate_size": 2048,
+    "layer_norm_eps": 1e-05,
+    "max_position_embeddings": 16,
+    "model_type": "owlvit_text_model",
+    "num_attention_heads": 8,
+    "num_hidden_layers": 12,
+    "pad_token_id": 1,
+    "vocab_size": 49408
+  },
+  "text_config_dict": null,
+  "torch_dtype": "float32",
+  "vision_config": {
+    "bos_token_id": null,
+    "eos_token_id": null,
+    "hidden_act": "quick_gelu",
+    "hidden_size": 768,
+    "image_size": 768,
+    "intermediate_size": 3072,
+    "layer_norm_eps": 1e-05,
+    "model_type": "owlvit_vision_model",
+    "num_attention_heads": 12,
+    "num_channels": 3,
+    "num_hidden_layers": 12,
+    "pad_token_id": null,
+    "patch_size": 32
+  },
+  "vision_config_dict": null
+}

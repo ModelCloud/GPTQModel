@@ -465,6 +465,43 @@ def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def affinequant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the AffineQuant affine-transform module."""
+
+    from ...quantization.affinequant_codec import (
+        group_count,
+        packed_bytes,
+        packed_zero_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    sym = bool(module_config.get("sym", False))
+    groups = group_count(in_features, group_size)
+    rules = {
+        "aq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "aq_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "aq_inverse": TensorRule.fixed((in_features, in_features), (torch.float16,)),
+        "aq_shift": TensorRule.fixed((in_features,), (torch.float16,)),
+    }
+    if not sym:
+        rules["aq_zeros"] = TensorRule.fixed(
+            (out_features, packed_zero_bytes(groups, bits)),
+            (torch.uint8,),
+        )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    else:
+        rules["aq_bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def gptvq_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the GPTVQ 2D codebook module."""
 
@@ -527,6 +564,42 @@ def squeezellm_tensor_rules(module_config) -> dict[str, TensorRule]:
         "squeezellm_vals": TensorRule.bounded(
             ((0, max_residuals),), (torch.float32,)
         ),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
+def spqr_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SpQR two-level affine + sparse outlier module."""
+
+    from ...quantization.spqr_codec import (
+        packed_bytes,
+        spqr_group_count,
+        spqr_row_group_count,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = int(module_config.get("group_size", 16))
+    row_group_size = int(module_config.get("row_group_size", 16))
+    groups = spqr_group_count(in_features, group_size)
+    row_groups = spqr_row_group_count(out_features, row_group_size)
+    max_outliers = out_features * in_features
+    rules = {
+        "spqr_qweight": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, 3)), (torch.uint8,)
+        ),
+        "spqr_group_codes": TensorRule.fixed(
+            (out_features, packed_bytes(2 * groups, 3)), (torch.uint8,)
+        ),
+        "spqr_ss": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_zs": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_sz": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_zz": TensorRule.fixed((row_groups, groups), (torch.float16,)),
+        "spqr_rows": TensorRule.fixed((out_features + 1,), (torch.int32,)),
+        "spqr_cols": TensorRule.bounded(((0, max_outliers),), (torch.int32,)),
+        "spqr_vals": TensorRule.bounded(((0, max_outliers),), (torch.float16,)),
     }
     if module_config.get("bias"):
         rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
@@ -679,11 +752,60 @@ def owq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def aaac_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the AAAC dual-codebook module."""
+
+    from ...quantization.aaac_codec import (
+        AAAC_NUM_TABLES,
+        AAAC_TABLE_SIZE,
+        padded_in_features,
+        scale_bytes_for_group_size,
+        selection_bitmap_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    group_size = int(module_config.get("group_size", 128))
+    selection_group_size = int(module_config.get("selection_group_size", 16))
+    if selection_group_size <= 0 or group_size % selection_group_size:
+        raise ValueError(
+            "AAAC selection_group_size must be a positive divisor of group_size"
+        )
+    padded = padded_in_features(in_features, group_size)
+    scale_groups = padded // group_size
+    selection_groups = padded // selection_group_size
+    rules = {
+        "aaac_indices": TensorRule.fixed(
+            (out_features, padded // 2), (torch.uint8,)
+        ),
+        "aaac_scales": TensorRule.fixed(
+            (out_features, scale_groups, scale_bytes_for_group_size(group_size)),
+            (torch.uint8,),
+        ),
+        "aaac_tables": TensorRule.fixed(
+            (AAAC_NUM_TABLES, AAAC_TABLE_SIZE), (torch.bfloat16,)
+        ),
+    }
+    rules["aaac_selection"] = TensorRule.fixed(
+        (
+            selection_bitmap_bytes(out_features, selection_groups)
+            if selection_group_size < group_size
+            else 0,
+        ),
+        (torch.uint8,),
+    )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 __all__ = [
     "CPTC_BIAS_DTYPES",
+    "aaac_tensor_rules",
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",
+    "affinequant_tensor_rules",
     "cdquant_tensor_rules",
     "kronq_tensor_rules",
     "cptc_tensor_rules",
@@ -697,6 +819,7 @@ __all__ = [
     "recast_tensor_rules",
     "rptq_tensor_rules",
     "squeezellm_tensor_rules",
+    "spqr_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

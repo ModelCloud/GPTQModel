@@ -27,7 +27,7 @@ def test_released_tensor_inventory_and_plan():
     # The release omits the tied language head.
     shapes = {name: tuple(value.shape) for name, value in model.state_dict().items() if name != "lm_head.weight"}
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
-        "0ad2bff66f16411fbb1ba7cd723f7a479e7190ac07caedad05b126c54ab744a1"
+        "7dab288987d2dc9ceca90cd58bf623d97df2ca54537021500730d35ae6dfe9d6"
     )
     plan = ModulePlan.from_tree(GraniteSpeechPlusQModel.module_tree)
     layer = model.model.language_model.layers[0]
@@ -36,7 +36,8 @@ def test_released_tensor_inventory_and_plan():
         "input_layernorm", "post_attn_layernorm", "mlp.gate", "mlp.up", "mlp.down",
     }
     assert all(plan.find(key.rsplit(".", 1)[0]) is not None for key in layer.state_dict())
-    assert plan.find("self_attn.q.lora_a") is None
+    # The speech LoRA leaves stay dense: declared, never quantized.
+    assert all(not plan.find(f"self_attn.{proj}.lora_{side}").quantize for proj in "qv" for side in "ab")
 
 
 @pytest.fixture

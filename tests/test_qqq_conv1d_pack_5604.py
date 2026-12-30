@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # GPU=-1
 
-"""Regression tests for #5604: QQQ must pack ``transformers.Conv1D`` projections.
+"""Regression tests for #5604: QQQ must pack GPT-2 ``Conv1D`` projections.
 
 GPT-2-style projections store their weight as ``[in_features, out_features]``,
 while QQQ's tiling and checkpoint layout address the logical
@@ -18,7 +18,6 @@ import gc
 
 import pytest
 import torch
-import transformers
 from tokenizers import Tokenizer, models, pre_tokenizers
 from torch import nn
 from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
@@ -26,13 +25,14 @@ from transformers import GPT2Config, GPT2LMHeadModel, PreTrainedTokenizerFast
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization.config import QQQConfig
 from gptqmodel.quantization.qqq import QQQ
+from gptqmodel_torch.conv1d import Conv1D
 
 
 def _conv1d(in_features, out_features, group_size):
     """A Conv1D whose integer weights are exactly representable at unit scale."""
 
     generator = torch.Generator().manual_seed(5604)
-    conv = transformers.Conv1D(out_features, in_features).half()
+    conv = Conv1D(out_features, in_features).half()
     if group_size == -1:
         # Per-channel codes are signed INT4, so [-7, 7] survives unit scales.
         low, high = -7, 7
@@ -153,7 +153,7 @@ def test_qqq_quantize_conv1d_fits_scale_extra_on_output_axis(
     """Both quantization epilogues must fit ``scale_extra`` per output channel."""
 
     torch.manual_seed(5604)
-    conv = transformers.Conv1D(out_features, in_features).half()
+    conv = Conv1D(out_features, in_features).half()
     with torch.no_grad():
         conv.weight.copy_(
             torch.randint(-40, 41, (in_features, out_features)).half() / 8

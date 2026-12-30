@@ -591,3 +591,54 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
             for name, value in loaded.model.state_dict().items():
                 torch.testing.assert_close(value, state[name], atol=0, rtol=0)
             torch.testing.assert_close(loaded.model(ids).logits, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("definition", ["nemotron_h", "nemotron_h_puzzle", "nemotron_omni"])
+@pytest.mark.parametrize("layer_type", ["mlp", "moe"])
+def test_nemotron_maskless_layer_types_are_mask_independent(definition, layer_type):
+    from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
+    from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
+
+    definitions = {
+        "nemotron_h": NemotronHQModel,
+        "nemotron_h_puzzle": NemotronHPuzzleQModel,
+        "nemotron_omni": NemotronOmniQModel,
+    }
+    model_def = object.__new__(definitions[definition])
+    hidden = torch.zeros(1, 4, 8)
+    mask = torch.ones(1, 4, dtype=torch.long)
+    positions = torch.arange(4, dtype=torch.long).unsqueeze(0)
+
+    resolved = model_def._build_layer_type_attn_mask(
+        None, layer_type, hidden, mask, positions
+    )
+
+    assert resolved is None
+
+
+def test_nemotron_h_replay_metadata_keeps_attention_masks_and_marks_moe_mlp_maskless():
+    model = native()
+    qmodel = wrapper(model)
+    hidden = torch.zeros(1, 5, model.config.hidden_size)
+    qmodel.begin_input_capture_example(
+        {"attention_mask": torch.ones(1, 5, dtype=torch.long)},
+        torch.device("cpu"),
+    )
+    try:
+        replay = qmodel._build_layer_type_replay_kwargs(
+            args=(hidden,),
+            kwargs={"hidden_states": hidden},
+            batch_device=torch.device("cpu"),
+        )
+    finally:
+        qmodel.end_input_capture_example()
+
+    assert replay is not None
+    for layer_type in ("moe", "mlp"):
+        entry = replay["by_type"][layer_type]
+        assert "attention_mask_unsupported" not in entry
+        assert "attention_mask" in entry
+        assert entry["attention_mask"] is None
+    assert torch.is_tensor(replay["by_type"]["full_attention"]["attention_mask"])
+    linear = replay["by_type"]["linear_attention"]["attention_mask"]
+    assert linear is None or torch.is_tensor(linear)

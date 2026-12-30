@@ -13,6 +13,7 @@ from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear
 from ...quantization import FORMAT, METHOD
+from ...quantization.awq.modules import dequant as awq_decode
 from ...quantization.awq.utils.packing_utils import dequantize_gemm
 from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
@@ -49,12 +50,6 @@ from ._numerics import (
 )
 from .gemm_awq_triton import AwqGEMMTritonLinear
 from .torch_awq import AwqTorchLinear
-
-
-try:
-    from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
-except ImportError:  # pragma: no cover - optional dependency
-    awq_dequantize_triton = None
 
 
 log = setup_logger()
@@ -481,19 +476,17 @@ class AwqMarlinLinear(AWQuantLinear):
                     )
                 )
             )
+            use_cuda_decode = (
+                self.bits == 4
+                and self.scales.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                and awq_decode.native_available(self.qweight.device)
+            )
             if can_tile:
-                use_triton = (
-                    awq_dequantize_triton is not None
-                    and self.bits == 4
-                    and self.scales.dtype
-                    in (torch.float16, torch.bfloat16, torch.float32)
-                )
-
                 def weight_tile(start, stop):
                     word_start = start // pack_factor
                     word_stop = stop // pack_factor
-                    if use_triton:
-                        return awq_dequantize_triton(
+                    if use_cuda_decode:
+                        return awq_decode.awq_dequantize(
                             self.qweight[:, word_start:word_stop].contiguous(),
                             self.scales[:, start:stop].contiguous(),
                             self.qzeros[:, word_start:word_stop].contiguous(),
@@ -518,13 +511,8 @@ class AwqMarlinLinear(AWQuantLinear):
                     weight_dtype=torch.float32,
                 )
             else:
-                if (
-                    awq_dequantize_triton is not None
-                    and self.bits == 4
-                    and self.scales.dtype
-                    in (torch.float16, torch.bfloat16, torch.float32)
-                ):
-                    weight = awq_dequantize_triton(
+                if use_cuda_decode:
+                    weight = awq_decode.awq_dequantize(
                         self.qweight.contiguous(),
                         self.scales.contiguous(),
                         self.qzeros.contiguous(),

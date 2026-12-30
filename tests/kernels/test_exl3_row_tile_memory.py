@@ -16,6 +16,8 @@ import torch
 
 from gptqmodel.exllamav3.ext import prewarm_exllamav3_extension
 from gptqmodel.exllamav3.modules.quant.exl3 import LinearEXL3
+from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
+from gptqmodel.utils.kernel import KernelConfig
 from tests.accelerator_gates import requires_nvidia_cuda
 
 
@@ -62,6 +64,32 @@ def _projection(*, q4nx: bool, seed: int = 17) -> LinearEXL3:
         kernel=None,
         q4nx=marker,
     )
+
+
+def _guarded_projection(*, bias: bool = False, seed: int = 17) -> ExllamaV3Linear:
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(seed)
+    trellis = torch.randint(
+        0,
+        65536,
+        (_DIM // 16, _DIM // 16, 48),
+        dtype=torch.int32,
+        device=device,
+        generator=generator,
+    ).to(torch.int16)
+    suh = ((2 * torch.randint(0, 2, (_DIM,), device=device, generator=generator) - 1) * 0.5).half()
+    svh = (torch.randn(_DIM, device=device, generator=generator) * 0.03).half()
+    q4nx = torch.ones((), dtype=torch.int32, device=device)
+    tensors = {"trellis": trellis, "suh": suh, "svh": svh, "q4nx": q4nx}
+    if bias:
+        tensors["bias"] = torch.randn(_DIM, device=device, generator=generator)
+    return ExllamaV3Linear.from_tensors(
+        in_features=_DIM,
+        out_features=_DIM,
+        name="guard_scratch",
+        tensors=tensors,
+        kernel=KernelConfig(exl3_fused_gemm=True),
+    ).eval()
 
 
 def _peak_mib(fn) -> tuple[float, torch.Tensor]:
@@ -122,3 +150,37 @@ def test_torch_mode_releases_reconstruct_scratch_before_output_cast():
 
     reference = layer.forward(x[:16], {"reconstruct": False})
     torch.testing.assert_close(out[:16], reference, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("bias", [False, True])
+def test_native_guarded_q4nx_row_tiles_bound_prefill_scratch(dtype, bias):
+    """The folded guard tiles its rotated input and FP32 accumulation too."""
+    layer = _guarded_projection(bias=bias)
+    x = (torch.randn(2048, _DIM, device="cuda") * 0.1).to(dtype)
+
+    with torch.inference_mode():
+        peak_mib, out = _peak_mib(lambda: layer(x))
+        # Untiled: 16 (output) + 16 (rotated input) + 32 (FP32 accum) = 64 MiB.
+        # 1024-row tiles: 16 + 8 + 16 = 40 MiB.
+        assert peak_mib < 48.0, f"guarded prefill retained full-batch scratch: {peak_mib:.1f} MiB"
+
+        # One row tile is the single-call kernel shape; compare bitwise.
+        untiled = torch.cat([layer(x[:1024]), layer(x[1024:])], dim=0)
+        assert torch.equal(out.view(torch.int16), untiled.view(torch.int16))
+
+        # The row-tile loop stays CUDA Graph capture and replay safe.
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                layer(x)
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = layer(x)
+        changed = (torch.randn(2048, _DIM, device="cuda") * 0.1).to(dtype)
+        x.copy_(changed)
+        graph.replay()
+        torch.cuda.synchronize()
+        assert torch.equal(captured, layer(x)), "tiled guarded EXL3 GEMM changed under CUDA Graph replay"

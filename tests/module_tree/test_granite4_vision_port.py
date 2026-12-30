@@ -35,7 +35,7 @@ def test_release_checkpoint_inventory_and_plan():
     assert len(manifest) == 1044
     assert (
         hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-        == "e82f4aa3a369b3e0cb9374a2185f2aceaeba05a17bc1ff5b0280938ad004c8ee"
+        == "5132a25e52bf4b86c0ecccd453a604da6de3ba47835f0df616cd260ee3b60534"
     )
     plan = ModulePlan.from_tree(Granite4VisionQModel.module_tree)
     for layer in model.model.language_model.layers:

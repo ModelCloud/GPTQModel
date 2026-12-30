@@ -116,6 +116,17 @@ _FP8_WIDE_SCRATCH_BYTES = 24 * 1024 * 1024
 #: the measured crossover; 64 MiB stays far under the old full weight plane.
 _FP8_W8A8_BLOCK_SCRATCH_BYTES = 64 * 1024 * 1024
 
+#: Upper bound on the decoded-weight panel and its FP32 product for the
+#: block-scale single-pass decode.  Output columns are independent, so a wide
+#: projection decodes bounded panels instead of materialising the full
+#: ``[out_features, in_features]`` activation-dtype weight.  The 80 MiB
+#: combined budget and the 5120-column leading width keep the panel GEMMs at
+#: full-width latency on both Ada and Blackwell while cutting wide-prefill
+#: scratch by about 40%; block-aligned fallback widths cover unusual block
+#: sizes.
+_FP8_BLOCK_DECODE_SCRATCH_BYTES = 80 * 1024 * 1024
+_FP8_BLOCK_TILE_WIDTHS = (5120, 4096, 2048, 1024, 512, 256, 128)
+
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
 #: ``torch._scaled_mm`` contract, measured once per process.
@@ -158,6 +169,44 @@ def _lean_tile_columns(
             return width
     fallback = _FP8_LEAN_TILE_WIDTHS[-1]
     return min(out_features, fallback)
+
+
+def _block_decode_tile_columns(
+    out_features: int,
+    in_features: int,
+    rows: int,
+    dtype: torch.dtype,
+    block_rows: int,
+    budget_bytes: int | None = None,
+) -> int:
+    """Width of one bounded block-decode output-column tile.
+
+    A tile holds the decoded weight panel in the activation dtype and the
+    FP32-reduced GEMM product for those columns.  The weight panel's rows are
+    output columns, so the width must be a multiple of ``block_rows`` for the
+    scale grid slice to keep its exact per-block shape.  Output columns are
+    independent in the reduction; splitting them does not change the operands.
+    """
+
+    if budget_bytes is None:
+        budget_bytes = _FP8_BLOCK_DECODE_SCRATCH_BYTES
+    if out_features <= 0:
+        return 0
+    element_bytes = torch.finfo(dtype).bits // 8
+    per_column = element_bytes * in_features + 4 * rows
+    if out_features * per_column <= budget_bytes:
+        return out_features
+    for width in _FP8_BLOCK_TILE_WIDTHS:
+        if (
+            width < out_features
+            and width % block_rows == 0
+            and width * per_column <= budget_bytes
+        ):
+            return width
+    width = max(block_rows, min(out_features, budget_bytes // max(1, per_column)))
+    width = min(width, 4096)
+    width -= width % block_rows
+    return max(block_rows, min(out_features, width))
 
 #: ``KernelConfig.fp8_scaled_mm``: ``None`` (default) measures the contract,
 #: ``True``/``False`` skip the measurement and force the answer. ``False``
@@ -1613,11 +1662,12 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     def _forward_block_decode(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Single-pass block decode, then the shared FP32-reduced GEMM.
+        """Bounded single-pass block decode, then the shared FP32-reduced GEMM.
 
-        The decoded weight is a temporary of this call only: it is released
-        when the forward returns, so no decoded or expanded weight outlives its
-        consuming operation.
+        Each decoded weight panel is a temporary of this call only: it is
+        released after its output-column GEMM, so no decoded or expanded weight
+        outlives its consuming operation.  When the full weight already fits
+        the panel budget, the call keeps the original single-GEMM path.
         """
 
         device = x_flat.device
@@ -1630,19 +1680,88 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             # divides in FP32 like the reference decode.
             scale = scale.to(device=device, dtype=torch.float32)
         block_rows, block_cols = self.weight_block_size
-        codes = fp8_block_decode(
-            weight,
-            scale,
-            block_size=(int(block_rows), int(block_cols)),
-            inverse=self.weight_scale_semantics != "multiplier",
-            dtype=x_flat.dtype,
+        rows, in_features = x_flat.shape
+        out_features = weight.shape[0]
+        block_size = (int(block_rows), int(block_cols))
+        inverse = self.weight_scale_semantics != "multiplier"
+        if rows == 0 or out_features == 0:
+            return torch.empty(
+                (rows, out_features), dtype=x_flat.dtype, device=device
+            )
+        bias_tileable = (
+            bias is None
+            or bias.numel() == 1
+            or (bias.ndim == 1 and bias.shape[0] == out_features)
+            or (bias.ndim == 2 and bias.shape[0] == 1 and bias.shape[1] == out_features)
         )
-        out = matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
-        if x_flat.dtype == torch.bfloat16 and not out.requires_grad:
-            # A finite BF16 operand can still overflow an FP32 dot product.
-            # Revisit only the nonfinite outputs on-device, without retaining
-            # the decoded weight or synchronizing the CPU with the result.
-            return _repair_bf16(x_flat, codes, out, bias)
+        tile_columns = (
+            _block_decode_tile_columns(
+                out_features,
+                in_features,
+                rows,
+                x_flat.dtype,
+                int(block_rows),
+            )
+            if bias_tileable
+            else out_features
+        )
+
+        def bias_tile(start: int, stop: int) -> torch.Tensor | None:
+            if bias is None or bias.numel() == 1:
+                return bias
+            if bias.ndim == 1:
+                return bias[start:stop]
+            return bias[:, start:stop]
+
+        if tile_columns >= out_features:
+            codes = fp8_block_decode(
+                weight,
+                scale,
+                block_size=block_size,
+                inverse=inverse,
+                dtype=x_flat.dtype,
+            )
+            out = matmul_fp32_reduce(x_flat, codes.t(), bias=bias)
+            if x_flat.dtype == torch.bfloat16 and not out.requires_grad:
+                # A finite BF16 operand can still overflow an FP32 dot product.
+                # Revisit only the nonfinite outputs on-device, without retaining
+                # the decoded weight or synchronizing the CPU with the result.
+                return _repair_bf16(x_flat, codes, out, bias)
+            return out
+
+        needs_grad = torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or (bias is not None and bias.requires_grad)
+        )
+        parts: list[torch.Tensor] | None = [] if needs_grad else None
+        out = (
+            None
+            if needs_grad
+            else torch.empty((rows, out_features), dtype=x_flat.dtype, device=device)
+        )
+        for start in range(0, out_features, tile_columns):
+            stop = min(out_features, start + tile_columns)
+            codes = fp8_block_decode(
+                weight[start:stop],
+                scale[start // block_rows : stop // block_rows],
+                block_size=block_size,
+                inverse=inverse,
+                dtype=x_flat.dtype,
+            )
+            bias_chunk = bias_tile(start, stop)
+            part = matmul_fp32_reduce(x_flat, codes.t(), bias=bias_chunk)
+            if x_flat.dtype == torch.bfloat16 and not part.requires_grad:
+                # Repair each output-column panel independently.  The repair
+                # kernel reads only this panel's decoded codes and bias slice.
+                part = _repair_bf16(x_flat, codes, part, bias_chunk)
+            if parts is not None:
+                parts.append(part)
+            else:
+                out[:, start:stop].copy_(part)
+                del part
+            del codes
+        if parts is not None:
+            return torch.cat(parts, dim=1)
         return out
 
     def _forward_block_gemv(

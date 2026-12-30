@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 ModelCloud.ai
+// SPDX-License-Identifier: Apache-2.0
+
+// Each group of 32 codes spans three consecutive words. Only lanes 10
+// and 21 cross word boundaries. Never read a fourth word at the tail.
+__device__ unsigned unpack(const unsigned* p, int lane, int stride) {
+    unsigned shift = 3 * lane;
+    p += (shift / 32) * stride;
+    shift %= 32;
+    unsigned code = *p >> shift;
+    if (shift > 29) code |= p[stride] << (32 - shift);
+    return code & 7;
+}
+
+extern "C" __global__ void cutlass_int3_decode(
+    const unsigned* weights, const unsigned* zeros, const void* scales,
+    const int* groups, void* out, int rows, int cols, int num_groups) {
+    unsigned col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= cols) return;
+    for (int base = blockIdx.y * 32; base < rows; base += gridDim.y * 32) {
+        const unsigned* p = weights + (base / 32 * 3) * cols + col;
+        unsigned a = p[0], b = p[cols], c = p[2 * cols];
+        #pragma unroll
+        for (int lane = 0; lane < 32; ++lane) {
+            int row = base + lane;
+            int group = groups[row];
+            if (group < 0) group += num_groups;
+            if (unsigned(group) >= unsigned(num_groups)) group = 0;  // Bounds validated at load.
+            unsigned lo = lane < 11 ? a : (lane < 22 ? b : c);
+            unsigned hi = lane < 11 ? b : c;
+            int w = __funnelshift_r(lo, hi, lane * 3) & 7;
+            int z = unpack(zeros + (group * (cols / 32) + col / 32) * 3, col % 32, 1);
+            int i = group * cols + col;
+#if SCALE == 0
+            float s = ((const float*)scales)[i];
+#elif SCALE == 1
+            float s;
+            asm("cvt.f32.f16 %0, %1;" : "=f"(s) : "h"(((const unsigned short*)scales)[i]));
+#else
+            float s = __uint_as_float(unsigned(((const unsigned short*)scales)[i]) << 16);
+#endif
+            float value = (w - z) * s;
+            int dst = row * cols + col;
+#if OUTPUT == 0
+            ((float*)out)[dst] = value;
+#else
+            unsigned short bits;
+#if OUTPUT == 1
+            asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(value));
+#else
+            asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(bits) : "f"(value));
+#endif
+            ((unsigned short*)out)[dst] = bits;
+#endif
+        }
+    }
+}

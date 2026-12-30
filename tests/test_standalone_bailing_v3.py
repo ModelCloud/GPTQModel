@@ -88,7 +88,7 @@ def _reference_kda(attn, hidden):
     def convolve(projection, conv):
         signal = projection(hidden).transpose(1, 2)
         result = F.conv1d(signal, conv.weight, groups=signal.size(1), padding=attn.kernel - 1)
-        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attn.attn_heads, attn.dim))
+        return F.silu(result[..., :hidden.size(1)].transpose(1, 2)).unflatten(-1, (attn.attn_heads, attn.head_dim))
 
     q = convolve(attn.q, attn.q_conv1d)
     k = convolve(attn.k, attn.k_conv1d)

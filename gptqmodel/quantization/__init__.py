@@ -17,6 +17,7 @@ from .config import (
                      QUANT_CONFIG_FILENAME,
                      QUANT_METHOD_FIELD,
                      ADMMQConfig,
+                     AAACConfig,
                      AutoDtypeCast,
                      SinkTokenPolicy,
                      AutoModuleDecoderConfig,
@@ -35,9 +36,12 @@ from .config import (
                      OWQConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
+                     AffineQuantConfig,
                      GPTVQConfig,
+                     SpQRConfig,
                      EBSSConfig,
                      DRQConfig,
+                     OSAQConfig,
                      EXL3Config,
                      FeedConfig,
                      Fallback,
@@ -164,3 +168,4 @@ from .owq import OWQ
 from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM
+from .spqr import SpQR

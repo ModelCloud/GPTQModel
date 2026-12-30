@@ -58,6 +58,8 @@ _INTEGER_METHODS: Dict[str, str] = {
 #: Methods that a string can only select with their default format.
 _OTHER_METHODS: Dict[str, str] = {
     "bitsandbytes": "BitsAndBytesConfig",
+    "aaac": "AAACConfig",
+    "affinequant": "AffineQuantConfig",
     "cdquant": "CDQuantConfig",
     "cptc": "CPTCConfig",
     "exl3": "EXL3Config",
@@ -76,6 +78,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "recast": "ReCastConfig",
     "rptq": "RPTQConfig",
     "gptvq": "GPTVQConfig",
+    "spqr": "SpQRConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",
@@ -378,12 +381,12 @@ def _ranges(ids: Iterable[int]) -> str:
 _MODULE_SETTINGS = frozenset({
     "bits", "group_size", "sym", "desc_act", "act_group_aware", "static_groups",
     "damp_percent", "damp_auto_increment", "mse", "fallback", "hessian", "smoother",
-    "gptaq", "foem", "g2ptq", "jointq", "magr", "astro", "qronos", "rescomp", "gsq",
+    "gptaq", "foem", "g2ptq", "jointq", "magr", "astro", "osaq", "qronos", "rescomp", "gsq",
     "codebook", "solver", "scale_solver", "out_scales",
     "activation_bits",
 })
 #: Settings that ``dynamic`` can switch off for one module with ``None``.
-_REMOVABLE_SETTINGS = frozenset({"gsq", "jointq", "magr", "astro", "qronos"})
+_REMOVABLE_SETTINGS = frozenset({"gsq", "jointq", "magr", "astro", "osaq", "qronos"})
 #: Filled in differently for every instance, so never a disagreement.
 _INSTANCE_FIELDS = frozenset({"offload_to_disk_path", "_offload_temp_dir"})
 

@@ -492,7 +492,7 @@ class ErnieMLAAttn(nn.Module):
         self.head_dim = int(config.head_dim)
         self.plain = int(config.hybrid_mla_qk_nope_head_dim)
         self.rope_width = int(config.hybrid_mla_qk_rope_head_dim)
-        self.value_dim = int(config.hybrid_mla_v_head_dim)
+        self.value_head_dim = int(config.hybrid_mla_v_head_dim)
         self.kv_rank = int(config.hybrid_mla_kv_lora_rank)
         self.q_rank = int(config.hybrid_mla_q_lora_rank)
         self.rope_theta = float(config.rope_theta)
@@ -505,11 +505,11 @@ class ErnieMLAAttn(nn.Module):
         self.wkv_a = PackedFP8Linear(hidden, self.kv_rank + self.rope_width)
         self.kv_norm = ErnieRMSNorm(self.kv_rank, self.eps, dtype)
         self.wkv_b = PackedFP8Linear(
-            self.kv_rank, self.attn_heads * (self.plain + self.value_dim),
+            self.kv_rank, self.attn_heads * (self.plain + self.value_head_dim),
             round_input=False, output_fp32=True,
         )
-        self.wo_b = PackedFP8Linear(self.attn_heads * self.value_dim, hidden)
-        self.gate = PackedFP8Linear(self.q_rank, self.attn_heads * self.value_dim)
+        self.wo_b = PackedFP8Linear(self.attn_heads * self.value_head_dim, hidden)
+        self.gate = PackedFP8Linear(self.q_rank, self.attn_heads * self.value_head_dim)
         self.vha_u = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
         self.vha_v = nn.Parameter(torch.empty(self.attn_heads, self.vha_rank, dtype=dtype))
         self.attn_sink = nn.Parameter(torch.empty(self.attn_heads, dtype=torch.float32))
@@ -536,8 +536,8 @@ class ErnieMLAAttn(nn.Module):
         # Fold the key projection into the query and project the value after
         # summing the latents. The cache never expands to per-head K/V.
         _check_forward_dtype(self.wkv_b, (latent_norm,), {})
-        kv_weight = self.wkv_b.decoded_weight().reshape(self.attn_heads, self.plain + self.value_dim, self.kv_rank)
-        key_weight, value_weight = kv_weight.split((self.plain, self.value_dim), dim=1)
+        kv_weight = self.wkv_b.decoded_weight().reshape(self.attn_heads, self.plain + self.value_head_dim, self.kv_rank)
+        key_weight, value_weight = kv_weight.split((self.plain, self.value_head_dim), dim=1)
         chunk_latent = latent_norm[0]
         chunk_rotary = k_rope[0]
         chunk_index = k_index[0]

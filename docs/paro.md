@@ -161,7 +161,16 @@ The Triton bias epilogue was introduced by [PR #3657](https://github.com/ModelCl
 
 ### Dense dequantization output dtype
 
-`paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
+`gptqmodel.quantization.paro.modules.dequant.paro_dequantize` expands AWQ
+words directly on NVIDIA SM80+ with NVRTC. Each warp decodes 256 columns
+and reuses the scales and zero points across two rows. The standalone CUDA
+decoder requires no Triton import. The fused GEMM remains a Triton operation.
+ROCm, compiled graphs and devices without the CUDA decoder retain the Triton
+dequantizer. For 16-bit outputs above 16,777,216 elements, Triton remains
+preferred when installed because CUDA did not consistently improve latency
+on GB10.
+
+The compatibility alias `paro_dequantize_triton` accepts an optional `dtype` for its output.  When a
 checkpoint stores FP32 scales while the activation is FP16 or BF16, the dense
 plan now asks the kernel to write the activation dtype directly.  The kernel
 still evaluates the affine decode in registers and casts once at the store, so
@@ -761,7 +770,7 @@ When the rotation angles train, `_ParoRotateTensorFunc.backward` runs
 rotations in reverse. It rotates the saved output and the incoming gradient
 back by `-theta[r]` in shared memory, and records each rotation's angle
 gradient from the swept pair. A second launch, `rotate_grad_reduce_kernel`,
-folds the per-row partials.
+folds the per-granule (or per-chunk, above the partial budget) partials.
 
 ```mermaid
 flowchart TD
@@ -787,7 +796,7 @@ sin/cos factor.
 | Contract | Before | Now |
 | --- | --- | --- |
 | Shared-memory ordering | One barrier between `apply_one` and the readback (`rotation.cu:417` at 4bc0413). Nothing ordered the readback of rotation `r` before the `apply_one` writes of rotation `r-1`, so the gradient was sporadically wrong (up to 4.2 on ROCm and 1.7 on CUDA at 2048 features). | The barrier comes after the readback (`rotation.cu:471`). It orders both the write-after-read and the read-after-write between rotations. A thread reads back only columns it wrote itself, so the readback needs no barrier of its own. |
-| Launch-plan invariance | One partial per `CTA_M`-row tile (`rotation.cu:436`, `:516`). The autotune picks `CTA_M` by timing, so two cold runs could sum in different orders. Llama-3.2-1B picked 8 vs 16 for its 2048x2048 weight shape, and the checkpoints diverged from layer 0. | One partial per fixed 4-row granule (`kRotatePairGradRowGranule`), folded in ascending order. The result is bit-identical for every `cta_m`/`row_pad`. `cta_m=4` results did not change. |
+| Launch-plan invariance | One partial per `CTA_M`-row tile (`rotation.cu:436`, `:516`). The autotune picks `CTA_M` by timing, so two cold runs could sum in different orders. Llama-3.2-1B picked 8 vs 16 for its 2048x2048 weight shape, and the checkpoints diverged from layer 0. | One partial per fixed 4-row granule (`kRotatePairGradRowGranule`), or one per launch-plan-independent chunk above the 16 MiB partial budget, folded in ascending order. The result is bit-identical for every `cta_m`/`row_pad`. `cta_m=4` results did not change. |
 | Angle gradient | `A cos(theta) - B sin(theta)` on the input-side gradient (`rotation.cu:436`, `paro.py:1143`). This is exact only at `theta == 0`: the error against fp64 autograd was 0.7 / 7.1 / 18.5 for \|theta\| up to 0.05 / 0.25 / 1.0. | `A = sum(g_i x_j - g_j x_i)` in `rotate_pair_grad`, `grad_theta` and the torch fallback. These now match fp64 autograd and the unfused optimizer path. |
 
 The `grad_theta` op is reached only when `rotate_pair_grad` is unavailable.
@@ -802,6 +811,40 @@ reproducible when the batch has more than 32 rows.
 | `test_paro_pair_grad_is_launch_plan_invariant` | x, gradient and angle gradient are bit-identical across all 6 launch plans (1, 1000 and 1001 rows) |
 | `test_paro_fused_rotation_theta_grad_matches_autograd` | `rotate_pair_grad`, `grad_theta` and the torch fallback, with and without channel scales, match fp64 autograd for \|theta\| up to 0.8 |
 | `test_paro_pair_grad_reduce_folds_tiles_in_ascending_order` | The granule fold equals adding the per-4-row results one at a time |
+
+### Bounded rotation-gradient partials
+
+The per-granule FP32 partials used to grow with the token count
+(`[KROT, ceil(rows / 4), hidden / 2]`), reaching 256 MiB for an 8192-row,
+8192-hidden prefill.  The sweep now caps that buffer at 16 MiB and 256 chunk
+slots.  When the granule count exceeds the cap, one CTA owns a slot of at
+least four 4-row granules, loops over its row tiles, and folds each rotation's
+granule sums in registers in ascending granule order before writing one partial
+per slot; the reduce kernel folds the slot partials in ascending order.  Chunk
+boundaries depend only on the granule and slot counts, so the angle gradient
+stays bit-identical across `cta_m`/`row_pad` plans.  The flow and before/after
+measurements are in
+[Paro rotation-gradient partials](kernel-scratch-lifecycle.md#paro-rotation-gradient-partials).
+
+| Test | Invariant |
+| --- | --- |
+| `test_paro_pair_grad_chunked_partials_match_per_slot_fold` | A chunked sweep is bit-equal to summing the non-chunked per-slot calls in ascending order, and a sub-cap sweep is bit-equal to summing the per-granule calls |
+| `test_paro_pair_grad_chunked_launch_plan_invariant` | A chunked shape is bit-identical across all six `cta_m`/`row_pad` plans |
+| `test_paro_pair_grad_chunked_matches_fp64_oracle` | A chunked angle gradient matches fp64 autograd within 1e-4 relative / 1e-3 absolute |
+| `test_paro_pair_grad_chunked_scratch_is_bounded` | A 2048x4096 prefill keeps the peak at or below 80 MiB (base: 96.06 MiB, bounded: 72.06 MiB) |
+
+| Field | `rotate_pair_grad` |
+| --- | --- |
+| Operation | Reverse Givens sweep of saved activation `x` and incoming gradient `g`, producing rotated outputs and `dL/dtheta = sum_rows(g_i x_j - g_j x_i)` for every rotation |
+| Regimes | Training backward for FP32 and FP16 CUDA activations; decode rows 1-16 and prefill rows 512-8192+; `krot` 1 or 8, group size 128 |
+| Dispatch domain | `gptqmodel_paro::rotate_pair_grad` on CUDA, FP32/FP16, `krot` 1/8, `group_size` 128, `cta_m` 4/8/16, `row_pad` 0/2; zero rows return empty outputs without a launch; other dtypes fall back to the Torch backward in `gptqmodel/utils/paro.py` |
+| Layouts | Contiguous `x`/`g` `[rows, hidden]`, `idx_ij` int16 `[krot, hidden]`, `theta` `[krot, hidden/2]`, `out_x`/`out_g` same shape/dtype as input, `grad_theta` FP32 `[krot, hidden/2]` |
+| Numerics | Shared-memory Givens sweep in the operand dtype; FP32 per-granule angle-gradient sums folded in ascending slot then granule order; non-chunked results are bitwise identical to the per-granule kernel; chunked results differ only in FP32 summation association (measured max drift 2.6e-4, fp64 oracle within 1e-4 relative / 1e-3 absolute); output dtype follows the input dtype |
+| Determinism | Fixed ascending slot and granule order, no atomics; bit-identical across repeated runs and all six `cta_m`/`row_pad` plans, including the chunked path |
+| Arch coverage | NVIDIA RTX 4090 (SM 8.9) run; RTX 5090, other CUDA architectures and ROCm/HIP were not built or run here |
+| Resources | Shared memory `2 * ROW_STRIDE * 128` elements for `x_grp`/`g_grp`; transient partials at most 16 MiB and 256 slots (`kRotateGradPartialBudgetBytes`, `kRotateGradMaxChunks`); no persistent scratch or cache |
+| Runtime contract | Launch shape comes from the existing `cta_m`/`row_pad` selection; no host sync or data-dependent host branch; unchanged stream and graph-capture behaviour; zero-row calls skip the launch |
+| Selectability | `cta_m`/`row_pad` overrides or autotune via `KernelConfig`; the Torch fallback is reached by `_fused_rotate_pair_grad_op` returning `None` (unsupported dtype/device); no new environment switch |
 
 ### Module training path
 

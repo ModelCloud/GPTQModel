@@ -78,27 +78,47 @@ def torch_chunk_gated_delta_rule(
     **kwargs,
 ):
     """Chunked gated delta rule; ``triangular_solver`` selects :func:`unit_lower_solve`'s path."""
+    differentiable = torch.is_grad_enabled() and any(
+        tensor is not None and tensor.requires_grad
+        for tensor in (query, key, value, g, beta, initial_state)
+    )
     q, k, v, gate, rate = _head_major(query, key, value, g, beta, use_qk_l2norm_in_kernel)
     batch, heads, length, width = q.shape
+    value_dim = v.size(-1)
     pad = (-length) % chunk_size
+    padded_length = length + pad
 
     def blocks(x):
-        return nn.functional.pad(x, (0, 0, 0, pad)).reshape(batch, heads, -1, chunk_size, x.size(-1))
+        out = x.new_empty((batch, heads, padded_length // chunk_size, chunk_size, x.size(-1)))
+        flat = out.view(batch, heads, padded_length, x.size(-1))
+        if pad:
+            flat[:, :, length:] = 0
+        flat[:, :, :length] = x
+        return out
 
     q, k, v = map(blocks, (q, k, v))
-    q = q * (width**-0.5)
+    q.mul_(width**-0.5)
     gate = blocks(gate[..., None]).squeeze(-1).cumsum(-1)
     rate = blocks(rate[..., None])
     weighted_key = k * rate
     decay = (gate[..., :, None] - gate[..., None, :]).tril().exp().tril()
     # Solve the within-chunk lower triangular delta-rule recurrence.
     lower = ((weighted_key @ k.transpose(-1, -2)) * decay).tril(-1)
-    system = lower + torch.eye(chunk_size, device=q.device)
-    corrections = unit_lower_solve(system, v * rate, triangular_solver)
-    history_keys = unit_lower_solve(system, weighted_key * gate.exp().unsqueeze(-1), triangular_solver)
+    system = lower
+    v.mul_(rate)
+    corrections = unit_lower_solve(system, v, triangular_solver)
+    if not differentiable:
+        v = None
+        weighted_key.mul_(gate.exp().unsqueeze(-1))
+        history_keys = unit_lower_solve(system, weighted_key, triangular_solver)
+        system = lower = weighted_key = rate = None
+    else:
+        history_keys = unit_lower_solve(
+            system, weighted_key * gate.exp().unsqueeze(-1), triangular_solver
+        )
     state = initial_state
     if state is None:
-        state = q.new_zeros(batch, heads, width, v.size(-1))
+        state = q.new_zeros(batch, heads, width, value_dim)
     outputs = []
     for block in range(q.size(2)):
         kb, qb, log_decay = k[:, :, block], q[:, :, block], gate[:, :, block]
@@ -108,7 +128,11 @@ def torch_chunk_gated_delta_rule(
         last = log_decay[..., -1:]
         tail_keys = kb * (last - log_decay).exp()[..., None]
         state = state * last.exp()[..., None] + tail_keys.transpose(-1, -2) @ delta
-    result = torch.cat(outputs, dim=2)[:, :, :length].transpose(1, 2).contiguous().to(query.dtype)
+    if not differentiable:
+        del q, k, v, gate, rate, weighted_key, decay, system, lower, corrections, history_keys
+    result = torch.cat(outputs, dim=2)
+    outputs.clear()
+    result = result.to(query.dtype)[:, :, :length].transpose(1, 2).contiguous()
     return result, state if output_final_state else None
 
 

@@ -41,6 +41,9 @@ These changes are on `main`. For a working 7.15 installation, start with the
 - [MagR](../magr.md), [Astro](../astro.md), [ResComp](../rescomp.md) and [QEP and LPCD](../onecompression-ptq.md)
   add preprocessing or error correction to compatible recipes. See
   [EXL3 solver settings](../exl3-solver-settings.md) for tuning the search.
+- [OSAQ](../osaq.md) adds low-curvature outlier self-absorption preprocessing
+  to calibrated GPTQ, RTN and AWQ recipes while preserving the selected
+  checkpoint layout.
 
 ### Calibration and numerical behavior
 

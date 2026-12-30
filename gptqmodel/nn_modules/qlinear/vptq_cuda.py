@@ -283,38 +283,76 @@ class VPTQCudaLinear(VPTQLinear):
                 torch.float16 in (x.dtype, rounding_dtype)
                 and not self._cuda_half_range_fits()
             )
+            weight_bytes = (
+                self.out_features
+                * self.in_features
+                * self.centroids.weight.element_size()
+            )
+            tiled_decode = (
+                rows <= _VPTQ_CUDA_TILED_MAX_TOKENS
+                and weight_bytes > _VPTQ_CUDA_TILED_MIN_BYTES
+            )
             if needs_wide:
                 # Match packed GEMV: keep finite FP16 overflows wide while
-                # retaining codebook rounding for the other coefficients.
-                # Tiling this FP32 path measured slower at prefill sizes, so
-                # it keeps the single full-width GEMM.
-                weight = self._dequantize_cuda(preserve_half_range=True)
-                out = linear_wide_bias(x, weight, bias)
-            else:
+                # retaining codebook rounding for the other coefficients. The
+                # decoded weight is FP32, so a decode-sized batch can tile the
+                # output rows without changing the reduction; larger batches
+                # keep the single full-width GEMM.
                 tile_bounds = (
-                    self._forward_tile_bounds()
-                    if rows <= _VPTQ_CUDA_TILED_MAX_TOKENS
-                    and self.out_features
-                    * self.in_features
-                    * self.centroids.weight.element_size()
-                    > _VPTQ_CUDA_TILED_MIN_BYTES
+                    # The native tile writes FP32 directly; reserve twice the
+                    # output width for the reduction and staging overhead.
+                    self._forward_tile_bounds(per_element=8)
+                    if tiled_decode
                     else None
                 )
                 if tile_bounds is None:
-                    weight = self._dequantize_cuda(out_dtype=rounding_dtype)
-                    out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
+                    weight = self._dequantize_cuda(preserve_half_range=True)
+                    out = linear_wide_bias(x, weight, bias)
                 else:
                     tiles = []
                     for index_start, index_end, row_start, row_end in tile_bounds:
                         tile_bias = None if bias is None else bias[row_start:row_end]
                         weight = self._dequantize_cuda(
-                            out_dtype=rounding_dtype,
+                            preserve_half_range=True,
                             index_start=index_start,
                             index_end=index_end,
                         )
-                        tiles.append(
-                            linear_fp32_reduce(x, weight.to(dtype=x.dtype), tile_bias)
+                        tiles.append(linear_wide_bias(x, weight, tile_bias))
+                        del weight
+                    out = torch.cat(tiles, dim=-1)
+            else:
+                # When the codebook rounding target differs from the activation
+                # dtype, ask the kernel to round to the codebook dtype and
+                # write the activation dtype directly. The previous path
+                # materialized a full codebook-dtype weight and then a second
+                # full activation-dtype copy.
+                out_dtype = x.dtype
+                preserve_codebook_rounding = rounding_dtype != out_dtype
+                tile_per_element = (
+                    2 * x.element_size() if x.element_size() > 2 else None
+                )
+                tile_bounds = (
+                    self._forward_tile_bounds(per_element=tile_per_element)
+                    if tiled_decode
+                    else None
+                )
+                if tile_bounds is None:
+                    weight = self._dequantize_cuda(
+                        out_dtype=out_dtype,
+                        preserve_half_range=preserve_codebook_rounding,
+                    )
+                    out = linear_fp32_reduce(x, weight, bias)
+                else:
+                    tiles = []
+                    for index_start, index_end, row_start, row_end in tile_bounds:
+                        tile_bias = None if bias is None else bias[row_start:row_end]
+                        weight = self._dequantize_cuda(
+                            out_dtype=out_dtype,
+                            preserve_half_range=preserve_codebook_rounding,
+                            index_start=index_start,
+                            index_end=index_end,
                         )
+                        tiles.append(linear_fp32_reduce(x, weight, tile_bias))
                         del weight
                     out = torch.cat(tiles, dim=-1)
 

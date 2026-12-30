@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPTQ and plain AWQ for the WavLM acoustic encoder."""
 
+from dataclasses import replace
+
 from ..local import DecoderCheckpointLoader, LocalModelLoader
 from ..ports.wavlm.checkpoint import checkpoint_key
 from .wav2vec2 import Wav2Vec2CTCQModel
@@ -38,7 +40,16 @@ class WavLMXVectorQModel(WavLMCTCQModel):
     lm_head = "classifier"
 
 
+class WavLMFrameClassificationQModel(WavLMXVectorQModel):
+    loader = replace(
+        WavLMXVectorQModel.loader,
+        model_class="gptqmodel.models.ports.wavlm.modeling.WavLMForAudioFrameClassification",
+    )
+
+
 def wavlm_definition(architectures):
+    if "WavLMForAudioFrameClassification" in (architectures or ()):
+        return WavLMFrameClassificationQModel
     if "WavLMForXVector" in (architectures or ()):
         return WavLMXVectorQModel
     return WavLMCTCQModel

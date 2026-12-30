@@ -43,14 +43,14 @@ template <> struct RotateAccess<float> {
   __device__ static void load_group(float *__restrict__ x_grp, const float *__restrict__ x,
                                     const float *__restrict__ scales, const int64_t s,
                                     const int64_t h,
-                                    const int j, const int g, const int t) {
+                                    const int64_t row_base, const int g, const int t) {
     const int base0 = g * GROUP_SIZE + t;
     const int base1 = base0 + GROUP_SIZE / 2;
     float scale0 = USE_SCALE ? scales[base0] : float(1);
     float scale1 = USE_SCALE ? scales[base1] : float(1);
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         x_grp[t * ROW_STRIDE + i] = x[row * h + base0] * scale0;
         x_grp[(t + GROUP_SIZE / 2) * ROW_STRIDE + i] = x[row * h + base1] * scale1;
@@ -89,13 +89,14 @@ template <> struct RotateAccess<float> {
 
   template <int CTA_M, int ROW_STRIDE, int GROUP_SIZE>
   __device__ static void store_group(float *__restrict__ out, const float *__restrict__ x_grp,
-                                     const int64_t s, const int64_t h, const int j, const int g,
+                                     const int64_t s, const int64_t h, const int64_t row_base,
+                                     const int g,
                                      const int t) {
     const int base0 = g * GROUP_SIZE + t;
     const int base1 = base0 + GROUP_SIZE / 2;
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         out[row * h + base0] = x_grp[t * ROW_STRIDE + i];
         out[row * h + base1] = x_grp[(t + GROUP_SIZE / 2) * ROW_STRIDE + i];
@@ -111,7 +112,7 @@ template <typename HalfT, typename Half2T, typename Traits> struct RotateAccessH
   __device__ static void load_group(HalfT *__restrict__ x_grp, const HalfT *__restrict__ x,
                                     const HalfT *__restrict__ scales, const int64_t s,
                                     const int64_t h,
-                                    const int j, const int g, const int t) {
+                                    const int64_t row_base, const int g, const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized half access");
     const int offset = GROUP_SIZE * g + 2 * t;
     HalfT scale_i, scale_j;
@@ -126,7 +127,7 @@ template <typename HalfT, typename Half2T, typename Traits> struct RotateAccessH
 
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         Half2T x2 = *reinterpret_cast<const Half2T *>(x + row * h + offset);
         HalfT lo = Traits::hmul(Traits::low(x2), scale_i);
@@ -177,13 +178,14 @@ template <typename HalfT, typename Half2T, typename Traits> struct RotateAccessH
 
   template <int CTA_M, int ROW_STRIDE, int GROUP_SIZE>
   __device__ static void store_group(HalfT *__restrict__ out, const HalfT *__restrict__ x_grp,
-                                     const int64_t s, const int64_t h, const int j, const int g,
+                                     const int64_t s, const int64_t h, const int64_t row_base,
+                                     const int g,
                                      const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized half access");
     const int base = GROUP_SIZE * g + 2 * t;
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         Half2T out2;
         out2.x = x_grp[(2 * t) * ROW_STRIDE + i];
@@ -264,7 +266,8 @@ struct RotateAccess16BitFloatWorkspace {
   __device__ static void load_group(float *__restrict__ x_grp,
                                     const scalar_t *__restrict__ x,
                                     const scalar_t *__restrict__ scales, const int64_t s,
-                                    const int64_t h, const int j, const int g, const int t) {
+                                    const int64_t h, const int64_t row_base, const int g,
+                                    const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
     const int offset = GROUP_SIZE * g + 2 * t;
     const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
@@ -277,7 +280,7 @@ struct RotateAccess16BitFloatWorkspace {
     }
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         const float2 x_pair =
             Traits::to_float2(*reinterpret_cast<const pair_t *>(x + row * h + offset));
@@ -291,7 +294,8 @@ struct RotateAccess16BitFloatWorkspace {
   __device__ static void load_group_fp32(float *__restrict__ x_grp,
                                          const scalar_t *__restrict__ x,
                                          const float *__restrict__ scales, const int64_t s,
-                                         const int64_t h, const int j, const int g, const int t) {
+                                         const int64_t h, const int64_t row_base, const int g,
+                                         const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
     const int offset = GROUP_SIZE * g + 2 * t;
     const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
@@ -304,7 +308,7 @@ struct RotateAccess16BitFloatWorkspace {
     }
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         const float2 x_pair =
             Traits::to_float2(*reinterpret_cast<const pair_t *>(x + row * h + offset));
@@ -374,14 +378,14 @@ struct RotateAccess16BitFloatWorkspace {
   __device__ static void store_group(scalar_t *__restrict__ out,
                                      const float *__restrict__ x_grp, const int64_t s,
                                      const int64_t h,
-                                     const int j, const int g, const int t) {
+                                     const int64_t row_base, const int g, const int t) {
     static_assert((ROW_STRIDE % 2) == 0, "ROW_STRIDE must be even for vectorized access");
     const int base = GROUP_SIZE * g + 2 * t;
     const int col0 = phys_col<ROW_STRIDE>(2 * t) * ROW_STRIDE;
     const int col1 = phys_col<ROW_STRIDE>(2 * t + 1) * ROW_STRIDE;
 #pragma unroll
     for (int i = 0; i < CTA_M; i++) {
-      const int64_t row = static_cast<int64_t>(j) * CTA_M + i;
+      const int64_t row = row_base + i;
       if (row < s) {
         *reinterpret_cast<pair_t *>(out + row * h + base) =
             Traits::from_floats(x_grp[col0 + i], x_grp[col1 + i]);
