@@ -17,10 +17,10 @@ from .configuration import RfDetrConfig
 
 
 class WindowLayer(DinoV2Layer):
-    def __init__(self, c, i):
+    def __init__(self, c, *, local, windows):
         super().__init__(c)
-        self.local = i in c.window_block_indexes
-        self.count = c.num_windows**2
+        self.local = local
+        self.count = windows
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
         if self.local:
@@ -35,7 +35,9 @@ class Backbone(nn.Module):
         super().__init__()
         self.embedder = DinoV2Embeddings(c)
         self.encoder = nn.Module()
-        self.encoder.layers = nn.ModuleList(WindowLayer(c, i) for i in range(c.layers_hidden))
+        self.encoder.layers = nn.ModuleList(
+            WindowLayer(c, local=i in c.window_block_indexes, windows=c.num_windows**2) for i in range(c.layers_hidden)
+        )
         self.final_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.n = c.num_windows
         self.size = c.image_size // c.patch_size

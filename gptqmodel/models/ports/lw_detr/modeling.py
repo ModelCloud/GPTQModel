@@ -13,8 +13,9 @@ from ..d_fine.decoder import RegressionHead
 from ..d_fine.encoder import DFineConv
 from ..dab_detr.modeling import anchor_embedding
 from ..deformable_detr.modeling import DeformableDetrLayer
-from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2LayerScale
+from ..depth_anything.modeling import DinoV2Attn, DinoV2LayerScale
 from ..detr.modeling import DetrOutput
+from ..rf_detr.modeling import WindowLayer, refine
 from ..runtime import initialization as init
 from ..runtime.deformable import feature_centers, valid_sizes
 from .configuration import LwDetrConfig
@@ -26,17 +27,8 @@ class WindowAttn(DinoV2Attn):
         self.k.register_parameter("bias", None)
 
 
-class WindowLayer(DinoV2Layer):
+class LwDetrLayer(WindowLayer):
     attn_class = WindowAttn
-
-    def __init__(self, config, index):
-        super().__init__(config)
-        self.group = 1 if index in config.window_block_indices else config.windows
-
-    def forward(self, hidden_states, **kwargs):
-        # All layers exchange windows as batch rows. Global blocks join each image's rows.
-        state = hidden_states.reshape(-1, self.group * hidden_states.shape[1], hidden_states.shape[2])
-        return super().forward(state).reshape_as(hidden_states)
 
 
 class PatchGrid(nn.Module):
@@ -58,7 +50,10 @@ class WindowBackbone(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.embedder = PatchGrid(config)
-        self.layers = nn.ModuleList(WindowLayer(config, i) for i in range(config.layers_hidden))
+        self.layers = nn.ModuleList(
+            LwDetrLayer(config, local=i in config.window_block_indices, windows=config.windows)
+            for i in range(config.layers_hidden)
+        )
         self.side = config.windows_side
         self.out_indices = frozenset(config.out_indices)
         self.stride = self.side * config.patch_size
@@ -102,12 +97,6 @@ class Projector(nn.Module):
         for block in self.bottlenecks:
             parts.append(block(parts[-1]))
         return self.layer_norm(self.conv2(torch.cat(parts, 1)).flatten(2).transpose(1, 2))
-
-
-def refine(boxes, offsets):
-    center, size = boxes.chunk(2, -1)
-    shift, scale = offsets.chunk(2, -1)
-    return torch.cat((center + shift * size, size * scale.exp()), -1)
 
 
 class Decoder(nn.Module):
