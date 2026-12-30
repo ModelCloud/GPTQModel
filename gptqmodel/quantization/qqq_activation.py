@@ -7,7 +7,7 @@ Every QQQ activation row is quantized on a symmetric INT8 grid: one scale per
 row, ``amax(row) / 127``, nearest codes clamped to ``[-128, 127]``. The portable
 kernel widens the row to FP32 before taking the maximum and dividing, and keeps
 the scale in FP32, so the deployed grid does not depend on the activation's
-storage dtype. The Triton and Metal kernels evaluate the same expression from
+storage dtype. The CUDA and Metal kernels evaluate the same expression from
 the stored operands; their tests pin them to this function's codes and scales.
 
 A positive row maximum whose FP32 quotient by ``127`` rounds to zero is a
@@ -53,7 +53,7 @@ def qqq_activation_scale(row_max: torch.Tensor) -> torch.Tensor:
     from that maximum, not from the quotient: a subnormal maximum divides to
     zero above while the row is still finitely encodable, so such a quotient is
     floored at the least positive FP32 subnormal. This is the single definition
-    the portable quantizer uses; the Triton kernel mirrors both rules, and the
+    the portable quantizer uses; the CUDA kernel mirrors both rules, and the
     Metal kernel selects its zero row from the maximum but has no qualified
     subnormal floor (see ``docs/qqq-activation-grid.md``).
     """

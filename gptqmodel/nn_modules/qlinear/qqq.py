@@ -61,10 +61,23 @@ _INT8_FP32_EXACT_REDUCTION = 2**24 // (128 * 128)
 @lru_cache(maxsize=1)
 def _qqq_gpu_quantizer():
     try:
-        from .qqq_triton import dynamic_quant
+        from .qqq_cuda import dynamic_quant
     except ImportError:
         return None
     return dynamic_quant
+
+
+@torch.library.custom_op("gptqmodel::qqq_dynamic_quant", mutates_args=(), device_types="cuda")
+def _compiled_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Keep raw CUDA pointers outside the compiled graph."""
+    from .qqq_cuda import dynamic_quant
+
+    return dynamic_quant(x)
+
+
+@_compiled_quant.register_fake
+def _compiled_quant_fake(x):
+    return torch.empty_like(x, dtype=torch.int8), x.new_empty((*x.shape[:-1], 1), dtype=torch.float32)
 
 
 @lru_cache(maxsize=1)
@@ -875,6 +888,8 @@ class QQQLinear(GroupedQuantLinear):
     def dynamic_quant(self, x: torch.Tensor):
         if (x.device.type == "cuda" and x.is_contiguous() and 0 < x.shape[-1] <= 32768
                 and x.dtype in QQQ_ACTIVATION_DTYPES):
+            if dynamo_is_compiling():
+                return _compiled_quant(x)
             quantizer = _qqq_gpu_quantizer()
             if quantizer is not None:
                 return quantizer(x)

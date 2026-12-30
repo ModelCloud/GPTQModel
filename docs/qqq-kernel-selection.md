@@ -172,7 +172,7 @@ reuse the packed cache.
 | --- | --- | --- |
 | Compiled gate in `_can_use_gpu_qqq_gemm()` | Dynamo forced the Torch fallback. | Eager and compiled calls use the same fused predicate. |
 | Packed GPU operands in `_gpu_packed_weight()` | Eager unpacked and repacked the full code plane during a cache build. | Repacking operates directly on INT4 words. Eager owns the shared cache and cold compiled calls own their temporary packed operands. |
-| Scales and activation in `dynamic_quant()` | Dynamo selected the Torch activation quantizer. | Eligible calls can use the Triton activation quantizer in both modes. |
+| Scales and activation in `dynamic_quant()` | Dynamo selected the Torch activation quantizer. | Eligible calls can use the native CUDA activation quantizer in both modes. |
 | Cache publication | Eager stored the layout and readiness in separate fields. | One cache entry binds the storage to its producing stream and event. Cross-stream consumers wait before GEMM. |
 
 The regressions in `tests/kernels/test_qqq_torch_gpu_gemm.py` cover bitwise

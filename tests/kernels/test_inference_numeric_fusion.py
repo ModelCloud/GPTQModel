@@ -72,8 +72,8 @@ def test_qqq_quantization_layout_and_empty(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("layout", ["padded_rows", "column_stride"])
-def test_qqq_direct_triton_quantizes_strided_views(dtype, layout):
-    from gptqmodel.nn_modules.qlinear.qqq_triton import dynamic_quant
+def test_qqq_direct_cuda_quantizes_strided_views(dtype, layout):
+    from gptqmodel.nn_modules.qlinear.qqq_cuda import dynamic_quant
 
     generator = torch.Generator(device="cuda").manual_seed(536)
     storage_width = 136 if layout == "padded_rows" else 256
@@ -224,3 +224,32 @@ def test_awq_bf16_bias_cancellation(cls_name, shape):
             actual = module(source.cuda())
             assert actual.dtype == source.dtype
             torch.testing.assert_close(actual.cpu().double(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA GPU required")
+@pytest.mark.parametrize("width", [129, 2048, 4096, 8193, 11008, 32768])
+def test_qqq_native_row_bounds_and_stream(width, monkeypatch):
+    from gptqmodel.nn_modules.qlinear import qqq_cuda
+    from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
+
+    if qqq_cuda.driver is None or torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("SM80 and CUDA bindings required")
+    monkeypatch.setattr(qqq_cuda, "qqq_activation_quantize", lambda *_: pytest.fail("unexpected fallback"))
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        for offset in (0, 1):
+            x = torch.randn(3 * width + offset, device="cuda", dtype=torch.float16)[offset:].view(3, width)
+            codes, scales = qqq_cuda.dynamic_quant(x)
+            expected = qqq_activation_quantize(x)
+            torch.testing.assert_close((codes, scales), expected, rtol=0, atol=0)
+    stream.synchronize()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+def test_qqq_activation_fullgraph():
+    from gptqmodel.nn_modules.qlinear.qqq import QQQLinear
+    from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
+
+    x = torch.randn(2, 4096, device="cuda", dtype=torch.float16)
+    compiled = torch.compile(QQQLinear.dynamic_quant, fullgraph=True, backend="eager")
+    torch.testing.assert_close(compiled(None, x), qqq_activation_quantize(x), rtol=0, atol=0)

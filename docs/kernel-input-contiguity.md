@@ -114,7 +114,7 @@ flowchart LR
 
 | Site | Before | Current |
 | --- | --- | --- |
-| QQQ `_quantize_rows` | `X + row * K` | `qqq_triton.py:15` casts the row. |
+| QQQ `cutlass_qqq_quantize` | `X + row * K` | `gptqmodel_ext/qqq/activation.cu` widens the row before multiplication. |
 | W4A `_token_fp8_quant` | `X + row * K` | `w4a_triton.py` casts the row. |
 | W4A `_grouped_fp8_gemm` | int32 row offsets | `w4a_triton.py` uses a 64-bit row index. |
 | GGUF cast kernel | `row * K` | `gguf_triton.py:52` casts the row. |
@@ -193,7 +193,7 @@ The regression coverage lives in `tests/test_hadamard_empty_input.py`
 (including EXL3's `had_r_128` and the `LinearEXL3.forward` short-circuit),
 `tests/kernels/test_kernel_input_contiguity.py`,
 `tests/kernels/test_gguf_triton_multi_gpu.py`,
-`tests/kernels/test_triton_int32_offsets.py`, and
+`tests/kernels/test_gpu_int64_offsets.py`, and
 `tests/kernels/test_triton_per_m_recompile.py`. The EXL3 Hadamard wrap and the
 block-float `gridDim.y` limit are pinned by
 `tests/kernels/test_exllamav3_kernel.py` and `tests/test_tt_blockfloat_cuda.py`.
