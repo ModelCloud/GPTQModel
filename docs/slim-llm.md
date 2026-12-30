@@ -140,6 +140,24 @@ training is supported. `desc_act` and symmetric grids are not supported
 (`desc_act=False`, `sym=False`). SliM-LLM+ gradient training and the
 reference AutoGPTQ container format are out of scope.
 
+## Memory and scratch
+
+The solver reuses its owned FP32 working plane for the quantized replay weight,
+keeps one mutable SBA candidate plane, packs each group into a preallocated
+`uint8` payload, chunks SQC tau candidates by output rows (4M FP32 elements),
+checks finiteness in 256K-element row chunks, and releases the damped Hessian
+before the Cholesky inverse.  The processor releases the solver's FP32 plane
+after the replay dtype cast.
+
+`SlimLLMLinear.forward` keeps the original full-width FP32 staging for decode
+batches of at most 16 rows.  Larger prefill batches chunk activations at 4M FP32
+elements, cap decoded weight tiles at 2M elements, reuse each decoded tile
+across activation chunks, add the canonical FP32 bias per tile, and write the
+activation-dtype output directly.  No dense weight cache or environment switch
+is introduced.  See
+[Kernel scratch lifecycle](kernel-scratch-lifecycle.md#slim-llm-solver-and-inference-scratch)
+for the old/new flow diagrams, bounds, and measured impact.
+
 ## Configuration
 
 ```python
@@ -166,8 +184,11 @@ ablations. `dynamic` overrides may set `bits` per layer. Load checkpoints with
 
 Unit coverage is in `tests/test_slim_llm_codec.py`,
 `tests/test_slim_llm_solver.py`, `tests/test_slim_llm_config.py`,
-`tests/test_slim_llm_linear.py`, and `tests/test_slim_llm_e2e.py`.
-`scripts/benchmark_slim_llm_ppl.py` compares dense, RTN, GPTQ, SliM-LLM, and
-SBA/SQC ablations on the same calibration and evaluation windows and reports
-WikiText-2 perplexity, stored BPW, and checkpoint size. Calibration consumes the original token ID windows.
+`tests/test_slim_llm_linear.py`, `tests/test_slim_llm_memory.py`, and
+`tests/test_slim_llm_e2e.py`.  `scripts/benchmark_slim_llm_ppl.py` compares
+dense, RTN, GPTQ, SliM-LLM, and SBA/SQC ablations on the same calibration and
+evaluation windows and reports WikiText-2 perplexity, stored BPW, and
+checkpoint size. Calibration consumes the original token ID windows.
 Evaluation reports scored next-token targets separately from the window size.
+`scripts/bench_slim_llm_memory.py` measures solver and forward peak memory and
+latency against a baseline checkout.

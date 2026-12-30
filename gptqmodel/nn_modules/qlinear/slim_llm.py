@@ -61,9 +61,7 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
     SUPPORTS_TRAINING = False
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = False
-    SUPPORTS_COMPILE_EAGER_REASON = (
-        "SliM-LLM unpacks mixed group widths and decodes row tiles inside forward."
-    )
+    SUPPORTS_COMPILE_EAGER_REASON = "SliM-LLM unpacks mixed group widths and decodes row tiles inside forward."
     SUPPORTS_AUTO_PADDING = False
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
@@ -83,6 +81,11 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
 
     PACK_ARGS = ()
     DECODE_TILE_VALUES = 1 << 20
+    PREFILL_TILE_VALUES = 2 << 20
+    PREFILL_TILE_SWITCH_ROWS = 512
+    DECODE_ROW_LIMIT = 16
+    #: FP32 activation elements staged per prefill row chunk (16 MiB).
+    ACTIVATION_CHUNK_VALUES = 4 << 20
 
     @classmethod
     def checkpoint_tensor_rules(cls, module_config):
@@ -172,21 +175,16 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                 f"{cls} only supports asymmetric grids (`sym=False`): actual sym = `{sym}`"
             )
         if isinstance(group_size, bool) or not isinstance(group_size, int) or group_size <= 0:
-            return False, ValueError(
-                f"{cls}: `group_size` must be a positive integer, got {group_size!r}."
-            )
+            return False, ValueError(f"{cls}: `group_size` must be a positive integer, got {group_size!r}.")
         if layout_version != SLIM_LLM_LAYOUT_VERSION:
             return False, ValueError(
-                f"{cls}: unsupported SliM-LLM layout_version {layout_version!r}; "
-                f"expected {SLIM_LLM_LAYOUT_VERSION!r}."
+                f"{cls}: unsupported SliM-LLM layout_version {layout_version!r}; expected {SLIM_LLM_LAYOUT_VERSION!r}."
             )
         for name, value in (("in_features", in_features), ("out_features", out_features)):
             if value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                return False, ValueError(
-                    f"{cls}: `{name}` must be a positive integer, got {value!r}."
-                )
+                return False, ValueError(f"{cls}: `{name}` must be a positive integer, got {value!r}.")
         return True, None
 
     def __init__(
@@ -268,15 +266,11 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
         with torch.inference_mode(False):
             self.register_buffer(
                 "slim_codes",
-                torch.zeros(
-                    (n * self._max_row_bytes(),), dtype=torch.uint8, device=device
-                ),
+                torch.zeros((n * self._max_row_bytes(),), dtype=torch.uint8, device=device),
             )
             self.register_buffer(
                 "slim_bits",
-                torch.full(
-                    (groups,), int(self.bits), dtype=torch.uint8, device=device
-                ),
+                torch.full((groups,), int(self.bits), dtype=torch.uint8, device=device),
             )
             self.register_buffer(
                 "slim_scales",
@@ -287,9 +281,7 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                 torch.zeros((n, groups), dtype=torch.float16, device=device),
             )
             if bias:
-                self.register_buffer(
-                    "bias", torch.zeros(n, dtype=torch.float32, device=device)
-                )
+                self.register_buffer("bias", torch.zeros(n, dtype=torch.float32, device=device))
             else:
                 self.bias = None
 
@@ -299,14 +291,11 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
     def pack(self, linear: nn.Module = None, *, slim_result=None, **kwargs):
         del kwargs
         if slim_result is None:
-            raise ValueError(
-                "SlimLLMLinear.pack requires a `slim_result` from the SliM-LLM quantizer."
-            )
+            raise ValueError("SlimLLMLinear.pack requires a `slim_result` from the SliM-LLM quantizer.")
         result = slim_result
         if int(result.base_bits) != int(self.bits):
             raise ValueError(
-                f"SlimLLMLinear `{self.name}`: built for {self.bits}-bit base width "
-                f"but result is {result.base_bits}."
+                f"SlimLLMLinear `{self.name}`: built for {self.bits}-bit base width but result is {result.base_bits}."
             )
         if int(result.in_features) != self.in_features:
             raise ValueError(
@@ -338,13 +327,9 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
         stored_bias = None
         if bias is not None:
             if not self._bias_enabled:
-                raise ValueError(
-                    f"SlimLLMLinear `{self.name}`: received a bias but was built without one."
-                )
+                raise ValueError(f"SlimLLMLinear `{self.name}`: received a bias but was built without one.")
             if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"SlimLLMLinear `{self.name}`: bias must have {self.out_features} entries."
-                )
+                raise ValueError(f"SlimLLMLinear `{self.name}`: bias must have {self.out_features} entries.")
             source = bias.detach().to(dtype=torch.float64)
             stored_bias = source.to(dtype=torch.float32)
             if not bool(torch.isfinite(stored_bias).all()):
@@ -414,13 +399,11 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
         if bias is not None:
             if tuple(bias.shape) != (self.out_features,):
                 raise ValueError(
-                    f"SlimLLMLinear `{getattr(self, 'name', '')}`: bias must have "
-                    f"{self.out_features} entries."
+                    f"SlimLLMLinear `{getattr(self, 'name', '')}`: bias must have {self.out_features} entries."
                 )
             if bias.dtype != torch.float32:
                 raise ValueError(
-                    f"SlimLLMLinear `{getattr(self, 'name', '')}`: bias must be "
-                    f"float32, got {bias.dtype}."
+                    f"SlimLLMLinear `{getattr(self, 'name', '')}`: bias must be float32, got {bias.dtype}."
                 )
             if not bool(torch.isfinite(bias).all()):
                 raise ValueError("SlimLLMLinear: bias must be finite.")
@@ -485,26 +468,26 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
         rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
-                f"{type(self).__name__}({self.name}) expected input width "
-                f"{self.in_features}, got {x.shape[-1]}."
+                f"{type(self).__name__}({self.name}) expected input width {self.in_features}, got {x.shape[-1]}."
             )
         if not self._packed_validated:
             self._validate_loaded_state()
         dtype = x.dtype
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
         with fp32_epilogue_context(x.device.type):
-            flat = x.reshape(rows, self.in_features).to(torch.float32)
             bias = self.bias
             tracks_grad = torch.is_grad_enabled() and (
-                flat.requires_grad
+                x.requires_grad
                 or self.slim_scales.requires_grad
                 or self.slim_zeros.requires_grad
                 or (bias is not None and bias.requires_grad)
             )
-            if not tracks_grad:
-                out = torch.empty(
-                    (rows, self.out_features), dtype=torch.float32, device=x.device
-                )
+            if not tracks_grad and rows <= self.DECODE_ROW_LIMIT:
+                # Decode batches keep the original full-width FP32 staging:
+                # their batch is tiny, so the FP32 planes are small and the
+                # single final cast avoids per-tile conversion launches.
+                flat = x.reshape(rows, self.in_features).to(torch.float32)
+                out = torch.empty((rows, self.out_features), dtype=torch.float32, device=x.device)
                 for start in range(0, self.out_features, rows_per_tile):
                     stop = min(start + rows_per_tile, self.out_features)
                     weight = self._decoded_rows(start, stop)
@@ -514,6 +497,34 @@ class SlimLLMLinear(WeightOnlyQuantLinear):
                 if bias is not None:
                     out.add_(bias)
                 return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+            if not tracks_grad:
+                tile_values = (
+                    self.PREFILL_TILE_VALUES if rows > self.PREFILL_TILE_SWITCH_ROWS else self.DECODE_TILE_VALUES
+                )
+                prefill_rows_per_tile = max(1, tile_values // max(1, self.in_features))
+                out = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
+                flat_rows = x.reshape(rows, self.in_features)
+                chunk_rows = max(
+                    1,
+                    min(
+                        self.ACTIVATION_CHUNK_VALUES // max(1, self.in_features),
+                        self.ACTIVATION_CHUNK_VALUES // max(1, prefill_rows_per_tile),
+                    ),
+                )
+                for start in range(0, self.out_features, prefill_rows_per_tile):
+                    stop = min(start + prefill_rows_per_tile, self.out_features)
+                    weight = self._decoded_rows(start, stop)
+                    for row_start in range(0, rows, chunk_rows):
+                        row_stop = min(row_start + chunk_rows, rows)
+                        chunk = flat_rows[row_start:row_stop].to(torch.float32)
+                        tile = torch.nn.functional.linear(chunk, weight)
+                        if bias is not None:
+                            tile.add_(bias[start:stop])
+                        out[row_start:row_stop, start:stop].copy_(tile)
+                        del chunk, tile
+                    del weight
+                return out.reshape(*x.shape[:-1], self.out_features)
+            flat = x.reshape(rows, self.in_features).to(torch.float32)
             chunks = []
             for start in range(0, self.out_features, rows_per_tile):
                 stop = min(start + rows_per_tile, self.out_features)
