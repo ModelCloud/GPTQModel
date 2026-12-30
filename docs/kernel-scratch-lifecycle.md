@@ -13976,6 +13976,165 @@ example 187.4 MiB encode, 116.2 MiB `M=1` forward, 129.3 MiB fake quant and
 141.6 MiB trainer against 70, 60, 90 and 130 MiB bounds); the parity nodes
 exercise the chunked path against the full formula and an FP64 oracle.
 
+## QUIK codec, forward and quantization scratch
+
+QUIK's packed `quik-v1` layout stores low-bit codes, row scales, the kept
+full-precision tail, the column permutation and the activation row sum.  The
+quantizer, codec and portable `QUIKLinear` kernel previously allocated several
+full-layer planes beside the payload:
+
+* `pack_codes` widened the whole code matrix to INT64 twice and packed a full
+  INT64 plane before casting to INT32.
+* `decode_quik_rows` built full FP64 low, kept, permuted and scatter planes
+  before casting to the requested dtype, even for FP32 targets.
+* `compute_row_scales` and `quantize_codes` widened full weights to FP64 and
+  scanned the full matrix for finiteness before reducing.
+* `QUIK._calibrated_payload` built the permuted working weight and Hessian by
+  triple advanced-indexing copies, kept both Hessians and the Cholesky factor
+  alive through the column loop, and `_make_payload` held full FP64 difference
+  and square planes for the reported loss.
+* `QUIKLinear` A16 cast the whole input to FP32 before its output-column tiles;
+  A4 materialized full FP64 `x_low` and FP32 `e`/`origin`/`x_kept` planes for
+  every token, with a second FP32 plane for each broadcast product.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-layer transient planes"]
+        P0["pack_codes: full INT64 codes and padded planes"] --> P1["shift, sum, cast to INT32"]
+        D0["decode_quik_rows: full FP64 low, kept, scatter and cast"] --> D1["decoded tile"]
+        Q0["compute_row_scales / quantize_codes: full FP64 planes"] --> Q1["row scales or INT8 codes"]
+        F0["A4 forward: full FP64 x_low plus FP32 e, origin and x_kept"] --> F1["FP32 dot products"]
+        F1 --> F2["dtype output"]
+        A0["A16 forward: full FP32 flat32"] --> A1["FP32 linear per output tile"]
+        W0["quantize: triple-gather working weight and Hessian"] --> W1["full FP32 working and factor"]
+        W1 --> W2["full FP64 loss planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks"]
+        P1["pack_codes: 4M-value row chunks"] --> P2["write packed INT32 slice"]
+        D1["decode_quik_rows: 4M-value row chunks"] --> D2{"target dtype is FP32?"}
+        D2 -- yes --> D3["FP32 code times scale; one rounding"]
+        D2 -- no --> D4["FP64 code times scale, then cast"]
+        D3 --> D5["write decoded slice"]
+        D4 --> D5
+        Q1["compute_row_scales / quantize_codes: 4M-value row chunks"] --> Q2["write row slice"]
+        F1["A4 forward: 2^22 activation chunks, 2^23 row chunks"] --> F2["reuse FP32 y and tmp buffers"]
+        F2 --> F3["write output slice"]
+        A1["A16 forward: 2^25-value row chunks"] --> A2["cast input chunk once"]
+        A2 --> A3["decode output tile, matmul, write slice"]
+        W1["quantize: chunked weight and Hessian gathers"] --> W2["release Hessian before factor; release factor and working before loss"]
+        W2 --> W3["chunked scatter and FP64 loss"]
+        Q1 -. nonfinite weight or scale .-> E["ValueError"]
+        W3 -. nonfinite quantized weight .-> E
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E failure
+```
+
+| Stage | Before | After | Retained after call |
+| --- | --- | --- | --- |
+| `pack_codes` | Full INT64 code and padded planes, full packed INT64 plane | 4M-value row chunks write directly into the preallocated INT32 words | Packed words only |
+| `decode_quik_rows` | Full FP64 low, kept, scatter and cast planes | 4M-value row chunks; FP32 targets compute one FP32 rounding plane, narrower targets keep FP64 until the final cast | Returned dtype plane |
+| `compute_row_scales` / `quantize_codes` | Full FP64 abs/quotient planes and a full finiteness scan | 4M-value row chunks; finiteness checked per source-dtype chunk | Row-scale vector or INT8 codes |
+| `QUIK._calibrated_payload` | Triple-gather FP32 weight and Hessian; Hessian, factor and working weight live through the loss; full FP64 loss planes | Chunked gathers; original and permuted Hessians, factor and working weight released before payload loss; chunked scatter and FP64 loss | `QUIKQuantResult` payload only |
+| `QUIKLinear` A16 | Full FP32 input cast beside each decoded output tile | Input cast and matmul row chunks capped at `2^25` values (128 MiB FP32); shapes within one chunk keep the single GEMM | Output only |
+| `QUIKLinear` A4 | Full FP64 `x_low`, FP32 `e`, `origin` and `x_kept`, per-tile broadcast temporaries | `2^22`-value activation sub-chunks, `2^23`-value row chunks, reused FP32 `y` and `tmp` buffers | Output only |
+| `QUIK.process_batch` | Full activation abs plane for the column maximum | Row-chunked column maximum | Per-device activation partial |
+
+`QUIKLinear` still retains only the `quik-v1` packed buffers, scales, kept
+tail, permutation, row sum and canonical bias.  No decoded weight, FP64
+activation plane or loss plane survives the call; the only new buffers are
+call-local row-chunk scratch and the bounded `2^25`-value input cast budget.
+
+### Measurement and tests
+
+Measured on a shared host with `CUDA_VISIBLE_DEVICES=4` on an NVIDIA GeForce
+RTX 4090 (48 GiB reported), Torch `2.15.0+cu132`, Python 3.14.4, and
+`tests/benchmark/bench_quik_memory.py --rounds 9` on a `4096 x 4096` FP16
+projection (`bits=4`, `kept=256`, `M` rows).  Peak is the live allocator delta
+around one call excluding resident inputs; latency is the median of
+synchronized rounds after warmup.  The host was shared (load average 8-104 on
+320 cores) and GPU 4 was used by other agents during part of the session.
+
+| CUDA case | Peak before | Peak after | Peak change | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `codec_pack` | 375.00 MiB | **111.48 MiB** | -70.3% | 0.684 ms | 0.411 ms |
+| `codec_decode_f32` | 463.03 MiB | **125.03 MiB** | -73.0% | 1.041 ms | 0.348 ms |
+| `codec_scales` | 240.00 MiB | **32.04 MiB** | -86.7% | 0.561 ms | 0.529 ms |
+| `codec_codes` | 360.03 MiB | **111.01 MiB** | -69.2% | 0.731 ms | 0.443 ms |
+| `forward_a16_m1` | 36.02 MiB | 36.02 MiB | 0% | 1.448 ms | 1.315 ms |
+| `forward_a16_m4096` | 136.00 MiB | 136.00 MiB | 0% | 3.656 ms | 3.137 ms |
+| `forward_a16_m8192` | 236.00 MiB | 236.00 MiB | 0% | 5.821 ms | 5.513 ms |
+| `forward_a16_m16384` | 436.00 MiB | **300.00 MiB** | -31.2% | 10.896 ms | 11.074 ms |
+| `forward_a4_m1` | 49.14 MiB | 48.06 MiB | -2.2% | 0.500 ms | 0.506 ms |
+| `forward_a4_m4096` | 213.53 MiB | **123.27 MiB** | -42.3% | 4.402 ms | 4.315 ms |
+| `forward_a4_m8192` | 380.09 MiB | **155.27 MiB** | -59.2% | 8.693 ms | 8.615 ms |
+| `forward_a4_m16384` | 743.09 MiB | **219.27 MiB** | -70.5% | 17.992 ms | 17.061 ms |
+| `quantize_rtn` | 685.10 MiB | **235.08 MiB** | -65.7% | 3.440 ms | 2.492 ms |
+| `quantize_calibrated` | 883.17 MiB | **337.20 MiB** | -61.8% | 228.477 ms | 241.337 ms |
+
+CPU (`1024 x 1024`, `torch.set_num_threads(8)`, five rounds, shared host)
+shows the same bounded peaks on small shapes: `codec_decode_f32`
+28.95 -> 11.76 MiB (3.17 -> 0.49 ms), `codec_scales`
+15.00 -> 7.52 MiB, `forward_a16_m2048` 36.95 -> 20.00 MiB
+(14.18 -> 12.03 ms), `forward_a4_m2048` 56.10 -> 31.78 MiB
+(28.94 -> 16.07 ms) and `quantize_rtn` 42.84 -> 31.21 MiB
+(17.73 -> 12.49 ms).  At this smaller shape some codec helpers fall below the
+4M-value chunk budget, so their single-chunk peaks stay close to the old
+values (for example `codec_pack` 23.44 -> 23.91 MiB and `codec_codes`
+22.51 -> 23.45 MiB); shared-host latency for those two helpers was slower
+and noisy (`codec_pack` 2.48 -> 3.45 ms, `codec_codes` 5.08 -> 5.94 ms).
+
+Quantized payload tensors (`codes`, `scales`, `kept_weight`, `perm`,
+`inv_perm`, `rows_sum`, `quantized_weight` and `avg_loss`) remain bitwise
+identical to the previous implementation at `1024 x 1024` and `4096 x 4096`.
+The FP32 decode fast path and the A16 forward remain bitwise identical to the
+FP64 decode and previous forward on the tested shapes.  A4 forward is bitwise
+identical to the rebased base at `1024 x 1024` (`M=1024`) and `4096 x 4096`
+(`M=4096`) even where the row budget splits the GEMM; larger-M prefill was
+checked against the FP64 oracle rather than for bitwise identity.  The chunked
+FP64 loss sum matches the full-plane value bitwise on the tested shapes.
+
+The regression suite is
+[tests/test_quik_memory.py](../tests/test_quik_memory.py).  It pins CPU and
+CUDA peaks for codec, A16/A4 forward, RTN and calibrated quantization, checks
+chunked bitwise parity against independent full-plane formulas, and checks the
+FP64 A16/A4 oracle with forced row chunks.  On base `a7df33383`, 10 of its 11
+tests fail at the intended peak assertions (the CUDA A16 forward control keeps
+the same peak); all 11 pass on the branch.  The affected suite
+`tests/test_quik.py tests/test_quik_codec.py tests/test_quik_linear.py
+tests/test_quik_e2e.py` reports 81 passed and 2 hardware skips; including
+`tests/test_quik_memory.py` the combined run reports 92 passed and 2 hardware
+skips.  The benchmark harness is
+[tests/benchmark/bench_quik_memory.py](../tests/benchmark/bench_quik_memory.py).
+
+```bash
+# CUDA and CPU measurements (run the same command in base and branch trees):
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_quik_memory.py --device cuda --size 4096 \
+  --ms 1,16,1024,4096,8192,16384 --rounds 9
+PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_quik_memory.py --device cpu --size 1024 \
+  --ms 1,16,1024,2048 --rounds 5 --skip-calibrated
+
+# Affected tests:
+CUDA_VISIBLE_DEVICES=4 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_quik.py tests/test_quik_codec.py tests/test_quik_linear.py \
+  tests/test_quik_e2e.py tests/test_quik_memory.py -q -rs
+```
+
+Limitations: ROCm, MPS and other GPU architectures were not run here.  The
+CPU latencies were collected on a shared host and are not a controlled
+single-tenant benchmark.  A16 prefill peaks are unchanged while the input cast
+fits in one `2^25`-value chunk (up to `M=8192` at `K=4096`) and fall once it
+does not.  A4 prefill above the row budget splits the GEMM along `M`, which can
+change low output bits within the oracle tolerance.  Chunk budgets are module
+constants, not environment switches, and no dense weight or decoded plane is
+cached between calls.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full
