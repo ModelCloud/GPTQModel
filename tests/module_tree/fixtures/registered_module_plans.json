@@ -20,6 +20,7 @@
     "hiera": "HieraQModel",
     "sam": "SamQModel",
     "sam2_video": "Sam2QModel",
+    "seggpt": "SegGptQModel",
     "vitmatte": "VitMatteQModel",
     "vitpose": "VitPoseQModel",
     "mobilevit": "MobileViTQModel",
@@ -1664,6 +1665,17 @@
       "blocks": [
         ["input_layernorm:!"],
         ["residual_projection:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SegGptQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],

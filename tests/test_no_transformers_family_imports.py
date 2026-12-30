@@ -141,6 +141,7 @@ def test_every_vendored_definition_resolves_its_package_model_class():
             ("sam", "ports/sam"),
             ("sam2_video", "ports/sam2_video"),
             ("step3p7", "cleanroom/step3p7"),
+            ("seggpt", "ports/seggpt"),
             ("vitmatte", "ports/vitmatte"),
             ("vitpose", "ports/vitpose"),
         )
