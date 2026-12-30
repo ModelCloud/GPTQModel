@@ -21,7 +21,7 @@ from ...quantization.tetra_codec import (
 )
 from ...utils.backend import BACKEND
 from ...utils.hadamard_numerics import (
-    HadamardAutograd,
+    hadamard_autograd,
     hadamard_functional,
     row_scales,
 )
@@ -44,7 +44,7 @@ def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     if n == 1:
         return x / math.sqrt(n)
     if torch.is_grad_enabled() and x.requires_grad:
-        return HadamardAutograd.apply(x, n, True)
+        return hadamard_autograd(x, n, True)
     if torch.compiler.is_compiling():
         return hadamard_functional(x, n, True)
     source = x if x.is_contiguous() else x.contiguous()

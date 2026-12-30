@@ -231,3 +231,14 @@ def test_hadamard_blocks_backward_uses_gradient_range(compiled):
         rotate = torch.compile(rotate, backend="aot_eager", fullgraph=True)
     (actual,) = torch.autograd.grad(rotate(x, block), x, upstream)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_hadamard_blocks_forward_ad_uses_tangent_range():
+    block = 64
+    x = torch.ones(block, requires_grad=True)
+    tangent = torch.full_like(x, 2.0**123)
+    expected = (tangent.double() @ _dense_hadamard(block) / math.sqrt(block)).float()
+    with torch.autograd.forward_ad.dual_level():
+        dual = torch.autograd.forward_ad.make_dual(x, tangent)
+        actual = torch.autograd.forward_ad.unpack_dual(codec.hadamard_blocks(dual, block)).tangent
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)

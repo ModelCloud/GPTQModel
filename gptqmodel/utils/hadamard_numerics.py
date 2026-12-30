@@ -105,3 +105,17 @@ class HadamardAutograd(torch.autograd.Function):
         # The cotangent needs its own range check. Backpropagating through
         # the primal's post-scale can overflow before reaching the butterfly.
         return HadamardAutograd.apply(grad, ctx.block, ctx.divide), None, None
+
+
+class _EagerHadamard(HadamardAutograd):
+    @staticmethod
+    def jvp(ctx, tangent: torch.Tensor, _block, _divide):
+        # The tangent can have a different dynamic range from the primal.
+        return _EagerHadamard.apply(tangent, ctx.block, ctx.divide)
+
+
+def hadamard_autograd(rows: torch.Tensor, block: int, divide: bool) -> torch.Tensor:
+    # Dynamo rejects custom jvp methods even when tracing reverse mode only.
+    if torch.compiler.is_compiling():
+        return HadamardAutograd.apply(rows, block, divide)
+    return _EagerHadamard.apply(rows, block, divide)

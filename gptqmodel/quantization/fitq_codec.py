@@ -24,8 +24,8 @@ import torch
 
 from ..utils.deterministic_order import deterministic_topk
 from ..utils.hadamard_numerics import (
-    HadamardAutograd,
     butterfly_inplace,
+    hadamard_autograd,
     row_scales,
 )
 
@@ -443,7 +443,7 @@ def hadamard_blocks(x: torch.Tensor, block: int) -> torch.Tensor:
     shape = x.shape
     y = x.reshape(-1, n // block, block)
     if torch.is_grad_enabled() and x.requires_grad:
-        return HadamardAutograd.apply(y, block, False).reshape(shape)
+        return hadamard_autograd(y, block, False).reshape(shape)
 
     # One working copy plus a half-size butterfly temp replaces the three
     # full-size intermediates of the out-of-place path.
