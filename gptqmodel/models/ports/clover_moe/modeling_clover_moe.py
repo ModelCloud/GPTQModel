@@ -146,10 +146,10 @@ class CloverLinearAttn(nn.Module):
         self.hidden_size = config.hidden_size
         self.key_heads = config.linear_num_key_heads
         self.value_heads = config.linear_num_value_heads
-        self.key_dim = config.linear_key_head_dim
-        self.value_dim = config.linear_value_head_dim
-        self.key_width = self.key_heads * self.key_dim
-        self.value_width = self.value_heads * self.value_dim
+        self.key_head_dim = config.linear_key_head_dim
+        self.value_head_dim = config.linear_value_head_dim
+        self.key_width = self.key_heads * self.key_head_dim
+        self.value_width = self.value_heads * self.value_head_dim
         self.conv_width = 2 * self.key_width + self.value_width
         self.kernel = config.linear_conv_kernel_dim
         self.eps = config.rms_norm_eps
@@ -160,7 +160,7 @@ class CloverLinearAttn(nn.Module):
         self.decay = nn.Linear(self.hidden_size, self.value_heads, bias=False)
         self.update_rate = nn.Linear(self.hidden_size, self.value_heads, bias=False)
         self.out = nn.Linear(self.value_width, self.hidden_size, bias=False)
-        self.o_norm = CloverRMSNorm(self.value_dim, self.eps, offset=False)
+        self.o_norm = CloverRMSNorm(self.value_head_dim, self.eps, offset=False)
         self.conv = nn.Conv1d(
             self.conv_width,
             self.conv_width,
@@ -253,7 +253,7 @@ class CloverLinearAttn(nn.Module):
             batch,
             length,
             self.value_heads,
-            self.value_dim,
+            self.value_head_dim,
             dtype=dtype,
             device=q.device,
         )
@@ -276,7 +276,7 @@ class CloverLinearAttn(nn.Module):
             weights = logits.softmax(dim=-1)
             history_values = (
                 torch.einsum("hvd,ihd->hiv", state[row].float(), queries)
-                / math.sqrt(self.key_dim)
+                / math.sqrt(self.key_head_dim)
             )
             current_values = torch.einsum(
                 "hij,jhv->hiv", weights[:, :, :count], vals
@@ -304,8 +304,8 @@ class CloverLinearAttn(nn.Module):
             state = torch.zeros(
                 batch,
                 self.value_heads,
-                self.value_dim,
-                self.key_dim,
+                self.value_head_dim,
+                self.key_head_dim,
                 dtype=torch.float32,
                 device=raw.device,
             )
@@ -322,20 +322,20 @@ class CloverLinearAttn(nn.Module):
             )
         convolved = F.silu(conv * attention_mask[..., None])
         q_raw = convolved[..., : self.key_width].reshape(
-            batch, length, self.key_heads, self.key_dim
+            batch, length, self.key_heads, self.key_head_dim
         )
         k_raw = convolved[..., self.key_width : 2 * self.key_width].reshape(
-            batch, length, self.key_heads, self.key_dim
+            batch, length, self.key_heads, self.key_head_dim
         )
         v_raw = convolved[..., 2 * self.key_width :].reshape(
-            batch, length, self.value_heads, self.value_dim
+            batch, length, self.value_heads, self.value_head_dim
         )
         q = q_raw / torch.sqrt(q_raw.square().sum(-1, keepdim=True) + 1e-6)
         k = k_raw / torch.sqrt(k_raw.square().sum(-1, keepdim=True) + 1e-6)
         q = q.repeat_interleave(self.head_repeats, dim=2)
         k = k.repeat_interleave(self.head_repeats, dim=2)
         z = self.gate(hidden_states).reshape(
-            batch, length, self.value_heads, self.value_dim
+            batch, length, self.value_heads, self.value_head_dim
         )
 
         if preview:
@@ -349,7 +349,7 @@ class CloverLinearAttn(nn.Module):
                 batch,
                 length,
                 self.value_heads,
-                self.value_dim,
+                self.value_head_dim,
                 dtype=dtype,
                 device=hidden_states.device,
             )
@@ -376,7 +376,7 @@ class CloverLinearAttn(nn.Module):
                 output = torch.matmul(
                     updated, query.unsqueeze(-1)
                 ).squeeze(-1)
-                output = output / math.sqrt(self.key_dim)
+                output = output / math.sqrt(self.key_head_dim)
                 state = torch.where(
                     valid[:, None, None, None], updated, state
                 )

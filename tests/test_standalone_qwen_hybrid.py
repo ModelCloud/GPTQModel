@@ -139,7 +139,7 @@ def test_qwen35_gated_delta_state_and_rotary_axes(tmp_path):
     from transformers import Qwen3_5ForCausalLM, Qwen3_5TextConfig
 
     from gptqmodel_torch import load_checkpoint
-    from gptqmodel_torch.checkpoint import quantize_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint, runtime_checkpoint_key_map
 
     torch.manual_seed(731)
     config = Qwen3_5TextConfig(
@@ -168,9 +168,12 @@ def test_qwen35_gated_delta_state_and_rotary_axes(tmp_path):
     oracle = Qwen3_5ForCausalLM(config).eval()
     oracle.save_pretrained(tmp_path / "source")
     model = load_checkpoint(quantize_checkpoint(tmp_path / "source", tmp_path / "packed", group_size=16))
+
+    names = runtime_checkpoint_key_map(model, oracle.state_dict())
+    published = {runtime: source for source, runtime in names.items()}
     for name, projection in model.named_modules():
         if hasattr(projection, "qweight"):
-            oracle.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)
+            oracle.get_parameter(published[name + ".weight"]).copy_(projection(torch.eye(projection.in_features)).T)
     ids = torch.tensor([[0, 0, 3, 4, 5, 7], [1, 3, 9, 8, 6, 2]])
     padding = ids.ne(0)
     step = torch.arange(6).repeat(2, 1)
@@ -196,8 +199,9 @@ def test_qwen35_gated_delta_state_and_rotary_axes(tmp_path):
         assert cache.kv[0][0].size(-2) == end
 
 
+@pytest.mark.parametrize("router_key", ["router", "gate"])
 @torch.inference_mode()
-def test_qwen3_next_prepacked_awq_router(tmp_path):
+def test_qwen3_next_prepacked_awq_router(tmp_path, router_key):
     from safetensors.torch import save_file
     from transformers import Qwen3NextConfig, Qwen3NextForCausalLM
 
@@ -229,18 +233,18 @@ def test_qwen3_next_prepacked_awq_router(tmp_path):
     Qwen3NextForCausalLM(config).save_pretrained(source)
     quantize_checkpoint(source, exported, group_size=16)
     state = dict(checkpoint_tensors(exported))
-    prefix = "model.layers.1.mlp.gate."
+    prefix = "model.layers.1.mlp.router."
     tensors = quantize_awq_weight(state.pop(prefix + "weight"), group_size=16)
-    state.update({prefix + name: value for name, value in tensors.items()})
+    state.update({f"model.layers.1.mlp.{router_key}.{name}": value for name, value in tensors.items()})
     prepacked.mkdir()
     save_file(state, prepacked / "model.safetensors")
     (prepacked / "config.json").write_bytes((exported / "config.json").read_bytes())
     reference = load_checkpoint(exported)
-    reference.model.layers[1].mlp.gate.weight.copy_(
+    reference.model.layers[1].mlp.router.weight.copy_(
         dequantize_gemm(tensors["qweight"], tensors["qzeros"], tensors["scales"], 4, 16).T
     )
     model = load_checkpoint(prepacked)
-    assert isinstance(model.model.layers[0].mlp.gate, torch.nn.Linear)
-    assert hasattr(model.model.layers[1].mlp.gate, "qweight")
+    assert isinstance(model.model.layers[0].mlp.router, torch.nn.Linear)
+    assert hasattr(model.model.layers[1].mlp.router, "qweight")
     ids = torch.tensor([[1, 7, 4, 14, 8]])
     torch.testing.assert_close(model(ids).logits, reference(ids).logits)

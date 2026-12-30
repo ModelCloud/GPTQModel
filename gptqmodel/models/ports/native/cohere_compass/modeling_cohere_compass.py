@@ -254,15 +254,15 @@ class CohereCompassVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.dim = config.hidden_size
+        self.hidden_size = config.hidden_size
         self.attn_heads = config.attn_heads
-        self.head_dim = self.dim // self.attn_heads
+        self.head_dim = self.hidden_size // self.attn_heads
         self.scaling = self.head_dim**-0.5
         self.kv_groups = 1
         self.is_causal = False
         self.attention_dropout = 0.0
-        self.fused_qkv = nn.Linear(self.dim, 3 * self.dim)
-        self.proj = nn.Linear(self.dim, self.dim)
+        self.fused_qkv = nn.Linear(self.hidden_size, 3 * self.hidden_size)
+        self.proj = nn.Linear(self.hidden_size, self.hidden_size)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, max_seqlen=None, **kwargs):
         q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.attn_heads, self.head_dim).unbind(1)
@@ -294,7 +294,7 @@ class CohereCompassVisionAttn(nn.Module):
                 ],
                 1,
             )
-        return self.proj(result.reshape(-1, self.dim))
+        return self.proj(result.reshape(-1, self.hidden_size))
 
 
 class CohereCompassVisionBlock(GradientCheckpointingLayer):

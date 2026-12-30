@@ -575,7 +575,8 @@ canonical `down` view; the checkpoint boundary owns the `down_proj` spelling.
 | `attn_heads`, `kv_heads` | Query head count and the number of KV heads before repetition. Use these names on attention modules and shared decoder geometry, including when the KV count is computed locally. |
 | `kv_groups` | Query heads per KV head, computed as `attn_heads // kv_heads` for grouped-query attention. Store this ratio as `self.kv_groups` in both native and standalone modules. |
 | `kv_head_dim` | Channels per KV head when the KV width differs from the query width. Use `head_dim` for a shared width. |
-| `head_dim`, `value_head_dim` | Channels per query/key head and the separate value-head dimension when it can differ. Use `self.head_dim` in modules even when a published config supplies `attention_head_size`. |
+| `head_dim` | Channels per query/key head. Use `self.head_dim` even when a published config supplies `attention_head_size` or `dim_head`. |
+| `key_head_dim`, `value_head_dim` | Per-head key and value widths when defined separately. Keep the whole layer’s `hidden_size` distinct from these widths. |
 | `experts`, `experts_per_token`, `shared_experts` | Routed expert population, selected experts per token, and the separate shared population. |
 | `max_positions` | Maximum position count for a table or cache. Use a qualified form when several tables have different limits. |
 | `batch`, `length` | Batch size and sequence length in a scope with one sequence. Qualify lengths when multiple sequences are present. |

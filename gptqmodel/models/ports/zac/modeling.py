@@ -62,7 +62,7 @@ class CodeDecoder(nn.Module):
 class LocalAttn(nn.Module):
     def __init__(self, width, cfg, window):
         super().__init__()
-        self.dim = cfg["head_dim"]
+        self.head_dim = cfg["head_dim"]
         self.window = window
         self.lookahead = cfg.get("lookahead", 0)
         self.theta = cfg["rope_parameters"]["rope_theta"]
@@ -72,11 +72,11 @@ class LocalAttn(nn.Module):
     def forward(self, x):
         length = x.size(1)
         steps = torch.arange(length, device=x.device)
-        freq = 1.0 / self.theta ** (torch.arange(0, self.dim, 2, device=x.device).float() / self.dim)
+        freq = 1.0 / self.theta ** (torch.arange(0, self.head_dim, 2, device=x.device).float() / self.head_dim)
         angle = torch.outer(steps.float(), freq).repeat(1, 2)
 
         def heads(h):
-            return h.unflatten(-1, (-1, self.dim)).transpose(1, 2)
+            return h.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         def rotate(h):
             a, b = h.chunk(2, -1)

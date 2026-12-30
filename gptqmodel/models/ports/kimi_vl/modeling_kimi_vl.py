@@ -107,7 +107,7 @@ class _TextAttn(nn.Module):
         latent = config.latent_projection
         self.content_dim = latent.content_dim
         self.rotary_dim = latent.rotary_dim
-        self.value_dim = latent.value_dim
+        self.value_head_dim = latent.value_dim
         self.key_value_rank = latent.key_value_rank
         self.scale = 1.0 / math.sqrt(self.content_dim + self.rotary_dim)
         hidden = config.hidden_size
@@ -119,10 +119,10 @@ class _TextAttn(nn.Module):
         self.kv_a_layernorm = LlamaRMSNorm(self.key_value_rank, _KV_A_NORM_EPS)
         self.wkv_b = nn.Linear(
             self.key_value_rank,
-            self.attn_heads * (self.content_dim + self.value_dim),
+            self.attn_heads * (self.content_dim + self.value_head_dim),
             bias=False,
         )
-        self.out = nn.Linear(self.attn_heads * self.value_dim, hidden, bias=False)
+        self.out = nn.Linear(self.attn_heads * self.value_head_dim, hidden, bias=False)
 
     def forward(
         self,
@@ -147,9 +147,9 @@ class _TextAttn(nn.Module):
         latent, k_rotary = compressed.split((self.key_value_rank, self.rotary_dim), dim=-1)
         latent = self.kv_a_layernorm(latent)
         kv = self.wkv_b(latent).reshape(
-            batch, length, self.attn_heads, self.content_dim + self.value_dim
+            batch, length, self.attn_heads, self.content_dim + self.value_head_dim
         ).transpose(1, 2)
-        k_content, v = kv.split((self.content_dim, self.value_dim), dim=-1)
+        k_content, v = kv.split((self.content_dim, self.value_head_dim), dim=-1)
         k_rotary = apply_rotary_prefix(k_rotary.unsqueeze(1), cos, sin, input_interleaved=True)
         k_rotary = k_rotary.expand(batch, self.attn_heads, length, self.rotary_dim)
 
@@ -167,7 +167,7 @@ class _TextAttn(nn.Module):
             attn_mask=attention_mask,
             scale=self.scale,
         )
-        context = context.transpose(1, 2).reshape(batch, length, self.attn_heads * self.value_dim)
+        context = context.transpose(1, 2).reshape(batch, length, self.attn_heads * self.value_head_dim)
         return self.out(context)
 
 

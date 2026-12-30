@@ -104,7 +104,7 @@ class _PersimmonAttn(_QKLayerNorm, _NeoXAttn):
 
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
-        self.init_qk_layernorm(config, self.head_width)
+        self.init_qk_layernorm(config, self.head_dim)
 
 
 class _PersimmonLayer(_NeoXLayer):

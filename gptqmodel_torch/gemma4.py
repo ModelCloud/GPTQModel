@@ -35,24 +35,24 @@ class _Attn(nn.Module):
         self.shared = shared
         self.source = source
         width = cfg["hidden_size"]
-        self.dim = layer["head_dim"]
+        self.head_dim = layer["head_dim"]
         self.attn_heads = layer["attn_heads"]
         kv = layer["kv_heads"]
         eps = cfg["rms_norm_eps"]
         bias = cfg["attention_bias"]
-        self.q = packed_linear(cfg, width, self.attn_heads * self.dim, group, bias)
-        self.q_norm = _Norm(self.dim, eps)
+        self.q = packed_linear(cfg, width, self.attn_heads * self.head_dim, group, bias)
+        self.q_norm = _Norm(self.head_dim, eps)
         if not shared:
-            self.k = packed_linear(cfg, width, kv * self.dim, group, bias)
-            self.k_norm = _Norm(self.dim, eps)
-            self.v_norm = _Norm(self.dim, eps, False)
+            self.k = packed_linear(cfg, width, kv * self.head_dim, group, bias)
+            self.k_norm = _Norm(self.head_dim, eps)
+            self.v_norm = _Norm(self.head_dim, eps, False)
             self.shared_kv_projection = kind == "full_attention" and cfg["attention_k_eq_v"]
             if not self.shared_kv_projection:
-                self.v = packed_linear(cfg, width, kv * self.dim, group, bias)
-        self.out = packed_linear(cfg, self.attn_heads * self.dim, width, group, bias)
+                self.v = packed_linear(cfg, width, kv * self.head_dim, group, bias)
+        self.out = packed_linear(cfg, self.attn_heads * self.head_dim, width, group, bias)
 
     def forward(self, x, rotation, mask, cache, shared_kv):
-        shape = (*x.shape[:2], -1, self.dim)
+        shape = (*x.shape[:2], -1, self.head_dim)
         q = apply_rotary(self.q_norm(self.q(x).reshape(shape)).transpose(1, 2), *rotation)
         if self.shared:
             k, v = shared_kv[self.kind]
