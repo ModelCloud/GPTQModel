@@ -314,6 +314,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [EoRA and LoRA adapter scratch](kernel-scratch-lifecycle.md#eora-and-lora-adapter-scratch)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Quantization helper scratch](kernel-scratch-lifecycle.md#quantization-helper-scratch)
+- [Quantization helper smooth and FP8 scratch](kernel-scratch-lifecycle.md#quantization-helper-smooth-and-fp8-scratch)
 - [SpQR solver and decode scratch](kernel-scratch-lifecycle.md#spqr-solver-and-decode-scratch)
 - [OSAQ spectral and row scratch](kernel-scratch-lifecycle.md#osaq-spectral-and-row-scratch)
 - [QUIK codec, forward and quantization scratch](kernel-scratch-lifecycle.md#quik-codec-forward-and-quantization-scratch)
