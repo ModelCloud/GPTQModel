@@ -15015,6 +15015,146 @@ latency improved here, but the required outcome is the bounded peak; the
 quantized GEMM shapes are unchanged.  The benchmark script requires a base
 checkout path because it loads the pre-change modules in the same process.
 
+## Tenstorrent block-float prefill and dense fallback scratch
+
+`TTBlockfloatLinear` keeps packed `codes` and `exponents` as its persistent
+state and expands a weight only for the duration of one forward call.  Three
+transient allocations still grew with the layer or the batch:
+
+* the CUDA cuBLAS prefill path allocated one FP32 result buffer for all `M`
+  rows beside the expanded `N x K` weight (`M * N * 4` bytes, 128 MiB at
+  `M = 8192, N = 4096`);
+* the no-cuBLAS fused fallback allocated the whole expanded weight
+  (`N * K * sizeof(T)`, 112 MiB for an `N = 14336, K = 4096` bf16 layer);
+* the portable dense fallback decoded every output row to FP32 before
+  `F.linear`, holding the full FP32 weight (64 MiB for 4096 x 4096) beside the
+  FP32 output and then casting the whole result to the activation dtype.
+
+The cuBLAS path now splits the batch into row tiles of at most 1024 rows
+(128-row aligned) under a 64 MiB FP32-result budget while dequantising the
+weight once per call.  When the fused fallback needs a dense weight workspace
+(batches taller than one 128-row tile), it tiles output columns into at most
+4096 columns (128-column aligned) under a 32 MiB weight-workspace budget;
+smaller batches keep the shared-memory path without a workspace.  The dense
+fallback decodes and multiplies output-row tiles under a 32 MiB weight budget
+and writes the activation dtype directly.  Every tile is per-call scratch; no
+decoded weight or tile survives the forward.
+
+```mermaid
+flowchart LR
+    subgraph OLD_GPU["Before: whole-batch CUDA scratch"]
+        X0["x: M x K"] --> L0["blockfloat_linear"]
+        L0 --> W0["expanded weight: N x K"]
+        L0 --> C0["FP32 result: M x N"]
+        W0 --> G0["one cuBLAS GEMM"]
+        C0 --> G0
+        G0 --> E0["bias epilogue to output"]
+        L0 --> F0["fused fallback: expanded weight N x K"]
+        F0 --> K0["MMA over all output columns"]
+    end
+    subgraph OLD_CPU["Before: full dense fallback"]
+        D0["_dense_linear"] --> WD0["decode full FP32 weight"]
+        D0 --> O0["FP32 linear output"]
+        WD0 --> O0
+        O0 --> CD0["cast full output to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_GPU["After: bounded CUDA tiles"]
+        X1["x: M x K"] --> L1["blockfloat_linear"]
+        L1 --> W1["expanded weight: N x K once"]
+        L1 --> R1["row tiles at most 1024 rows, FP32 at most 64 MiB"]
+        R1 --> G1["cuBLAS GEMM per row tile"]
+        W1 --> G1
+        G1 --> E1["bias epilogue writes out slice"]
+        L1 --> C1["fallback column tiles at most 4096 columns, weight at most 32 MiB"]
+        C1 --> K1["MMA per column tile"]
+    end
+    subgraph NEW_CPU["After: bounded dense fallback"]
+        D1["_dense_linear"] --> T1["output-row tile at most 32 MiB"]
+        T1 --> WD1["decode weight tile"]
+        T1 --> O1["FP32 linear tile"]
+        WD1 --> O1
+        O1 --> CD1["cast and write output slice"]
+    end
+```
+
+| Scratch | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| CUDA cuBLAS FP32 result | `M * N * 4` bytes; 128 MiB at `M=8192, N=4096` | row tile at most 1024 rows and 64 MiB; 16 MiB at `N=4096` | per call |
+| CUDA cuBLAS expanded weight | `N * K * sizeof(T)` once | unchanged: layer-sized, dequantised once per call | per call |
+| CUDA fused-fallback weight | `N * K * sizeof(T)`; 112 MiB at `N=14336, K=4096` | column tile at most 4096 columns and 32 MiB | per call |
+| CPU dense-fallback weight | full FP32 weight; 64 MiB at 4096 x 4096 | 32 MiB output-row tile | per call |
+| CPU dense-fallback output | full FP32 output then cast | activation dtype written per tile | per call |
+
+The row and column splits preserve per-element arithmetic: output rows and
+columns are independent, the expanded weight is still dequantised once per
+call, bias is still added in FP32 before the single output rounding, and the
+forward dtype is unchanged.  The 64 MiB row cap and 32 MiB weight caps are
+module constants, not environment switches.
+
+### Measurement and tests
+
+Measured on a shared host with `CUDA_VISIBLE_DEVICES=3` on an NVIDIA GeForce
+RTX 4090, Torch `2.15.0+cu132`, Python 3.14.4, and
+`scripts/bench_tt_blockfloat_scratch.py --baseline-root ../tt_blockfloat_base`.
+GPU scratch is the private-pool reserved delta around the first call in a
+fresh process (including pool rounding and runtime overhead); latency is the
+median of synchronized CUDA-event batches.  CPU scratch is the profiler's
+peak live allocation; CPU latency uses eight threads on the shared host.
+
+| Case | Scratch before | Scratch after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| CUDA cuBLAS `M=1, N=K=4096` | 76.0 MiB | 76.0 MiB | 0.037 ms | 0.037 ms |
+| CUDA cuBLAS `M=16, N=K=4096` | 76.0 MiB | 76.0 MiB | 0.040 ms | 0.040 ms |
+| CUDA cuBLAS `M=2048, N=K=4096` | 76.0 MiB | 76.0 MiB | 0.430 ms | 0.325 ms |
+| CUDA cuBLAS `M=4096, N=K=4096` | 108.0 MiB | **76.0 MiB** | 0.859 ms | 0.619 ms |
+| CUDA cuBLAS `M=8192, N=K=4096` | 172.0 MiB | **76.0 MiB** | 1.663 ms | 1.233 ms |
+| CUDA cuBLAS `M=2048, N=14336, K=4096` | 236.0 MiB | **204.0 MiB** | 1.598 ms | 1.576 ms |
+| CUDA fallback `M=512, N=14336, K=4096` | 128.0 MiB | **32.0 MiB** | 0.470 ms | 0.402 ms |
+| CPU dense `M=1, N=K=4096` | 84.0 MiB | **42.0 MiB** | 22.5 ms | 19.8 ms |
+| CPU dense `M=16, N=K=4096` | 84.0 MiB | **42.1 MiB** | 23.0 ms | 21.7 ms |
+| CPU dense `M=128, N=K=4096` | 84.0 MiB | **43.0 MiB** | 28.9 ms | 26.4 ms |
+
+CPU latencies are medians of three runs; the shared host swings individual
+CPU runs by several milliseconds, more than the tile overhead, and all three
+rows stay within or better than the old median.  Decode GPU scratch is unchanged
+(the pool floor hides the smaller FP32 buffer), while prefill and fallback
+peaks fall by 32-96 MiB on these shapes.
+
+The regression suite is
+[tests/test_tt_blockfloat_cuda_scratch.py](../tests/test_tt_blockfloat_cuda_scratch.py)
+and
+[tests/test_tt_blockfloat_scratch_memory.py](../tests/test_tt_blockfloat_scratch_memory.py).
+They pin the cuBLAS row tiles and fused-fallback column tiles bitwise against
+independent slice calls, compare both against an independent FP32 oracle, and
+assert the private-pool and profiler peaks.  On the pre-change tree the three
+peak tests fail at 172.0 MiB (cuBLAS), 128.0 MiB (fallback) and 84.0 MiB (CPU);
+all pass on the branch.  `test_tt_blockfloat_scratch_memory.py` also checks
+every tiled output row against the full decode for `in`/`out` axes, 4/8-bit
+storage and FP16/BF16/FP32 activations.
+
+```bash
+# GPU and CPU scratch/latency comparison:
+CUDA_VISIBLE_DEVICES=3 /root/venv/bin/python \
+  scripts/bench_tt_blockfloat_scratch.py \
+  --baseline-root ../tt_blockfloat_base
+
+# New regressions and affected suites:
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=$PWD /root/venv/bin/python -m pytest \
+  tests/test_tt_blockfloat_cuda_scratch.py \
+  tests/test_tt_blockfloat_scratch_memory.py -q
+```
+
+Limitations: TTNN device uploads require Tenstorrent hardware and were not
+executed; the `ttnn_blockfloat.py` host conversion still holds an FP32 decode
+beside its BF16 copy and is left for a hardware-validated change.  HIP kernels
+keep the weight in shared memory for each tile and have no dense scratch to
+bound; they were audited structurally only because no ROCm GPU is present.
+The cuBLAS expanded weight remains layer-sized by design.
+
 ## Contracts
 
 - RTN row streaming keeps at most one bounded FP32 tile on CPU/CUDA; no full

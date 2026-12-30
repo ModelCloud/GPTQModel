@@ -475,7 +475,8 @@ __device__ __forceinline__ void fetch_weight_block(const uint8_t* __restrict__ c
 template <int BITS, typename T, bool B_DENSE>
 __global__ __launch_bounds__(PTHREADS) void cutlass_linear_mma_kernel(
     const T* __restrict__ x, const uint8_t* __restrict__ codes,
-    const int8_t* __restrict__ exponents, int64_t m, int64_t n, int64_t k,
+    const int8_t* __restrict__ exponents, int64_t m, int64_t n, int64_t ld_out,
+    int64_t k,
     const float* __restrict__ bias, T* __restrict__ out,
     const T* __restrict__ b_dense) {
   __shared__ __align__(16) T As[2][PM][PA_LD];
@@ -653,12 +654,12 @@ __global__ __launch_bounds__(PTHREADS) void cutlass_linear_mma_kernel(
         const float b0 = bias ? bias[gn] : 0.0f;
         const float b1 = (bias != nullptr && has_hi) ? bias[gn + 1] : 0.0f;
         if (gm < m) {
-          out[gm * n + gn] = bf_cast<T>(acc[i][j][0] + b0);
-          if (has_hi) out[gm * n + gn + 1] = bf_cast<T>(acc[i][j][1] + b1);
+          out[gm * ld_out + gn] = bf_cast<T>(acc[i][j][0] + b0);
+          if (has_hi) out[gm * ld_out + gn + 1] = bf_cast<T>(acc[i][j][1] + b1);
         }
         if (gm + 8 < m) {
-          out[(gm + 8) * n + gn] = bf_cast<T>(acc[i][j][2] + b0);
-          if (has_hi) out[(gm + 8) * n + gn + 1] = bf_cast<T>(acc[i][j][3] + b1);
+          out[(gm + 8) * ld_out + gn] = bf_cast<T>(acc[i][j][2] + b0);
+          if (has_hi) out[(gm + 8) * ld_out + gn + 1] = bf_cast<T>(acc[i][j][3] + b1);
         }
       }
     }
@@ -792,6 +793,15 @@ inline const CublasApi& cublas_api() {
 }
 
 constexpr int kMaxDevices = 16;
+
+// Cap the FP32 cuBLAS result buffer that grows with the batch row count.
+// The expanded weight itself is layer-sized and is dequantised once per call;
+// this budget only splits the row dimension so a long-context prefill cannot
+// pin an O(rows * out_features) FP32 copy alongside it.
+constexpr size_t kScratchBudgetBytes = 64 * 1024 * 1024;
+// The fused fallback's dequantised weight tile is bounded separately: it is
+// read once per output-column tile instead of once per output-row tile.
+constexpr size_t kWeightScratchBudgetBytes = 32 * 1024 * 1024;
 
 // cuBLAS handles are not thread safe and carry a device-side workspace, so two
 // streams must not share one even if the enqueue itself is serialised: the
@@ -997,7 +1007,20 @@ cudaError_t launch_linear_cublas(const void* x, const uint8_t* codes,
   const CublasApi& api = cublas_api();
 
   const size_t wbytes = (size_t)n * k * sizeof(T);
-  const size_t cbytes = (size_t)m * n * sizeof(float);
+  // The FP32 accumulator/output tile is bounded by kScratchBudgetBytes.
+  // Rows are independent in the GEMM and the epilogue, so splitting the batch
+  // only changes the number of cuBLAS calls, not the arithmetic per row.
+  const size_t row_bytes = (size_t)n * sizeof(float);
+  int64_t max_rows = row_bytes > 0 ? (int64_t)(kScratchBudgetBytes / row_bytes) : 1;
+  if (max_rows < 1) max_rows = 1;
+  // Keep tiles at most 1024 rows: cuBLAS reaches its measured prefill
+  // throughput there, and a wider tile multiplies the expanded weight reads
+  // when the weight no longer fits in L2.  Align down to 128 rows for
+  // cuBLAS's GEMM heuristics.
+  int64_t cap = std::min<int64_t>(max_rows, 1024);
+  const int64_t aligned = cap >= 128 ? (cap / 128) * 128 : cap;
+  int64_t tile_rows = std::min<int64_t>(m, std::max<int64_t>(aligned, 1));
+  const size_t cbytes = (size_t)tile_rows * n * sizeof(float);
   // Owned by this call only; the free is ordered behind the epilogue on
   // ``stream``, so no expanded weight outlives the forward pass.
   TemporaryBuffer buffer(wbytes + cbytes, stream);
@@ -1014,20 +1037,27 @@ cudaError_t launch_linear_cublas(const void* x, const uint8_t* codes,
   // row-major m x k = column-major k x m, so it is used as-is.
   const float alpha = 1.0f, beta = 0.0f;
   const cudaDataType dt = cuda_type_of<T>();
-  const cublasStatus_t st =
-      api.gemm_ex(handle, CUBLAS_OP_T, CUBLAS_OP_N, (int)n, (int)m, (int)k, &alpha, w,
-                  dt, (int)k, x, dt, (int)k, &beta, c32, CUDA_R_32F, (int)n,
-                  CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-  if (st != CUBLAS_STATUS_SUCCESS) {
-    return st == CUBLAS_STATUS_NOT_SUPPORTED ? cudaErrorNotSupported
-                                             : cudaErrorInvalidValue;
-  }
+  const T* xp = reinterpret_cast<const T*>(x);
+  T* op = reinterpret_cast<T*>(out);
+  for (int64_t off = 0; off < m; off += tile_rows) {
+    const int64_t rows = std::min<int64_t>(tile_rows, m - off);
+    const cublasStatus_t st =
+        api.gemm_ex(handle, CUBLAS_OP_T, CUBLAS_OP_N, (int)n, (int)rows, (int)k, &alpha, w,
+                    dt, (int)k, xp + off * k, dt, (int)k, &beta, c32, CUDA_R_32F, (int)n,
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+    if (st != CUBLAS_STATUS_SUCCESS) {
+      return st == CUBLAS_STATUS_NOT_SUPPORTED ? cudaErrorNotSupported
+                                               : cudaErrorInvalidValue;
+    }
 
-  const unsigned rows = (unsigned)std::min<int64_t>(m, 65535);
-  const dim3 grid((unsigned)((n + 255) / 256), rows);
-  cutlass_epilogue_kernel<T><<<grid, 256, 0, stream>>>(
-      c32, reinterpret_cast<const float*>(bias), reinterpret_cast<T*>(out), m, n);
-  return cudaGetLastError();
+    const unsigned grid_y = (unsigned)std::min<int64_t>(rows, 65535);
+    const dim3 grid((unsigned)((n + 255) / 256), grid_y);
+    cutlass_epilogue_kernel<T><<<grid, 256, 0, stream>>>(
+        c32, reinterpret_cast<const float*>(bias), op + off * n, rows, n);
+    e = cudaGetLastError();
+    if (e != cudaSuccess) return e;
+  }
+  return cudaSuccess;
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,33 +1070,55 @@ cudaError_t launch_linear_fused(const void* x, const uint8_t* codes,
   const T* xp = reinterpret_cast<const T*>(x);
   const float* bp = reinterpret_cast<const float*>(bias);
   T* op = reinterpret_cast<T*>(out);
+  // Bound the dense-weight workspace used when the fused kernel cannot keep
+  // the whole weight in shared memory.  Output columns are independent, so
+  // splitting them changes neither the dequantised values nor the reduction.
+  const size_t weight_row_bytes = (size_t)k * sizeof(T);
+  int64_t max_cols = weight_row_bytes > 0
+                         ? (int64_t)(kWeightScratchBudgetBytes / weight_row_bytes)
+                         : 1;
+  if (max_cols < 1) max_cols = 1;
+  int64_t cap = std::min<int64_t>(max_cols, 4096);
+  const int64_t aligned = cap >= 128 ? (cap / 128) * 128 : cap;
+  const int64_t tile_cols = std::min<int64_t>(n, std::max<int64_t>(aligned, 1));
   // Same gridDim.y cap as the fp32 path; chunk very large row counts.
   const int64_t rows_per_launch = (int64_t)65535 * PM;
   for (int64_t off = 0; off < m; off += rows_per_launch) {
     const int64_t rows = std::min<int64_t>(m - off, rows_per_launch);
-    const dim3 grid((unsigned)((n + PN - 1) / PN), (unsigned)((rows + PM - 1) / PM));
     const T* chunk_x = xp + off * k;
     T* chunk_out = op + off * n;
     // Up to one row tile the weights are dequantised exactly once either way,
     // so keeping them in shared memory avoids the round trip through a
     // workspace.
     if (rows <= PM) {
+      const dim3 grid((unsigned)((n + PN - 1) / PN),
+                      (unsigned)((rows + PM - 1) / PM));
       cutlass_linear_mma_kernel<BITS, T, false><<<grid, PTHREADS, 0, stream>>>(
-          chunk_x, codes, exponents, rows, n, k, bp, chunk_out, nullptr);
+          chunk_x, codes, exponents, rows, n, n, k, bp, chunk_out, nullptr);
       const cudaError_t e = cudaGetLastError();
       if (e != cudaSuccess) return e;
       continue;
     }
-    TemporaryBuffer buffer((size_t)n * k * sizeof(T), stream);
+    TemporaryBuffer buffer((size_t)tile_cols * k * sizeof(T), stream);
     if (buffer.status() != cudaSuccess) return buffer.status();
     T* w = reinterpret_cast<T*>(buffer.get());
-    cudaError_t e;
-    e = blockfloat_dequant(codes, exponents, BITS, n, k, w, dtype_of<T>(), stream);
-    if (e != cudaSuccess) return e;
-    cutlass_linear_mma_kernel<BITS, T, true><<<grid, PTHREADS, 0, stream>>>(
-        chunk_x, codes, exponents, rows, n, k, bp, chunk_out, w);
-    e = cudaGetLastError();
-    if (e != cudaSuccess) return e;
+    for (int64_t col = 0; col < n; col += tile_cols) {
+      const int64_t cols = std::min<int64_t>(tile_cols, n - col);
+      const uint8_t* tile_codes = codes + col * ((int64_t)k * BITS / 8);
+      const int8_t* tile_exponents = exponents + col * (k / BLOCK);
+      const float* tile_bias = bp == nullptr ? nullptr : bp + col;
+      T* tile_out = chunk_out + col;
+      cudaError_t e = blockfloat_dequant(tile_codes, tile_exponents, BITS, cols, k, w,
+                                         dtype_of<T>(), stream);
+      if (e != cudaSuccess) return e;
+      const dim3 grid((unsigned)((cols + PN - 1) / PN),
+                      (unsigned)((rows + PM - 1) / PM));
+      cutlass_linear_mma_kernel<BITS, T, true><<<grid, PTHREADS, 0, stream>>>(
+          chunk_x, tile_codes, tile_exponents, rows, cols, n, k, tile_bias,
+          tile_out, w);
+      e = cudaGetLastError();
+      if (e != cudaSuccess) return e;
+    }
   }
   return cudaSuccess;
 }

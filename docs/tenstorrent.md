@@ -380,11 +380,14 @@ For the CPU dense fallback, the linear and tied head share
 FP32 reduction even when cancellation makes the output representable.
 The fallback retries non-finite results with FP64 operands. Normal finite
 results keep the existing FP32 reduction, and the reconstructed weight stays
-local to the call.
+local to the call.  Instead of decoding the whole weight at once, it decodes
+and multiplies one bounded output-row tile (32 MiB of FP32 weight) at a time
+and writes the activation dtype directly; see
+[Tenstorrent block-float prefill and dense fallback scratch](kernel-scratch-lifecycle.md#tenstorrent-block-float-prefill-and-dense-fallback-scratch).
 
 ```mermaid
 flowchart LR
-    A["_dense_linear"] --> B["Decode and reduce"]
+    A["_dense_linear"] --> B["Decode and reduce bounded output-row tiles"]
     B --> C{"CPU BF16 or FP32 and non-finite result?"}
     C -- no --> D["Return reduction"]
     C -- yes --> E["Retry reduction and bias in FP64"]
